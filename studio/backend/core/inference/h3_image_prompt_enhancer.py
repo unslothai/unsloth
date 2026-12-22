@@ -42,6 +42,9 @@ H3_IMAGE_FAMILY = "minimax-h3-image"
 # the FLUX.3 upsampler's runtime (that upsampler is a Qwen3.5-9B fine-tune, so the sidecar's sizing holds as is).
 ENHANCER_ID = "minimax-h3-image-pe"
 ENHANCER_REPO = "unsloth/Qwen3.5-9B-GGUF"
+# The same model and quants with its multi-token-prediction head, which llama.cpp drafts with on a GPU. A fresh download
+# where the host can use it; a cached ENHANCER_REPO file keeps serving, never fetched twice.
+ENHANCER_MTP_REPO = "unsloth/Qwen3.5-9B-MTP-GGUF"
 ENHANCER_MODEL_FILES = {
     "UD-Q4_K_XL": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
     "Q8_0": "Qwen3.5-9B-Q8_0.gguf",
@@ -69,6 +72,16 @@ ENHANCER_FILE_SIZES = {
     "Qwen3.5-9B-Q4_K_M.gguf": 5_680_522_464,
     "mmproj-F16.gguf": 918_166_080,
 }
+ENHANCER_MTP_FILE_SIZES = {
+    "Qwen3.5-9B-UD-Q4_K_XL.gguf": 6_135_034_208,
+    "Qwen3.5-9B-Q8_0.gguf": 9_786_061_152,
+    "Qwen3.5-9B-UD-Q6_K_XL.gguf": 8_987_439_456,
+    "Qwen3.5-9B-Q6_K.gguf": 7_684_551_008,
+    "Qwen3.5-9B-UD-Q5_K_XL.gguf": 6_874_345_824,
+    "Qwen3.5-9B-Q5_K_M.gguf": 6_729_445_728,
+    "Qwen3.5-9B-Q4_K_M.gguf": 5_868_826_976,
+    "mmproj-F16.gguf": 918_165_984,
+}
 ENV_MODEL_OVERRIDE = "UNSLOTH_H3_IMAGE_ENHANCER_GGUF"
 ENV_MMPROJ_OVERRIDE = "UNSLOTH_H3_IMAGE_ENHANCER_MMPROJ"
 LABEL = "MiniMax-H3-Image prompt enhancer"
@@ -76,7 +89,7 @@ LABEL = "MiniMax-H3-Image prompt enhancer"
 # ── sampling (the templates' TextGenerateV2 widgets) ───────────────────────────────────────────────────────────────
 # t2i ["", 8192, "on", 1, 20, 0.95, 0, 1, 0, 0, true, true, "auto"]; edit the same with max_length 8196: max_length,
 # sampling on, temperature, top_k, top_p, min_p, repetition_penalty, presence_penalty, seed, thinking,
-# use_default_template, mtp. (No multi-token-prediction head in this GGUF, so "auto" has nothing to run.)
+# use_default_template, mtp ("auto": ENHANCER_MTP_REPO's head, where the GPU has room for it).
 SAMPLING = {
     "temperature": 1.0,
     "top_k": 20,
@@ -269,17 +282,53 @@ def prepare_references(images: Optional[list]) -> list[bytes]:
 
 
 # ── weights on disk ─────────────────────────────────────────────────────────────────────────────────────────────────
-SPEC = pup._UpsamplerSpec(
-    repo = ENHANCER_REPO,
-    model_file = ENHANCER_MODEL_FILE,
-    mmproj_file = ENHANCER_MMPROJ_FILE,
-    label = LABEL,
+SPEC, MTP_SPEC = (
+    pup._UpsamplerSpec(
+        repo = repo,
+        model_file = ENHANCER_MODEL_FILE,
+        mmproj_file = ENHANCER_MMPROJ_FILE,
+        label = LABEL,
+    )
+    for repo in (ENHANCER_REPO, ENHANCER_MTP_REPO)
 )
+
+
+def _host_drafts() -> bool:
+    return pup.host_drafts_with_mtp(pup.find_llama_server_binary())
+
+
+def _host_spec():
+    """What a download fetches on this host. A cached plain model that only lacks its projector is completed, not
+    replaced."""
+    model = _cached_pair()[0]
+    if _repo_of(model) == ENHANCER_REPO and Path(model).name == ENHANCER_MODEL_FILE:
+        return SPEC
+    return MTP_SPEC if _host_drafts() else SPEC
+
+
+def _file_sizes(repo: str) -> dict:
+    return ENHANCER_MTP_FILE_SIZES if repo == ENHANCER_MTP_REPO else ENHANCER_FILE_SIZES
+
+
+def _repos_best_first() -> tuple[str, str]:
+    if _host_drafts():
+        return ENHANCER_MTP_REPO, ENHANCER_REPO
+    return ENHANCER_REPO, ENHANCER_MTP_REPO
+
+
+def _repo_of(model: Optional[str]) -> Optional[str]:
+    """The Hub repo a cached file came from (its ``models--org--name`` folder); None for a file set by hand."""
+    parts = Path(model).parts if model else ()
+    for repo in (ENHANCER_MTP_REPO, ENHANCER_REPO):
+        if "models--" + repo.replace("/", "--") in parts:
+            return repo
+    return None
 
 
 def _cached_file(
     filename: str,
     *,
+    repo: str = ENHANCER_REPO,
     hub_cache: Optional[Path] = None,
     revision: Optional[str] = None,
 ):
@@ -290,7 +339,7 @@ def _cached_file(
 
         root = hub_cache if hub_cache is not None else _active_hf_hub_cache()
         return hf_hub_download(
-            repo_id = ENHANCER_REPO,
+            repo_id = repo,
             filename = filename,
             revision = revision,
             local_files_only = True,
@@ -300,29 +349,41 @@ def _cached_file(
         return None
 
 
-def _candidate_revisions(hub_cache: Optional[Path] = None) -> list:
+def _candidate_revisions(hub_cache: Optional[Path] = None, repo: str = ENHANCER_REPO) -> list:
     from core.inference.stt_sidecar import _fallback_revisions, _read_revision_record
-    recorded = _read_revision_record(ENHANCER_REPO)
+    recorded = _read_revision_record(repo)
     return ([recorded] if recorded else []) + [
-        rev for rev in _fallback_revisions(ENHANCER_REPO, hub_cache = hub_cache) if rev != recorded
+        rev for rev in _fallback_revisions(repo, hub_cache = hub_cache) if rev != recorded
     ]
 
 
-def _cached_at_any_revision(filename: str, hub_cache: Optional[Path] = None) -> Optional[str]:
-    for revision in _candidate_revisions(hub_cache):
-        path = _cached_file(filename, hub_cache = hub_cache, revision = revision)
+def _cached_at_any_revision(
+    filename: str,
+    hub_cache: Optional[Path] = None,
+    repo: str = ENHANCER_REPO,
+) -> Optional[str]:
+    for revision in _candidate_revisions(hub_cache, repo):
+        path = _cached_file(filename, repo = repo, hub_cache = hub_cache, revision = revision)
         if path is not None:
             return path
     return None
 
 
-def _pair_at(hub_cache: Optional[Path], model_file: str, *, need_mmproj: bool):
+def _pair_at(
+    hub_cache: Optional[Path],
+    model_file: str,
+    *,
+    need_mmproj: bool,
+    repo: str = ENHANCER_REPO,
+):
     model_only = None
-    for revision in _candidate_revisions(hub_cache):
-        model = _cached_file(model_file, hub_cache = hub_cache, revision = revision)
+    for revision in _candidate_revisions(hub_cache, repo):
+        model = _cached_file(model_file, repo = repo, hub_cache = hub_cache, revision = revision)
         if model is None:
             continue
-        mmproj = _cached_file(ENHANCER_MMPROJ_FILE, hub_cache = hub_cache, revision = revision)
+        mmproj = _cached_file(
+            ENHANCER_MMPROJ_FILE, repo = repo, hub_cache = hub_cache, revision = revision
+        )
         if mmproj is not None:
             return model, mmproj
         model_only = model_only or model
@@ -332,22 +393,25 @@ def _pair_at(hub_cache: Optional[Path], model_file: str, *, need_mmproj: bool):
 def _cached_pair(
     hub_cache: Optional[Path] = None, model_files: tuple = ENHANCER_MODEL_FILE_PREFERENCE
 ) -> tuple[Optional[str], Optional[str]]:
-    """The model and projector from one revision, in ``model_files`` order; a complete pair beats a model alone."""
+    """The model and projector from one revision, in ``model_files`` order, each quant from the repo this host runs best
+    first; a complete pair beats a model alone."""
     from core.inference.model_cache_search import find_in_hub_caches
 
+    repos = _repos_best_first()
     for need_mmproj in (True, False):
         for model_file in model_files:
-            if hub_cache is not None:
-                found = _pair_at(hub_cache, model_file, need_mmproj = need_mmproj)
-            else:
-                found = find_in_hub_caches(
-                    ENHANCER_REPO,
-                    lambda root, model_file = model_file, need_mmproj = need_mmproj: _pair_at(
-                        root, model_file, need_mmproj = need_mmproj
-                    ),
-                )
-            if found is not None:
-                return found
+            for repo in repos:
+                if hub_cache is not None:
+                    found = _pair_at(hub_cache, model_file, need_mmproj = need_mmproj, repo = repo)
+                else:
+                    found = find_in_hub_caches(
+                        repo,
+                        lambda root, model_file = model_file, need_mmproj = need_mmproj, repo = repo: (
+                            _pair_at(root, model_file, need_mmproj = need_mmproj, repo = repo)
+                        ),
+                    )
+                if found is not None:
+                    return found
     return None, None
 
 
@@ -360,8 +424,12 @@ def _cached_download_paths(
     if revision is None:
         model, mmproj = _cached_pair(hub_cache)
     else:
-        model = _cached_file(ENHANCER_MODEL_FILE, hub_cache = hub_cache, revision = revision)
-        mmproj = _cached_file(ENHANCER_MMPROJ_FILE, hub_cache = hub_cache, revision = revision)
+        # A revision belongs to the repo of the download that asks.
+        repo = _DOWNLOAD_SPECS[ENHANCER_ID].repo
+        model, mmproj = (
+            _cached_file(name, repo = repo, hub_cache = hub_cache, revision = revision)
+            for name in (ENHANCER_MODEL_FILE, ENHANCER_MMPROJ_FILE)
+        )
     if model is None or mmproj is None:
         return None
     return model, mmproj
@@ -392,9 +460,14 @@ def mmproj_path() -> Optional[str]:
         return _env_path(ENV_MMPROJ_OVERRIDE)
     if overridden():
         from core.inference.model_cache_search import find_in_hub_caches
-        return find_in_hub_caches(
-            ENHANCER_REPO, lambda root: _cached_at_any_revision(ENHANCER_MMPROJ_FILE, root)
-        )
+        for repo in _repos_best_first():
+            found = find_in_hub_caches(
+                repo,
+                lambda root, repo = repo: _cached_at_any_revision(ENHANCER_MMPROJ_FILE, root, repo),
+            )
+            if found is not None:
+                return found
+        return None
     return _cached_pair()[1]
 
 
@@ -406,6 +479,8 @@ def _resolve_id(model_id: Optional[str]) -> str:
 
 _download_state_lock = threading.Lock()
 _download_state = None
+# Read by the download state throughout a download, so ``start_download`` swaps it only while none runs.
+_DOWNLOAD_SPECS = {ENHANCER_ID: SPEC}
 
 
 def _get_download_state():
@@ -414,7 +489,7 @@ def _get_download_state():
         if _download_state is None:
             from core.inference.stt_mtmd_sidecar import _MtmdDownloadState
             _download_state = _MtmdDownloadState(
-                specs = {ENHANCER_ID: SPEC},
+                specs = _DOWNLOAD_SPECS,
                 cached_paths = _cached_download_paths,
                 resolve = _resolve_id,
                 label = LABEL,
@@ -423,7 +498,10 @@ def _get_download_state():
 
 
 def start_download(hf_token: Optional[str] = None) -> str:
-    return _get_download_state().start(ENHANCER_ID, hf_token)
+    state = _get_download_state()
+    if not state.status()["downloading"]:
+        _DOWNLOAD_SPECS[ENHANCER_ID] = _host_spec()
+    return state.start(ENHANCER_ID, hf_token)
 
 
 def download_status() -> dict:
@@ -445,6 +523,10 @@ def status() -> dict:
         with suppress(OSError):
             size = os.path.getsize(model)
     is_overridden = overridden()
+    download = download_status()
+    host_repo = _DOWNLOAD_SPECS[ENHANCER_ID].repo if download["downloading"] else _host_spec().repo
+    repo = _repo_of(model) or host_repo
+    sizes, host_sizes = _file_sizes(repo), _file_sizes(host_repo)
     # Any cached quant with its projector serves: only a missing pair is offered as a download.
     current_downloaded = is_overridden or (model is not None and mmproj is not None)
     missing = (
@@ -460,19 +542,17 @@ def status() -> dict:
         "supported": binary is not None,
         "downloaded": model is not None,
         "loaded": bool(binary and model) and pup.get_sidecar().serves(binary, model, None),
-        "repo": ENHANCER_REPO,
+        "repo": repo,
         "filename": model_name,
-        "size_bytes": size
-        or ENHANCER_FILE_SIZES.get(model_name)
-        or ENHANCER_FILE_SIZES[ENHANCER_MODEL_FILE],
+        "size_bytes": size or sizes.get(model_name) or sizes[ENHANCER_MODEL_FILE],
         "mmproj_filename": ENHANCER_MMPROJ_FILE,
-        "mmproj_size_bytes": ENHANCER_FILE_SIZES[ENHANCER_MMPROJ_FILE],
+        "mmproj_size_bytes": sizes[ENHANCER_MMPROJ_FILE],
         "mmproj_downloaded": mmproj is not None,
         "current_filename": ENHANCER_MODEL_FILE,
         "current_downloaded": current_downloaded,
-        "current_missing_bytes": sum(ENHANCER_FILE_SIZES.get(name, 0) for name in missing),
+        "current_missing_bytes": sum(host_sizes.get(name, 0) for name in missing),
         "override": is_overridden,
-        "download": download_status(),
+        "download": download,
     }
 
 

@@ -448,6 +448,216 @@ class _H3Backend:
         return False
 
 
+# ── the MTP build of the same model ─────────────────────────────────────────────────────────────────────────────────
+_CAPS = {
+    "supports_mtp": True,
+    "mtp_token": "draft-mtp",
+    "spec_draft_n_max_flag": "--spec-draft-n-max",
+    "supports_spec_draft_sampling": True,
+}
+_DRAFTS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "4"]
+
+
+def _gguf(path, *, head: bool):
+    """A qwen35 GGUF of two blocks, the second an MTP head when ``head``."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+
+    writer = gguf.GGUFWriter(str(path), "qwen35")
+    writer.add_block_count(2)
+    if head:
+        writer.add_uint32("qwen35.nextn_predict_layers", 1)
+    writer.add_tensor("blk.0.ffn_up.weight", np.zeros((64, 64), dtype = np.float32))
+    writer.add_tensor("blk.1.nextn.eh_proj.weight", np.zeros((32, 32), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return str(path)
+
+
+@pytest.fixture
+def starts(monkeypatch):
+    """Every llama-server command ``_spawn_server`` starts, on a CUDA card with ``free`` / ``total`` MiB; ``fail_drafts``
+    makes a server with the draft flags die on start."""
+    from core.inference import llama_cpp, stt_mtmd_sidecar, stt_sidecar
+    from utils import process_lifetime
+
+    state = {"free": 40000, "total": 48000, "device": "cuda", "caps": dict(_CAPS), "cmds": []}
+
+    class _Process:
+        pid = 1
+
+        def __init__(self, cmd):
+            self.cmd = cmd
+
+        def poll(self):
+            return None
+
+    def popen(cmd, **_kwargs):
+        state["cmds"].append(cmd)
+        return _Process(cmd)
+
+    monkeypatch.setattr(pup.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        pup,
+        "_accelerator_memory_mib",
+        lambda o = None: (state["free"], state["total"], state["device"]),
+    )
+    monkeypatch.setattr(pup, "_resident_cuda_ordinal", lambda: None)
+    monkeypatch.setattr(pup, "_gpu_unowned", lambda: False)
+    monkeypatch.setattr(pup, "_vulkan_device_args", lambda *a, **k: [])
+    monkeypatch.setattr(pup, "_child_device_mask", lambda o: {})
+    monkeypatch.setattr(pup, "_server_has_penalize_prompt", lambda *a: False)
+    monkeypatch.setattr(
+        pup,
+        "_wait_for_server",
+        lambda process, *a: not (state.get("fail_drafts") and "--spec-type" in process.cmd),
+    )
+    monkeypatch.setattr(pup, "_MTP_FAILED", set())
+    monkeypatch.setattr(stt_sidecar, "_training_active", lambda: False)
+    monkeypatch.setattr(stt_mtmd_sidecar, "_llama_server_child_env", lambda b: {})
+    monkeypatch.setattr(stt_mtmd_sidecar, "_reap", lambda p: None)
+    monkeypatch.setattr(llama_cpp, "_llama_server_api_key_enabled", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: state["caps"]),
+    )
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: False)
+    monkeypatch.setattr(process_lifetime, "spawn_on_lifetime_thread", lambda fn: fn())
+    monkeypatch.setattr(process_lifetime, "adopt_pid", lambda pid: None)
+    monkeypatch.delenv("UNSLOTH_PROMPT_ENHANCER_MTP", raising = False)
+
+    def run(model):
+        state["cmds"].clear()
+        pup.PromptUpsamplerSidecar()._spawn_server("/bin/llama-server", model, None)
+        return list(state["cmds"])
+
+    return state, run
+
+
+def test_an_mtp_gguf_starts_with_draft_flags_and_a_plain_one_as_before(starts, tmp_path):
+    _state, run = starts
+    (cmd,) = run(_gguf(tmp_path / "mtp.gguf", head = True))
+    at = cmd.index("--spec-type")
+    assert cmd[at : at + 4] == _DRAFTS
+    assert cmd[at + 4 : at + 6] == ["--spec-draft-sampling", "probabilistic"]
+    (plain,) = run(_gguf(tmp_path / "plain.gguf", head = False))
+    assert "--spec-type" not in plain
+
+
+@pytest.mark.parametrize("why", ["build", "device", "switch", "room", "stay"])
+def test_the_head_stays_off_where_it_does_not_fit(starts, tmp_path, monkeypatch, why):
+    state, run = starts
+    if why == "build":
+        state["caps"] = {"supports_mtp": False, "mtp_token": None}
+    elif why == "device":
+        state["device"] = "mps"
+    elif why == "switch":
+        monkeypatch.setenv("UNSLOTH_PROMPT_ENHANCER_MTP", "0")
+    elif why == "room":
+        # The model alone fits; with the head's context it would not.
+        state["free"] = pup._GPU_OVERHEAD_MIB + 100
+    else:
+        # The head's context would push the server under the floor that unloads it after every caption.
+        state["free"] = pup._GPU_OVERHEAD_MIB + int(48000 * pup._TIGHT_FREE_FRACTION) + 100
+    (cmd,) = run(_gguf(tmp_path / "mtp.gguf", head = True))
+    assert "--spec-type" not in cmd and cmd[cmd.index("-ngl") + 1] == "99"
+
+
+def test_a_server_that_dies_with_the_head_starts_without_it(starts, tmp_path):
+    state, run = starts
+    state["fail_drafts"] = True
+    model = _gguf(tmp_path / "mtp.gguf", head = True)
+    first, second = run(model)
+    assert "--spec-type" in first and "--spec-type" not in second
+    (again,) = run(model)  # remembered: no second failing start
+    assert "--spec-type" not in again
+
+
+def test_the_unloaded_head_is_not_counted(tmp_path):
+    model = _gguf(tmp_path / "mtp.gguf", head = True)
+    assert pup.mtp_head_bytes(model) == 32 * 32 * 4
+    assert pup.mtp_head_bytes(_gguf(tmp_path / "plain.gguf", head = False)) == 0
+    assert pup.mtp_head_bytes(str(tmp_path / "missing.gguf")) == 0
+
+
+def _cache_files(root, repo, *names):
+    """A Hub cache holding ``names`` of ``repo`` at one revision."""
+    folder = root / ("models--" + repo.replace("/", "--"))
+    revision = hashlib.sha1(repo.encode()).hexdigest()
+    (folder / "refs").mkdir(parents = True, exist_ok = True)
+    (folder / "refs" / "main").write_text(revision)
+    snapshot = folder / "snapshots" / revision
+    snapshot.mkdir(parents = True, exist_ok = True)
+    for name in names:
+        (snapshot / name).write_bytes(b"GGUF")
+
+
+@pytest.fixture
+def hub(monkeypatch, tmp_path):
+    """An empty Hub cache as the only one, on a host that drafts unless the returned dict says no."""
+    from core.inference import model_cache_search, stt_sidecar
+
+    host = {"drafts": True, "root": tmp_path / "hub"}
+    host["root"].mkdir()
+    monkeypatch.setattr(stt_sidecar, "_active_hf_hub_cache", lambda: str(host["root"]))
+    monkeypatch.setattr(stt_sidecar, "_read_revision_record", lambda repo: None)
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *a, **k: None)
+    monkeypatch.setattr(pup, "find_llama_server_binary", lambda: "/bin/llama-server")
+    monkeypatch.setattr(pup, "host_drafts_with_mtp", lambda binary: host["drafts"])
+    return host
+
+
+def _started_spec(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        type(h3pe._get_download_state()),
+        "start",
+        lambda self, model_id, token = None: seen.append(self._spec(model_id)) or "dl",
+    )
+    monkeypatch.setattr(h3pe, "_DOWNLOAD_SPECS", h3pe._DOWNLOAD_SPECS)
+    h3pe.start_download()
+    return seen[0]
+
+
+def test_a_fresh_host_downloads_the_mtp_build_when_it_can_draft(hub, monkeypatch):
+    body = h3pe.status()
+    assert body["repo"] == h3pe.ENHANCER_MTP_REPO and body["downloaded"] is False
+    assert body["current_missing_bytes"] == 6_135_034_208 + 918_165_984
+    assert _started_spec(monkeypatch).repo == h3pe.ENHANCER_MTP_REPO
+    hub["drafts"] = False
+    assert h3pe.status()["repo"] == h3pe.ENHANCER_REPO
+    assert h3pe.status()["current_missing_bytes"] == 5_966_095_584 + 918_166_080
+    assert _started_spec(monkeypatch).repo == h3pe.ENHANCER_REPO
+
+
+def test_a_cached_plain_file_is_never_downloaded_again(hub, monkeypatch):
+    _cache_files(
+        hub["root"], h3pe.ENHANCER_REPO, h3pe.ENHANCER_MODEL_FILE, h3pe.ENHANCER_MMPROJ_FILE
+    )
+    body = h3pe.status()
+    assert body["downloaded"] and body["current_downloaded"] and body["current_missing_bytes"] == 0
+    assert (
+        body["repo"] == h3pe.ENHANCER_REPO and h3pe.ENHANCER_REPO.split("/")[1] in h3pe.model_path()
+    )
+
+
+def test_a_plain_model_without_its_projector_is_completed(hub, monkeypatch):
+    _cache_files(hub["root"], h3pe.ENHANCER_REPO, h3pe.ENHANCER_MODEL_FILE)
+    assert h3pe.status()["current_missing_bytes"] == 918_166_080
+    assert _started_spec(monkeypatch).repo == h3pe.ENHANCER_REPO
+
+
+def test_with_both_cached_the_host_picks_the_one_it_runs_best(hub):
+    for repo in (h3pe.ENHANCER_REPO, h3pe.ENHANCER_MTP_REPO):
+        _cache_files(hub["root"], repo, h3pe.ENHANCER_MODEL_FILE, h3pe.ENHANCER_MMPROJ_FILE)
+    assert "MTP" in h3pe.model_path() and "MTP" in h3pe.mmproj_path()
+    hub["drafts"] = False
+    assert "MTP" not in h3pe.model_path() and "MTP" not in h3pe.mmproj_path()
+
+
 @pytest.fixture
 def routes(monkeypatch):
     from fastapi import FastAPI
@@ -537,8 +747,8 @@ def test_status_download_and_preview_follow_the_family(routes, monkeypatch):
 
 def test_status_body_shape(monkeypatch):
     monkeypatch.setattr(pup, "find_llama_server_binary", lambda: "/bin/llama-server")
-    monkeypatch.setattr(h3pe, "model_path", lambda: None)
-    monkeypatch.setattr(h3pe, "mmproj_path", lambda: None)
+    monkeypatch.setattr(pup, "host_drafts_with_mtp", lambda binary: False)
+    monkeypatch.setattr(h3pe, "_cached_pair", lambda *a, **k: (None, None))
     body = h3pe.status()
     assert body["repo"] == "unsloth/Qwen3.5-9B-GGUF" and body["downloaded"] is False
     assert body["filename"] == "Qwen3.5-9B-UD-Q4_K_XL.gguf"

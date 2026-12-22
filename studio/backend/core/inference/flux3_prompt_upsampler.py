@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import collections
 import contextvars
+import functools
 import hashlib
 import http.client
 import io
@@ -289,6 +290,84 @@ def _overhead_mib(context_tokens: Optional[int] = None) -> float:
     return _GPU_OVERHEAD_MIB + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
 
 
+# A GGUF with an embedded multi-token-prediction head drafts its own next tokens and checks them in one pass; "0" = off.
+ENV_MTP = "UNSLOTH_PROMPT_ENHANCER_MTP"
+# Whole captions on an L40S, tokens/s: no head 114, depth 2 215, 3 222, 4 237, 6 241.
+MTP_DRAFT_TOKENS = 4
+# Draft context (its KV cache at 16k and compute buffer) on top of the head's weights; measured 566 MiB.
+_MTP_CONTEXT_MIB = 576
+# (binary, model) whose server did not start with the head: later starts leave it off.
+_MTP_FAILED: set = set()
+
+
+def mtp_enabled() -> bool:
+    return (os.environ.get(ENV_MTP) or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _mtp_server_flags(binary: str) -> list[str]:
+    """The flags that make this llama-server draft with a GGUF's own head; [] when the build cannot."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend, _spec_draft_sampling_flags
+        caps = LlamaCppBackend.probe_server_capabilities(binary)
+    except Exception:  # noqa: BLE001 -- unreadable build: no head
+        return []
+    if not caps.get("supports_mtp") or not caps.get("mtp_token"):
+        return []
+    depth = caps.get("spec_draft_n_max_flag") or "--spec-draft-n-max"
+    return [
+        "--spec-type",
+        str(caps["mtp_token"]),
+        str(depth),
+        str(MTP_DRAFT_TOKENS),
+        *_spec_draft_sampling_flags(caps, None),
+    ]
+
+
+def host_drafts_with_mtp(binary: Optional[str]) -> bool:
+    """Whether an MTP GGUF is worth fetching and preferring here: a CUDA / ROCm card and a build that runs the head."""
+    if not binary or not mtp_enabled() or _accelerator_memory_mib()[2] != "cuda":
+        return False
+    return bool(_mtp_server_flags(binary))
+
+
+@functools.lru_cache(maxsize = 16)
+def _read_mtp_head_bytes(path: str, _size: int, _mtime_ns: int) -> int:
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils.models.gguf_metadata import read_gguf_architecture, read_gguf_ints
+
+    arch = read_gguf_architecture(path)
+    keys = (f"{arch}.block_count", f"{arch}.nextn_predict_layers")
+    dims = read_gguf_ints(path, keys)
+    blocks, heads = (int(dims.get(key) or 0) for key in keys)
+    if heads <= 0 or blocks <= heads:
+        return 0
+    prefixes = tuple(f"blk.{i}." for i in range(blocks - heads, blocks))
+    named = LlamaCppBackend._gguf_scan_tensor_bytes(path, also = lambda n: n.startswith(prefixes))[1]
+    return sum(size for name, size in named.items() if name.startswith(prefixes))
+
+
+def mtp_head_bytes(model: str) -> int:
+    """Bytes of the GGUF's embedded MTP head (llama.cpp leaves them unloaded unless asked); 0 = none, or unreadable."""
+    try:
+        stat = os.stat(model)
+        return _read_mtp_head_bytes(model, stat.st_size, stat.st_mtime_ns)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _mtp_fits(
+    free_mib: Optional[int], total_mib: Optional[int], plain_need_mib: float, extra_mib: float
+) -> bool:
+    """The head runs only where it costs neither a GPU layer nor the server's stay beside the image model (the tight
+    floor ``release_if_tight`` applies after a call)."""
+    if free_mib is None or free_mib < plain_need_mib + extra_mib:
+        return False
+    after = free_mib - plain_need_mib
+    return vram_is_tight(int(after), total_mib) or not vram_is_tight(
+        int(after - extra_mib), total_mib
+    )
+
+
 # Fewer layers than this on the GPU is not worth the split.
 _MIN_GPU_LAYERS = 4
 # Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
@@ -331,6 +410,10 @@ class UpsamplerNotDownloadedError(UpsamplerUnavailableError):
 
 class UpsamplerCancelledError(RuntimeError):
     pass
+
+
+class _MtpStartError(RuntimeError):
+    """The server did not come up with the draft flags; the caller starts it once more without them."""
 
 
 # ── family defaults ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1478,6 +1561,23 @@ class PromptUpsamplerSidecar:
         *,
         context_tokens: Optional[int] = None,
     ) -> None:
+        try:
+            self._spawn_once(binary, model, mmproj, context_tokens = context_tokens)
+        except _MtpStartError:
+            logger.warning(
+                "flux3.prompt_upsampler: llama-server did not start with the MTP head of %s; starting without it",
+                Path(model).name,
+            )
+            self._spawn_once(binary, model, mmproj, context_tokens = context_tokens)
+
+    def _spawn_once(
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        *,
+        context_tokens: Optional[int] = None,
+    ) -> None:
         from core.inference.stt_mtmd_sidecar import (
             MtmdSttSidecar,
             _llama_server_child_env,
@@ -1491,10 +1591,12 @@ class PromptUpsamplerSidecar:
             spawn_on_lifetime_thread,
         )
 
-        model_bytes = os.path.getsize(model)
+        head_bytes = mtp_head_bytes(model)
+        # Without the draft flags llama.cpp leaves the head on disk.
+        model_bytes = os.path.getsize(model) - head_bytes
         mmproj_bytes = os.path.getsize(mmproj) if mmproj else 0
         ordinal = _resident_cuda_ordinal()
-        free_mib, _total, device = _accelerator_memory_mib(ordinal)
+        free_mib, total_mib, device = _accelerator_memory_mib(ordinal)
         training = _training_active()
         # Nobody holds the GPU (a CPU image load, no model): offloaded layers would sit outside every eviction.
         cpu_only = training or _gpu_unowned()
@@ -1513,6 +1615,21 @@ class PromptUpsamplerSidecar:
                 f"(-ngl {layers} of {_NUM_LAYERS}); a partly CPU caption takes minutes, so this render skips it. "
                 f"{ENV_ALLOW_PARTIAL_OFFLOAD}=1 runs it anyway"
             )
+        mtp_flags: list[str] = []
+        if (
+            head_bytes
+            and layers == 99
+            and device == "cuda"
+            and mtp_enabled()
+            and (binary, model) not in _MTP_FAILED
+            and _mtp_fits(
+                free_mib,
+                total_mib,
+                (model_bytes + mmproj_bytes) / (1024 * 1024) + _overhead_mib(context_tokens),
+                head_bytes / (1024 * 1024) + _MTP_CONTEXT_MIB,
+            )
+        ):
+            mtp_flags = _mtp_server_flags(binary)
         sock, port = MtmdSttSidecar._reserve_free_port()
         cmd = [
             binary,
@@ -1530,6 +1647,7 @@ class PromptUpsamplerSidecar:
             str(layers),
             "--jinja",
         ]
+        cmd += mtp_flags
         if mmproj:
             cmd += ["--mmproj", mmproj]
             if layers == 0:
@@ -1555,12 +1673,13 @@ class PromptUpsamplerSidecar:
             key_argv, key_env, key_file = _llama_server_key_launch(api_key)
             cmd[1:1] = key_argv
         logger.info(
-            "flux3.prompt_upsampler: starting llama-server (%s, -ngl %s, free %s MiB on %s%s)",
+            "flux3.prompt_upsampler: starting llama-server (%s, -ngl %s, free %s MiB on %s%s%s)",
             Path(model).name,
             layers,
             free_mib,
             device,
             ", vision" if mmproj else "",
+            f", MTP drafts {MTP_DRAFT_TOKENS}" if mtp_flags else "",
         )
         if self._load_cancel.is_set():
             raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
@@ -1597,6 +1716,9 @@ class PromptUpsamplerSidecar:
                 _reap(process)
                 if self._load_cancel.is_set():
                     raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
+                if mtp_flags:
+                    _MTP_FAILED.add((binary, model))
+                    raise _MtpStartError
                 raise RuntimeError("llama-server did not become ready for the prompt upsampler.")
             penalize_prompt_supported = _server_has_penalize_prompt(port, api_key)
             with self._lock:
@@ -1895,7 +2017,9 @@ def _footprint_mib(
         return 0
 
     share = 1.0 if gpu_layers is None else min(max(gpu_layers, 0), _NUM_LAYERS) / _NUM_LAYERS
-    return (_size(model) * share + _size(mmproj)) / (1024 * 1024) + _overhead_mib(context_tokens)
+    return ((_size(model) - mtp_head_bytes(model)) * share + _size(mmproj)) / (
+        1024 * 1024
+    ) + _overhead_mib(context_tokens)
 
 
 def _cuda_device_count() -> int:
