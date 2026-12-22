@@ -116,7 +116,7 @@ def test_fp8_peft_patches_do_not_read_a_packed_weight(monkeypatch, kind):
     from unsloth.models import loader_utils
 
     name = "_move_adapter_to_device_of_base_layer"
-    # No-op set: monkeypatch restores the original hook at teardown, undoing the fp8 patch installed below.
+    # Self-assignment so monkeypatch restores this hook at teardown, undoing the fp8 patch below.
     monkeypatch.setattr(BaseTunerLayer, name, getattr(BaseTunerLayer, name))
     loader_utils._patch_peft_adapter_dtype_for_fp8()
     block = _Block(kind)
