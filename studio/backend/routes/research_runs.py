@@ -294,7 +294,26 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
+def _refuse_claude_agent_via_api_key(http_request: Request | None, provider_type: Any) -> None:
+    if provider_type != "claude_agent" or http_request is None:
+        return
+    from routes.inference import _request_has_api_key
+    if _request_has_api_key(http_request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+        )
+
+
+def _run_provider_type(run: dict) -> Any:
+    return ((run.get("config") or {}).get("inferenceRequest") or {}).get("providerType")
+
+
+def _sanitize_inference_request(
+    raw: dict[str, Any],
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
     request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
@@ -361,6 +380,7 @@ def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
                 status_code = 400,
                 detail = "Durable research requires an enabled connection whose provider supports Unsloth tools",
             )
+        _refuse_claude_agent_via_api_key(http_request, saved_provider_type)
         request["providerType"] = saved_provider_type
 
     # "model" is stringified, so a nested dict would evade the sensitive-key scan.
@@ -427,7 +447,7 @@ def _sanitize_config(
     thread: dict,
     http_request: Request = None,
 ) -> dict:
-    request = _sanitize_inference_request(payload.inferenceRequest, thread)
+    request = _sanitize_inference_request(payload.inferenceRequest, thread, http_request)
     model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
@@ -610,7 +630,7 @@ def approve_research_plan(
     current_subject: str = Depends(get_current_subject),
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(_require_run(run_id)))
     try:
         db.approve(run_id, payload.planRevision, payload.planHash)
     except (db.ResearchConflictError, KeyError) as exc:
@@ -679,6 +699,7 @@ def retry_research_run(
 ):
     _require_tools_enabled()
     run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
     model_timeout = None
     website_policy = None
     inference_request = None
@@ -702,7 +723,7 @@ def retry_research_run(
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
         if payload.inferenceRequest is not None:
             inference_request = _sanitize_inference_request(
-                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}, request
             )
     try:
         db.retry(

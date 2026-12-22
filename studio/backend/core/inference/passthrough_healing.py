@@ -6,11 +6,13 @@ unmatched output; response_format requests untouched; auto_heal_tool_calls false
 UNSLOTH_DISABLE_TOOL_CALL_HEALING=1 opt out"""
 
 import bisect
+import hashlib
 import json
 import os
 import re
 import uuid
 from collections.abc import Mapping
+from functools import partial
 from typing import Any, Callable, NamedTuple, Optional
 
 from core.inference.chat_template_helpers import (
@@ -38,8 +40,10 @@ from core.tool_healing import (
     _MISTRAL_BRACKET_RE,
     _THINK_OPEN_RE,
     _THINK_TAG_RE,
-    parse_tool_calls_from_text,
+    parse_tool_calls_from_text as _parse_text,
 )
+
+parse_tool_calls_from_text = partial(_parse_text, client_calls = True)
 
 # Only formats this parser can promote, narrower than TOOL_XML_SIGNALS: a loop-only marker would buffer a streamed call as prose unpromoted.
 _HEAL_SIGNALS = (
@@ -147,6 +151,56 @@ def _string_arg_key_from_schema(schema: Any) -> Optional[str]:
     return key
 
 
+def _matches_schema(
+    value,
+    schema,
+    depth = 0,
+):
+    """Check local argument shapes without fetching references or running client regexes."""
+    if not isinstance(schema, dict):
+        return schema is not False
+    if depth > 32:
+        return False
+    types = schema.get("type")
+    kind = {
+        bool: "boolean",
+        int: "integer",
+        float: "number",
+        str: "string",
+        dict: "object",
+        list: "array",
+        type(None): "null",
+    }.get(type(value))
+    if kind == "number" and value.is_integer():
+        kind = "integer"
+    if types is not None and not (value is None and schema.get("nullable") is True):
+        types = types if isinstance(types, list) else [types]
+        if kind not in types and not (kind == "integer" and "number" in types):
+            return False
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return False
+    if "const" in schema and value != schema["const"]:
+        return False
+    if isinstance(value, dict):
+        required = schema.get("required")
+        if isinstance(required, list) and any(
+            isinstance(k, str) and k not in value for k in required
+        ):
+            return False
+        props = schema.get("properties")
+        props = props if isinstance(props, dict) else {}
+        extra = None if "patternProperties" in schema else schema.get("additionalProperties")
+        return all(_matches_schema(v, props.get(k, extra), depth + 1) for k, v in value.items())
+    if isinstance(value, list):
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        return all(
+            _matches_schema(v, prefix[i] if i < len(prefix) else schema.get("items"), depth + 1)
+            for i, v in enumerate(value)
+        )
+    return True
+
+
 def _coerce_promoted_arguments(
     raw_args: Any, tool_name: str, tool_schemas: Optional[dict]
 ) -> Optional[dict]:
@@ -154,17 +208,23 @@ def _coerce_promoted_arguments(
     parameters = (tool_schemas or {}).get(tool_name)
     properties = parameters.get("properties") if isinstance(parameters, Mapping) else None
     parsed = raw_args
-    if isinstance(raw_args, str):
+    for _ in range(2):
+        if not isinstance(parsed, str):
+            break
         try:
-            parsed = json.loads(raw_args)
-        except (json.JSONDecodeError, ValueError):
-            parsed = raw_args
+            parsed = json.loads(parsed)
+        except RecursionError:
+            return None
+        except ValueError:
+            break
     if isinstance(parsed, Mapping):
-        return coerce_arguments_by_schema(parsed, properties, repair = True)
-    if isinstance(raw_args, str):
-        if tool_schemas is not None:
-            key = _string_arg_key_from_schema(tool_schemas.get(tool_name))
-            return {key: raw_args} if key else None
+        args = coerce_arguments_by_schema(parsed, properties, repair = True)
+        return args if _matches_schema(args, parameters) else None
+    if tool_schemas is not None:
+        if not isinstance(raw_args, str) or isinstance(parsed, list):
+            return None
+        key = _string_arg_key_from_schema(parameters)
+        return {key: raw_args} if key and _matches_schema({key: raw_args}, parameters) else None
     coerced = coerce_tool_arguments(raw_args, heal = True, tool_name = tool_name)
     return coerced.arguments
 
@@ -180,7 +240,7 @@ def _promote(
     for call in calls:
         function = call.get("function") if isinstance(call, dict) else None
         name = function.get("name") if isinstance(function, dict) else None
-        if name not in allowed_tools:
+        if not isinstance(name, str) or name not in allowed_tools:
             continue
         arguments = _coerce_promoted_arguments(function.get("arguments"), name, tool_schemas)
         if arguments is None:
@@ -1092,36 +1152,114 @@ def response_has_promotable_calls(
     message = _first_choice_message(data)
     if not message:
         return False
+    if data["choices"][0].get("finish_reason") == "length":
+        return False
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        # ALL structured calls must be declared: one hallucinated name would reach the client.
-        return all(
-            isinstance(tc, dict)
-            and isinstance(tc.get("function"), dict)
-            and tc["function"].get("name") in allowed_tools
-            for tc in tool_calls
-        )
+        schemas = _tool_schemas_by_name(tools)
+        for tc in tool_calls:
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if not isinstance(name, str) or name not in allowed_tools:
+                return False
+            try:
+                args = json.loads(fn.get("arguments"))
+            except (TypeError, ValueError, RecursionError):
+                return False
+            if not isinstance(args, dict) or not _matches_schema(args, schemas.get(name)):
+                return False
+        return True
     text = message.get("content")
     if not isinstance(text, str):
         return False
     return _heal_would_promote(text, allowed_tools, tools)
 
 
+_REPEAT_HINT = "The last two identical tool calls returned the same result. Use that result or try a different approach. Repeat only if new information is expected."
+
+
+def discourage_tool_loop(messages, tools, auto_heal, response_format):
+    if repeated_tool_result(messages) and heal_gate(
+        auto_heal, tools, response_format = response_format
+    ):
+        return [*messages, {"role": "user", "content": _REPEAT_HINT}]
+    return messages
+
+
+def repeated_tool_result(messages):
+    if len(messages) < 4:
+        return False
+    previous = None
+    for assistant, result in (messages[-4:-2], messages[-2:]):
+        if assistant.get("role") != "assistant" or result.get("role") != "tool":
+            return False
+        calls = assistant.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            return False
+        call = calls[0]
+        if not call.get("id") or call["id"] != result.get("tool_call_id"):
+            return False
+        fn = call.get("function")
+        output = result.get("content")
+        if not isinstance(fn, dict) or not fn.get("name") or not isinstance(output, str):
+            return False
+        args = fn.get("arguments")
+        try:
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict):
+                return False
+            signature = (
+                fn["name"],
+                json.dumps(args, sort_keys = True),
+                hashlib.sha256(output.encode("utf-8", "surrogatepass")).digest(),
+            )
+        except (ValueError, TypeError, RecursionError):
+            return False
+        if previous is not None and signature != previous:
+            return False
+        previous = signature
+    return True
+
+
+_ACTION = r"(?:run|execute|edit|fix|write|create|update|read|check|inspect|search|look up|test|build|install)"
+
+
 def nudge_should_retry(
     data: Any,
     allowed_tools: Optional[set],
     tools: Optional[list] = None,
+    *,
+    messages = None,
 ) -> bool:
-    """Retry only when text has a tool signal that healing did not promote; clean prose never retries."""
     if not allowed_tools:
         return False
     message = _first_choice_message(data)
     if not message or message.get("tool_calls"):
         return False
     text = message.get("content")
-    if not isinstance(text, str) or not _has_heal_signal(text):
+    if not isinstance(text, str) or data["choices"][0].get("finish_reason") not in (None, "stop"):
         return False
-    return not _heal_would_promote(text, allowed_tools, tools)
+    if messages and (messages[-1].get("content") == _REPEAT_HINT or repeated_tool_result(messages)):
+        return False
+    if messages and messages[-1].get("role") == "user":
+        request = messages[-1].get("content")
+        if isinstance(request, str) and re.search(
+            r"\b(?:plan|explain|describe|without|don['’]t|do not|only)\b", request, re.I
+        ):
+            return False
+    if _has_heal_signal(text):
+        return not _heal_would_promote(text, allowed_tools, tools)
+    if not messages or messages[-1].get("role") != "user":
+        return False
+    request = messages[-1].get("content")
+    return bool(
+        isinstance(request, str)
+        and re.match(rf"\s*(?:please\s+)?{_ACTION}\b", request, re.I)
+        and re.fullmatch(
+            rf"(?:I(?:['’]ll| will)|Let me)\s+{_ACTION}\b[^.!?\n]{{0,180}}\.?", text.strip(), re.I
+        )
+    )
 
 
 def nudge_messages(data: Any, allowed_tools: set) -> list:

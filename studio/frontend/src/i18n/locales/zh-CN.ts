@@ -646,6 +646,12 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
   },
+  askUser: {
+    label: "问题",
+    typeOwn: "或输入你自己的回答",
+    skip: "跳过",
+    skipMessage: "跳过，你来决定",
+  },
   computerUse: {
     label: "电脑操作",
     pill: "电脑",
@@ -705,7 +711,7 @@ export const zhCN = {
   },
   managedEngines: {
     strataFullInstall: "Strata 需要完整版的 Unsloth。",
-    useLlamaCpp: "使用 llama.cpp",
+    useLlamaCpp: "使用 Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "选择要使用的 GPU。",
     parallelism: "多 GPU 模式",
@@ -911,6 +917,19 @@ export const zhCN = {
     availableBeforeCompaction: "压缩前的可用空间",
     deferredMcp: "延后加载的 MCP 工具",
     connectors: "MCP 连接",
+    autoCompact: {
+      title: "自动压缩阈值",
+      auto: "自动",
+      inherited: "默认 · {value}",
+      help: "数值越低，聊天越轻量。较旧的消息会更早压缩。",
+      untilCompact: "距自动压缩还剩 {tokens}",
+      compactsNext: "将在下一条消息时压缩",
+      compact: "压缩",
+      wouldCompactNow: "将立即压缩",
+      appliesTo: "应用范围",
+      thisChat: "仅此聊天",
+      useForNewChats: "此模型始终使用",
+    },
     memoryTitle: "此聊天的记忆",
     memoryLabel: "使用记忆",
     memoryThreadDisabled: "记忆已关闭。",
@@ -2555,6 +2574,9 @@ export const zhCN = {
         ramUnknown: "最小的视频模型在 CPU 上约需 {min} GB RAM；更大的模型需要多得多。",
         performanceEstimate: "每个去噪步骤预计需要数分钟：使用 Wan2.1 1.3B 以 3 步生成 5 帧 832x480 片段，在 16 个 CPU 线程上约耗时 4 分钟，而默认设置下的完整长度片段可能需要数小时。",
         confirmAction: "仍然启用",
+        claudeAgent: "Claude Agent（实验性）",
+        claudeAgentForcedOnByEnv: "已被 UNSLOTH_CLAUDE_AGENT 开启。",
+        claudeAgentForcedOffByEnv: "已被 UNSLOTH_CLAUDE_AGENT 关闭。",
         loadError: "加载开发者模式设置失败。",
         saveError: "保存开发者模式设置失败。",
       },
@@ -2696,6 +2718,13 @@ export const zhCN = {
         menuBarIconDescription:
           "在 macOS 菜单栏中显示 Unsloth 图标。隐藏后，Unsloth 会保留在程序坞（Dock）中，包括在登录时启动的情况。",
         menuBarIconSaveError: "无法更新菜单栏图标设置。",
+        hideFromDock: "在程序坞中隐藏",
+        hideFromDockDescription:
+          "Unsloth 窗口关闭时，移除程序坞（Dock）图标和 Cmd-Tab 中的条目，让 Unsloth 从菜单栏运行。窗口打开时会重新出现。",
+        hideFromDockNeedsMenuBar:
+          "请先开启“在菜单栏中显示”：没有菜单栏图标时，程序坞图标是返回 Unsloth 的唯一途径。",
+        hideFromDockSaveError:
+          "无法更新在程序坞中隐藏设置。",
         loadError: "无法加载登录时启动设置。",
         saveError: "无法更新登录时启动设置。",
       },
@@ -2758,7 +2787,7 @@ export const zhCN = {
         speedLimitDescription:
           "未设置数值时不限速。限速下载使用 HTTPS。",
         speedLimitNoLimit: "不限速",
-        speedLimitInvalid: "请输入 Mbit/s 数值，或留空。",
+        speedLimitInvalid: "请输入 {unit} 数值，或留空。",
         speedLimitUsesHttps: "设置了速度限制时，下载使用 HTTPS。超过 50 GB 的文件仍使用 Xet，不受限制。",
       },
       uploads: {
@@ -2930,6 +2959,7 @@ export const zhCN = {
       avatarShape: "头像形状",
       avatarShapeCircle: "圆形",
       avatarShapeRounded: "圆角矩形",
+      avatarShapeNone: "无",
       greetingSloth: "问候语",
       greetingSlothDescription: "在新聊天中显示问候语。",
       greetingDefault: "默认",
@@ -3347,7 +3377,7 @@ export const zhCN = {
         sharedWithSystemRam: "与系统 RAM 共享",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
-        llamaCppBuild: "llama.cpp {backend} 版本",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
         ggufInference: "GGUF 模型内存",
         unavailable: "不可用",
         detecting: "正在检查 GPU...",
@@ -3380,25 +3410,25 @@ export const zhCN = {
       llamaBackend: {
         title: "GGUF 推理引擎",
         label: "计算后端",
-        description: "llama.cpp 运行 GGUF 模型所用的后端。",
-        runningOn: "llama.cpp 当前运行在 {backend} 上。",
-        hint: "安装该后端的 llama.cpp 构建，并在更新后继续沿用。当自动选择崩溃或显卡驱动不支持时很有用。只列出本机有对应构建的后端；训练不受影响。",
+        description: "Unsloth optimized llama.cpp 运行 GGUF 模型所用的后端。",
+        runningOn: "Unsloth optimized llama.cpp 当前运行在 {backend} 上。",
+        hint: "安装该后端的 Unsloth optimized llama.cpp 构建，并在更新后继续沿用。当自动选择崩溃或显卡驱动不支持时很有用。只列出本机有对应构建的后端；训练不受影响。",
         autoWith: "自动（{backend}）",
         unavailableOption: "{backend}（{reason}）",
         unavailableHint: "{backend}：{hint}",
         unavailable: {
           rocmNotInstalled: "未安装 ROCm",
           rocmNoAccess: "无法访问 GPU",
-          otherRelease: "需要更新 llama.cpp",
+          otherRelease: "需要更新 Unsloth optimized llama.cpp",
           checkFailed: "无法检查",
           noBuild: "没有适用于此计算机的构建",
         },
         apply: "应用",
         applying: "正在安装…",
-        applyHint: "下载新的构建并重启 llama.cpp。已加载的模型会被卸载。",
-        applyHintWithSize: "下载 {size} 并重启 llama.cpp。已加载的模型会被卸载。",
-        switchedTo: "llama.cpp 现在运行在 {backend} 上。",
-        switchFailed: "无法更改 llama.cpp 后端。",
+        applyHint: "下载新的构建并重启 Unsloth optimized llama.cpp。已加载的模型会被卸载。",
+        applyHintWithSize: "下载 {size} 并重启 Unsloth optimized llama.cpp。已加载的模型会被卸载。",
+        switchedTo: "Unsloth optimized llama.cpp 现在运行在 {backend} 上。",
+        switchFailed: "无法更改 Unsloth optimized llama.cpp 后端。",
         switchInterrupted: "切换在完成前中断。",
         envLocked: "已由环境变量 UNSLOTH_LLAMA_CPP_BACKEND 固定为 {backend}，其优先级高于此设置。",
         customPath: {
@@ -3406,7 +3436,7 @@ export const zhCN = {
           description: "使用你自己的 llama-server 构建。",
           hint: "选择包含 llama-server 的 llama.cpp 文件夹，或 llama-server 位于 build/bin 下的构建。自定义运行时用于 GGUF 聊天、嵌入和受支持的语音模型。环境变量仍然优先。",
           automatic: "自动（内置）",
-          bundled: "使用 Unsloth 安装的 llama.cpp 运行时。",
+          bundled: "使用 Unsloth 安装的 Unsloth optimized llama.cpp 运行时。",
           active: "下次加载模型时将使用你的自定义 llama-server。",
           environmentManaged: "由 {variable} 环境变量管理。",
           missingBinary: "此文件夹中的 llama-server 已不可用。请选择其他文件夹或使用内置运行时。",
@@ -3428,7 +3458,7 @@ export const zhCN = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "未找到受管理的 llama.cpp 安装，因此没有可切换的后端。",
+          notInstalled: "未找到受管理的 Unsloth optimized llama.cpp 安装，因此没有可切换的后端。",
           localLink: "llama.cpp 是你自己链接的本地目录，Unsloth 不会替换它。",
           sourceBuild: "此 llama.cpp 由源码编译，无法在这里切换后端。",
           customPath: "已选择自定义 llama.cpp 文件夹。其构建决定计算后端。",
@@ -3437,7 +3467,7 @@ export const zhCN = {
             "更新检查已禁用（UNSLOTH_DISABLE_UPDATE_CHECK=1），因此不会查询可用的后端。",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf 推理 cuda rocm hip vulkan metal cpu gpu 加速器 prebuilt 切换 引擎",
+          "Unsloth optimized llama.cpp backend gguf 推理 cuda rocm hip vulkan metal cpu gpu 加速器 prebuilt 切换 引擎",
       },
       modelMemory: {
         title: "模型加载",
@@ -3630,6 +3660,10 @@ export const zhCN = {
       configurationFlagsSuffix: "了解标志。",
       modelNote:
         "Claude Code 和 Codex 需要通过 llama-server 提供服务的 GGUF 模型，或 MLX 模型。其他智能体也可以使用基于 transformers 的模型；去掉 --model 即可使用 Unsloth 中已加载的模型。",
+      health: {
+        notDetected: "未检测到",
+        terminal: "在终端中检查 {agent} 配置。",
+      },
       subagent: {
         title: "将本地模型用作子智能体",
         description:
@@ -3638,7 +3672,7 @@ export const zhCN = {
         copySetupCommand: "复制子智能体配置命令",
         usagePrompt: "然后在 {agent} 中输入：",
         copyUsagePrompt: "复制子智能体调用提示词",
-        defaultPrompt: "启动一个本地智能体来实现这个函数。",
+        defaultPrompt: "请让本地智能体解释这个函数的工作原理。",
         opencodePrompt: "@unsloth 找出这个测试失败的原因",
       },
       quickstart: {
@@ -3674,7 +3708,7 @@ export const zhCN = {
         launch: "启动智能体，或仅打印命令和环境变量。",
         persist: "在多次运行之间保留由 Unsloth 管理的智能体存储。",
         asSubagent:
-          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenCode 和 Pi）。",
+          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供你的 Unsloth API 密钥（或设置 UNSLOTH_API_KEY）。",
         reasoning:
           "是否在对话中使用推理：on、off 或 auto。auto 会遵循模型的对话模板，通常为开启。",
@@ -3691,6 +3725,14 @@ export const zhCN = {
         title: "向智能体传递参数",
         description:
           "Unsloth 参数之后的参数会转发给智能体本身，因此 resume 之类的原生命令仍然可用：",
+      },
+      claudeDesktop: {
+        description:
+          "在 Claude Desktop 应用中使用已加载的模型。连接时会重启 Claude。",
+        disconnect: "断开连接",
+        quitBody:
+          "切换前需要退出它。尚未发送的内容将会丢失。",
+        quitTitle: "Claude Desktop 已打开",
       },
       dryRun: {
         title: "仅预览，不启动",
@@ -3727,6 +3769,17 @@ export const zhCN = {
         "无论长度如何，粘贴的文本都会保留在消息输入框中。",
       title: "聊天",
       description: "自定义此设备上的聊天行为。",
+      modelPickerSize: {
+        title: "模型选择器",
+        reset: "重置",
+        auto: "自动",
+        width: "宽度",
+        widthDescription: "模型选择器打开时的宽度。自动会跟随窗口。",
+        height: "高度",
+        heightDescription: "模型列表和运行设置打开时的高度。自动会跟随窗口。",
+        scale: "元素大小",
+        scaleDescription: "模型选择器内文字、图标和间距的大小。",
+      },
       modelSelection: {
         title: "模型选择设置",
         expandQuantizations: "展开量化版本",
@@ -3845,6 +3898,9 @@ export const zhCN = {
         "聊天填满上下文时，较早的轮次会转入可检索的归档。",
       autoCompactKeywords:
         "压缩 自动压缩 上下文 窗口 截断 滑动 检查点 余量 归档 检索 搜索 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "自动压缩阈值",
+      autoCompactAtDescription:
+        "适用于没有单独设置的模型和聊天。数值越低，聊天越轻量。",
       keepRunningWhenTabClosed: "关闭标签页后继续运行",
       keepRunningWhenTabClosedDescription:
         "关闭标签页后，回复、网页搜索和 Deep Research 会继续在服务器上运行。关闭此项则改为停止它们。",
@@ -3921,6 +3977,9 @@ export const zhCN = {
         visibility: "工具调用",
         visibilityDescription:
           "工具活动如何展开。你仍可自行展开或折叠任意调用。",
+        followUpQuestions: "追问",
+        followUpQuestionsDescription:
+          "当请求不明确时，允许模型提出一个简短的选择题。",
         foldIntoThinking: "将工具调用归入思考过程",
         foldIntoThinkingDescription:
           "把该轮的工具调用显示在思考区块内，而不是各自独立成行。",
@@ -4486,7 +4545,7 @@ export const zhCN = {
       packageVersion: "包版本",
       backendVersion: "后端版本",
       desktopAppVersionUnavailable: "不可用",
-      llamaCppVersion: "llama.cpp 版本",
+      llamaCppVersion: "Unsloth optimized llama.cpp 版本",
       audioCppVersion: "audio.cpp 版本",
       mlxVersion: "MLX 版本",
       fastflowlmVersion: "FastFlowLM 版本",
@@ -7095,7 +7154,7 @@ export const zhCN = {
     noItemisedNotes:
       "此版本早于分条目的发布说明，因此无法比较其更改。",
     compareFailed: "无法比较这些版本。",
-    llamaChangesLabel: "从 {from} 到 {to} 的 llama.cpp 新更改",
+    llamaChangesLabel: "从 {from} 到 {to} 的 Unsloth optimized llama.cpp 新更改",
     showingChanges: "显示 {total} 项更改中的 {shown} 项",
     noCarriedChanges: "此版本没有列出新的随附更改。",
     notesFor: "{release} 的发布说明",
@@ -7262,8 +7321,48 @@ export const zhCN = {
     update: "更新",
     undo: "撤销",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "实验性",
+    intro: "使用 API 密钥或云服务提供商连接 Claude Code。",
+    turnOn: "开启",
+    turningOn: "正在开启...",
+    forcedOff: "已被 UNSLOTH_CLAUDE_AGENT 关闭。",
+    checking: "正在检查 Claude Code...",
+    ready: "已就绪",
+    notReady: "Claude Code 尚未就绪",
+    stepInstall: "安装 Claude Code",
+    stepInstallHelp: "在终端中运行。",
+    stepInstallNpm: "或使用 Node.js：",
+    stepInstallOther: "其他安装方式",
+    stepSignIn: "配置提供商",
+    stepSignInHelp: "请在启动 Studio 前设置凭据。",
+    stepCheck: "再次检查",
+    stepCheckHelp: "返回时会重新检查。",
+    sdkMissing: "缺少 Claude Agent SDK。",
+    sdkManual: "或手动安装：",
+    install: "安装",
+    installing: "正在安装...",
+    checkFailed: "无法检查 Claude Code。",
+    checkAgain: "再次检查",
+    models: "模型",
+    modelsSelected: "已选择 {count} 个",
+    moreModels: "更多模型",
+    advanced: "高级",
+    extraModels: "添加其他模型 ID",
+    extraModelsHelp: "每行一个。",
+    maxTokens: "Max Tokens 上限",
+    maxTokensHelp: "留空则使用各模型的上限。",
+    connect: "连接",
+    save: "保存连接",
+    cancel: "取消",
+    pickModel: "请至少选择一个模型。",
+    copy: "复制",
+    copied: "已复制",
+  },
   generationStats: {
     working: "正在处理...",
+    startingClaude: "正在启动 Claude...",
     processingPrompt: "正在处理提示词 {percent}%",
     compactingContext: "正在压缩上下文...",
     timeLeft: "剩余 {eta}",
@@ -7618,9 +7717,9 @@ export const zhCN = {
       information: "信息",
     },
     llama: {
-      update: "更新 llama.cpp",
+      update: "更新 Unsloth optimized llama.cpp",
       updating: "正在更新...",
-      updated: "llama.cpp 已更新到 {tag}。",
+      updated: "Unsloth optimized llama.cpp 已更新到 {tag}。",
       latestBuild: "最新版本",
       modelReloaded: "模型已重新加载。",
       reloadToEnable: "重新加载模型即可启用 {drafter}。",
@@ -7644,9 +7743,9 @@ export const zhCN = {
       dflashNotFoundRemote: "无法下载 DFlash 附属文件，因此此模型当前未使用推测解码。请检查网络或 Hugging Face 访问权限，然后重新加载。",
       mtpNotFoundLocal: "此本地模型支持 MTP，但未找到匹配的草稿文件。请将对应的 mtp-*.gguf 放在模型旁或其 MTP 文件夹中，然后重新加载模型。",
       mtpNotFoundRemote:
-        "此模型支持 MTP，但无法下载其草稿文件，因此 MTP 已关闭，并在 llama.cpp 版本支持时回退到 n-gram 推测解码。请检查网络连接或 Hugging Face 访问权限，然后重新加载模型以重试。",
-      notInBuild: "已安装的 llama.cpp 版本不支持 {drafter}，因此此模型当前未使用它。",
-      updateToEnable: "更新 llama.cpp 即可启用。",
+        "此模型支持 MTP，但无法下载其草稿文件，因此 MTP 已关闭，并在 Unsloth optimized llama.cpp 版本支持时回退到 n-gram 推测解码。请检查网络连接或 Hugging Face 访问权限，然后重新加载模型以重试。",
+      notInBuild: "已安装的 Unsloth optimized llama.cpp 版本不支持 {drafter}，因此此模型当前未使用它。",
+      updateToEnable: "更新 Unsloth optimized llama.cpp 即可启用。",
     },
     context: {
       aboveFreeMemory:
@@ -8200,8 +8299,8 @@ export const zhCN = {
       anePrefillHint: "在 GPU 之外，将每层的一部分放到神经网络引擎上运行，从而更快读取长提示词。回答可能略有变化。首次加载时需要测量这台 Mac，耗时更长。",
     },
     engram: {
-      unsupportedSwapped: "此 llama.cpp 版本无法加载独立的表，因此下次加载会失败。请更新 llama.cpp，或选择内置表。",
-      unsupported: "更换表需要更新版本的 llama.cpp。请更新后再选择其他精度。",
+      unsupportedSwapped: "此 Unsloth optimized llama.cpp 版本无法加载独立的表，因此下次加载会失败。请更新 Unsloth optimized llama.cpp，或选择内置表。",
+      unsupported: "更换表需要更新版本的 Unsloth optimized llama.cpp。请更新后再选择其他精度。",
       downloadsTable: "下次加载时将下载 {precision} 表（{size}）。",
       builtInNotNeeded: "不再需要内置的 {precision} 表（{size}）。",
       downloadsBuiltIn: "下次加载时将下载内置的 {precision} 表（{size}）。",

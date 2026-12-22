@@ -955,15 +955,42 @@ _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
+def llama_server_effort(
+    effort: str,
+    served_template: Optional[str],
+    model: str = "",
+) -> str:
+    """The level llama-server gets: one the served template names (clamped as a Studio load does), else low | medium | high."""
+    if effort not in _REASONING_EFFORT_LEVELS:
+        return effort
+    if served_template:
+        from core.inference.llama_cpp import (
+            _clamp_reasoning_effort_to_levels,
+            detect_reasoning_flags,
+        )
+
+        levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
+            "reasoning_effort_levels"
+        ]
+        # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
+        if levels == ["max"]:
+            levels = ["high", "max"]
+        if levels:
+            return _clamp_reasoning_effort_to_levels(effort, levels) or effort
+    return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+
+
 def llama_cpp_template_controls(
     enable_thinking: Optional[bool],
     reasoning_effort: Optional[str],
     preserve_thinking: Optional[bool],
+    served_template: Optional[str] = None,
+    model: str = "",
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
     controls = _local_template_controls(
-        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+        enable_thinking, llama_server_effort(effort, served_template, model)
     )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
@@ -981,10 +1008,16 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
 
 
 async def self_hosted_template_controls(
-    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    client,
+    provider_type: str,
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    model: str = "",
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
-    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+    if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
+        effort = llama_server_effort(effort, await client.served_chat_template(model), model)
+    elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
@@ -2024,7 +2057,9 @@ class ExternalProviderClient:
         from core.inference.providers import validate_provider_base_url
 
         self.base_url = (
-            base_url.rstrip("/") if managed_loopback else validate_provider_base_url(base_url)
+            base_url.rstrip("/")
+            if managed_loopback or provider_type == "claude_agent"
+            else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
         self._first_token_minutes = first_token_timeout_minutes
@@ -2238,6 +2273,13 @@ class ExternalProviderClient:
                 tools = safe_tools
 
         if not self._is_openai_compatible():
+            if self.provider_type == "claude_agent":
+                from core.inference.claude_agent import stream_claude_agent
+                async for line in stream_claude_agent(
+                    messages, model, max_tokens, reasoning_effort, enable_thinking, thread_id
+                ):
+                    yield line
+                return
             # Gemini uses native REST contents/parts; `_stream_gemini` translates it to OpenAI chunk format.
             if self.provider_type == "gemini":
                 async for line in self._stream_gemini(
@@ -2448,7 +2490,7 @@ class ExternalProviderClient:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
             controls = await self_hosted_template_controls(
-                self, served_kind, enable_thinking, reasoning_effort
+                self, served_kind, enable_thinking, reasoning_effort, model
             )
             effort = controls.pop("reasoning_effort", None)
             if controls:
@@ -8377,6 +8419,9 @@ class ExternalProviderClient:
 
     async def served_context_window(self, model: str) -> Optional[int]:
         """cache served windows and missing results for one minute to limit silent-server reads."""
+        if self.provider_type == "claude_agent":
+            from core.inference.claude_agent import claude_agent_context_window
+            return await claude_agent_context_window(model)
         if self.provider_type not in _SERVED_WINDOW_PROVIDERS:
             return None
         now = time.monotonic()
@@ -8514,6 +8559,17 @@ class ExternalProviderClient:
         self._engine = engine
         self._served_as = served_as
         return engine, template
+
+    def prompt_template_identity(self, model: str):
+        if self.provider_type == "custom":
+            key = (self.base_url, self._credential_digest(), model)
+            entry = _served_engines.get(key)
+        elif self.provider_type in ("llama_cpp", "vllm"):
+            key = (self.provider_type, self.base_url, self._credential_digest(), model)
+            entry = _served_templates.get(key)
+        else:
+            return None
+        return entry if entry and entry[0] > time.monotonic() else None
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)

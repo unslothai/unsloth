@@ -12,7 +12,7 @@ import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
 import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { buildTitleRequest } from "./utils/chat-title";
+import { buildShortRequest } from "./utils/chat-title";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -190,7 +190,7 @@ export async function enhancePrompt(
   onText: (text: string) => void,
 ): Promise<string> {
   const { model, windowSized } = await enhanceModel(signal);
-  const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
+  const base = await buildShortRequest(model, "", SYSTEM_PROMPT);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
   let raw = "";

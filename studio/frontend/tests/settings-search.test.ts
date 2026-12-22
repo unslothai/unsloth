@@ -37,6 +37,7 @@ test("composer behavior searches route to Chat, composer layout to Appearance", 
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
+    "settings.chat.modelPickerSize.title",
     "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {
@@ -175,9 +176,11 @@ test("menu bar icon is searchable only when the platform supports it", () => {
   const windows = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
-  assert.ok(mac.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!windows.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!browser.general.includes(MENU_BAR_ICON_ENTRY));
+  for (const entry of [MENU_BAR_ICON_ENTRY, "settings.general.startup.hideFromDock"] as const) {
+    assert.ok(mac.general.includes(entry));
+    assert.ok(!windows.general.includes(entry));
+    assert.ok(!browser.general.includes(entry));
+  }
 });
 
 test("the endpoint rows are searchable only while Hugging Face serves, as they render", () => {

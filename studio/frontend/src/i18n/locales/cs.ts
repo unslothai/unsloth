@@ -708,6 +708,12 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
   },
+  askUser: {
+    label: "Otázka",
+    typeOwn: "Nebo napište vlastní odpověď",
+    skip: "Přeskočit",
+    skipMessage: "Přeskoč, rozhodni sám",
+  },
   computerUse: {
     label: "Ovládání počítače",
     pill: "Počítač",
@@ -767,7 +773,7 @@ export const cs = {
   },
   managedEngines: {
     strataFullInstall: "Strata vyžaduje plnou instalaci Unsloth.",
-    useLlamaCpp: "Použít llama.cpp",
+    useLlamaCpp: "Použít Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Vyberte, které GPU se mají použít.",
     parallelism: "Režim více GPU",
@@ -1010,6 +1016,19 @@ export const cs = {
     availableBeforeCompaction: "Volné před zhuštěním",
     deferredMcp: "Odložené nástroje MCP",
     connectors: "Připojení MCP",
+    autoCompact: {
+      title: "Automaticky zhušťovat při",
+      auto: "Automaticky",
+      inherited: "Výchozí · {value}",
+      help: "Nižší hodnota udrží chaty lehčí. Starší zprávy se zhustí dříve.",
+      untilCompact: "{tokens} do automatického zhuštění",
+      compactsNext: "Zhustí se při další zprávě",
+      compact: "Zkomprimovat",
+      wouldCompactNow: "Zhustí se hned",
+      appliesTo: "Platí pro",
+      thisChat: "Jen tento chat",
+      useForNewChats: "Vždy pro tento model",
+    },
     memoryTitle: "Paměť v tomto chatu",
     memoryLabel: "Používat paměť",
     memoryThreadDisabled: "Paměť je vypnutá.",
@@ -2770,6 +2789,9 @@ export const cs = {
         performanceEstimate:
           "Počítejte s minutami na každý krok odšumování: 5snímkový klip 832x480 z modelu Wan2.1 1.3B se 3 kroky trval na 16 vláknech CPU asi 4 minuty a klip plné délky s výchozím nastavením může trvat hodiny.",
         confirmAction: "Přesto zapnout",
+        claudeAgent: "Claude Agent (experimentální)",
+        claudeAgentForcedOnByEnv: "Zapnuto přes UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Vypnuto přes UNSLOTH_CLAUDE_AGENT.",
         loadError: "Nastavení vývojářského režimu se nepodařilo načíst.",
         saveError: "Nastavení vývojářského režimu se nepodařilo uložit.",
       },
@@ -2938,6 +2960,13 @@ export const cs = {
           "Zobrazovat ikonu Unsloth na řádku nabídek macOS. Když je skrytá, zůstává Unsloth místo toho v Docku, i když se spouští po přihlášení.",
         menuBarIconSaveError:
           "Nastavení ikony na řádku nabídek se nepodařilo aktualizovat.",
+        hideFromDock: "Skrýt z Docku",
+        hideFromDockDescription:
+          "Odebere ikonu z Docku a položku z Cmd-Tab, když je okno Unsloth zavřené, takže Unsloth běží z řádku nabídek. Při otevřeném okně se vrátí.",
+        hideFromDockNeedsMenuBar:
+          "Nejprve zapněte Zobrazovat na řádku nabídek: bez ikony na řádku nabídek je ikona v Docku jedinou cestou zpět do Unsloth.",
+        hideFromDockSaveError:
+          "Nastavení skrytí z Docku se nepodařilo aktualizovat.",
         loadError: "Nastavení spouštění po přihlášení se nepodařilo načíst.",
         saveError:
           "Nastavení spouštění po přihlášení se nepodařilo aktualizovat.",
@@ -3010,7 +3039,7 @@ export const cs = {
         speedLimitDescription:
           "Bez limitu, dokud nezadáte hodnotu. Omezené stahování používá HTTPS.",
         speedLimitNoLimit: "Bez limitu",
-        speedLimitInvalid: "Zadejte počet Mbit/s nebo nechte pole prázdné.",
+        speedLimitInvalid: "Zadejte počet {unit} nebo nechte pole prázdné.",
         speedLimitUsesHttps: "Když je nastaven limit rychlosti, stahování používá HTTPS. Soubory nad 50 GB stále používají Xet, bez limitu.",
       },
       uploads: {
@@ -3176,6 +3205,7 @@ export const cs = {
       avatarShape: "Tvar avataru",
       avatarShapeCircle: "Kruh",
       avatarShapeRounded: "Zaoblený",
+      avatarShapeNone: "Žádný",
       greetingSloth: "Pozdrav",
       greetingSlothDescription: "Zobrazovat pozdrav v nových chatech.",
       greetingDefault: "Výchozí",
@@ -3603,7 +3633,7 @@ export const cs = {
         sharedWithSystemRam: "Sdíleno se systémovou RAM",
         estimatedAvailable: "Odhadem k dispozici: {value}",
         alsoSystemRam: "Může si navíc půjčit až {value} systémové RAM",
-        llamaCppBuild: "llama.cpp, sestavení {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, sestavení {backend}",
         ggufInference: "Paměť modelů GGUF",
         unavailable: "nedostupné",
         detecting: "Hledání GPU...",
@@ -3643,27 +3673,27 @@ export const cs = {
         title: "Inferenční modul GGUF",
         label: "Výpočetní backend",
         description:
-          "Backend, který llama.cpp používá ke spouštění modelů GGUF.",
-        runningOn: "llama.cpp aktuálně běží na: {backend}.",
-        hint: "Nainstaluje sestavení llama.cpp pro tento backend a zachová ho i při aktualizacích. Hodí se, když automatická volba padá nebo ji ovladač vašeho GPU nepodporuje. Zobrazují se jen backendy, pro které existuje sestavení pro tento počítač; trénování to neovlivní.",
+          "Backend, který Unsloth optimized llama.cpp používá ke spouštění modelů GGUF.",
+        runningOn: "Unsloth optimized llama.cpp aktuálně běží na: {backend}.",
+        hint: "Nainstaluje sestavení Unsloth optimized llama.cpp pro tento backend a zachová ho i při aktualizacích. Hodí se, když automatická volba padá nebo ji ovladač vašeho GPU nepodporuje. Zobrazují se jen backendy, pro které existuje sestavení pro tento počítač; trénování to neovlivní.",
         autoWith: "Automaticky ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm není nainstalován",
           rocmNoAccess: "bez přístupu ke GPU",
-          otherRelease: "vyžaduje aktualizaci llama.cpp",
+          otherRelease: "vyžaduje aktualizaci Unsloth optimized llama.cpp",
           checkFailed: "nelze ověřit",
           noBuild: "pro tento počítač není k dispozici build",
         },
         apply: "Použít",
         applying: "Instalace...",
         applyHint:
-          "Stáhne nové sestavení a restartuje llama.cpp. Načtený model bude uvolněn.",
+          "Stáhne nové sestavení a restartuje Unsloth optimized llama.cpp. Načtený model bude uvolněn.",
         applyHintWithSize:
-          "Stáhne {size} a restartuje llama.cpp. Načtený model bude uvolněn.",
-        switchedTo: "llama.cpp nyní běží na: {backend}.",
-        switchFailed: "Backend llama.cpp se nepodařilo změnit.",
+          "Stáhne {size} a restartuje Unsloth optimized llama.cpp. Načtený model bude uvolněn.",
+        switchedTo: "Unsloth optimized llama.cpp nyní běží na: {backend}.",
+        switchFailed: "Backend Unsloth optimized llama.cpp se nepodařilo změnit.",
         switchInterrupted: "Přepnutí bylo přerušeno před dokončením.",
         envLocked:
           "Nastaveno na {backend} proměnnou prostředí UNSLOTH_LLAMA_CPP_BACKEND, která má přednost před tímto nastavením.",
@@ -3673,7 +3703,7 @@ export const cs = {
           hint: "Vyberte složku llama.cpp, která obsahuje llama-server, nebo sestavení, kde je v build/bin. Vlastní běhové prostředí se používá pro chat GGUF, embeddingy a podporované hlasové modely. Proměnné prostředí mají stále přednost.",
           automatic: "Automaticky (přibalené)",
           bundled:
-            "Používá běhové prostředí llama.cpp nainstalované aplikací Unsloth.",
+            "Používá běhové prostředí Unsloth optimized llama.cpp nainstalované aplikací Unsloth.",
           active:
             "Při příštím načtení modelu se použije váš vlastní llama-server.",
           environmentManaged: "Spravováno proměnnou prostředí {variable}.",
@@ -3699,7 +3729,7 @@ export const cs = {
         },
         unsupported: {
           notInstalled:
-            "Nebyla nalezena žádná spravovaná instalace llama.cpp, takže není co přepnout.",
+            "Nebyla nalezena žádná spravovaná instalace Unsloth optimized llama.cpp, takže není co přepnout.",
           localLink:
             "llama.cpp je místní adresář, který jste sami propojili, takže ho Unsloth nenahradí.",
           sourceBuild:
@@ -3712,7 +3742,7 @@ export const cs = {
             "Kontroly aktualizací jsou vypnuté (UNSLOTH_DISABLE_UPDATE_CHECK=1), takže se dostupné backendy nevyhledávají.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu akcelerátor accelerator předsestavené prebuilt přepnout switch modul engine vlastní custom cesta path složka folder adresář directory llama-server spustitelný soubor executable binary",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu akcelerátor accelerator předsestavené prebuilt přepnout switch modul engine vlastní custom cesta path složka folder adresář directory llama-server spustitelný soubor executable binary",
       },
       modelMemory: {
         title: "Načítání modelu",
@@ -3929,6 +3959,10 @@ export const cs = {
       configurationFlagsSuffix: "s popisem příznaků.",
       modelNote:
         "Claude Code a Codex vyžadují model GGUF obsluhovaný přes llama-server nebo model MLX. Ostatní agenti mohou používat i modely založené na transformers; odeberte --model, chcete-li použít model, který je už načtený v Unsloth.",
+      health: {
+        notDetected: "Nenalezeno",
+        terminal: "Zkontrolujte nastavení {agent} v terminálu.",
+      },
       subagent: {
         title: "Použít místní model jako subagenta",
         description:
@@ -3937,7 +3971,7 @@ export const cs = {
         copySetupCommand: "Kopírovat příkaz pro nastavení subagenta",
         usagePrompt: "Pak v agentovi {agent} napište:",
         copyUsagePrompt: "Kopírovat prompt pro použití subagenta",
-        defaultPrompt: "Spusť místního agenta, který implementuje tuto funkci.",
+        defaultPrompt: "Požádej místního agenta o vysvětlení této funkce.",
         opencodePrompt: "@unsloth najdi příčinu tohoto selhání testu",
       },
       quickstart: {
@@ -3976,7 +4010,7 @@ export const cs = {
         persist:
           "Zachovat úložiště agenta spravované aplikací Unsloth mezi běhy.",
         asSubagent:
-          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenCode a Pi).",
+          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode a Pi).",
         apiKey: "Zadat váš klíč API Unsloth (nebo nastavit UNSLOTH_API_KEY).",
         reasoning:
           "Používat v chatu uvažování: on, off nebo auto. Auto se řídí šablonou chatu modelu, což obvykle znamená zapnuto.",
@@ -3993,6 +4027,14 @@ export const cs = {
         title: "Předávání argumentů agentovi",
         description:
           "Argumenty za příznaky Unsloth se předají samotnému agentovi, takže nativní příkazy jako resume fungují i nadále:",
+      },
+      claudeDesktop: {
+        description:
+          "Používejte načtený model v aplikaci Claude Desktop. Připojení restartuje Claude.",
+        disconnect: "Odpojit",
+        quitBody:
+          "Pro přepnutí se musí ukončit. Vše, co jste neodeslali, bude ztraceno.",
+        quitTitle: "Claude Desktop je otevřený",
       },
       dryRun: {
         title: "Náhled bez spuštění",
@@ -4044,6 +4086,17 @@ export const cs = {
       pastedTextOffDescription: "Vložený text vždy zůstane v poli zprávy.",
       title: "Chat",
       description: "Přizpůsobte si chování chatu v tomto zařízení.",
+      modelPickerSize: {
+        title: "Výběr modelu",
+        reset: "Obnovit",
+        auto: "Automaticky",
+        width: "Šířka",
+        widthDescription: "Jak široký se výběr modelu otevře. Automaticky se řídí oknem.",
+        height: "Výška",
+        heightDescription: "Jak vysoký se otevře seznam modelů a nastavení spuštění. Automaticky se řídí oknem.",
+        scale: "Velikost prvků",
+        scaleDescription: "Text, ikony a mezery uvnitř výběru modelu.",
+      },
       modelSelection: {
         title: "Výběr modelu",
         expandQuantizations: "Rozbalit kvantizace",
@@ -4166,6 +4219,9 @@ export const cs = {
         "Když chat zaplní svůj kontext, starší výměny se přesunou do prohledávatelného archivu.",
       autoCompactKeywords:
         "komprimace komprimovat zhuštění kontextové okno zkrátit archiv vyhledávání compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Automaticky zhušťovat při",
+      autoCompactAtDescription:
+        "Pro modely a chaty bez vlastního nastavení. Nižší hodnota udrží chaty lehčí.",
       keepRunningWhenTabClosed: "Pokračovat i po zavření karty",
       keepRunningWhenTabClosedDescription:
         "Odpovědi, vyhledávání na webu a Hloubkový výzkum pokračují po zavření karty na serveru. Vypnutím je místo toho zastavíte.",
@@ -4250,6 +4306,9 @@ export const cs = {
         visibility: "Volání nástrojů",
         visibilityDescription:
           "Jak se aktivita nástrojů otevírá. Jakékoli volání můžete i tak sami rozbalit nebo sbalit.",
+        followUpQuestions: "Doplňující otázky",
+        followUpQuestionsDescription:
+          "Povolit modelu položit rychlou otázku s výběrem možností, když je požadavek nejasný.",
         foldIntoThinking: "Seskupit volání nástrojů pod Přemýšlení",
         foldIntoThinkingDescription:
           "Zobrazovat volání nástrojů dané odpovědi uvnitř jeho bloku Přemýšlení místo na samostatných řádcích.",
@@ -4871,7 +4930,7 @@ export const cs = {
       packageVersion: "Verze balíčku",
       backendVersion: "Verze backendu",
       desktopAppVersionUnavailable: "Nedostupné",
-      llamaCppVersion: "Verze llama.cpp",
+      llamaCppVersion: "Verze Unsloth optimized llama.cpp",
       audioCppVersion: "Verze audio.cpp",
       mlxVersion: "Verze MLX",
       fastflowlmVersion: "Verze FastFlowLM",
@@ -7636,7 +7695,7 @@ export const cs = {
     noItemisedNotes:
       "Toto sestavení je starší než podrobné poznámky k verzi, takže jeho změny nelze porovnat.",
     compareFailed: "Tato vydání se nepodařilo porovnat.",
-    llamaChangesLabel: "Nové změny llama.cpp od {from} do {to}",
+    llamaChangesLabel: "Nové změny Unsloth optimized llama.cpp od {from} do {to}",
     showingChanges: "Zobrazeno {shown} z {total} změn",
     noCarriedChanges:
       "Pro toto sestavení nejsou uvedeny žádné nové převzaté změny.",
@@ -7806,8 +7865,48 @@ export const cs = {
     update: "Aktualizovat",
     undo: "Vrátit zpět",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Experimentální",
+    intro: "Používejte Claude Code s klíčem API nebo poskytovatelem cloudu.",
+    turnOn: "Zapnout",
+    turningOn: "Zapínání...",
+    forcedOff: "Vypnuto přes UNSLOTH_CLAUDE_AGENT.",
+    checking: "Kontrola Claude Code...",
+    ready: "Připraveno",
+    notReady: "Claude Code není připraven",
+    stepInstall: "Nainstalujte Claude Code",
+    stepInstallHelp: "Spusťte v terminálu.",
+    stepInstallNpm: "Nebo pomocí Node.js:",
+    stepInstallOther: "Další způsoby instalace",
+    stepSignIn: "Nastavit poskytovatele",
+    stepSignInHelp: "Před spuštěním Studia nastavte přihlašovací údaje.",
+    stepCheck: "Zkontrolovat znovu",
+    stepCheckHelp: "Po návratu se znovu zkontroluje.",
+    sdkMissing: "Chybí Claude Agent SDK.",
+    sdkManual: "Nebo ho nainstalujte ručně:",
+    install: "Nainstalovat",
+    installing: "Instalace...",
+    checkFailed: "Claude Code se nepodařilo zkontrolovat.",
+    checkAgain: "Zkontrolovat znovu",
+    models: "Modely",
+    modelsSelected: "Vybráno: {count}",
+    moreModels: "Další modely",
+    advanced: "Pokročilé",
+    extraModels: "Přidat další ID modelu",
+    extraModelsHelp: "Jeden na řádek.",
+    maxTokens: "Limit Max Tokens",
+    maxTokensHelp: "Ponechte prázdné pro limit každého modelu.",
+    connect: "Připojit",
+    save: "Uložit připojení",
+    cancel: "Zrušit",
+    pickModel: "Vyberte alespoň jeden model.",
+    copy: "Kopírovat",
+    copied: "Zkopírováno",
+  },
   generationStats: {
     working: "Probíhá zpracování...",
+    startingClaude: "Spouštění Claude...",
     processingPrompt: "Zpracování promptu {percent} %",
     compactingContext: "Zhušťování kontextu...",
     timeLeft: "zbývá {eta}",
@@ -8176,9 +8275,9 @@ export const cs = {
       information: "Informace",
     },
     llama: {
-      update: "Aktualizovat llama.cpp",
+      update: "Aktualizovat Unsloth optimized llama.cpp",
       updating: "Aktualizace...",
-      updated: "Knihovna llama.cpp byla aktualizována: {tag}.",
+      updated: "Knihovna Unsloth optimized llama.cpp byla aktualizována: {tag}.",
       latestBuild: "nejnovější sestavení",
       modelReloaded: "Model byl znovu načten.",
       reloadToEnable: "Chcete-li zapnout {drafter}, načtěte model znovu.",
@@ -8209,10 +8308,10 @@ export const cs = {
       mtpNotFoundLocal:
         "Tento místní model podporuje MTP, ale nebyl nalezen odpovídající soubor návrhového modelu. Umístěte soubor mtp-*.gguf vedle modelu nebo do jeho složky MTP a pak model načtěte znovu.",
       mtpNotFoundRemote:
-        "Tento model podporuje MTP, ale soubor jeho návrhového modelu se nepodařilo stáhnout. MTP je proto vypnuté a model přechází na spekulativní dekódování n-gram, pokud ho sestavení llama.cpp podporuje. Zkontrolujte připojení k síti nebo přístup k Hugging Face a pak model načtěte znovu, aby se návrhový model zkusil stáhnout ještě jednou.",
+        "Tento model podporuje MTP, ale soubor jeho návrhového modelu se nepodařilo stáhnout. MTP je proto vypnuté a model přechází na spekulativní dekódování n-gram, pokud ho sestavení Unsloth optimized llama.cpp podporuje. Zkontrolujte připojení k síti nebo přístup k Hugging Face a pak model načtěte znovu, aby se návrhový model zkusil stáhnout ještě jednou.",
       notInBuild:
-        "Nainstalované sestavení llama.cpp neobsahuje {drafter}, proto tento model běží bez této funkce.",
-      updateToEnable: "Chcete-li ji zapnout, aktualizujte llama.cpp.",
+        "Nainstalované sestavení Unsloth optimized llama.cpp neobsahuje {drafter}, proto tento model běží bez této funkce.",
+      updateToEnable: "Chcete-li ji zapnout, aktualizujte Unsloth optimized llama.cpp.",
     },
     context: {
       aboveFreeMemory:
@@ -8784,8 +8883,8 @@ export const cs = {
       anePrefillHint: "Čte dlouhé prompty rychleji tím, že část každé vrstvy spouští na Neural Engine vedle GPU. Odpovědi se mohou mírně změnit. První načtení trvá déle, než se tento Mac proměří.",
     },
     engram: {
-      unsupportedSwapped: "Toto sestavení llama.cpp neumí načíst samostatnou tabulku, takže příští načtení selže. Aktualizujte llama.cpp, nebo zvolte vestavěnou tabulku.",
-      unsupported: "Výměna tabulky vyžaduje novější llama.cpp. Chcete-li zvolit jinou přesnost, aktualizujte ho.",
+      unsupportedSwapped: "Toto sestavení Unsloth optimized llama.cpp neumí načíst samostatnou tabulku, takže příští načtení selže. Aktualizujte Unsloth optimized llama.cpp, nebo zvolte vestavěnou tabulku.",
+      unsupported: "Výměna tabulky vyžaduje novější Unsloth optimized llama.cpp. Chcete-li zvolit jinou přesnost, aktualizujte ho.",
       downloadsTable: "Příští načtení stáhne tabulku {precision} ({size}).",
       builtInNotNeeded: "Vestavěná tabulka {precision} ({size}) není potřeba.",
       downloadsBuiltIn: "Příští načtení stáhne vestavěnou tabulku {precision} ({size}).",

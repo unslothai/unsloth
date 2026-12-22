@@ -66,6 +66,7 @@ class OAICompatTransport:
         reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
         | None = None,
         native_tool_format: Any = None,
+        prompt_usage = None,
         thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
@@ -74,6 +75,7 @@ class OAICompatTransport:
         before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
         no max_tokens) sizes it from the fitted prompt's leftover window."""
         self._client = client
+        self.prompt_usage = prompt_usage
         self._model = model
         self._continue_final_message = continue_final_message
         self._message_fitter = message_fitter
@@ -146,6 +148,8 @@ class OAICompatTransport:
     ) -> AsyncIterator[str]:
         request_kwargs = dict(self._request_kwargs)
         unfitted = messages
+        if self.prompt_usage is not None:
+            self.prompt_usage.prepare(self._client, self._model, tools, tool_choice)
         if self._first_turn_overrides:
             request_kwargs.update(self._first_turn_overrides)
             self._first_turn_overrides = {}
@@ -205,6 +209,8 @@ class OAICompatTransport:
             return with_studio_timings(lines)
 
         async def _recover(send_tools = tools, send_choice = tool_choice):
+            if self.prompt_usage is not None:
+                self.prompt_usage.prefix = None
             fit = None
             async for step in _fit_steps(self._overflow_refitter(unfitted, send_tools)):
                 if not isinstance(step, str):
@@ -233,6 +239,8 @@ class OAICompatTransport:
             return _resend
 
         async def _withdraw_tools():
+            if self.prompt_usage is not None:
+                self.prompt_usage.prepare(self._client, self._model, None, None)
             fit = None
             async for step in _fit_steps(self._tools_refused_refitter(unfitted)):
                 if not isinstance(step, str):

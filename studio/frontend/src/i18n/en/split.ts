@@ -19,6 +19,8 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "chatExtras.continuation",
     "chatExtras.infoHint",
     "chatExtras.nativeDrop",
+    "chatExtras.projectSwitcher.loadFailed",
+    "chatExtras.projectSwitcher.loadingRow",
   ],
   messageActions: [],
   notifications: [],

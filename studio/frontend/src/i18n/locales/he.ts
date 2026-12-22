@@ -666,6 +666,12 @@ export const he = {
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
   },
+  askUser: {
+    label: "שאלה",
+    typeOwn: "או הקלידו תשובה משלכם",
+    skip: "דלג",
+    skipMessage: "דלג, תחליט אתה",
+  },
   computerUse: {
     label: "שימוש במחשב",
     pill: "מחשב",
@@ -725,7 +731,7 @@ export const he = {
   },
   managedEngines: {
     strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth.",
-    useLlamaCpp: "השתמש ב-llama.cpp",
+    useLlamaCpp: "השתמש ב-Unsloth optimized llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",
@@ -949,6 +955,19 @@ export const he = {
     availableBeforeCompaction: "פנוי לפני דחיסה",
     deferredMcp: "כלי MCP שנדחו",
     connectors: "חיבורי MCP",
+    autoCompact: {
+      title: "דחיסה אוטומטית ב-",
+      auto: "אוטומטי",
+      inherited: "ברירת מחדל · {value}",
+      help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
+      untilCompact: "{tokens} עד לדחיסה אוטומטית",
+      compactsNext: "יידחס בהודעה הבאה",
+      compact: "כווץ",
+      wouldCompactNow: "יידחס עכשיו",
+      appliesTo: "חל על",
+      thisChat: "הצ'אט הזה בלבד",
+      useForNewChats: "תמיד עבור מודל זה",
+    },
     memoryTitle: "זיכרון בשיחה זו",
     memoryLabel: "שימוש בזיכרון",
     memoryThreadDisabled: "הזיכרון כבוי.",
@@ -2634,6 +2653,9 @@ export const he = {
         ramUnknown: "דגם הווידאו הקטן ביותר צריך כ-{min} GB של RAM על CPU; דגמים גדולים יותר צריכים הרבה יותר.",
         performanceEstimate: "צפה לדקות לכל שלב הסרת רעש: קליפ של 5 פריימים ב-832x480 מ-Wan2.1 1.3B עם 3 שלבים נמשך כ-4 דקות על 16 תהליכוני CPU, וקליפ באורך מלא בהגדרות ברירת המחדל עלול להימשך שעות.",
         confirmAction: "הפעל בכל זאת",
+        claudeAgent: "Claude Agent (ניסיוני)",
+        claudeAgentForcedOnByEnv: "הופעל על ידי UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "כובה על ידי UNSLOTH_CLAUDE_AGENT.",
         loadError: "טעינת הגדרות מצב המפתחים נכשלה.",
         saveError: "שמירת הגדרות מצב המפתחים נכשלה.",
       },
@@ -2791,6 +2813,13 @@ export const he = {
         menuBarIconDescription:
           "הצג את סמל Unsloth בשורת התפריטים של macOS. כשהוא מוסתר, Unsloth נשאר ב-Dock במקום זאת, גם כשהוא מופעל בכניסה למערכת.",
         menuBarIconSaveError: "עדכון הגדרת סמל שורת התפריטים נכשל.",
+        hideFromDock: "הסתר מה-Dock",
+        hideFromDockDescription:
+          "הסרת הסמל מה-Dock ומ-Cmd-Tab כל עוד חלון Unsloth סגור, כך ש-Unsloth פועל משורת התפריטים. הם חוזרים כשהחלון פתוח.",
+        hideFromDockNeedsMenuBar:
+          "הפעל קודם את „הצג בשורת התפריטים”: ללא סמל שורת התפריטים, סמל ה-Dock הוא הדרך היחידה לחזור ל-Unsloth.",
+        hideFromDockSaveError:
+          "עדכון הגדרת ההסתרה מה-Dock נכשל.",
         loadError: "טעינת הגדרת ההפעלה בכניסה למערכת נכשלה.",
         saveError: "עדכון הגדרת ההפעלה בכניסה למערכת נכשל.",
       },
@@ -2860,7 +2889,7 @@ export const he = {
         speedLimitDescription:
           "ללא מגבלה אלא אם הוגדר ערך. הורדה מוגבלת משתמשת ב-HTTPS.",
         speedLimitNoLimit: "ללא מגבלה",
-        speedLimitInvalid: "הזינו מספר ב-Mbit/s או השאירו את השדה ריק.",
+        speedLimitInvalid: "הזינו מספר ב-{unit} או השאירו את השדה ריק.",
         speedLimitUsesHttps: "כל עוד מוגדרת מגבלת מהירות, ההורדות משתמשות ב-HTTPS. קבצים מעל 50GB עדיין משתמשים ב-Xet, ללא המגבלה.",
       },
       uploads: {
@@ -3018,6 +3047,7 @@ export const he = {
       avatarShape: "צורת תמונת פרופיל",
       avatarShapeCircle: "עיגול",
       avatarShapeRounded: "פינות מעוגלות",
+      avatarShapeNone: "ללא",
       greetingSloth: "ברכה",
       greetingSlothDescription: "הצגת הברכה בצ'אטים חדשים.",
       greetingDefault: "ברירת מחדל",
@@ -3435,7 +3465,7 @@ export const he = {
         sharedWithSystemRam: "משותף עם RAM המערכת",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
-        llamaCppBuild: "llama.cpp, גרסת {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
         ggufInference: "זיכרון מודל GGUF",
         unavailable: "לא זמין",
         detecting: "בודק קיום מעבדים גרפיים (GPUs)...",
@@ -3471,27 +3501,27 @@ export const he = {
       llamaBackend: {
         title: "מנוע הסקה GGUF",
         label: "סביבת חישוב (Backend)",
-        description: "סביבת החישוב שבה llama.cpp משתמש להרצת מודלי GGUF.",
-        runningOn: "llama.cpp פועל כעת על {backend}.",
-        hint: "מתקין את גרסת llama.cpp עבור סביבה זו ושומר עליה לאורך עדכונים. שימושי כאשר הבחירה האוטומטית קורסת או שמנהל ההתקן של ה-GPU אינו תומך בה. רק סביבות עם גרסה מתאימה למחשב זה מוצגות ברשימה; תהליך האימון אינו מושפע.",
+        description: "סביבת החישוב שבה Unsloth optimized llama.cpp משתמש להרצת מודלי GGUF.",
+        runningOn: "Unsloth optimized llama.cpp פועל כעת על {backend}.",
+        hint: "מתקין את גרסת Unsloth optimized llama.cpp עבור סביבה זו ושומר עליה לאורך עדכונים. שימושי כאשר הבחירה האוטומטית קורסת או שמנהל ההתקן של ה-GPU אינו תומך בה. רק סביבות עם גרסה מתאימה למחשב זה מוצגות ברשימה; תהליך האימון אינו מושפע.",
         autoWith: "אוטומטי ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm לא מותקן",
           rocmNoAccess: "אין גישה ל-GPU",
-          otherRelease: "נדרש עדכון של llama.cpp",
+          otherRelease: "נדרש עדכון של Unsloth optimized llama.cpp",
           checkFailed: "לא ניתן היה לבדוק",
           noBuild: "אין גרסה למחשב הזה",
         },
         apply: "החל",
         applying: "מתקין...",
         applyHint:
-          "מוריד את הגרסה החדשה ומפעיל מחדש את llama.cpp. מודל טעון ייפרק מהזיכרון.",
+          "מוריד את הגרסה החדשה ומפעיל מחדש את Unsloth optimized llama.cpp. מודל טעון ייפרק מהזיכרון.",
         applyHintWithSize:
-          "מוריד {size} ומפעיל מחדש את llama.cpp. מודל טעון ייפרק מהזיכרון.",
-        switchedTo: "llama.cpp פועל כעת על {backend}.",
-        switchFailed: "לא ניתן לשנות את סביבת החישוב של llama.cpp.",
+          "מוריד {size} ומפעיל מחדש את Unsloth optimized llama.cpp. מודל טעון ייפרק מהזיכרון.",
+        switchedTo: "Unsloth optimized llama.cpp פועל כעת על {backend}.",
+        switchFailed: "לא ניתן לשנות את סביבת החישוב של Unsloth optimized llama.cpp.",
         switchInterrupted: "ההחלפה הופסקה לפני השלמתה.",
         envLocked:
           "הוגדר ל-{backend} באמצעות משתנה הסביבה UNSLOTH_LLAMA_CPP_BACKEND, העוקף הגדרה זו.",
@@ -3500,7 +3530,7 @@ export const he = {
           description: "השתמש בגרסת llama-server משלך.",
           hint: "בחר את תיקיית llama.cpp המכילה את llama-server, או גרסה שבה הוא נמצא תחת build/bin. זמן הריצה המותאם ישמש לצ'אט GGUF, שיבוצים (Embeddings) ומודלי קול נתמכים. למשתני סביבה עדיין יש עדיפות.",
           automatic: "אוטומטי (מובנה)",
-          bundled: "משתמש בזמן הריצה של llama.cpp שהותקן על ידי Unsloth.",
+          bundled: "משתמש בזמן הריצה של Unsloth optimized llama.cpp שהותקן על ידי Unsloth.",
           active:
             "קובץ ה-llama-server המותאם אישית שלך ישמש בטעינת המודל הבאה.",
           environmentManaged: "מנוהל על ידי משתנה הסביבה {variable}.",
@@ -3525,7 +3555,7 @@ export const he = {
         },
         unsupported: {
           notInstalled:
-            "לא נמצאה התקנה מנוהלת של llama.cpp, ולכן אין סביבה להחלפה.",
+            "לא נמצאה התקנה מנוהלת של Unsloth optimized llama.cpp, ולכן אין סביבה להחלפה.",
           localLink:
             "llama.cpp היא תיקייה מקומית שקישרת בעצמך, לכן Unsloth לא יחליף אותה.",
           sourceBuild:
@@ -3538,7 +3568,7 @@ export const he = {
             "בדיקות העדכונים מושבתות (UNSLOTH_DISABLE_UPDATE_CHECK=1), ולכן לא מתבצע חיפוש של ה-backends הזמינים.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary הסקה מאיץ החלפה מנוע מותאם בנייה",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary הסקה מאיץ החלפה מנוע מותאם בנייה",
       },
       modelMemory: {
         title: "טעינת מודל",
@@ -3744,6 +3774,10 @@ export const he = {
       configurationFlagsSuffix: "עבור דגלים.",
       modelNote:
         "Claude Code ו-Codex דורשים מודל GGUF המוגש על ידי llama-server, או מודל MLX. סוכנים אחרים יכולים להשתמש גם במודלים מבוססי Transformers; הסר את --model כדי להשתמש במודל שכבר טעון ב-Unsloth.",
+      health: {
+        notDetected: "לא זוהה",
+        terminal: "בדקו את הגדרות {agent} במסוף.",
+      },
       subagent: {
         title: "השתמש במודל מקומי כתת-סוכן",
         description:
@@ -3752,7 +3786,7 @@ export const he = {
         copySetupCommand: "העתק פקודת הגדרת תת-סוכן",
         usagePrompt: "לאחר מכן ב-{agent}, הקלד:",
         copyUsagePrompt: "העתק פרומפט שימוש בתת-סוכן",
-        defaultPrompt: "הפעל סוכן מקומי כדי לממש את הפונקציה הזו.",
+        defaultPrompt: "בקש מסוכן מקומי להסביר כיצד הפונקציה הזו עובדת.",
         opencodePrompt: "@unsloth מצא את הסיבה לכישלון הבדיקה הזו",
       },
       quickstart: {
@@ -3791,7 +3825,7 @@ export const he = {
         launch: "הפעל את הסוכן, או הדפס רק את הפקודה ומשתני הסביבה.",
         persist: "שמור את אחסון הסוכן המנוהל על ידי Unsloth בין הרצות.",
         asSubagent:
-          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenCode ו-Pi).",
+          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode ו-Pi).",
         apiKey: "ספק את מפתח ה-API של Unsloth (או הגדר את UNSLOTH_API_KEY).",
         reasoning:
           "השתמש בחשיבה (Reasoning) בצ'אט: on, off, או auto. המצב auto פועל לפי תבנית הצ'אט של המודל, שלרוב מפעילה חשיבה.",
@@ -3808,6 +3842,14 @@ export const he = {
         title: "העברת ארגומנטים לסוכן",
         description:
           "ארגומנטים לאחר דגלי Unsloth מועברים ישירות אל הסוכן עצמו, כך שפקודות מקוריות כמו resume ממשיכות לעבוד:",
+      },
+      claudeDesktop: {
+        description:
+          "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
+        disconnect: "התנתקות",
+        quitBody:
+          "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
+        quitTitle: "Claude Desktop פתוח",
       },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",
@@ -3857,6 +3899,17 @@ export const he = {
       pastedTextOffDescription: "טקסט מודבק נשאר תמיד בתיבת ההודעה.",
       title: "צ'אט",
       description: "התאם אישית את התנהגות הצ'אט במכשיר זה.",
+      modelPickerSize: {
+        title: "בורר המודלים",
+        reset: "איפוס",
+        auto: "אוטומטי",
+        width: "רוחב",
+        widthDescription: "כמה רחב בורר המודלים נפתח. אוטומטי מותאם לחלון.",
+        height: "גובה",
+        heightDescription: "כמה גבוהים רשימת המודלים והגדרות ההרצה נפתחים. אוטומטי מותאם לחלון.",
+        scale: "גודל רכיבים",
+        scaleDescription: "טקסט, סמלים ומרווחים בתוך בורר המודלים.",
+      },
       modelSelection: {
         title: "בחירת מודל",
         expandQuantizations: "הרחב קוונטיזציות",
@@ -3976,6 +4029,9 @@ export const he = {
         "סבבים ישנים יותר עוברים לארכיון הניתן לחיפוש כאשר צ'אט ממלא את ההקשר שלו.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
+      autoCompactAt: "דחיסה אוטומטית ב-",
+      autoCompactAtDescription:
+        "עבור מודלים וצ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",
@@ -4052,6 +4108,9 @@ export const he = {
         visibility: "קריאות לכלים",
         visibilityDescription:
           "כיצד פעילות הכלים נפתחת. עדיין תוכל להרחיב או לכווץ כל קריאה בעצמך.",
+        followUpQuestions: "שאלות המשך",
+        followUpQuestionsDescription:
+          "אפשר למודל לשאול שאלה קצרה עם כמה אפשרויות כשהבקשה לא ברורה.",
         foldIntoThinking: "קבץ קריאות לכלים תחת 'חשיבה'",
         foldIntoThinkingDescription:
           "הצג את הקריאות לכלים של סבב בתוך מקטע החשיבה שלו במקום בשורות נפרדות.",
@@ -4636,7 +4695,7 @@ export const he = {
       packageVersion: "גרסת חבילה",
       backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
-      llamaCppVersion: "גרסת llama.cpp",
+      llamaCppVersion: "גרסת Unsloth optimized llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
       mlxVersion: "גרסת MLX",
       fastflowlmVersion: "גרסת FastFlowLM",
@@ -7304,7 +7363,7 @@ export const he = {
     noItemisedNotes:
       "גרסה זו קודמת להערות גרסה מפורטות לפי פריטים, ולכן לא ניתן להשוות את השינויים שלה.",
     compareFailed: "לא ניתן להשוות בין הגרסאות האלה.",
-    llamaChangesLabel: "שינויים חדשים ב-llama.cpp מ-{from} עד {to}",
+    llamaChangesLabel: "שינויים חדשים ב-Unsloth optimized llama.cpp מ-{from} עד {to}",
     showingChanges: "מוצגים {shown} מתוך {total} שינויים",
     noCarriedChanges: "לא רשומים שינויים חדשים שנכללו בגרסה זו.",
     notesFor: "הערות גרסה עבור {release}",
@@ -7471,8 +7530,48 @@ export const he = {
     update: "עדכן",
     undo: "ביטול פעולה",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "ניסיוני",
+    intro: "שימוש ב-Claude Code עם מפתח API או ספק ענן.",
+    turnOn: "הפעל",
+    turningOn: "מפעיל...",
+    forcedOff: "כובה על ידי UNSLOTH_CLAUDE_AGENT.",
+    checking: "בודק את Claude Code...",
+    ready: "מוכן",
+    notReady: "Claude Code לא מוכן",
+    stepInstall: "התקן את Claude Code",
+    stepInstallHelp: "הרץ בטרמינל.",
+    stepInstallNpm: "או עם Node.js:",
+    stepInstallOther: "דרכים אחרות להתקנה",
+    stepSignIn: "הגדרת הספק",
+    stepSignInHelp: "יש להגדיר פרטי גישה לפני הפעלת Studio.",
+    stepCheck: "בדוק שוב",
+    stepCheckHelp: "נבדק שוב כשתחזור.",
+    sdkMissing: "ה-Claude Agent SDK חסר.",
+    sdkManual: "או התקן אותו ידנית:",
+    install: "התקן",
+    installing: "מתקין...",
+    checkFailed: "לא ניתן לבדוק את Claude Code.",
+    checkAgain: "בדוק שוב",
+    models: "מודלים",
+    modelsSelected: "{count} נבחרו",
+    moreModels: "מודלים נוספים",
+    advanced: "מתקדם",
+    extraModels: "הוסף מזהה מודל נוסף",
+    extraModelsHelp: "אחד בכל שורה.",
+    maxTokens: "מגבלת Max Tokens",
+    maxTokensHelp: "השאר ריק כדי להשתמש במגבלה של כל מודל.",
+    connect: "התחבר",
+    save: "שמור חיבור",
+    cancel: "ביטול",
+    pickModel: "בחר לפחות מודל אחד.",
+    copy: "העתקה",
+    copied: "הועתק",
+  },
   generationStats: {
     working: "מעבד...",
+    startingClaude: "מפעיל את Claude...",
     processingPrompt: "עיבוד הפרומפט {percent}%",
     compactingContext: "דוחס את ההקשר...",
     timeLeft: "נותרו {eta}",
@@ -7833,9 +7932,9 @@ export const he = {
       information: "מידע",
     },
     llama: {
-      update: "עדכן את llama.cpp",
+      update: "עדכן את Unsloth optimized llama.cpp",
       updating: "מעדכן...",
-      updated: "llama.cpp עודכן ל-{tag}.",
+      updated: "Unsloth optimized llama.cpp עודכן ל-{tag}.",
       latestBuild: "הגרסה האחרונה",
       modelReloaded: "המודל שלך נטען מחדש.",
       reloadToEnable: "טען מחדש את המודל כדי להפעיל את {drafter}.",
@@ -7866,9 +7965,9 @@ export const he = {
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
-        "המודל הזה תומך ב-MTP, אבל לא ניתן היה להוריד את קובץ המנסח שלו, ולכן MTP כבוי והמודל עובר לפענוח ספקולטיבי מסוג n-gram, אם גרסת llama.cpp תומכת בכך. בדוק את החיבור לרשת או את הגישה ל-Hugging Face, ואז טען מחדש את המודל כדי לנסות שוב להוריד את המנסח.",
-      notInBuild: "{drafter} אינו זמין בגרסת llama.cpp המותקנת, ולכן המודל הזה רץ בלעדיו.",
-      updateToEnable: "עדכן את llama.cpp כדי להפעיל אותו.",
+        "המודל הזה תומך ב-MTP, אבל לא ניתן היה להוריד את קובץ המנסח שלו, ולכן MTP כבוי והמודל עובר לפענוח ספקולטיבי מסוג n-gram, אם גרסת Unsloth optimized llama.cpp תומכת בכך. בדוק את החיבור לרשת או את הגישה ל-Hugging Face, ואז טען מחדש את המודל כדי לנסות שוב להוריד את המנסח.",
+      notInBuild: "{drafter} אינו זמין בגרסת Unsloth optimized llama.cpp המותקנת, ולכן המודל הזה רץ בלעדיו.",
+      updateToEnable: "עדכן את Unsloth optimized llama.cpp כדי להפעיל אותו.",
     },
     context: {
       aboveFreeMemory:
@@ -8436,8 +8535,8 @@ export const he = {
       anePrefillHint: "קורא הנחיות ארוכות מהר יותר על ידי הרצת חלק מכל שכבה ב-Neural Engine לצד ה-GPU. התשובות עשויות להשתנות מעט. הטעינה הראשונה נמשכת זמן רב יותר בזמן שהוא מודד את ה-Mac הזה.",
     },
     engram: {
-      unsupportedSwapped: "גרסת llama.cpp הזו לא יכולה לטעון טבלה נפרדת, ולכן הטעינה הבאה תיכשל. עדכן את llama.cpp, או בחר בטבלה המובנית.",
-      unsupported: "החלפת הטבלה דורשת llama.cpp חדש יותר. עדכן אותו כדי לבחור דיוק אחר.",
+      unsupportedSwapped: "גרסת Unsloth optimized llama.cpp הזו לא יכולה לטעון טבלה נפרדת, ולכן הטעינה הבאה תיכשל. עדכן את Unsloth optimized llama.cpp, או בחר בטבלה המובנית.",
+      unsupported: "החלפת הטבלה דורשת Unsloth optimized llama.cpp חדש יותר. עדכן אותו כדי לבחור דיוק אחר.",
       downloadsTable: "הטעינה הבאה תוריד את טבלת ה-{precision} ({size}).",
       builtInNotNeeded: "טבלת ה-{precision} המובנית ({size}) אינה נחוצה.",
       downloadsBuiltIn: "הטעינה הבאה תוריד את טבלת ה-{precision} המובנית ({size}).",
