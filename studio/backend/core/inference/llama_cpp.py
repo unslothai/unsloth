@@ -14581,6 +14581,8 @@ class _PinOptIn:
     free_mib: Optional[tuple] = None
     # (name, value) env pairs ``env`` does not work with: a Studio-set one is dropped, a user-set one keeps the row off
     drops: tuple = ()
+    # (name, value) env pairs set together with ``env`` unless already set
+    sets: tuple = ()
     # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
 
@@ -14978,7 +14980,8 @@ _PIN_OPT_INS = (
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
     # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only.
-    # llama.cpp refuses to lend with shared draft compute buffers, which save only ~5 MiB here, so lending drops them.
+    # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
+    # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -14988,6 +14991,7 @@ _PIN_OPT_INS = (
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
     ),
     # 16 GB class on CUDA and ROCm, measured on Studio Auto plans (numbers in #24802)
     _PinOptIn(
@@ -15000,6 +15004,7 @@ _PIN_OPT_INS = (
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -15011,6 +15016,7 @@ _PIN_OPT_INS = (
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_HYBRID_IDX_MARKER,),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
@@ -15181,6 +15187,8 @@ def _pin_opt_in_env(
             del env[name]
             logger.info("Launching without %s: %s does not work with it.", name, row.env)
         env[row.env] = row.value
+        for name, value in row.sets:
+            env.setdefault(name, value)
         done.append(row.env)
     if done:
         logger.info(
