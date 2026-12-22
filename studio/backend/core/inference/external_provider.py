@@ -8675,7 +8675,10 @@ class ExternalProviderClient:
         return entry if entry and entry[0] > time.monotonic() else None
 
     async def served_chat_template(
-        self, model: str, *, autoload: bool = True
+        self,
+        model: str,
+        *,
+        autoload: bool = True,
     ) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
         if endpoint is None:
