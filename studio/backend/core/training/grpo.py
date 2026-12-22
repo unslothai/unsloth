@@ -478,7 +478,6 @@ def _message_text(message: dict) -> str:
 
 
 def _messages(value: Any) -> Optional[list[dict]]:
-    """Normalize roles and content, retaining the assistant reasoning used by chat templates."""
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
     out = []
@@ -494,15 +493,13 @@ def _messages(value: Any) -> Optional[list[dict]]:
 
 
 def _reasoning_message_features(dataset, columns):
-    """Keep the Arrow message schema stable when reasoning first appears in a later map batch."""
     features = getattr(dataset, "features", None) or {}
     for name in columns:
         column = features.get(name)
         turn = (
             column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
         )
-        # datasets 4.7+ reads JSON turns whose keys differ as Json, which names no fields.
-        # TRL cannot tokenize Json columns, so declare plain text there too.
+        # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
         untyped = "Json" in (type(column).__name__, type(turn).__name__)
         if untyped or (isinstance(turn, dict) and "reasoning_content" in turn):
             from datasets import Value

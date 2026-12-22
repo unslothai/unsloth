@@ -311,7 +311,6 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     assert kto[-2]["completion"] == [good]
     dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
     assert dpo[-1]["chosen"] == [good]
-    # TRL overwrites these columns with token ids, which a Json column does not hold.
     assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 

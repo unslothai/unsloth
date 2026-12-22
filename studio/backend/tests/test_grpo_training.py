@@ -1441,7 +1441,6 @@ def test_prepare_grpo_dataset_preserves_history_reasoning(explicit_answer):
     else:
         plain_row = {"messages": plain + [{"role": "assistant", "content": "4"}]}
         reasoning_row = {"messages": history + [final]}
-    # The history with reasoning arrives after the first Arrow map batch.
     info, evaluation = _prepare_harness()._prepare_grpo_dataset(
         _dataset([plain_row] * 1000 + [reasoning_row]),
         {"rewards": [{"type": "numeric_match"}]},
