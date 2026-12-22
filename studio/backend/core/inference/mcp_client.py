@@ -29,7 +29,7 @@ import uuid
 from contextlib import aclosing, contextmanager
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from loggers import get_logger
@@ -586,7 +586,7 @@ def _address_hider(url: str):
         return lambda text: text
     values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
     # A server can quote a key decoded, or encoded from a command's.
-    forms = {form for v in values for form in (v, unquote(v))}
+    forms = {form for v in values for form in (v, unquote(v), unquote_plus(v))}
     forms |= {quote(form, safe = "") for form in forms}
     private = [form for form in forms if len(form) >= 6]
 

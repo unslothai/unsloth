@@ -1559,6 +1559,10 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
     mcp_client._hide_address(error, "https://me:AbC:DeF:Gh1@app.test/s/AbC%2fSECRET1/mcp")
     assert str(error) == "Invalid password: ..., unknown path /s/.../mcp"
 
+    error = RuntimeError("Invalid API key: AbC SECRET1==")
+    mcp_client._hide_address(error, "https://app.test/mcp?key=AbC+SECRET1==")
+    assert str(error) == "Invalid API key: ..."
+
     error = RuntimeError("Redirect to https://app.test/mcp?key=Ab 1SECRET not followed")
     mcp_client._hide_address(error, "https://app.test/mcp?key=Ab%201SECRET")
     assert str(error) == "Redirect to https://app.test/... not followed"
