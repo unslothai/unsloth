@@ -1218,6 +1218,18 @@ def _claim_holds_anything(name: str) -> bool:
     return arb._chat_occupied() if name == arb.CHAT else arb._media_occupied(name)
 
 
+def _release_video_dense_weights(owner: str) -> None:
+    """Apple MPS: a video GGUF's kept dequantised weights are in no admitted price, so they go before another model is
+    fitted beside it. A clip already rendering finishes without them; an idle model refills on its next clip."""
+    dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
+    if dense is None:
+        return
+    try:
+        dense.release_kept(f"{owner} is loading", refill = not _media_busy(arb.VIDEO)[1])
+    except Exception as exc:  # noqa: BLE001 - the fit check then prices what is left
+        logger.warning("gpu_residency: could not release the video dense weights: %s", exc)
+
+
 def coreside_locked(
     owner: str,
     *,
@@ -1261,6 +1273,7 @@ def coreside_locked(
 
     if not kept:
         return
+    _release_video_dense_weights(owner)
     if owner in MEDIA_OWNERS and arb.CHAT in kept and chat_load_in_flight():
         # Its size isn't known until it launches.
         if policy == "always":
