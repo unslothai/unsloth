@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-accept.ts";
+import type { QueuedPrompt } from "../src/features/chat/utils/queued-text-attachments.ts";
 
 type Listener = (event: { data: unknown }) => void;
 const channels = new Set<FakeChannel>();
@@ -50,14 +52,47 @@ afterEach(() => {
   for (const key of Object.keys(store)) delete store[key];
 });
 
-test("a reload finds the queue, attachments included, and shares repeat claims", async () => {
-  const item = { prompt: "one", attachments: [{ id: "a", name: "notes.txt" }] as never };
-  (await openTab()).savePromptQueues(new Map([["chat", [{ id: "1", ...item }]]]));
+test("reloads keep the queue, attached files included, and share repeat claims", async () => {
+  const file = new File(["a,b"], "notes.csv", { type: "text/csv" });
+  await readTextAttachmentOnce(file);
+  const attachments = [{ id: "a", name: "notes.csv" }] as never;
+  let items: QueuedPrompt[] = [{ prompt: "one", attachments, attachmentFiles: [file] }];
+  for (const _reload of [1, 2]) {
+    const old = await openTab();
+    old.dropClaimedPromptQueue("chat");
+    old.savePromptQueues(new Map([["chat", items.map((item) => ({ id: "1", ...item }))]]));
+    channels.clear();
+    const tab = await openTab();
+    const claims = await Promise.all([tab.claimPromptQueue("chat"), tab.claimPromptQueue("chat")]);
+    assert.equal(claims[0], claims[1]);
+    assert.deepEqual(await tab.claimPromptQueue("other"), []);
+    items = claims[0];
+    assert.deepEqual([items.length, items[0].prompt, items[0].attachments], [1, "one", attachments]);
+    const [restored] = items[0].attachmentFiles!;
+    assert.deepEqual([restored.name, restored.type, await restored.text()], ["notes.csv", "text/csv", "a,b"]);
+    tab.dropClaimedPromptQueue("chat");
+    assert.deepEqual(Object.keys(store), []);
+  }
+});
+
+test("two tabs queueing in one chat keep their own prompts", async () => {
+  const [first, second] = [await openTab(), await openTab()];
+  first.savePromptQueues(queue("chat", "one"));
+  second.savePromptQueues(queue("chat", "two"));
+  second.savePromptQueues(new Map());
+  first.savePromptQueues(queue("chat", "one"));
   channels.clear();
+  const claimed = await (await openTab()).claimPromptQueue("chat");
+  assert.deepEqual(claimed, [{ prompt: "one" }]);
+});
+
+test("claimed prompts stay saved until they are back in a queue", async () => {
+  await leaveBehind("one");
   const tab = await openTab();
-  const claims = await Promise.all([tab.claimPromptQueue("chat"), tab.claimPromptQueue("chat")]);
-  assert.deepEqual(claims, [[item], [item]]);
-  assert.deepEqual(await tab.claimPromptQueue("other"), []);
+  await tab.claimPromptQueue("chat");
+  tab.savePromptQueues(queue("chat", "new"));
+  tab.savePromptQueues(new Map());
+  assert.deepEqual(await tab.claimPromptQueue("chat"), [{ prompt: "one" }]);
 });
 
 test("a queue another tab holds is neither claimed nor found", async () => {
@@ -98,16 +133,16 @@ test("edits are saved; emptied, forgotten and unsaveable queues are removed", as
   tab.savePromptQueues(queue("chat", "one"));
   tab.savePromptQueues(new Map());
   assert.deepEqual(Object.keys(store), []);
-  Object.assign(store, { "unsloth_prompt_queue:a": "[]", "unsloth_prompt_queue:b": "[]", unrelated: "kept" });
+  Object.assign(store, { "unsloth_prompt_queue:t:a": "[]", "unsloth_prompt_queue:t:b": "[]", unrelated: "kept" });
   tab.forgetPromptQueues(["a"]);
-  assert.deepEqual(Object.keys(store), ["unsloth_prompt_queue:b", "unrelated"]);
+  assert.deepEqual(Object.keys(store), ["unsloth_prompt_queue:t:b", "unrelated"]);
   tab.forgetPromptQueues();
   assert.deepEqual(Object.keys(store), ["unrelated"]);
 });
 
 test("unreadable saved data is ignored", async () => {
-  store["unsloth_prompt_queue:bad"] = "{broken";
-  store["unsloth_prompt_queue:mixed"] = JSON.stringify([null, { prompt: 1 }, { prompt: "ok" }]);
+  store["unsloth_prompt_queue:t:bad"] = "{broken";
+  store["unsloth_prompt_queue:t:mixed"] = JSON.stringify([null, { prompt: 1 }, { prompt: "ok" }]);
   const tab = await openTab();
   assert.deepEqual(await tab.claimPromptQueue("bad"), []);
   assert.equal((await tab.claimPromptQueue("mixed")).length, 1);

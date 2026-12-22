@@ -370,6 +370,7 @@ export {
 } from "./utils/prompt-queue-reorder";
 export {
   claimPromptQueue,
+  dropClaimedPromptQueue,
   findSavedPromptQueues,
   forgetPromptQueues,
   savePromptQueues,

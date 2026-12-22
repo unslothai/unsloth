@@ -389,6 +389,7 @@ import {
   addQueuedChatRunSettingsThreadIds,
   adoptPreStreamRunReservation,
   claimPromptQueue,
+  dropClaimedPromptQueue,
   dropSavedPromptQueueMarks,
   forgetPromptQueues,
   savePromptQueues,
@@ -6735,6 +6736,7 @@ const Composer: FC<{
       if (prompts.length > 0) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
+        dropClaimedPromptQueue(threadListItemRemoteId);
         restorePromptQueue(prompts, target, createPromptQueueTarget);
       }
       dropSavedPromptQueueMarks([threadListItemRemoteId]);
