@@ -18,6 +18,9 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
+# One worker plans the shared launches once.
+pytestmark = pytest.mark.xdist_group("moe_cache_thin_cpu_share")
+
 
 @pytest.mark.parametrize(
     "share, link, threads, max_share, expected",

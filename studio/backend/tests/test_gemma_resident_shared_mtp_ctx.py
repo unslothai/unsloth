@@ -14,7 +14,11 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    # One worker plans the shared launches once.
+    pytest.mark.xdist_group("gemma_resident_shared_mtp_ctx"),
+]
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent

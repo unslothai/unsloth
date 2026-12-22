@@ -11,7 +11,11 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    # One worker plans the shared launches once.
+    pytest.mark.xdist_group("nemochonk_moe_prefetch_launch"),
+]
 
 _KEY = "LLAMA_NEMOCHONK_MOE_PREFETCH"
 _SWITCH = "UNSLOTH_NEMOCHONK_MOE_PREFETCH"

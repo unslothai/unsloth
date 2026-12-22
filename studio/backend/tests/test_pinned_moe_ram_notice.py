@@ -9,6 +9,9 @@ import pytest
 
 from core.inference.llama_cpp import LlamaCppBackend
 
+# One worker plans the shared launches once.
+pytestmark = pytest.mark.xdist_group("pinned_moe_ram_notice")
+
 MIB = 1024 * 1024
 TOTAL_MIB = 48 * 1024
 

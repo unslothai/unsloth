@@ -13,6 +13,9 @@ import sys
 
 import pytest
 
+# One worker plans the shared launches once.
+pytestmark = pytest.mark.xdist_group("moe_cache_ingraph_mapped_launch")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV = "LLAMA_MOE_CACHE_INGRAPH_MAPPED"
 R142 = {"prebuilt": True, "release_tag": "b13171-mix-036ab38", "nemochonk_rollback_lib": True}
