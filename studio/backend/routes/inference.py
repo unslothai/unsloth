@@ -3484,7 +3484,7 @@ async def _tunnel_safe_json(coro, *, label: str):
                     exc.status_code, restore_inventory_handles(exc.detail), exc.headers
                 )
             except account_access.GpuBusyForAnotherAccountError:
-                # The routes' gpu_busy_route wrapper answers this one, but only before the reply started.
+                # gpu_busy_route answers this only before the reply started.
                 error = account_access.gpu_busy_error()
                 yield _deferred_error_body(error.status_code, error.detail, error.headers)
             except Exception as exc:
@@ -3508,11 +3508,7 @@ async def _tunnel_safe_json(coro, *, label: str):
 
 
 async def _padded_for_page(request: Request, coro, *, label: str):
-    """``_tunnel_safe_json`` for Studio's pages, which ask for it by header; an API client keeps real status codes.
-
-    A media run can hold its reply for minutes. When that silent connection is reset, Chromium sends the POST again by
-    itself (its first TCP keep-alive probe goes out after 45 s) and each copy starts another run. It never does that
-    once a reply has started, and the padding keeps the connection from going silent."""
+    """Pad the reply for pages that send the header, so Chromium does not resend a silent media POST."""
     headers = getattr(request, "headers", None) or {}  # None when a route calls another in-process
     if headers.get("x-unsloth-padded-reply") != "1":
         return await coro

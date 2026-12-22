@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A page's long image or audio run starts its reply early: a browser re-sends a POST that is reset before that, and
-each copy started another run (#24588)."""
+"""Regression tests for #24588."""
 
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ _SPEECH = ("/v1/audio/generate", {"messages": [{"role": "user", "content": "hell
 
 
 async def _post(app, target, padded, sent):
-    """POST as the page (``padded``) or as an API client; ``sent`` collects the ASGI messages as they go out."""
     path, body = target
     headers = [(b"content-type", b"application/json"), (b"x-test-account", b"alice")]
     if padded:
@@ -52,7 +50,6 @@ async def _post(app, target, padded, sent):
 
 
 def _reply(sent):
-    """(status, body, refusal header) as the page reads them: a padded failure carries its own."""
     body = json.loads(b"".join(m.get("body", b"") for m in sent[1:]))
     headers = {k.decode().lower(): v.decode() for k, v in sent[0]["headers"]}
     status = sent[0]["status"]
@@ -73,8 +70,6 @@ def quick_padding(monkeypatch):
 
 
 def _render(app, backend, *, padded):
-    """The ASGI messages out while the render still ran, and all of them."""
-
     async def run():
         sent: list[dict] = []
         backend.rendering = True
@@ -134,7 +129,6 @@ def test_a_late_failure_reads_as_it_does_without_padding(studio, quick_padding, 
     padded = True
 
     def fail_in_engine(**_kwargs):
-        # The padded run fails only once its reply has started.
         deadline = time.monotonic() + 10
         while padded and not sent and time.monotonic() < deadline:
             time.sleep(0.01)
