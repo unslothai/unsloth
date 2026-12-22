@@ -176,6 +176,7 @@ import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store"
 import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
+import { takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
   claimUntitledRunTitle,
@@ -3459,7 +3460,7 @@ function useStudioRuntimeAdapters(
       () => {
         const { id, remoteId } = aui.threadListItem().getState();
         const switchState = newThreadSwitchStateRef?.current;
-        const attempt = switchState?.attempt;
+        const draftAttempt = switchState?.draftAttempt;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
         return () => {
@@ -3474,7 +3475,7 @@ function useStudioRuntimeAdapters(
           // Saved runtimes remain their own destination while backgrounded.
           if (remoteId) return true;
           const latest = newThreadSwitchStateRef?.current;
-          if (latest?.attempt === attempt) return true;
+          if (latest?.draftAttempt === draftAttempt) return true;
           // Only this add's own draft saving qualifies, not a later draft reusing the runtime.
           return Boolean(current.remoteId && draft?.initialized);
         };
@@ -3553,13 +3554,15 @@ const MAX_PENDING_SAVED_THREAD_SWITCHES = 16;
 
 type PendingSavedThreadSwitch = { id: string; settled: boolean };
 
-type AttachmentDraft = { attempt: number; threadId: string; initialized: boolean };
+type AttachmentDraft = { openedBy: number; threadId: string; initialized: boolean };
 
 type NewThreadSwitchState = {
   activeNonce: string | null;
   hasSwitched: boolean;
   // Bumped per switch: two switches for the same nonce can be in flight.
   attempt: number;
+  // The attempt that opened the current draft: a project picked for the draft keeps it.
+  draftAttempt: number;
   // Current draft only: pending adds hold their captured token, so no thread-ID map grows.
   attachmentDraft?: AttachmentDraft;
   // One entry per switch started, matched by id, not id shape.
@@ -3575,8 +3578,8 @@ function getAttachmentDraft(
   threadId: string,
 ): AttachmentDraft | undefined {
   if (!state) return undefined;
-  if (state.attachmentDraft?.attempt !== state.attempt || state.attachmentDraft.threadId !== threadId) {
-    state.attachmentDraft = { attempt: state.attempt, threadId, initialized: false };
+  if (state.attachmentDraft?.openedBy !== state.draftAttempt || state.attachmentDraft.threadId !== threadId) {
+    state.attachmentDraft = { openedBy: state.draftAttempt, threadId, initialized: false };
   }
   return state.attachmentDraft;
 }
@@ -3608,6 +3611,7 @@ function ThreadAutoSwitch({
     if (mainThreadId !== threadId) {
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
+      newThreadSwitchStateRef.current.draftAttempt = attemptAtStart;
       // Duplicates included: each arrival must spend exactly one entry.
       const claims = newThreadSwitchStateRef.current.pendingSavedThreadIds;
       const claim: PendingSavedThreadSwitch = { id: threadId, settled: false };
@@ -3692,10 +3696,12 @@ function ThreadAutoSwitch({
 
 function ThreadNewChatSwitch({
   nonce,
+  projectId,
   paused,
   newThreadSwitchStateRef,
 }: {
   nonce: string;
+  projectId?: string | null;
   paused: boolean;
   newThreadSwitchStateRef: { current: NewThreadSwitchState };
 }): ReactElement | null {
@@ -3741,11 +3747,13 @@ function ThreadNewChatSwitch({
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
     }
-    const shouldClearAttachments = switchState.hasSwitched;
+    const sameDraft = switchState.hasSwitched && takeCarriedDraft(projectId, nonce);
+    const shouldClearAttachments = switchState.hasSwitched && !sameDraft;
     const clearAfterSwitch =
       shouldClearAttachments && switchState.activeNonce === null;
     const attempt = switchState.attempt + 1;
     switchState.attempt = attempt;
+    if (!sameDraft) switchState.draftAttempt = attempt;
     switchState.activeNonce = nonce;
     switchState.hasSwitched = true;
     const clearAttachments = () => {
@@ -3819,7 +3827,7 @@ function ThreadNewChatSwitch({
       },
     );
     useChatRuntimeStore.getState().setActiveThreadId(null);
-  }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused]);
+  }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
 
   // Reassert this view's thread if a stale switch lands anyway.
   useEffect(() => {
@@ -4870,6 +4878,7 @@ export function ChatRuntimeProvider({
     activeNonce: null,
     hasSwitched: false,
     attempt: 0,
+    draftAttempt: 0,
     pendingSavedThreadIds: [],
     nonceThread: null,
     landedAttempt: 0,
@@ -4948,6 +4957,7 @@ export function ChatRuntimeProvider({
         {!initialThreadId && newThreadNonce && (
           <ThreadNewChatSwitch
             nonce={newThreadNonce}
+            projectId={projectId}
             paused={backgrounded}
             newThreadSwitchStateRef={newThreadSwitchStateRef}
           />

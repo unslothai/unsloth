@@ -377,6 +377,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -2216,7 +2217,7 @@ function ProjectLanding({
   projectName: string;
   items: SidebarItem[];
   newThreadNonce: string;
-  rotateNewThreadNonce: () => void;
+  rotateNewThreadNonce: () => string;
   dataLoaded: boolean;
   // The provider is hoisted above the view switch, so its owner reports reload readiness down.
   runtimeReady: boolean;
@@ -2293,7 +2294,7 @@ function ProjectLanding({
     useChatRuntimeStore.getState().setActiveThreadId(null);
     useChatRuntimeStore.getState().setContextUsage(null);
     setPendingNewThreadId(null);
-    rotateNewThreadNonce();
+    settleCarriedDraft(projectId, rotateNewThreadNonce());
     setRenamingId(null);
     setPendingRename(null);
   }, [projectId, rotateNewThreadNonce]);
@@ -3932,7 +3933,9 @@ export function ChatPage({
     createThreadNonce(),
   );
   const rotateProjectNewThreadNonce = useCallback(() => {
-    setProjectNewThreadNonce(createThreadNonce());
+    const nonce = createThreadNonce();
+    setProjectNewThreadNonce(nonce);
+    return nonce;
   }, []);
 
   useEffect(() => {
