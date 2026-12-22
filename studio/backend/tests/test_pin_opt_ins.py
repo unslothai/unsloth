@@ -41,6 +41,8 @@ ALL = (
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_HIP_PROMPT_DOWN_DMA",
+    "GGML_HIP_MMVQ_MULTI",
+    "GGML_HIP_MMVQ_DENSE_UNROLL",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -96,10 +98,11 @@ def _run(
     arch = "gemma4",
     backend = "cuda",
     n_gpus = 1,
+    **kw,
 ):
     env = {} if env is None else env
     cmd = [binary, "-m", "m.gguf", *args]
-    done = lc._pin_opt_in_env(cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus)
+    done = lc._pin_opt_in_env(cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, **kw)
     return done, env
 
 
@@ -825,6 +828,50 @@ def test_hip_prompt_down_dma_rocm_qwen4_spilled_only(tmp_path, monkeypatch):
     assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm") == ([], {})
     monkeypatch.setenv("UNSLOTH_HIP_PROMPT_DOWN_DMA", "on")
     assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm", n_gpus = 2)[0] == [HIP_DOWN_DMA]
+
+
+HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
+HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
+
+
+def test_hip_mmvq_dense_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_MULTI, HIP_UNROLL)})
+    q4 = {"arch": "qwen4exp", "backend": "rocm"}
+    on = ([HIP_MULTI, HIP_UNROLL], {HIP_MULTI: "1", HIP_UNROLL: "8"})
+    for gfx in ("gfx1201", "GFX1201:sramecc-", lambda: "gfx1201"):
+        for args in (MTP, [*MTP, *CACHE]):  # resident and spilled plans
+            assert _run(binary, args, hip_arch = gfx, **q4) == on
+            assert _run(binary, args, arch = "gemma4", backend = "rocm", hip_arch = gfx) == on
+    # RX 9060 XT, RDNA3 cards, the APU, an unknown card: not measured or no gain.
+    for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None, lambda: None):
+        assert _run(binary, MTP, hip_arch = gfx, **q4) == ([], {})
+    for args in ([], CACHE, DFLASH, DSPARK, [*MTP, "-ngl", "0"]):
+        assert _run(binary, args, hip_arch = "gfx1201", **q4) == ([], {})
+    for arch in ("inkling2", "nemochonk", "llama"):
+        assert _run(binary, MTP, arch = arch, backend = "rocm", hip_arch = "gfx1201") == ([], {})
+    for backend in ("cuda", "vulkan", "unified", "cpu", "unknown"):
+        assert _run(binary, MTP, arch = "qwen4exp", backend = backend, hip_arch = "gfx1201") == ([], {})
+    assert _run(binary, MTP, hip_arch = "gfx1201", n_gpus = 2, **q4) == ([], {})
+    for value in ("0", "", "1"):  # a value the user set stays, the other switch is still set
+        done, env = _run(binary, MTP, env = {HIP_MULTI: value}, hip_arch = "gfx1201", **q4)
+        assert done == [HIP_UNROLL] and env == {HIP_MULTI: value, HIP_UNROLL: "8"}
+    monkeypatch.setenv("UNSLOTH_HIP_MMVQ_MULTI", "off")
+    assert _run(binary, MTP, hip_arch = "gfx1201", **q4) == ([HIP_UNROLL], {HIP_UNROLL: "8"})
+    monkeypatch.setenv("UNSLOTH_HIP_MMVQ_DENSE_UNROLL", "off")
+    assert _run(binary, MTP, hip_arch = "gfx1201", **q4) == ([], {})
+    for name in ("UNSLOTH_HIP_MMVQ_MULTI", "UNSLOTH_HIP_MMVQ_DENSE_UNROLL"):
+        monkeypatch.setenv(name, "on")  # lifts the card gate, not the drafter gate
+    assert _run(binary, MTP, hip_arch = "gfx1151", **q4) == on
+    assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
+
+
+def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):
+    binary = _build(tmp_path, {"libggml-hip.so": ()})
+
+    def _arch():
+        raise AssertionError("a build without the switch must not pay the arch probe")
+
+    assert _run(binary, MTP, arch = "qwen4exp", backend = "rocm", hip_arch = _arch) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):

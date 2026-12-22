@@ -14590,6 +14590,8 @@ class _PinOptIn:
     sets: tuple = ()
     # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
+    # gfx targets of the one ROCm GPU the row was measured on; an unknown arch keeps the row off
+    hip_archs: frozenset = frozenset()
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -15054,6 +15056,29 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _moe_cache_no_direct_io,
     ),
+    # The next two: 4 to 6% faster decode together on a Radeon AI PRO R9700 with an MTP drafter, same text. No gain on gfx1151, and inside
+    # noise without a drafter. The RX 9060 XT (gfx1200) is not measured yet.
+    _PinOptIn(
+        "GGML_HIP_MMVQ_MULTI",
+        "UNSLOTH_HIP_MMVQ_MULTI",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS | _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_HIP_MMVQ_DENSE_UNROLL",
+        "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS | _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
         "LLAMA_MOE_CACHE_EARLY_RESIDENT",
@@ -15114,10 +15139,11 @@ def _pin_opt_in_env(
     rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
     weights_on_cpu: Union[bool, Callable[[], bool]] = False,
     gpu_free_mib: Optional[Sequence[int]] = None,
+    hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend`` and ``weights_on_cpu`` may be callables: each runs lazily, at most once."""
+    ``backend``, ``weights_on_cpu`` and ``hip_arch`` may be callables: each runs lazily (the first two at most once)."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []
@@ -15171,6 +15197,10 @@ def _pin_opt_in_env(
                 continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
+            if switch != "on" and row.hip_archs:
+                gfx = hip_arch() if callable(hip_arch) else hip_arch
+                if str(gfx or "").split(":")[0].strip().lower() not in row.hip_archs:
+                    continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
@@ -38779,6 +38809,14 @@ class LlamaCppBackend:
                 return True
             return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
 
+        def _pin_hip_arch() -> Optional[str]:
+            ids = child_gpu_physical_ids
+            if ids is not None and len(ids) == 1:
+                gfx = self._rocm_arch_by_physical_id().get(ids[0])
+                if gfx or ids[0] != 0:
+                    return gfx
+            return _hip_listed_arch_for_load(cmd[0], env)
+
         _env = dict(env)
         if not _pin_opt_in_env(
             cmd,
@@ -38788,6 +38826,7 @@ class LlamaCppBackend:
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
             weights_on_cpu = _pin_weights_on_cpu,
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
+            hip_arch = _pin_hip_arch,
         ):
             return None
         return _env
