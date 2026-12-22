@@ -3,11 +3,12 @@
 
 """A chat with a transformers model fits its window as GGUF and MLX chats do."""
 
+import contextvars
 from types import SimpleNamespace
 
 import pytest
 
-from core.inference import worker
+from core.inference import tools, worker
 from core.inference.orchestrator import fits_prompts
 
 from .test_chat_prompt_bos import _tokenizer
@@ -151,3 +152,39 @@ def test_a_model_that_cannot_count_runs_as_before(monkeypatch, archive_calls):  
     prompts, _ = _read_logs(monkeypatch, 4_096, None, entry = {})
 
     assert len(prompts[-1]) == 1 + 2 * 12
+
+
+@pytest.mark.parametrize("window", [4_096, 8_192])
+def test_a_result_costs_the_calls_after_it_what_it_takes(monkeypatch, archive_calls, window):  # noqa: F811
+    prompts, rooms = _read_logs(monkeypatch, window, "thread-1", per_reply = 4, entry = _COUNTS)
+
+    results = [message for message in prompts[1] if message["role"] == "tool"]
+    for done, result in enumerate(results[:3]):
+        waiting = 3 - done
+        charged = rooms[done] * (waiting + 1) - rooms[done + 1] * waiting
+        assert charged < 1.2 * _count([result])[0] + 50
+    assert all(_count(prompt)[0] <= window - window // 4 for prompt in prompts)
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_result_is_measured_by_the_model_that_reads_it(monkeypatch, busy):
+    page = "The council reviewed the plan for the harbour and carried it forward. " * 400
+
+    def _count_text(text):
+        if busy:
+            raise RuntimeError("Cannot count tokens while a generation is in progress")
+        return len(text) // 5
+
+    monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
+    shown = contextvars.copy_context().run(
+        tools.execute_tool,
+        "web_search",
+        {"url": "https://example.com/plan"},
+        context_tokens = 8_192,
+        result_budget_tokens = 1_000,
+        count_text = _count_text,
+    )
+
+    # Half the room is kept back when nothing can measure the text.
+    spent = len(shown) // 5
+    assert spent <= 1_000 and (spent > 750) is not busy

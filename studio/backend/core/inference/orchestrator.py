@@ -12,6 +12,7 @@ import atexit
 import contextvars
 import base64
 import contextlib
+import functools
 import os
 import signal
 from loggers import get_logger
@@ -4171,6 +4172,22 @@ class InferenceOrchestrator:
             result["stand_ins"] = [m for m in result["messages"] if _turn_record.owns(m)]
             return result
 
+        def _count_prompt(conversation: list, active_tools: list) -> Optional[int]:
+            if loop_images or loop_audios:
+                return None
+            try:
+                return self.count_chat_tokens(
+                    conversation,
+                    "",
+                    tools = active_tools,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                )[0]
+            except Exception:
+                logger.debug("Counting the next prompt failed", exc_info = True)
+                return None
+
         def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
             nonlocal _current
             from core.inference.checkpoint import fit_checkpoint_context
@@ -4250,6 +4267,13 @@ class InferenceOrchestrator:
                 return preview["prompt_tokens_after"]
             return None
 
+        _counts = fits_prompts(_model_info, tool_loop = True)
+
+        # Fitting one result asks for the same few prefixes again and again.
+        @functools.lru_cache(maxsize = 64)
+        def _count_text(text: str) -> int:
+            return self.count_chat_tokens([{"role": "user", "content": text}], "")[0]
+
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
             split_reasoning_content = replays_reasoning_content(
@@ -4297,8 +4321,10 @@ class InferenceOrchestrator:
             client_tool_names = client_tool_names,
             # Only a fit that drops old results gives a new one their room.
             reset_preview = _reset_preview
-            if context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
+            if context_overflow == "truncate_oldest" and _counts
             else None,
+            count_prompt = _count_prompt if _counts else None,
+            count_text = _count_text if _counts else None,
         )
 
     def generate_with_adapter_control(
