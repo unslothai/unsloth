@@ -731,7 +731,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab({ ...createTab(webEntry(url)), pinnedId, title, loading: true });
     },
     setTabPinned: (tabId, pinnedId) =>
-      set((state) => ({ tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, pinnedId })) })),
+      set((state) => ({
+        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, pinnedId })),
+        closed: state.closed.map((item) => (item.tab.id === tabId ? { ...item, tab: { ...item.tab, pinnedId } } : item)),
+      })),
     renamingTabId: null,
     setRenamingTab: (renamingTabId) => set({ renamingTabId }),
     renameTab: (tabId, title) => {
@@ -943,7 +946,20 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       set({ closed: closed.filter((item) => item !== last) });
       const { tab, at } = last;
       if (tab.openKey && focusExisting(tab.openKey)) return;
-      const copy = { ...copyTab(tab), openKey: tab.openKey, muted: tab.muted };
+      const open = chatTabs(get());
+      const pinned = tab.pinnedId ? open.find((other) => other.pinnedId === tab.pinnedId) : undefined;
+      if (pinned) {
+        set((state) => ({ open: true, activeTabId: pinned.id, openSequence: state.openSequence + 1 }));
+        return;
+      }
+      const { openKey, muted, pinnedId } = tab;
+      const copy = { ...copyTab(tab), openKey, muted, pinnedId };
+      // It is the same tab again, so its files keep their keys, unless one opened elsewhere since.
+      copy.history.forEach((entry, index) => {
+        const from = tab.history[index];
+        if (entry.kind !== "file" || from.kind !== "file" || !from.openKey) return;
+        if (!open.some((other) => other.openKey === from.openKey)) entry.openKey = from.openKey;
+      });
       openTab(copy);
       get().moveTab(copy.id, at);
     },

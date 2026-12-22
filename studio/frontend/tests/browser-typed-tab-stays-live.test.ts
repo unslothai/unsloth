@@ -323,7 +323,6 @@ test("scripted editing cannot claim typing but keyboard editors and paste can", 
 
 test("the latest three loading pages stay live, so switching tabs doesn't stop a download", () => {
   const ids = openTabs(["1", "2", "3", "4", "5", "6"].map((name) => `https://${name}.example/`));
-  // One ordinary hidden page is kept besides them.
   const live = () => ids.map((id) => liveTabIds(ids, tabs(), ids[5]).has(id));
   for (const id of ids.slice(0, 5)) useBrowserStore.getState().updateTab(id, { loading: true });
   assert.deepEqual(live(), [false, true, true, true, true, true]);

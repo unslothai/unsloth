@@ -864,9 +864,7 @@ function AddressBar({
   leading?: ReactNode;
   actions?: ReactNode;
   hero?: boolean;
-  /** The floating bar's: small, focused as it appears, gone once it is left. */
   onLeave?: () => void;
-  /** It appeared for a click, which its suggestions open on. */
   clicked?: boolean;
 }) {
   const t = useT();
@@ -975,7 +973,6 @@ function AddressBar({
         URLBAR,
       )}
     >
-      {/* Icons step aside while typing and come back after. */}
       {hero ? (
         <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} aria-hidden={true} className="me-1.5 size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground" />
       ) : editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
@@ -1561,9 +1558,11 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
     if (pageSave) return saveBrowserDownload(pageSave);
     const entry = tab && currentEntry(tab);
     if (!tab || !webUrl || entry?.kind !== "web") return;
-    const page = cachedPage(entry);
-    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? page.html : null);
-    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary);
+    const cached = cachedPage(entry);
+    const fetched = cached?.kind === "html" ? cached : null;
+    const shown = await requestFrameSnapshot(tab.id);
+    const html = shown ?? fetched?.html;
+    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary, shown ? undefined : fetched?.base);
     else toast.error(t("linkMenu.saveFailed"));
   };
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
@@ -1874,7 +1873,6 @@ function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boo
       onDoubleClick={(event) => {
         const target = event.target as Element;
         if (target.closest("button:not([data-floating-handle])")) return;
-        // The first click opened the address; later, a double-click there selects a word.
         if (target.closest("input") && performance.now() - typingSince.current > DOUBLE_CLICK_MS) return;
         setFloating(false);
       }}
