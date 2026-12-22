@@ -3257,7 +3257,7 @@ def _fit_target_device_argv(
 # Smallest --fit-target Studio sends for a DFlash sidecar beside the expert cache on one CUDA card. llama.cpp prices the
 # draft's input buffer for a 2048 batch and then raises the batch to 4096 (~100 MiB short), and CUDA takes a few hundred
 # MiB more for graphs and kernels while it decodes. Qwen4-35B-A3B UD-IQ3_XXS at 64K with the planned 512 ran out of memory
-# in 12 of 17 starts on a card held to 15,900 MiB, with one request at a time. 1024 is llama.cpp's own default.
+# in 32 of 32 starts on an RTX 4090 held to 15,900 MiB, with one request at a time. 1024 is llama.cpp's own default.
 _DFLASH_CACHE_FIT_TARGET_ENV = "UNSLOTH_DFLASH_CACHE_FIT_TARGET_MIB"
 
 
