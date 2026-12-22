@@ -1161,8 +1161,6 @@ export const ko = {
     },
     navigation: {
       newChat: "새 채팅",
-      returnToChat: "채팅으로 돌아가기",
-      returnToChats: "채팅 {count}개로 돌아가기",
       chatGenerating: "생성 중",
       chatAwaitingApproval: "승인 대기 중",
       chatUnread: "읽지 않음",
@@ -1457,6 +1455,7 @@ export const ko = {
       custom: "사용자 지정 앱",
       add: "추가",
       manageApps: "연결된 앱 관리",
+      moreAppsOn: "켜져 있는 다른 앱 ({count})",
       connect: "연결",
       signIn: "로그인",
       signOut: "로그아웃",

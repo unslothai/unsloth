@@ -922,14 +922,22 @@ def _remember_server_metadata(auth, store) -> None:
 
     async def _initialize():
         await initialize()
-        if context.oauth_metadata is not None:
-            return
         try:
             raw = await store.get(key = key, collection = _OAUTH_METADATA_COLLECTION)
-            if raw:
-                context.oauth_metadata = OAuthMetadata.model_validate(raw)
+            if not raw:
+                return
+            metadata = OAuthMetadata.model_validate(raw)
         except Exception as exc:  # noqa: BLE001
             logger.warning("MCP OAuth: could not load the saved server metadata: %s", exc)
+            return
+        context.oauth_metadata = metadata
+        if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
+            # fastmcp>=4.2.11 refreshes only at a known issuer; asking the MCP server drops Google's token.
+            if context.token_issuer is None:
+                context.token_issuer = context.current_issuer()
+            else:
+                context.auth_server_url = context.token_issuer
+            context.token_endpoint = context.current_token_endpoint()
 
     async def _set_tokens(tokens):
         await set_tokens(tokens)

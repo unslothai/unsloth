@@ -1256,8 +1256,6 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
-      returnToChat: "بازگشت به گفتگو",
-      returnToChats: "بازگشت به {count} گفتگو",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
       chatUnread: "خوانده‌نشده",
@@ -1554,6 +1552,7 @@ export const fa = {
       custom: "برنامه سفارشی",
       add: "افزودن",
       manageApps: "مدیریت برنامه‌های متصل",
+      moreAppsOn: "برنامه‌های روشن دیگر ({count})",
       connect: "اتصال",
       signIn: "ورود",
       signOut: "خروج",

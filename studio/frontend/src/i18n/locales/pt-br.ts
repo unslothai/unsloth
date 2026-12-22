@@ -1166,8 +1166,6 @@ export const ptBR = {
     },
     navigation: {
       newChat: "Novo chat",
-      returnToChat: "Voltar ao chat",
-      returnToChats: "Voltar aos {count} chats",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
       chatUnread: "Não lida",
@@ -1462,6 +1460,7 @@ export const ptBR = {
       custom: "App personalizado",
       add: "Adicionar",
       manageApps: "Gerenciar apps conectados",
+      moreAppsOn: "Mais apps ativados ({count})",
       connect: "Conectar",
       signIn: "Entrar",
       signOut: "Sair",

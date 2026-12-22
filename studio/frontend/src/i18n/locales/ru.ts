@@ -1166,8 +1166,6 @@ export const ru = {
     },
     navigation: {
       newChat: "Новый чат",
-      returnToChat: "Вернуться к чату",
-      returnToChats: "Вернуться к чатам ({count})",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
       chatUnread: "Непрочитанное",
@@ -1462,6 +1460,7 @@ export const ru = {
       custom: "Своё приложение",
       add: "Добавить",
       manageApps: "Управление подключёнными приложениями",
+      moreAppsOn: "Ещё включённые приложения ({count})",
       connect: "Подключить",
       signIn: "Войти",
       signOut: "Выйти",

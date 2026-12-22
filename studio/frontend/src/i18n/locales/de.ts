@@ -1168,8 +1168,6 @@ export const de = {
     },
     navigation: {
       newChat: "Neuer Chat",
-      returnToChat: "Zurück zum Chat",
-      returnToChats: "Zurück zu {count} Chats",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
       chatUnread: "Ungelesen",
@@ -1465,6 +1463,7 @@ export const de = {
       custom: "Eigene App",
       add: "Hinzufügen",
       manageApps: "Verbundene Apps verwalten",
+      moreAppsOn: "Weitere aktive Apps ({count})",
       connect: "Verbinden",
       signIn: "Anmelden",
       signOut: "Abmelden",
