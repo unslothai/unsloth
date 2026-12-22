@@ -265,6 +265,20 @@ test("a local model does not keep the cloud model's hosted tools", () => {
   }
 });
 
+test("a saved chat's or Compare's late write does not become New chat's model", () => {
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  store().setCheckpoint(CLOUD, null, { pickedInChat: true });
+  assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
+  assert.equal(storage.has(REMEMBERED), false);
+
+  const page = readText("../src/features/chat/chat-page.tsx");
+  const compare = readText("../src/features/chat/shared-composer.tsx");
+  assert.match(page, /live\.setCheckpoint\(value, null, \{ pickedInChat: store\.chatOwnsModel \}\)/);
+  assert.match(page, /setCheckpoint\(sel\.id, null, \{ pickedInChat: true \}\)/);
+  assert.match(compare, /setCheckpoint\(selectedId, null, \{ pickedInChat: true \}\)/);
+  assert.match(compare, /maxTokensCap: paneMaxTokensCap, pickedInChat: true/);
+});
+
 test("the chat page scopes the model before any effect and restores without loading", () => {
   const page = readText("../src/features/chat/chat-page.tsx");
   assert.match(

@@ -1914,7 +1914,8 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
         const store = () => useChatRuntimeStore.getState();
         // Connected models run at the provider, as in shared Send; exact match, as provider IDs are case-sensitive.
         if (isExternalModelId(sel.id)) {
-          if (store().params.checkpoint !== sel.id) store().setCheckpoint(sel.id, null);
+          if (store().params.checkpoint !== sel.id)
+            store().setCheckpoint(sel.id, null, { pickedInChat: true });
           return;
         }
         // A shared Send has already loaded this pane's model, so it is active here.
@@ -4599,7 +4600,7 @@ export function ChatPage({
             // The cancelled run may have cleared the checkpoint; put the external pick back.
             const live = useChatRuntimeStore.getState();
             if (live.params.checkpoint !== value) {
-              live.setCheckpoint(value, null);
+              live.setCheckpoint(value, null, { pickedInChat: store.chatOwnsModel });
             }
             // Cancellation can finish after clearCheckpoint; reapply the full external capability state.
             if (externalCapabilityPatch) {
