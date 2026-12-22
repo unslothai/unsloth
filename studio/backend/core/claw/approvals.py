@@ -24,6 +24,9 @@ logger = get_logger(__name__)
 # Telegram goes unasked for a window turn only while a Studio tab listened this recently.
 VIEWER_GRACE_S = 15.0
 SUMMARY_CHARS = 600
+DETAIL_CHARS = 20_000
+# A Telegram message holds 4096 characters with its markup.
+TELEGRAM_CHARS = 3000
 SETTLED_KEEP_S = 600
 
 
@@ -137,6 +140,31 @@ def summarize(tool: str, arguments: Any) -> str:
     return text if len(text) <= SUMMARY_CHARS else text[: SUMMARY_CHARS - 3] + "..."
 
 
+def detail(tool: str, arguments: Any) -> str:
+    """All of a call, for the owner to read before allowing it: an edit shows what it removes and adds."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if tool == "terminal":
+        text = str(args.get("command") or args.get("cmd") or "")
+    elif tool == "python":
+        text = str(args.get("code") or "")
+    elif tool == "edit_file":
+        lines = [str(args.get("path") or args.get("file_path") or "")]
+        edits = args.get("edits")
+        for edit in edits if isinstance(edits, list) else [args]:
+            if not isinstance(edit, dict):
+                continue
+            lines.append("")
+            lines += [f"- {line}" for line in str(edit.get("old_string") or "").splitlines()]
+            lines += [f"+ {line}" for line in str(edit.get("new_string") or "").splitlines()]
+        text = "\n".join(lines)
+    elif tool.startswith("mcp__"):
+        _, server, call = (tool.split("__", 2) + ["", ""])[:3]
+        text = f"{server} / {call}\n{json.dumps(args, ensure_ascii = False, indent = 2)}"
+    else:
+        return summarize(tool, arguments)
+    return text.strip()
+
+
 @dataclass
 class TurnInfo:
     origin: str  # "chat" | "job:<slug>" | "heartbeat"
@@ -169,6 +197,7 @@ class ApprovalRequest:
     outcome: Optional[str] = None
     by: Optional[str] = None
     answering: Optional[str] = None
+    detail: str = ""
 
     def view(self) -> dict:
         return {
@@ -176,6 +205,9 @@ class ApprovalRequest:
             "kind": self.kind,
             "tool": self.tool,
             "summary": self.summary,
+            # Only when the summary leaves something out.
+            "detail": self.detail[:DETAIL_CHARS] if self.detail != self.summary else None,
+            "detail_cut": len(self.detail) > DETAIL_CHARS,
             "origin": self.origin,
             "host_access": self.host_access,
             "thread_id": self.thread_id,
@@ -251,6 +283,7 @@ class ApprovalBroker:
             browser = None,
             created_at = now,
             expires_at = now + int(turn.timeout_s * 1000),
+            detail = detail(str(tool.get("tool_name") or ""), tool.get("arguments")),
         )
         self.requests[request.key] = request
         if request.tool_call_id:
@@ -405,7 +438,21 @@ def _outcome_of(result: str) -> str:
 
 
 def telegram_prompt(request: ApprovalRequest) -> str:
-    lines = ["Approve this action?", f"<code>{html.escape(_label(request))}</code>"]
+    from core.claw.telegram_format import utf16_len
+
+    shown, cut = request.detail or request.summary, False
+    while utf16_len(html.escape(shown)) > TELEGRAM_CHARS:
+        shown, cut = shown[: len(shown) * 9 // 10].rstrip(), True
+    if "\n" in shown or cut:
+        body = html.escape(shown + ("\n..." if cut else ""))
+        what = f"<b>{html.escape(_tool_label(request))}</b>\n<pre>{body}</pre>"
+    else:
+        what = f"<code>{html.escape(f'{_tool_label(request)}: {shown}')}</code>"
+    lines = ["Approve this action?", what]
+    if cut:
+        lines.append(
+            "Only the start is shown. Read all of it in Unsloth Studio before you allow it."
+        )
     if request.origin.startswith("job:"):
         lines.append(f"Job: {html.escape(request.origin[4:])}")
     elif request.origin == "heartbeat":
@@ -426,10 +473,11 @@ def telegram_outcome(request: ApprovalRequest) -> str:
     return f"{head}\n<code>{html.escape(_label(request))}</code>"
 
 
-def _label(request: ApprovalRequest) -> str:
+def _tool_label(request: ApprovalRequest) -> str:
     if request.kind == "browser":
-        return f"browser: {request.summary}"
-    tool = request.tool
-    if tool.startswith("mcp__"):
-        tool = "MCP"
-    return f"{tool}: {request.summary}"
+        return "browser"
+    return "MCP" if request.tool.startswith("mcp__") else request.tool
+
+
+def _label(request: ApprovalRequest) -> str:
+    return f"{_tool_label(request)}: {request.summary}"

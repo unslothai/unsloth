@@ -51,6 +51,19 @@ class TokenRequest(_Body):
 class JobPatch(_Body):
     deliver: Optional[Literal["on_finding", "always", "never"]] = None
     timeout_minutes: Optional[int] = Field(default = None, ge = 1, le = 120)
+    schedule: Optional[str] = Field(default = None, min_length = 1, max_length = 200)
+    goal: Optional[str] = Field(default = None, min_length = 1, max_length = 20_000)
+
+
+class JobCreate(_Body):
+    name: str = Field(min_length = 1, max_length = 100)
+    schedule: str = Field(min_length = 1, max_length = 200)
+    goal: str = Field(min_length = 1, max_length = 20_000)
+    deliver: Literal["on_finding", "always", "never"] = "on_finding"
+
+
+class SchedulePreview(_Body):
+    schedule: str = Field(max_length = 200)
 
 
 class FileWrite(_Body):
@@ -631,8 +644,8 @@ def _jobs_view(service) -> dict:
     items = []
     heartbeat = None
     for job in store.list_jobs():
-        last = next(iter(store.recent_runs(job["id"], 1)), None)
         live = service.runner.live.get(job["id"]) if service.running else None
+        recent = store.recent_runs(job["id"], 1)
         view = {
             "slug": job["slug"],
             "title": job["title"],
@@ -641,12 +654,13 @@ def _jobs_view(service) -> dict:
             if job["schedule"].get("kind") != "once" or isinstance(job["schedule"].get("at"), str)
             else "once",
             "enabled": job["enabled"],
+            "finished": jobs.is_finished(job),
             "deliver": job["deliver"],
             "timeout_minutes": max(1, int(job["timeoutS"] or 900) // 60),
             "next_run_at": job["nextRunAt"],
             "failures": job["consecutiveFailures"],
             "running": {"thread_id": live[0], "run_id": live[1]} if live else None,
-            "last_run": _run_view(last) if last else None,
+            "last_run": _run_view(recent[0]) if recent else None,
         }
         if job["slug"] == jobs.HEARTBEAT_SLUG and job["kind"] == "heartbeat":
             heartbeat = view
@@ -663,6 +677,8 @@ def _jobs_view(service) -> dict:
         "heartbeat": {
             "enabled": bool(beat.get("enabled")),
             "every_minutes": int(beat.get("every_minutes") or 30),
+            "quiet_start": beat.get("quiet_start"),
+            "quiet_end": beat.get("quiet_end"),
             "next_run_at": heartbeat["next_run_at"] if heartbeat else None,
             "running": heartbeat["running"] if heartbeat else None,
             "last_run": heartbeat["last_run"] if heartbeat else None,
@@ -684,13 +700,14 @@ def _run_view(run: dict) -> dict:
         "error": run["error"],
         "error_code": run["errorCode"],
         "delivered": run["delivered"],
+        "retry_at": run["retryAt"],
     }
 
 
-def _manage_job(action: str, slug: str, tz: str) -> str:
+def _manage_job(action: str, slug: str, tz: str, **fields) -> str:
     from core.claw import jobs
 
-    message = jobs.manage({"action": action, "name": slug}, tz)
+    message = jobs.manage({"action": action, "name": slug, **fields}, tz)
     if message.startswith("Error: "):
         raise HTTPException(status_code = 409, detail = message.removeprefix("Error: "))
     return message
@@ -703,6 +720,101 @@ def _job_or_404(slug: str) -> dict:
     if job is None:
         raise HTTPException(status_code = 404, detail = f"No job named {slug}.")
     return job
+
+
+def _time_zone(service) -> str:
+    """The claw's time zone, also while it is stopped and holds no config."""
+    from core.claw import config as claw_config
+
+    if service.running:
+        return service.timezone
+    try:
+        return str(claw_config.load_config().get("timezone") or "UTC")
+    except ValueError:
+        return "UTC"
+
+
+def _job_view(service, slug: str) -> dict:
+    return next(item for item in _jobs_view(service)["jobs"] if item["slug"] == slug)
+
+
+def _jobs_moved(service) -> None:
+    if service.running and service.runner.wake is not None:
+        service.runner.wake.set()
+    service.emit("jobs_changed")
+
+
+@router.post("/jobs", status_code = 201)
+async def claw_job_create(
+    payload: JobCreate,
+    request: Request,
+    subject: str = Depends(owner),
+):
+    from core.claw import jobs
+
+    service = _service(request)
+
+    def create() -> dict:
+        from core.claw import config as claw_config
+
+        config = service.config if service.running else claw_config.load_config()
+        try:
+            job = jobs.create(
+                payload.name,
+                payload.schedule,
+                payload.goal,
+                payload.deliver,
+                _time_zone(service),
+                timeout_s = int((config.get("jobs") or {}).get("default_timeout_s") or 900),
+            )
+        except jobs.JobError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from None
+        return _job_view(service, job["slug"])
+
+    view = await asyncio.to_thread(create)
+    _jobs_moved(service)
+    return view
+
+
+@router.post("/schedule/preview")
+async def claw_schedule_preview(
+    payload: SchedulePreview,
+    request: Request,
+    subject: str = Depends(owner),
+):
+    """How a typed schedule is understood and when it first runs, or why it cannot be used."""
+    from core.claw import jobs
+    from core.claw.schedule_text import ScheduleTextError, describe_schedule, parse_schedule_text
+
+    tz = await asyncio.to_thread(_time_zone, _service(request))
+    try:
+        schedule = parse_schedule_text(payload.schedule, tz)
+        first = jobs._first_run(schedule, tz)
+    except ScheduleTextError as exc:
+        return {"schedule": None, "next_run_at": None, "error": exc.reason}
+    except jobs.JobError as exc:
+        return {"schedule": None, "next_run_at": None, "error": str(exc)}
+    return {"schedule": describe_schedule(schedule), "next_run_at": first, "error": None}
+
+
+@router.get("/jobs/{slug}")
+async def claw_job_detail(
+    slug: str,
+    request: Request,
+    subject: str = Depends(owner),
+):
+    """One job with what the list leaves out: its goal and the state its last run saved."""
+    from core.claw import workspace
+
+    def read() -> dict:
+        job = _job_or_404(slug)
+        if job["kind"] != "job":
+            raise HTTPException(status_code = 404, detail = f"No job named {slug}.")
+        goal, focus = workspace.read_job_goal(slug)
+        view = _job_view(_service(request), slug)
+        return {**view, "goal": goal, "focus": focus, "state": workspace.read_job_state(slug)}
+
+    return await asyncio.to_thread(read)
 
 
 @router.get("/jobs/{slug}/runs")
@@ -727,10 +839,8 @@ async def claw_job_action(
 ):
     await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
-    message = await asyncio.to_thread(_manage_job, action, slug, service.timezone)
-    if service.running and service.runner.wake is not None:
-        service.runner.wake.set()
-    service.emit("jobs_changed")
+    message = await asyncio.to_thread(_manage_job, action, slug, _time_zone(service))
+    _jobs_moved(service)
     return {"message": message}
 
 
@@ -749,12 +859,24 @@ async def claw_job_patch(
         fields["deliver"] = payload.deliver
     if payload.timeout_minutes is not None:
         fields["timeoutS"] = payload.timeout_minutes * 60
-    if fields:
-        await asyncio.to_thread(lambda: store.update_job(job["id"], **fields))
-    _service(request).emit("jobs_changed")
-    return next(
-        item for item in (await claw_jobs(request, subject))["jobs"] if item["slug"] == slug
-    )
+    service = _service(request)
+    text = {
+        key: value
+        for key, value in (("schedule", payload.schedule), ("goal", payload.goal))
+        if value is not None
+    }
+
+    def save() -> dict:
+        # First: a schedule or goal that is refused must leave the rest unchanged too.
+        if text:
+            _manage_job("update", slug, _time_zone(service), **text)
+        if fields:
+            store.update_job(job["id"], **fields)
+        return _job_view(service, slug)
+
+    view = await asyncio.to_thread(save)
+    _jobs_moved(service)
+    return view
 
 
 @router.delete("/jobs/{slug}")
@@ -783,10 +905,7 @@ def _workspace_ready() -> str:
 
 def _file_cap(name: str) -> Optional[int]:
     from core.claw import workspace
-
-    caps = dict(workspace.PERSONA_FILES)
-    caps[workspace.MEMORY_FILE] = workspace.MEMORY_CAP
-    return caps.get(name)
+    return workspace.file_cap(name)
 
 
 def _etag(data: bytes) -> str:

@@ -50,6 +50,7 @@ const { ToolFallbackTrigger } = loadWithStubs<
   "@/lib/internet-icon": {},
   "@/lib/wrench-icon": {},
   "./tool-activity-open-state": {},
+  "./trimmed-tool-result": {},
 });
 
 test("named card headers read the decision from their own part, including on reload", () => {

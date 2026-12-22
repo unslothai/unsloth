@@ -16417,15 +16417,14 @@ def execute_tool(
             )
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
+        from core.claw.tools import after_edit
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                _edit_file(
-                    arguments,
-                    session_id = session_id,
-                    disable_sandbox = disable_sandbox,
-                ),
-                name,
+            edited = _edit_file(
+                arguments,
+                session_id = session_id,
+                disable_sandbox = disable_sandbox,
             )
+            return _fit_result_to_room(after_edit(arguments, edited), name)
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool

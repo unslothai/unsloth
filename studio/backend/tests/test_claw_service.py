@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 
 from core.claw import config as claw_config
-from core.claw import conversation, delivery, engine, lane
+from core.claw import conversation, delivery, engine, lane, runner
 from core.claw import service as claw_service
 from core.claw import store, tools, workspace
 from core.claw.channels.base import Inbound
@@ -755,7 +755,7 @@ async def test_a_turn_cut_by_shutdown_stays_for_the_next_start(claw):
     assert not [m for m in fake.sent if m["method"] != "sendChatAction"]
     service.running = True
     await service.stop()
-    assert store.requeue_running() == 1
+    assert _inbound_statuses() == ["queued"]
 
 
 @pytest.mark.asyncio
@@ -1190,6 +1190,174 @@ async def test_a_new_time_zone_reaches_the_existing_heartbeat(claw):
     claw_config.save_config(config)
     await service.apply_settings({"timezone": "America/New_York"})
     assert store.get_job("heartbeat")["timezone"] == "America/New_York"
+
+
+@pytest.mark.asyncio
+async def test_a_new_time_zone_moves_the_jobs_too(claw):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    jobs.manage(
+        {"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "x"}, "Europe/Berlin"
+    )
+    await service.apply_settings({"timezone": "America/New_York"})
+    job = store.get_job("news")
+    assert job["timezone"] == "America/New_York"
+    assert store.local_time(job["nextRunAt"], "America/New_York").strftime("%H:%M") == "09:00"
+
+
+def _once(name: str = "stretch") -> dict:
+    from core.claw import jobs
+    jobs.manage(
+        {"action": "add", "name": name, "schedule": "in 20m", "goal": "g", "deliver": "always"},
+        "UTC",
+    )
+    return store.get_job(name)
+
+
+@pytest.mark.asyncio
+async def test_a_reminder_that_found_no_model_is_tried_again(claw, monkeypatch):
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.2, 0.2))
+    service, script, fake = claw
+    job = _once()
+
+    def reply(messages, context, thread):
+        if len(script.calls) < 3:
+            return TurnFailed("no_model", "No model.")
+        tools.execute("job_done", {"notify": True, "message": "Time to stretch."})
+        return "done"
+
+    script.reply = reply
+    _run_job(service, "stretch")
+    out = await _sent(fake, 0)
+    assert len(out) == 1 and "Time to stretch." in out[0]["text"]
+    (run,) = store.recent_runs(job["id"])
+    assert run["status"] == "succeeded" and run["attempt"] == 2 and run["error"] is None
+    assert store.get_job("stretch")["consecutiveFailures"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_used_a_tool_is_not_repeated(claw, monkeypatch):
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.1,))
+    service, script, fake = claw
+    job = _once()
+    failure = TurnFailed("connection", "Lost.")
+    failure.partial = [{"type": "tool-call", "toolName": "terminal", "args": {}}]
+    script.reply = lambda messages, context, thread: failure
+    _run_job(service, "stretch")
+    await _job_finished(service, "stretch", 1)
+    await asyncio.sleep(0.4)
+    assert len(script.calls) == 1 and store.recent_runs(job["id"])[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_retries_run_out_with_one_alert(claw, monkeypatch):
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.1, 0.1))
+    service, script, fake = claw
+    _once()
+    script.reply = lambda messages, context, thread: TurnFailed("busy", "Busy.")
+    _run_job(service, "stretch")
+    out = await _sent(fake, 0)
+    await asyncio.sleep(0.3)
+    assert len(script.calls) == 3
+    assert [m for m in fake.sent if m["method"] == "sendMessage"] == out
+    assert "Busy (tried 3 times)." in out[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_run_now_starts_a_waiting_retry(claw):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    job = _once()
+    script.reply = lambda messages, context, thread: TurnFailed("no_model", "No model.")
+    _run_job(service, "stretch")
+    assert await _until(lambda: any(r["retryAt"] for r in store.recent_runs(job["id"], 1)))
+    assert "retrying" in jobs.list_text() and store.queued_runs() == []
+    assert "will run now" in jobs.manage({"action": "run", "name": "stretch"}, "UTC")
+    assert [r["source"] for r in store.queued_runs()] == ["manual"]
+
+
+@pytest.mark.asyncio
+async def test_a_recurring_job_leaves_the_retry_to_its_schedule(claw):
+    from core.claw import jobs
+
+    service, script, fake = claw
+    jobs.manage({"action": "add", "name": "often", "schedule": "every 5m", "goal": "g"}, "UTC")
+    job = store.get_job("often")
+    now = store.now_ms()
+    store.update_job(job["id"], nextRunAt = now - 1, anchorAt = now - 5 * 60_000 + 30_000)
+    script.reply = lambda messages, context, thread: TurnFailed("no_model", "No model.")
+    service.runner.wake.set()
+    await _job_finished(service, "often", 1)
+    assert store.recent_runs(job["id"], 1)[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_keeps_killing_studio_is_given_up(claw):
+    service, script, fake = claw
+    await service.stop()
+    job = _once()
+    store.request_run(job["id"])
+    (run,) = store.queued_runs()
+    for _ in range(store.MAX_RESTARTS):
+        store.start_run(run["id"], str(uuid.uuid4()))
+        assert store.requeue_running_runs() == 1
+    store.start_run(run["id"], str(uuid.uuid4()))
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    out = await _sent(fake, 0)
+    assert "Job stretch failed (interrupted)" in out[0]["text"]
+    assert script.calls == [] and store.recent_runs(job["id"], 1)[0]["errorCode"] == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_keeps_killing_studio_waits_for_retry(claw):
+    service, script, fake = claw
+    await service.stop()
+    row = await _window(service, "boom")
+    for _ in range(store.MAX_RESTARTS + 1):
+        store.claim_inbound([row["id"]])
+        if _ < store.MAX_RESTARTS:
+            assert store.give_up_running() == 0 and store.requeue_running() == 1
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    out = await _sent(fake, 0)
+    assert "Send /retry" in out[0]["text"] and script.calls == []
+    assert "Retrying 1" in await service.retry()
+    assert await _until(lambda: _inbound_statuses() == ["done"])
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_hold_scheduled_heartbeats(claw):
+    service, script, fake = claw
+    workspace.heartbeat_add("Check the render")
+    local = store.local_time(store.now_ms(), "Europe/Berlin")
+    start = f"{(local.hour - 1) % 24:02d}:00"
+    end = f"{(local.hour + 2) % 24:02d}:00"
+    config = claw_config.load_config()
+    config["heartbeat"] = {
+        "enabled": True, "every_minutes": 30, "quiet_start": start, "quiet_end": end
+    }  # fmt: skip
+    claw_config.save_config(config)
+    await service.apply_settings({"heartbeat": {}})
+    job = store.get_job("heartbeat")
+    assert store.local_time(job["nextRunAt"], "Europe/Berlin").strftime("%H:%M") == end
+    _run_job(service, "heartbeat")
+    await asyncio.sleep(0.5)
+    assert script.calls == [] and store.recent_runs(job["id"], 1) == []
+    config["heartbeat"]["quiet_end"] = None
+    claw_config.save_config(config)
+    await service.apply_settings({"heartbeat": {}})
+    assert store.get_job("heartbeat")["nextRunAt"] - store.now_ms() <= 30 * 60_000
+
+
+@pytest.mark.asyncio
+async def test_a_late_run_says_so(claw):
+    service, script, fake = claw
+    job = _once()
+    store.update_job(job["id"], nextRunAt = store.now_ms() - 3 * 3600_000)
+    service.runner.wake.set()
+    assert await _until(lambda: bool(script.calls))
+    assert "starts late" in script.calls[0]["messages"][-1]["content"]
 
 
 @pytest.mark.asyncio

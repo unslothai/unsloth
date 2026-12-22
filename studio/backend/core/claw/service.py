@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Optional
 from loggers import get_logger
 
 from core.claw import config as claw_config
-from core.claw import prompt, store, workspace
+from core.claw import jobs, prompt, store, workspace
 from core.claw.approvals import ApprovalBroker, TurnInfo, claw_confirmation_rule, trusted_prefixes
 from core.claw.browser import CLAW_BROWSER_TOOLS, BrowserHosts
 from core.claw.channels.base import Channel, Inbound
@@ -113,6 +113,7 @@ class ClawService:
         self._telegram_tasks: list[asyncio.Task] = []
         self._background: set[asyncio.Task] = set()
         self._stopper: Optional[asyncio.Task] = None
+        self._given_up = 0
         self._lock = asyncio.Lock()
 
     def emit(
@@ -245,6 +246,8 @@ class ClawService:
 
     async def apply_settings(self, patch: dict) -> None:
         """Settings saved from the window take effect between attempts of a running claw."""
+        if patch.get("timezone"):
+            await asyncio.to_thread(jobs.move_time_zone, patch["timezone"])
         if not self.running:
             self.emit("settings")
             return
@@ -344,6 +347,15 @@ class ClawService:
                 self._tasks.append(asyncio.create_task(self._watchdog(), name = "claw-watchdog"))
             else:
                 await asyncio.to_thread(self._set_enabled, True)
+            if self._given_up:
+                await self.delivery.notify(
+                    "[claw] Studio stopped several times while answering your last message, so it was "
+                    "not tried again. Send /retry to try once more.",
+                    durable = True,
+                    kind = "turn",
+                    action = "retry",
+                    window_text = "Studio stopped several times while answering your last message.",
+                )
             self.models.start_failure_shown = False
             await self.models.preload()
             access = "full access" if self.full_access else "sandboxed"
@@ -362,6 +374,7 @@ class ClawService:
         self.conversation.ensure_thread()
         store.set_state(OWNER_STATE_KEY, self.owner_subject)
         swept = RunMirror.sweep_orphans()
+        self._given_up = store.give_up_running()
         messages, runs = store.requeue_running(), store.requeue_running_runs()
         if messages or runs or swept:
             logger.info(
@@ -410,6 +423,7 @@ class ClawService:
                 task.cancel()
             if tasks:
                 await asyncio.wait(tasks, timeout = 15)
+            await asyncio.to_thread(store.release_running)
             self.runner.tasks.clear()
             self.runner.slugs.clear()
             self.runner.live.clear()
@@ -513,6 +527,7 @@ class ClawService:
         kind: str,
         workspace_dir: Optional[str],
         tz: Optional[str] = None,
+        window: Optional[int] = None,
     ):
         return prompt.system_prompt(
             kind,
@@ -520,6 +535,7 @@ class ClawService:
             tz or self.timezone,
             workspace_dir,
             browser = self.browser_offered(kind),
+            window = window,
         )
 
     def tool_fields(

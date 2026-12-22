@@ -33,7 +33,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "chat": {"max_tool_calls": 50},
     "jobs": {"max_parallel": 2, "default_timeout_s": 900},
-    "heartbeat": {"enabled": False, "every_minutes": 30},
+    "heartbeat": {"enabled": False, "every_minutes": 30, "quiet_start": None, "quiet_end": None},
     "notify": {"telegram": True},
     "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
     "mcp": {"chat": [], "jobs": [], "trusted": []},

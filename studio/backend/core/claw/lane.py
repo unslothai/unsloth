@@ -316,7 +316,9 @@ class ChatLane:
         from core.claw.files import with_images
 
         claw = self.claw
-        system = await asyncio.to_thread(claw.system_prompt, "chat", context.workspace)
+        system = await asyncio.to_thread(
+            claw.system_prompt, "chat", context.workspace, None, state.get("context")
+        )
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )

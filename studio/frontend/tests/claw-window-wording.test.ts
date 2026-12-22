@@ -74,3 +74,24 @@ test("a run's time is in the claw's zone, 24-hour", () => {
   assert.doesNotMatch(clawTime(at, "UTC", at), /AM|PM/);
   assert.equal(clawTime(null, "UTC", at), "");
 });
+
+test("a failed or waiting run says why and when, not an internal code", async () => {
+  const pane = readText("../src/features/claw/jobs/run-labels.ts");
+  const codes = [...pane.matchAll(/case "([a-z_]+)":/g)].map((match) => match[1]);
+  const engine = readText("../../backend/core/claw/engine.py");
+  const transient = /TRANSIENT_CODES = frozenset\(\{([^}]*)\}/.exec(engine)?.[1] ?? "";
+  assert.match(transient, /"no_model"/);
+  for (const code of ["no_model", "model_not_loaded", "timeout", "cancelled", "interrupted"]) {
+    assert.ok(codes.includes(code), code);
+  }
+  assert.match(pane, /run\.retry_at\s*\?\s*t\("claw\.jobs\.outcome\.retrying"/);
+});
+
+test("the window's schedule examples are ones the backend's parser lists", () => {
+  const dialog = readText("../src/features/claw/jobs/claw-job-dialog.tsx");
+  const list = /const EXAMPLES = \[([\s\S]*?)\];/.exec(dialog)?.[1] ?? "";
+  const examples = [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  const parser = readText("../../backend/core/claw/schedule_text.py").replace(/"\n\s+"/g, "");
+  assert.equal(examples.length, 5);
+  for (const example of examples) assert.ok(parser.includes(`'${example}'`), example);
+});

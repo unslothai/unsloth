@@ -379,6 +379,56 @@ def test_job_routes_manage_the_claws_jobs(client):
     assert client.get("/api/claw/jobs").json()["jobs"] == []
 
 
+def test_jobs_are_created_and_edited_from_the_window(client):
+    client.patch("/api/claw/settings", json = {"timezone": "Europe/Berlin"})
+    body = {"name": "Morning news", "schedule": "every day at 9am", "goal": "List the news."}
+    made = client.post("/api/claw/jobs", json = body)
+    assert made.status_code == 201 and made.json()["slug"] == "morning-news"
+    assert made.json()["schedule"] == "daily 09:00" and not made.json()["finished"]
+    job = store.get_job("morning-news")
+    assert job["timezone"] == "Europe/Berlin"  # also while the claw is stopped
+    assert client.post("/api/claw/jobs", json = body).status_code == 409
+    bad = client.post("/api/claw/jobs", json = {**body, "name": "b", "schedule": "whenever"})
+    assert bad.status_code == 409 and "Accepted schedules" in bad.json()["detail"]
+    view = client.get("/api/claw/jobs/morning-news").json()
+    assert view["goal"] == "List the news." and view["state"] == ""
+    edit = {"goal": "List two news items.", "schedule": "weekdays 08:30", "deliver": "always"}
+    saved = client.patch("/api/claw/jobs/morning-news", json = edit).json()
+    assert saved["schedule"] == "weekdays 08:30" and saved["deliver"] == "always"
+    refused = client.patch(
+        "/api/claw/jobs/morning-news", json = {"schedule": "never", "deliver": "never"}
+    )
+    assert refused.status_code == 409
+    after = client.get("/api/claw/jobs/morning-news").json()
+    assert after["deliver"] == "always" and after["goal"] == "List two news items."
+    assert client.get("/api/claw/jobs/heartbeat").status_code == 404
+
+
+def test_a_schedule_is_previewed_before_it_is_saved(client):
+    def preview(text):
+        return client.post("/api/claw/schedule/preview", json = {"schedule": text}).json()
+
+    good = preview("mon,thu 18:00")
+    assert good["schedule"] == "Mon, Thu 18:00" and good["next_run_at"] > store.now_ms()
+    assert good["error"] is None
+    assert "Could not read" in preview("someday")["error"]
+    assert "past" in preview("once 2020-01-01 10:00")["error"]
+
+
+def test_quiet_hours_are_validated(client):
+    good = client.patch(
+        "/api/claw/settings", json = {"heartbeat": {"quiet_start": "22:00", "quiet_end": "07:00"}}
+    )
+    assert good.json()["heartbeat"]["quiet_start"] == "22:00"
+    assert client.get("/api/claw/jobs").json()["heartbeat"]["quiet_end"] == "07:00"
+    bad = client.patch("/api/claw/settings", json = {"heartbeat": {"quiet_start": "25:00"}})
+    assert bad.status_code == 422
+    off = client.patch(
+        "/api/claw/settings", json = {"heartbeat": {"quiet_start": None, "quiet_end": None}}
+    )
+    assert off.json()["heartbeat"]["quiet_start"] is None
+
+
 def test_the_heartbeat_runs_now_from_the_jobs_tab(client):
     from core.claw import workspace
 

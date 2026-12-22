@@ -13,6 +13,7 @@ import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { FileGlyph } from "@/lib/file-icon";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
+import { cn } from "@/lib/utils";
 import { WrenchIcon } from "@/lib/wrench-icon";
 import { decideClawApproval } from "../api";
 import { approvalAction, approvalOrigin } from "../approval-text";
@@ -55,6 +56,7 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   const t = useT();
   const { openConversation } = useClawView();
   const [sending, setSending] = useState(false);
+  const [open, setOpen] = useState(false);
   const now = useNow(1000);
   const decide = async (decision: "allow" | "deny") => {
     setSending(true);
@@ -70,6 +72,7 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
     }
   };
   const settled = approval.outcome !== null;
+  const whole = approval.detail ?? approval.summary;
   const origin = approvalOrigin(approval);
   const action = approvalAction(approval);
   return (
@@ -95,11 +98,28 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
           {t(`claw.approvals.origin.${origin.id}`, origin.values)}
         </span>
         <code
-          className="line-clamp-2 whitespace-pre-wrap break-all font-mono text-ui-12 leading-relaxed text-muted-foreground"
-          title={approval.summary}
+          className={cn(
+            "whitespace-pre-wrap break-all font-mono text-ui-12 leading-relaxed text-muted-foreground",
+            open ? "max-h-72 overflow-y-auto rounded-xl bg-muted/60 px-3 py-2" : "line-clamp-2",
+          )}
+          title={open ? undefined : approval.summary}
+          data-claw-approval-detail={open ? "open" : "closed"}
         >
-          {approval.summary}
+          {open ? whole : approval.summary}
         </code>
+        {open && approval.detail_cut ? (
+          <span className="text-ui-12 text-destructive">{t("claw.approvals.detailCut")}</span>
+        ) : null}
+        {approval.detail || whole.includes("\n") || whole.length > 80 ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((shown) => !shown)}
+            className="w-fit cursor-pointer text-ui-12 font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            {open ? t("shell.navigation.showLess") : t("shell.navigation.showMore")}
+          </button>
+        ) : null}
         {approval.host_access ? (
           <span className="flex items-center gap-1.5 text-ui-12 text-destructive">
             <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />

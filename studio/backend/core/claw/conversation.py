@@ -227,7 +227,9 @@ class Conversation:
         window = state.get("context")
         thread_id = await asyncio.to_thread(self.ensure_thread)
         context = claw.context("chat")
-        system = await asyncio.to_thread(claw.system_prompt, "chat", context.workspace)
+        system = await asyncio.to_thread(
+            claw.system_prompt, "chat", context.workspace, None, window
+        )
         history = await asyncio.to_thread(prompt.history_messages, thread_id)
         messages = [{"role": "system", "content": system}, *history]
         if len(messages) == 1:

@@ -3,7 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { useCallback } from "react";
-import { type TranslationKey, useT } from "@/i18n";
+import type { TranslationKey, useT } from "@/i18n";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawRun } from "../types";
@@ -13,13 +13,41 @@ export function useWhen(): (ms: number | null) => string {
   return useCallback((ms: number | null) => clawTime(ms, zone), [zone]);
 }
 
-export function outcomeLabel(run: ClawRun, t: ReturnType<typeof useT>): string {
+/** Why a run failed, in plain words for the codes that have them; the raw error stays in the title. */
+export function failureReason(
+  run: ClawRun,
+  t: ReturnType<typeof useT>,
+): string {
+  switch (run.error_code) {
+    case "no_model":
+    case "model_not_loaded":
+      return t("scheduledTasks.errors.noModel");
+    case "timeout":
+      return /^No (answer within|time left)/.test(run.error ?? "")
+        ? t("scheduledTasks.errors.timeLimit")
+        : t("scheduledTasks.errors.timeout");
+    case "cancelled":
+      return t("scheduledTasks.errors.cancelled");
+    case "interrupted":
+      return t("scheduledTasks.errors.interrupted");
+    default:
+      return run.error || run.error_code || t("scheduledTasks.errors.unknown");
+  }
+}
+
+export function outcomeLabel(
+  run: ClawRun,
+  t: ReturnType<typeof useT>,
+  when: (ms: number | null) => string,
+): string {
   if (run.status === "running") return t("claw.jobs.outcome.running");
-  if (run.status === "queued") return t("claw.jobs.outcome.queued");
+  if (run.status === "queued") {
+    return run.retry_at
+      ? t("claw.jobs.outcome.retrying", { when: when(run.retry_at) })
+      : t("claw.jobs.outcome.queued");
+  }
   if (run.status === "failed") {
-    return t("claw.jobs.outcome.failed", {
-      reason: run.error || run.error_code || "error",
-    });
+    return t("claw.jobs.outcome.failed", { reason: failureReason(run, t) });
   }
   const outcome = (run.outcome ?? "").replace(/-repeat$/, "");
   if ((run.outcome ?? "").endsWith("-repeat"))

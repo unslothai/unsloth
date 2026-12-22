@@ -224,6 +224,19 @@ def execute(name: str, arguments: dict) -> Optional[str]:
     return None
 
 
+def after_edit(arguments: Any, result: str) -> str:
+    """edit_file's result, telling the claw when a file it reads every turn has grown too long."""
+    if current() is None or not isinstance(arguments, dict) or not result.startswith("Edited "):
+        return result
+    from core.claw import workspace
+
+    try:
+        return result + workspace.edit_note(str(arguments.get("path") or ""))
+    except Exception:
+        logger.exception("claw: could not check the edited file's size")
+        return result
+
+
 def _first(args: dict, *names: str) -> Any:
     for key in names:
         value = args.get(key)

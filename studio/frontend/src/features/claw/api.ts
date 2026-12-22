@@ -7,10 +7,12 @@ import type {
   ClawConversation,
   ClawConversationOpening,
   ClawJob,
+  ClawJobDetail,
   ClawJobs,
   ClawMemoryFile,
   ClawPairing,
   ClawRun,
+  ClawSchedulePreview,
   ClawSettings,
   ClawStatus,
   DeepPartial,
@@ -92,13 +94,23 @@ export const cancelTelegramPairing = () =>
 export const unpairTelegram = () => call<{ unpaired: true }>("/telegram/owner", json("DELETE"));
 
 export const getClawJobs = () => call<ClawJobs>("/jobs");
+export const getClawJob = (slug: string) =>
+  call<ClawJobDetail>(`/jobs/${encodeURIComponent(slug)}`);
+export const createClawJob = (job: {
+  name: string;
+  schedule: string;
+  goal: string;
+  deliver: ClawJob["deliver"];
+}) => call<ClawJob>("/jobs", json("POST", job));
+export const previewClawSchedule = (schedule: string) =>
+  call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
 export const getClawJobRuns = (slug: string) =>
   call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=20`);
 export const clawJobAction = (slug: string, action: "run" | "pause" | "resume") =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}/${action}`, json("POST"));
 export const patchClawJob = (
   slug: string,
-  patch: { deliver?: ClawJob["deliver"]; timeout_minutes?: number },
+  patch: { deliver?: ClawJob["deliver"]; timeout_minutes?: number; schedule?: string; goal?: string },
 ) => call<ClawJob>(`/jobs/${encodeURIComponent(slug)}`, json("PATCH", patch));
 export const deleteClawJob = (slug: string) =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}`, json("DELETE"));

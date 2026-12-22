@@ -4,9 +4,6 @@
 import "@/i18n/en/surfaces";
 import {
   ArrowLeft01Icon,
-  Settings01Icon,
-  Clock01Icon,
-  BellIcon,
   TrashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -14,8 +11,7 @@ import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isVali
 import { toast } from "sonner";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
-import { type SegmentedTabOption, SegmentedTabsList } from "@/components/segmented-tabs";
-import { Tabs } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -29,7 +25,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
 import { type TranslationKey, useT } from "@/i18n";
-import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { FileGlyph } from "@/lib/file-icon";
 import { cn } from "@/lib/utils";
 import { deleteClawConversation, getClawJobs, listClawConversations, listClawFiles } from "../api";
@@ -123,12 +118,7 @@ export function useOpenPanel(): (tab: PanelTab) => void {
 /** Memory and Settings share one Settings tab; their panes stay apart in the URL so old links land. */
 type VisibleTab = "activity" | "chats" | "jobs" | "customize";
 
-const TAB_ICONS: Record<VisibleTab, ReactNode> = {
-  activity: <HugeiconsIcon icon={BellIcon} strokeWidth={1.75} className="size-icon" />,
-  chats: <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-icon" />,
-  jobs: <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-icon" />,
-  customize: <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />,
-};
+const VISIBLE_TABS: readonly VisibleTab[] = ["activity", "chats", "jobs", "customize"];
 
 type FilterKind = "progress" | "attention" | "completed";
 type Filter = { kind: FilterKind | null; hideScheduled: boolean };
@@ -225,7 +215,7 @@ export function ClawSidePanel(): ReactElement {
   const visible: VisibleTab = tab === "memory" || tab === "settings" ? "customize" : tab;
   const labels: Record<VisibleTab, string> = {
     activity: t("claw.panel.activity"),
-    chats: t("claw.conversations.menu"),
+    chats: t("characters.profile.chats"),
     jobs: t("claw.tabs.jobs"),
     customize: t("claw.tabs.settings"),
   };
@@ -274,31 +264,31 @@ export function ClawSidePanel(): ReactElement {
         <Tabs
           value={visible}
           onValueChange={(value) => openPanel(value === "customize" ? "settings" : (value as Exclude<VisibleTab, "customize">))}
-          className="mx-5 mt-5 mb-3 flex shrink-0 items-center"
+          className="mt-5 shrink-0"
         >
-          <SegmentedTabsList
-            value={visible}
-            ariaLabel={t("claw.tabs.label")}
-            className="w-fit [&>button]:flex-none [&>button]:px-4"
-            options={
-              (["activity", "chats", "jobs", "customize"] as const).map((value) => ({
-                value,
-                label: (
-                  <span className="relative flex items-center justify-center" title={labels[value]}>
-                    {TAB_ICONS[value]}
-                    <span className="sr-only">{labels[value]}</span>
-                    {value === "activity" && waiting > 0 ? (
-                      <span className="absolute -top-1 -right-1.5 size-2 rounded-full bg-amber-500 ring-2 ring-background" />
-                    ) : null}
+          <TabsList
+            unstyled={true}
+            aria-label={t("claw.tabs.label")}
+            className="flex w-full items-stretch border-b border-border/60 px-3"
+          >
+            {VISIBLE_TABS.map((value) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                title={labels[value]}
+                className="h-10 min-w-0 flex-auto cursor-pointer rounded-none px-2 py-0 text-ui-13 [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-1.5"
+                indicatorClassName="inset-x-2 top-auto -bottom-px h-0.5 rounded-full bg-foreground"
+                data-claw-tab={value}
+              >
+                <span className="truncate">{labels[value]}</span>
+                {value === "activity" && waiting > 0 ? (
+                  <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white tabular-nums">
+                    {waiting}
                   </span>
-                ),
-              })) as [
-                SegmentedTabOption<VisibleTab>,
-                SegmentedTabOption<VisibleTab>,
-                ...SegmentedTabOption<VisibleTab>[],
-              ]
-            }
-          />
+                ) : null}
+              </TabsTrigger>
+            ))}
+          </TabsList>
         </Tabs>
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" data-claw-panel-scroll="">
@@ -400,7 +390,7 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
       facts.push(
         <span
           key="context"
-          className="tabular-nums"
+          className={cn("tabular-nums", tokens > window * 0.85 && "text-amber-600 dark:text-amber-400")}
           title={t("claw.status.contextTitle", {
             tokens: formatTokenCountFull(tokens),
             window: formatTokenCountFull(window),
@@ -441,11 +431,6 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
       {status?.running && model?.state === "loading" ? (
         <span className="mt-1 text-ui-12 text-muted-foreground">
           {t("claw.status.modelLoading", { model: modelLabel(model.name ?? model.id) || t("claw.status.modelUnknown") })}
-        </span>
-      ) : null}
-      {status?.running && model?.state === "ready" && model.loaded_instead && model.name ? (
-        <span className="mt-1 text-ui-12 text-muted-foreground" data-claw-model-instead="">
-          {t("claw.status.modelInstead", { model: modelLabel(model.name) })}
         </span>
       ) : null}
     </div>
@@ -560,7 +545,7 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
               ) : run ? (
                 <>
                   <span className={cn(failed && "text-destructive", verdictDot(run) === "bg-primary" && "text-primary")}>
-                    {outcomeLabel(run, t)}
+                    {outcomeLabel(run, t, when)}
                   </span>
                   {run.started_at ? ` · ${when(run.started_at)}` : null}
                 </>

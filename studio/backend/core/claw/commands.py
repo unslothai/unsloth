@@ -50,6 +50,8 @@ class CommandRouter:
             if heartbeat.get("enabled")
             else "off"
         )
+        if heartbeat.get("enabled") and heartbeat.get("quiet_start") and heartbeat.get("quiet_end"):
+            beat += f", quiet {heartbeat['quiet_start']} to {heartbeat['quiet_end']}"
         folder = workspace.workspace_dir() if store.get_state(workspace.PROJECT_STATE_KEY) else None
         folder = str(folder or "none")
         if folder.startswith(str(Path.home()) + os.sep):

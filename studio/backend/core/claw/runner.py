@@ -16,7 +16,7 @@ from loggers import get_logger
 from core.claw import engine, jobs, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import save_message
-from core.claw.engine import TurnFailed, answer_parts, chat_sampling
+from core.claw.engine import TRANSIENT_CODES, TurnFailed, answer_parts, chat_sampling
 from core.claw.lane import _file_view, final_text, reply_text
 from core.claw.live import RunMirror
 from core.claw.models import is_connection
@@ -29,6 +29,8 @@ logger = get_logger(__name__)
 
 JOB_POLL_S = 15.0
 MIN_NUDGE_S = 5.0
+# Waits before a run that failed without doing anything starts again.
+RETRY_DELAYS_S = (60, 300, 900)
 
 
 class JobRunner:
@@ -44,10 +46,12 @@ class JobRunner:
 
     async def loop(self) -> None:
         claw = self.claw
-        limit = max(1, int((claw.config.get("jobs") or {}).get("max_parallel") or 2))
+        for run in await asyncio.to_thread(store.interrupted_runs):
+            await self.give_up(run)
         while claw.running:
             self.wake.clear()
-            await asyncio.to_thread(store.claim_due_runs, store.now_ms(), _following_run)
+            limit = max(1, int((claw.config.get("jobs") or {}).get("max_parallel") or 2))
+            await asyncio.to_thread(store.claim_due_runs, store.now_ms(), self.following_run)
             for run in await asyncio.to_thread(store.queued_runs):
                 if run["jobId"] in self.tasks or len(self.tasks) >= limit:
                     continue
@@ -70,6 +74,36 @@ class JobRunner:
             except asyncio.TimeoutError:
                 pass
 
+    async def give_up(self, run: dict) -> None:
+        """A run Studio died under every time it started is reported instead of started again."""
+        job = await asyncio.to_thread(store.get_job_by_id, run["jobId"])
+        if job is None:
+            return
+        error = f"Studio stopped {run['restarts'] + 1} times while this run was going."
+        await self.settle_job(job, run, "failed", None, "", "interrupted", error, [])
+
+    def following_run(self, job: dict) -> Optional[int]:
+        """The run after the one now due; a heartbeat's lands after its quiet hours."""
+        from core.claw.schedule_text import next_run_ms
+
+        now = store.now_ms()
+        try:
+            following = next_run_ms(
+                job["schedule"],
+                job["timezone"],
+                max(now, job["nextRunAt"] or now),
+                job.get("anchorAt"),
+            )
+        except Exception:
+            return None
+        return self.after_quiet(job, following)
+
+    def after_quiet(self, job: dict, at: Optional[int]) -> Optional[int]:
+        if at is None or job["kind"] != "heartbeat":
+            return at
+        settings = self.claw.config.get("heartbeat") or {}
+        return jobs.quiet_until(settings, job["timezone"], at) or at
+
     def job_done(self, job_id: str) -> None:
         self.tasks.pop(job_id, None)
         self.slugs.pop(job_id, None)
@@ -85,11 +119,14 @@ class JobRunner:
         context, cancel, mirror, thread_id = None, threading.Event(), None, None
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
+        worked = False
         # Everything after the claim is inside the try, so a failure never leaves the run queued.
         try:
             if kind == "heartbeat":
                 tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
-                if not tasks and run["source"] == "schedule":
+                now = store.now_ms()
+                quiet = self.after_quiet(job, now) != now
+                if (quiet or not tasks) and run["source"] == "schedule":
                     await asyncio.to_thread(store.delete_run, run["id"])
                     return
             recent = await asyncio.to_thread(store.recent_runs, job["id"], 2)
@@ -130,7 +167,7 @@ class JobRunner:
                     await asyncio.to_thread(store.last_delivered_message, job["id"]),
                 )
             else:
-                user = await asyncio.to_thread(jobs.run_user_message, job, started, previous)
+                user = await asyncio.to_thread(jobs.run_user_message, job, started, previous, run)
             user_id = str(uuid.uuid4())
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
             await asyncio.to_thread(
@@ -142,6 +179,7 @@ class JobRunner:
                 "heartbeat" if kind == "heartbeat" else "job",
                 context.workspace,
                 job["timezone"],
+                state.get("context"),
             )
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             mirror = await RunMirror.open(
@@ -160,6 +198,7 @@ class JobRunner:
             result = await self.job_turn(
                 job, run["id"], messages, context, cancel, state, thread_id, clock, mirror
             )
+            worked = True
             if context.job_done is None and claw.running:
                 done = prompt._assistant_messages(
                     [*result.steps, {"type": "text", "text": final_text(result.content)}],
@@ -243,7 +282,37 @@ class JobRunner:
         if thread_id is not None:
             claw.broker.expire_turn(thread_id, chat_only = False)
         files = context.files if context is not None else []
+        worked = worked or any(part.get("type") == "tool-call" for part in parts)
+        if (
+            status == "failed"
+            and not worked
+            and await self.retry_later(job, run, error_code, error)
+        ):
+            return
         await self.settle_job(job, run, status, outcome, message, error_code, error, files)
+
+    async def retry_later(
+        self, job: dict, run: dict, code: Optional[str], error: Optional[str]
+    ) -> bool:
+        """Queue a run that never got to work (no model, connection lost, busy) to start again soon, unless its schedule comes round before that. Never after a tool call: it may have changed something."""
+        attempt = int(run.get("attempt") or 0)
+        if code not in TRANSIENT_CODES or attempt >= len(RETRY_DELAYS_S):
+            return False
+        fresh = await asyncio.to_thread(store.get_job_by_id, job["id"])
+        if fresh is None or (not fresh["enabled"] and run["source"] == "schedule"):
+            return False
+        at = store.now_ms() + int(RETRY_DELAYS_S[attempt] * 1000)
+        if fresh["enabled"] and fresh["nextRunAt"] and fresh["nextRunAt"] <= at:
+            return False
+        await asyncio.to_thread(store.retry_run, run["id"], at, code, error)
+        minutes = max(1, round(RETRY_DELAYS_S[attempt] / 60))
+        self.claw.emit(
+            "job_run",
+            f"{job['slug']}: failed ({code}), trying again in {minutes} min",
+            job = job["slug"],
+            phase = "retrying",
+        )
+        return True
 
     async def wait_model(self, job: dict, cancel: threading.Event) -> dict:
         if job.get("model") and is_connection(job["model"]):
@@ -332,6 +401,10 @@ class JobRunner:
                 claw.delivery.wake(row["channel"])
 
         if status == "failed":
+            if run.get("attempt"):
+                error = (
+                    f"{(error or error_code or '').rstrip('.')} (tried {run['attempt'] + 1} times)."
+                )
             failures = int(fresh.get("consecutiveFailures") or 0) + 1
             await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = failures)
             if failures == 1 and job["deliver"] != "never":
@@ -423,14 +496,14 @@ class JobRunner:
 
     def sync_heartbeat(self) -> None:
         claw = self.claw
+        from core.claw.schedule_text import next_run_ms
+
         settings = claw.config.get("heartbeat") or {}
         minutes = max(5, min(1440, int(settings.get("every_minutes") or 30)))
         schedule = {"kind": "interval", "minutes": minutes}
         job = store.get_job(jobs.HEARTBEAT_SLUG)
         enabled = bool(settings.get("enabled"))
         if job is None:
-            from core.claw.schedule_text import next_run_ms
-
             job = store.create_job(
                 jobs.HEARTBEAT_SLUG,
                 "Heartbeat",
@@ -441,18 +514,27 @@ class JobRunner:
                 kind = "heartbeat",
                 timeout_s = 600,
             )
-            if not enabled:
-                store.update_job(job["id"], enabled = False)
+            fields = {"enabled": enabled}
+            if enabled:
+                fields["nextRunAt"] = self.after_quiet(job, job["nextRunAt"])
+            store.update_job(job["id"], **fields)
             return
         fields: dict[str, Any] = {"enabled": enabled, "timezone": claw.timezone}
         turned_on = enabled and not job["enabled"]
         if turned_on:
             fields["consecutiveFailures"] = 0
+        now = store.now_ms()
+        anchor = job.get("anchorAt")
         if job["schedule"] != schedule or turned_on or (enabled and not job["nextRunAt"]):
-            from core.claw.schedule_text import next_run_ms
             fields["schedule"] = schedule
-            fields["nextRunAt"] = fields["anchorAt"] = next_run_ms(
-                schedule, claw.timezone, store.now_ms()
+            anchor = fields["nextRunAt"] = fields["anchorAt"] = next_run_ms(
+                schedule, claw.timezone, now
+            )
+        # Recomputed from the anchor, as the quiet hours may just have changed; an overdue check stays due.
+        if enabled and (fields.get("nextRunAt") or job["nextRunAt"]) > now:
+            moved = {**job, "timezone": claw.timezone}
+            fields["nextRunAt"] = self.after_quiet(
+                moved, next_run_ms(schedule, claw.timezone, now, anchor)
             )
         store.update_job(job["id"], **fields)
 
@@ -467,14 +549,3 @@ def _delivery(kind: str, job: dict, text: str, files: list[dict]) -> dict:
         "files": files,
         "at": store.now_ms(),
     }
-
-
-def _following_run(job: dict) -> Optional[int]:
-    from core.claw.schedule_text import next_run_ms
-    now = store.now_ms()
-    try:
-        return next_run_ms(
-            job["schedule"], job["timezone"], max(now, job["nextRunAt"] or now), job.get("anchorAt")
-        )
-    except Exception:
-        return None

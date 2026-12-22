@@ -684,6 +684,129 @@ def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
     )
 
 
+def test_a_long_memory_file_keeps_its_newest_lines_and_says_what_is_hidden(ws):
+    lines = [f"- fact {i} " + "x" * 40 for i in range(400)]
+    (ws / "MEMORY.md").write_text("# Memory\n" + "\n".join(lines) + "\n")
+    shown = dict(workspace.persona_sections(True))["MEMORY.md"]
+    assert "- fact 0 " in shown and "- fact 399 " in shown and "- fact 200 " not in shown
+    assert "its middle is not shown" in shown and "edit_file" in shown
+    assert len(shown.encode()) < workspace.MEMORY_CAP + 300
+
+
+def test_a_nearly_full_memory_file_shows_its_size(ws):
+    (ws / "MEMORY.md").write_text("x" * 7500)
+    (heading,) = [name for name, _ in workspace.persona_sections(True) if "MEMORY" in name]
+    assert heading.startswith("MEMORY.md (7.3 KB of 8 KB used")
+
+
+def test_persona_files_shrink_to_a_small_window(ws):
+    for name, cap in [*workspace.PERSONA_FILES, ("MEMORY.md", workspace.MEMORY_CAP)]:
+        (ws / name).write_text(f"{name}\n" + "word " * (cap // 5))
+    (ws / "USER.md").write_text("- Name: Ada")
+    whole = sum(len(text) for _, text in workspace.persona_sections(True))
+    small = dict(workspace.persona_sections(True, 8192))
+    assert sum(len(text) for text in small.values()) < 8192 + 6 * 250 < whole
+    assert small["USER.md"] == "- Name: Ada"
+    assert sum(len(t) for _, t in workspace.persona_sections(True, 131072)) == whole
+
+
+def test_an_edit_that_overfills_memory_tells_the_model(ws):
+    from core.inference.tools import _edit_file  # noqa: F401  the receipt this extends
+
+    (ws / "MEMORY.md").write_text("y" * 9000)
+    (ws / "notes.md").write_text("y" * 9000)
+    token = tools.activate(_context(ws))
+    try:
+        told = tools.after_edit({"path": "MEMORY.md"}, "Edited ./MEMORY.md (1 replacement)")
+        assert "over the 8 KB you are shown" in told
+        assert tools.after_edit({"path": "notes.md"}, "Edited ./notes.md") == "Edited ./notes.md"
+        assert tools.after_edit({"path": "MEMORY.md"}, "Error: no match") == "Error: no match"
+    finally:
+        tools.deactivate(token)
+    assert tools.after_edit({"path": "MEMORY.md"}, "Edited ./MEMORY.md") == "Edited ./MEMORY.md"
+
+
+def test_changing_the_focus_keeps_a_long_goal_whole():
+    goal = "\n".join(f"step {i}" for i in range(2000))
+    workspace.write_job_goal("long", goal)
+    workspace.set_job_focus("long", "now this")
+    assert workspace.read_job_goal("long") == (goal, "now this")
+
+
+def test_a_goal_too_long_to_be_shown_is_refused():
+    text = jobs.manage(
+        {"action": "add", "name": "big", "schedule": "every 1h", "goal": "x" * 9000}, "UTC"
+    )
+    assert text.startswith("Error: goal is too long") and store.get_job("big") is None
+
+
+def test_done_heartbeat_tasks_do_not_pile_up(ws):
+    for i in range(workspace.HEARTBEAT_DONE_KEEP + 5):
+        workspace.heartbeat_add(f"task number {i} of many")
+        workspace.heartbeat_done(f"task number {i} of many")
+    text = (ws / "HEARTBEAT.md").read_text()
+    assert text.count("- [x]") == workspace.HEARTBEAT_DONE_KEEP
+    assert "task number 4 of" not in text and "task number 24 of" in text
+    assert "## Active" in text and workspace.heartbeat_tasks() == []
+
+
+@pytest.mark.parametrize(
+    ("clock", "start", "end", "until"),
+    [
+        ("23:30", "22:00", "07:00", "07:00"),
+        ("06:59", "22:00", "07:00", "07:00"),
+        ("07:00", "22:00", "07:00", None),
+        ("13:00", "12:00", "14:30", "14:30"),
+        ("12:00", "22:00", "07:00", None),
+        ("23:30", "22:00", None, None),
+        ("23:30", "22:00", "22:00", None),
+    ],
+)
+def test_quiet_hours(clock, start, end, until):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    hour, minute = map(int, clock.split(":"))
+    at = datetime(2026, 12, 21, hour, minute, tzinfo = ZoneInfo("Europe/Berlin"))
+    ms = int(at.timestamp() * 1000)
+    ends = jobs.quiet_until({"quiet_start": start, "quiet_end": end}, "Europe/Berlin", ms)
+    if until is None:
+        assert ends is None
+    else:
+        assert 0 < ends - ms < 24 * jobs.HOUR_MS
+        assert store.local_time(ends, "Europe/Berlin").strftime("%H:%M") == until
+
+
+def test_finished_one_time_jobs_are_done_then_removed():
+    jobs.manage({"action": "add", "name": "ping", "schedule": "in 20m", "goal": "g"}, "UTC")
+    job = store.get_job("ping")
+    store.update_job(job["id"], nextRunAt = None)
+    store.request_run(job["id"])
+    (run,) = store.queued_runs()
+    store.finish_run(run["id"], "succeeded", outcome = "nothing")
+    assert "1 done" in jobs.list_text() and "next" not in jobs.list_text()
+    assert "new schedule" in jobs.manage({"action": "resume", "name": "ping"}, "UTC")
+    assert jobs.prune_finished() == 0
+    with store.connect() as conn:
+        conn.execute(
+            "UPDATE claw_job_runs SET finished_at = finished_at - ?", (jobs.FINISHED_KEEP_MS + 1,)
+        )
+    assert jobs.prune_finished() == 1 and store.get_job("ping") is None
+
+
+def test_tables_from_before_retries_get_the_new_columns():
+    from storage import studio_db
+
+    with studio_db.connection() as conn:
+        for statement in store._SCHEMA:
+            conn.execute(statement)
+    store._schema_ready.clear()
+    jobs.manage({"action": "add", "name": "old", "schedule": "every 1h", "goal": "g"}, "UTC")
+    store.request_run(store.get_job("old")["id"])
+    (run,) = store.queued_runs()
+    assert run["attempt"] == 0 and run["retryAt"] is None and run["restarts"] == 0
+
+
 def test_heartbeat_tasks_are_marked_done_by_text_not_position():
     for task in ("Check the render", "Watch the GPU price", "Tell me when the upload ends"):
         workspace.heartbeat_add(task)

@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useAskClaw } from "../chat/use-ask-claw";
 import { createWakeDedupe } from "@/lib/wake-dedupe";
 import { ClawApiError, getClawFile, listClawFiles, saveClawFile } from "../api";
 import { onClawEffect, useClawStore } from "../store";
@@ -28,6 +29,9 @@ export const DESCRIPTION_KEYS: Record<string, string> = {
 function kb(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${Number((bytes / 1024).toFixed(1))} KB`;
 }
+
+// As the backend: past this share of the limit the model is told to shorten the file.
+const NEARLY_FULL = 0.8;
 
 interface Opened {
   name: string;
@@ -159,6 +163,8 @@ export function ClawMemoryPane(): ReactElement {
   };
   const bytes = new TextEncoder().encode(draft).length;
   const overCap = opened?.cap != null && bytes > opened.cap;
+  const nearCap = opened?.cap != null && bytes >= opened.cap * NEARLY_FULL;
+  const ask = useAskClaw();
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-6 pb-10 font-heading @container/memory max-sm:px-4" data-claw-pane="memory">
       <div className="flex flex-col gap-0.5">
@@ -263,7 +269,20 @@ export function ClawMemoryPane(): ReactElement {
               </span>
             ) : null}
             {overCap && opened?.cap != null ? (
-              <span className="text-amber-600 dark:text-amber-400">{t("claw.memory.overCap", { cap: kb(opened.cap), name })}</span>
+              <span className="text-amber-600 dark:text-amber-400">{t("claw.memory.overCap", { name })}</span>
+            ) : null}
+            {nearCap && !dirty && opened?.cap != null ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="rounded-full"
+                onClick={() =>
+                  ask(t("claw.memory.tidyPrompt", { file: opened.name, cap: kb(opened.cap ?? 0) }))
+                }
+                data-claw-tidy=""
+              >
+                {t("claw.memory.tidy", { name })}
+              </Button>
             ) : null}
             <span
               className={cn("tabular-nums", overCap && "text-amber-600 dark:text-amber-400")}

@@ -77,7 +77,17 @@ _SCHEMA = (
         payload_json TEXT NOT NULL)""",
 )
 
+# Columns added after the tables first shipped: CREATE TABLE IF NOT EXISTS leaves an old table as it is.
+_ADDED_COLUMNS = (
+    ("claw_inbound", "restarts", "INTEGER NOT NULL DEFAULT 0"),
+    ("claw_job_runs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
+    ("claw_job_runs", "attempt", "INTEGER NOT NULL DEFAULT 0"),
+    ("claw_job_runs", "not_before", "INTEGER"),
+)
+
 RUN_HISTORY_LIMIT = 50
+# Work that was running when Studio died this many times is given up: it may be what kills it.
+MAX_RESTARTS = 2
 
 _schema_lock = threading.Lock()
 _schema_ready: set[str] = set()
@@ -104,6 +114,10 @@ def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
             with _schema_lock:
                 for statement in _SCHEMA:
                     conn.execute(statement)
+                for table, column, kind in _ADDED_COLUMNS:
+                    known = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    if column not in known:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 conn.commit()
                 _schema_ready.add(key)
         if begin:
@@ -273,12 +287,29 @@ def claim_inbound(ids: list[str]) -> list[str]:
         ]
 
 
+def give_up_running() -> int:
+    """At start-up, before requeue_running: messages Studio already died under MAX_RESTARTS times fail (/retry answers them)."""
+    with connect() as conn:
+        return conn.execute(
+            "UPDATE claw_inbound SET status = 'failed' WHERE status = 'running' AND restarts >= ?",
+            (MAX_RESTARTS,),
+        ).rowcount
+
+
 def requeue_running() -> int:
     """At start-up nothing runs yet: a message a turn had taken but not answered is answered now."""
     with connect() as conn:
         return conn.execute(
-            "UPDATE claw_inbound SET status = 'queued' WHERE status = 'running'"
+            "UPDATE claw_inbound SET status = 'queued', restarts = restarts + 1"
+            " WHERE status = 'running'"
         ).rowcount
+
+
+def release_running() -> None:
+    """A clean stop: what was running continues at the next start, and does not count as a crash."""
+    with connect() as conn:
+        for table in ("claw_inbound", "claw_job_runs"):
+            conn.execute(f"UPDATE {table} SET status = 'queued' WHERE status = 'running'")
 
 
 def requeue_failed(thread_id: str, binding: Binding) -> int:
@@ -286,7 +317,8 @@ def requeue_failed(thread_id: str, binding: Binding) -> int:
     where, args = _owned(binding)
     with connect() as conn:
         return conn.execute(
-            f"UPDATE claw_inbound SET status = 'queued' WHERE status = 'failed' AND {where}"
+            "UPDATE claw_inbound SET status = 'queued', restarts = 0"
+            f" WHERE status = 'failed' AND {where}"
             " AND thread_id IS ? AND created_at > (SELECT COALESCE(MAX(created_at), 0) FROM"
             f" claw_inbound WHERE {where} AND status NOT IN ('failed', 'removed'))",
             (*args, thread_id, *args),
@@ -526,10 +558,11 @@ def claim_due_runs(now: int, following: Callable[[dict], Optional[int]]) -> int:
 
 
 def next_due_at() -> Optional[int]:
+    """When the next scheduled run or waiting retry is due."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT MIN(next_run_at) AS due FROM claw_jobs WHERE enabled = 1"
-            " AND next_run_at IS NOT NULL"
+            "SELECT MIN(due) AS due FROM (SELECT next_run_at AS due FROM claw_jobs WHERE enabled = 1"
+            " UNION ALL SELECT not_before FROM claw_job_runs WHERE status = 'queued')"
         ).fetchone()
     return row["due"] if row else None
 
@@ -550,18 +583,30 @@ def _run_from_row(row: sqlite3.Row) -> dict:
         "error": row["error"],
         "threadId": row["thread_id"],
         "scheduledFor": row["scheduled_for"],
+        "attempt": row["attempt"],
+        "retryAt": row["not_before"] if row["status"] == "queued" else None,
+        "restarts": row["restarts"],
     }
 
 
 def request_run(job_id: str) -> Optional[dict]:
-    """Queue a manual run; None when the job already has one queued or running."""
+    """Queue a manual run, or start a waiting retry now; None when the job already has a run queued or running."""
     with connect("BEGIN IMMEDIATE") as conn:
         busy = conn.execute(
-            "SELECT 1 FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', 'running')",
+            "SELECT * FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', 'running')",
             (job_id,),
         ).fetchone()
         if busy:
-            return None
+            if busy["status"] != "queued" or (busy["not_before"] or 0) <= now_ms():
+                return None
+            # Manual from here on: it also runs when the job was paused while the retry waited.
+            conn.execute(
+                "UPDATE claw_job_runs SET not_before = NULL, source = 'manual' WHERE id = ?",
+                (busy["id"],),
+            )
+            return _run_from_row(
+                conn.execute("SELECT * FROM claw_job_runs WHERE id = ?", (busy["id"],)).fetchone()
+            )
         run_id = str(uuid.uuid4())
         conn.execute(
             "INSERT INTO claw_job_runs (id, job_id, source, status, created_at)"
@@ -573,26 +618,59 @@ def request_run(job_id: str) -> Optional[dict]:
 
 
 def queued_runs() -> list[dict]:
+    """Runs to start now; a retry still waiting for its time is not one."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM claw_job_runs WHERE status = 'queued' ORDER BY created_at"
+            "SELECT * FROM claw_job_runs WHERE status = 'queued'"
+            " AND (not_before IS NULL OR not_before <= ?) ORDER BY created_at",
+            (now_ms(),),
         ).fetchall()
     return [_run_from_row(row) for row in rows]
 
 
 def requeue_running_runs() -> int:
-    """At start-up nothing runs yet: a run cut short by a stop or a crash runs again."""
+    """At start-up nothing runs yet: a run cut short by a crash runs again. One Studio already died under MAX_RESTARTS times stays "running" for interrupted_runs."""
     with connect() as conn:
         return conn.execute(
-            "UPDATE claw_job_runs SET status = 'queued' WHERE status = 'running'"
+            "UPDATE claw_job_runs SET status = 'queued', restarts = restarts + 1"
+            " WHERE status = 'running' AND restarts < ?",
+            (MAX_RESTARTS,),
         ).rowcount
 
 
+def interrupted_runs() -> list[dict]:
+    """Runs requeue_running_runs gave up on, for the runner to report as failed before it starts any."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM claw_job_runs WHERE status = 'running' AND restarts >= ?",
+            (MAX_RESTARTS,),
+        ).fetchall()
+    return [_run_from_row(row) for row in rows]
+
+
 def start_run(run_id: str, thread_id: str) -> None:
+    from storage.studio_db import delete_chat_threads_in
+    with connect() as conn:
+        before = conn.execute(
+            "SELECT thread_id FROM claw_job_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        conn.execute(
+            "UPDATE claw_job_runs SET status = 'running', started_at = ?, thread_id = ?,"
+            " not_before = NULL WHERE id = ?",
+            (now_ms(), thread_id, run_id),
+        )
+        # An earlier attempt's thread would be left with no run pointing at it.
+        if before is not None and before["thread_id"]:
+            delete_chat_threads_in(conn, [before["thread_id"]])
+
+
+def retry_run(run_id: str, at: int, error_code: str, error: Optional[str]) -> None:
+    """Put a run that failed before doing anything back in the queue, to start at `at`."""
     with connect() as conn:
         conn.execute(
-            "UPDATE claw_job_runs SET status = 'running', started_at = ?, thread_id = ? WHERE id = ?",
-            (now_ms(), thread_id, run_id),
+            "UPDATE claw_job_runs SET status = 'queued', attempt = attempt + 1, not_before = ?,"
+            " error_code = ?, error = ? WHERE id = ?",
+            (at, error_code, error, run_id),
         )
 
 

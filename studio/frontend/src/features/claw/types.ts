@@ -8,6 +8,9 @@ export interface ClawApproval {
   kind: "tool" | "browser";
   tool: string;
   summary: string;
+  /** The whole call, when the summary leaves something out. */
+  detail?: string | null;
+  detail_cut?: boolean;
   origin: string;
   host_access: boolean;
   thread_id: string;
@@ -113,7 +116,12 @@ export interface ClawSettings {
   };
   chat: { max_tool_calls: number };
   jobs: { max_parallel: number; default_timeout_s: number };
-  heartbeat: { enabled: boolean; every_minutes: number };
+  heartbeat: {
+    enabled: boolean;
+    every_minutes: number;
+    quiet_start: string | null;
+    quiet_end: string | null;
+  };
   notify: { telegram: boolean };
   approvals: {
     mode: "risky" | "all" | "never";
@@ -139,6 +147,8 @@ export interface ClawRun {
   error: string | null;
   error_code: string | null;
   delivered: boolean;
+  /** Failed before doing anything; it starts again then. */
+  retry_at: number | null;
 }
 
 export interface ClawJob {
@@ -147,6 +157,8 @@ export interface ClawJob {
   kind: "job" | "heartbeat";
   schedule: string;
   enabled: boolean;
+  /** A one-time job whose time has come. */
+  finished: boolean;
   deliver: "on_finding" | "always" | "never";
   timeout_minutes: number;
   next_run_at: number | null;
@@ -155,11 +167,25 @@ export interface ClawJob {
   last_run: ClawRun | null;
 }
 
+export interface ClawJobDetail extends ClawJob {
+  goal: string;
+  focus: string;
+  state: string;
+}
+
+export interface ClawSchedulePreview {
+  schedule: string | null;
+  next_run_at: number | null;
+  error: string | null;
+}
+
 export interface ClawJobs {
   jobs: ClawJob[];
   heartbeat: {
     enabled: boolean;
     every_minutes: number;
+    quiet_start: string | null;
+    quiet_end: string | null;
     next_run_at: number | null;
     running: ClawJob["running"];
     last_run: ClawRun | null;

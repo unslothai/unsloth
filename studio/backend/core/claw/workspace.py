@@ -31,6 +31,10 @@ MEMORY_CAP = 8192
 HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
+HEARTBEAT_DONE_KEEP = 20
+# Past this share of its cap, a file is shown with its size, so the model tidies it before it is cut.
+NEARLY_FULL = 0.8
+MIN_FILE_SHARE = 512
 
 TEMPLATES: dict[str, str] = {
     "IDENTITY.md": """# Identity
@@ -126,12 +130,27 @@ def _write(name: str, text: str) -> None:
     file_history._safe_write(os.path.realpath(root), name, text.encode("utf-8"), None)
 
 
-def _capped(name: str, raw: bytes, cap: int) -> str:
+def _kb(size: int) -> str:
+    return f"{size / 1024:.1f}".removesuffix(".0") + " KB"
+
+
+def _capped(
+    name: str,
+    raw: bytes,
+    cap: int,
+    advice: str = "",
+) -> str:
+    """The text, or its start and its end around a note: what was written last is at the end."""
     if len(raw) <= cap:
         return raw.decode("utf-8", "replace").strip()
-    cut = raw[:cap].decode("utf-8", "ignore")
-    cut = cut.rsplit("\n", 1)[0] if "\n" in cut else cut
-    return f"{cut.strip()}\n[{name} truncated at {cap // 1024} KB; the rest is not shown]"
+    head = raw[: cap * 2 // 3].decode("utf-8", "ignore")
+    tail = raw[-(cap // 3) :].decode("utf-8", "ignore")
+    # Whole lines, unless one very long line would take most of the text with it.
+    line_end, line_start = head.rfind("\n"), tail.find("\n") + 1
+    head = head[:line_end] if line_end > len(head) // 2 else head
+    tail = tail[line_start:] if line_start < len(tail) // 2 else tail
+    note = f"[... {name} is {_kb(len(raw))} and only {_kb(cap)} fit here: its middle is not shown.{advice} ...]"
+    return f"{head.strip()}\n\n{note}\n\n{tail.strip()}"
 
 
 def read_capped(path: Path, cap: int) -> str:
@@ -141,14 +160,76 @@ def read_capped(path: Path, cap: int) -> str:
         return ""
 
 
-def persona_sections(include_memory: bool) -> list[tuple[str, str]]:
-    files = [*PERSONA_FILES, *([(MEMORY_FILE, MEMORY_CAP)] if include_memory else [])]
+def file_cap(name: str) -> Optional[int]:
+    return {**dict(PERSONA_FILES), MEMORY_FILE: MEMORY_CAP}.get(name)
+
+
+def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
+    """Bytes of each file that fit `budget`: small files whole, the rest in proportion to their caps."""
+    caps = {name: file_cap(name) or 0 for name in sizes}
+    wanted = {name: min(size, caps[name]) for name, size in sizes.items()}
+    if sum(wanted.values()) <= budget:
+        return caps
+    left, open_names, shares = budget, set(wanted), {}
+    while open_names:
+        weight = sum(caps[name] for name in open_names)
+        fits = {name for name in open_names if wanted[name] <= left * caps[name] // weight}
+        if not fits:
+            for name in open_names:
+                shares[name] = max(MIN_FILE_SHARE, left * caps[name] // weight)
+            break
+        for name in fits:
+            shares[name] = caps[name]
+            left -= wanted[name]
+        open_names -= fits
+    return shares
+
+
+def persona_sections(include_memory: bool, window: Optional[int] = None) -> list[tuple[str, str]]:
+    """(heading, text) of each persona file. `window` is the model's context in tokens: the files
+    get about a quarter of it (4 bytes a token), so a small model keeps room for the conversation."""
+    names = [name for name, _ in PERSONA_FILES] + ([MEMORY_FILE] if include_memory else [])
+    raw = {name: _read(name).encode("utf-8") for name in names}
+    shares = (
+        _shares({name: len(data) for name, data in raw.items()}, window)
+        if window
+        else {name: file_cap(name) or 0 for name in names}
+    )
+    advice = " Read the whole file with terminal, then merge and shorten it with edit_file."
     sections = []
-    for name, cap in files:
-        text = _capped(name, _read(name).encode("utf-8"), cap)
+    for name in names:
+        text = _capped(name, raw[name], shares[name], advice if include_memory else "")
         if text:
-            sections.append((name, text))
+            sections.append((f"{name}{_usage(name, len(raw[name]))}", text))
     return sections
+
+
+def _usage(name: str, size: int) -> str:
+    cap = file_cap(name)
+    if not cap or not cap * NEARLY_FULL <= size <= cap:
+        return ""
+    return f" ({_kb(size)} of {_kb(cap)} used: merge or shorten old lines before adding more)"
+
+
+def edit_note(path: str) -> str:
+    """What to tell the model after it edited a persona file that is getting too long, or nothing."""
+    name = os.path.basename(str(path or "").strip())
+    cap = file_cap(name)
+    root = workspace_dir()
+    if not cap or not root:
+        return ""
+    target = os.path.join(os.path.realpath(root), os.path.expanduser(str(path).strip()))
+    if os.path.realpath(target) != os.path.join(os.path.realpath(root), name):
+        return ""
+    size = len(_read(name).encode("utf-8"))
+    if size > cap:
+        return (
+            f"\n{name} is now {_kb(size)}, over the {_kb(cap)} you are shown, so part of it is hidden "
+            "from you. Merge duplicates and drop what is out of date in it now."
+        )
+    if size >= cap * NEARLY_FULL:
+        return f"\n{name} is now {_kb(size)} of the {_kb(cap)} you are shown: shorten it soon."
+    return ""
 
 
 def identity_name() -> Optional[str]:
@@ -221,11 +302,24 @@ def heartbeat_done(task: str) -> str:
             del lines[index]
             break
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    _write(
-        HEARTBEAT_FILE,
-        _insert_in_section("\n".join(lines) + "\n", "Done", f"- [x] {chosen} (done {stamp})"),
-    )
+    text = _insert_in_section("\n".join(lines) + "\n", "Done", f"- [x] {chosen} (done {stamp})")
+    _write(HEARTBEAT_FILE, _keep_newest_done(text))
     return f"Marked done: {chosen}"
+
+
+def _keep_newest_done(text: str) -> str:
+    """Drop the oldest ticked lines of Done past HEARTBEAT_DONE_KEEP; anything else there stays."""
+    body = _section(text, "Done")
+    lines = body.splitlines(keepends = True)
+    ticked = [
+        i for i, line in enumerate(lines) if (m := _TASK_RE.match(line)) and m.group(1) != " "
+    ]
+    old = set(ticked[:-HEARTBEAT_DONE_KEEP])
+    if not old:
+        return text
+    start = re.search(r"^##\s+Done\s*$", text, flags = re.MULTILINE).end()
+    kept = "".join(line for i, line in enumerate(lines) if i not in old)
+    return text[:start] + kept + text[start + len(body) :]
 
 
 def _insert_in_section(text: str, heading: str, line: str) -> str:
@@ -267,8 +361,11 @@ def write_job_goal(
 
 
 def read_job_goal(slug: str) -> tuple[str, str]:
-    """(goal, focus) from JOB.md; the focus is the `## Focus` section."""
-    text = read_capped(job_dir(slug) / "JOB.md", JOB_GOAL_CAP)
+    """(goal, focus) from JOB.md, whole; the focus is the `## Focus` section."""
+    try:
+        text = (job_dir(slug) / "JOB.md").read_text(encoding = "utf-8", errors = "replace")
+    except OSError:
+        return "", ""
     match = re.search(r"^##\s+Focus\s*$", text, flags = re.MULTILINE)
     if not match:
         return text.strip(), ""

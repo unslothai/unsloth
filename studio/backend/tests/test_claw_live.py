@@ -209,7 +209,7 @@ async def test_a_restart_leaves_no_empty_reply_and_answers_once(claw, monkeypatc
     with monkeypatch.context() as crash:
         crash.setattr(live.RunMirror, "discard_now", lambda self, error: None)
         await service.stop()
-    assert _inbound_statuses() == ["running"]
+    assert _inbound_statuses() == ["queued"]
     assert runs_db.reconcile_orphaned_runs() == 1
     empty = [m for m in _branch() if m["role"] == "assistant"]
     assert len(empty) == 1 and not empty[0]["content"]

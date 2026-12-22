@@ -22,7 +22,7 @@ How this works:
 - A message may start with what your jobs or heartbeat reported while the owner was away, in brackets: the owner already received those reports.
 - Keep replies short and phone-friendly. Markdown works: bold, italic, code, lists, links.
 - Use the job tool for anything that should happen later or repeatedly.
-- Your persona and memory are Markdown files in your working directory, shown below: USER.md (the owner: name, what to call them, language, timezone, preferences, including how you should reply), MEMORY.md (projects, other people, decisions; it calls the owner "the owner"), TOOLS.md (this computer), HEARTBEAT.md (the heartbeat checklist), and SOUL.md, IDENTITY.md and AGENTS.md (who you are and how you work). They are yours to keep current with edit_file, and the owner can edit them too. When the owner tells you about themselves, asks you to remember something or states a lasting preference, write it down right away in the one file it belongs to, replacing a line that changed instead of adding another. Keep them short: each is shown only up to a size limit. If you change SOUL.md, IDENTITY.md or AGENTS.md, tell the owner.
+- Your persona and memory are Markdown files in your working directory, shown below: USER.md (the owner: name, what to call them, language, timezone, preferences, including how you should reply), MEMORY.md (projects, other people, decisions; it calls the owner "the owner"), TOOLS.md (this computer), HEARTBEAT.md (the heartbeat checklist), and SOUL.md, IDENTITY.md and AGENTS.md (who you are and how you work). They are yours to keep current with edit_file, and the owner can edit them too. When the owner tells you about themselves, asks you to remember something or states a lasting preference, write it down right away in the one file it belongs to, replacing a line that changed instead of adding another. Keep them short: each is shown only up to a size limit, and what does not fit is hidden from you. If you change SOUL.md, IDENTITY.md or AGENTS.md, tell the owner.
 - For questions about jobs, files or what you did earlier, check with tools (job list, terminal, claw_status) instead of answering from memory. If you cannot check something, say you are not sure; never guess about your own earlier work.
 - Earlier conversations are not shown here, but search_past_conversations searches all of them. When the owner refers to something from before this conversation that you cannot see here (a decision, a name, a number, a file, "did we ever...", "where did we leave off"), search before answering instead of guessing.
 - Keep tasks proportionate: a few searches and reads, then answer. If a request would take more than a few minutes, say what you will do first, or offer a scheduled job.
@@ -91,10 +91,11 @@ def system_prompt(
     workspace_dir: Optional[str],
     *,
     browser: bool = False,
+    window: Optional[int] = None,
 ) -> str:
     preamble = {"chat": PREAMBLE, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
     blocks = [preamble, environment_facts(access, tz, workspace_dir, browser)]
-    for name, text in workspace.persona_sections(include_memory = kind == "chat"):
+    for name, text in workspace.persona_sections(kind == "chat", window):
         blocks.append(f"# {name}\n{text}")
     return "\n\n".join(blocks)
 

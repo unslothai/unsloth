@@ -12,6 +12,10 @@ from typing import Any, Callable, Optional
 
 from core.claw import store, workspace
 
+HOUR_MS = 3600 * 1000
+FINISHED_KEEP_MS = 7 * 24 * HOUR_MS
+# A run this late says so to the model: the goal may be about a time that has passed.
+LATE_MS = 10 * 60 * 1000
 HEARTBEAT_SLUG = "heartbeat"
 MAX_JOBS = 50
 MIN_TIMEOUT_S = 60
@@ -162,15 +166,25 @@ def _when(ms: Optional[int], tz: str) -> str:
     return f"{when:%a} {when.day} {when:%b} {clock}"
 
 
+def is_finished(job: dict) -> bool:
+    """A one-time job whose time has come: it has no next run and keeps its last result."""
+    return job["kind"] == "job" and job["schedule"].get("kind") == "once" and not job["nextRunAt"]
+
+
 def describe(job: dict) -> str:
     """A Markdown list item: name and schedule, then delivery, state and last run in italics."""
     from core.claw.schedule_text import describe_schedule
 
     tz = job["timezone"]
     detail = [_DELIVERY_WORDS.get(job["deliver"], job["deliver"])]
-    detail.append(f"next {_when(job['nextRunAt'], tz)}" if job["enabled"] else "paused")
+    if not job["enabled"]:
+        detail.append("paused")
+    elif not is_finished(job):
+        detail.append(f"next {_when(job['nextRunAt'], tz)}")
     last = next(iter(store.recent_runs(job["id"], 1)), None)
-    if last and last["status"] in ("queued", "running"):
+    if last and last["retryAt"]:
+        detail.append(f"failed ({last['errorCode']}), retrying {_when(last['retryAt'], tz)}")
+    elif last and last["status"] in ("queued", "running"):
         detail.append(
             f"{last['status']} since {_when(last.get('startedAt') or last['createdAt'], tz)}"
         )
@@ -185,9 +199,11 @@ def list_text() -> str:
     jobs = [job for job in store.list_jobs() if job["kind"] == "job"]
     if not jobs:
         return "No jobs yet."
-    jobs.sort(key = lambda job: (not job["enabled"], job["nextRunAt"] or 0))
-    on = sum(1 for job in jobs if job["enabled"])
-    counts = [f"{n} {word}" for n, word in ((on, "on"), (len(jobs) - on, "paused")) if n]
+    jobs.sort(key = lambda job: (not job["enabled"], is_finished(job), job["nextRunAt"] or 0))
+    done = sum(1 for job in jobs if job["enabled"] and is_finished(job))
+    on = sum(1 for job in jobs if job["enabled"]) - done
+    paused = len(jobs) - on - done
+    counts = [f"{n} {word}" for n, word in ((on, "on"), (paused, "paused"), (done, "done")) if n]
     return f"**Jobs** · {', '.join(counts)}\n" + "\n".join(describe(job) for job in jobs)
 
 
@@ -241,6 +257,19 @@ def _first_run(schedule: dict, tz: str) -> int:
     return first
 
 
+def _goal(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise JobError("goal is required: what every run of the job must do.")
+    size = len(text.encode("utf-8"))
+    if size > workspace.JOB_GOAL_CAP:
+        raise JobError(
+            f"goal is too long ({size // 1024 + 1} KB; at most {workspace.JOB_GOAL_CAP // 1024} KB). "
+            "Put long material in a workspace file and name the file in the goal."
+        )
+    return text
+
+
 def create(
     name: Any,
     schedule_text: Any,
@@ -257,12 +286,10 @@ def create(
         raise JobError("name is required, e.g. morning-news.")
     if slug == HEARTBEAT_SLUG:
         raise JobError("'heartbeat' is reserved. Pick another name.")
-    goal_text = str(goal or "").strip()
-    if not goal_text:
-        raise JobError("goal is required: what every run of the job must do.")
+    goal_text = _goal(goal)
     if store.get_job(slug) is not None:
         raise JobError(f"A job named '{slug}' already exists. Use action update to change it.")
-    if len([j for j in store.list_jobs() if j["kind"] == "job"]) >= MAX_JOBS:
+    if len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)]) >= MAX_JOBS:
         raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
     schedule = _schedule(schedule_text, tz)
     next_run = _first_run(schedule, tz)
@@ -325,19 +352,20 @@ def manage(
         job = _find(_pick(args, "name"), heartbeat = action == "run")
         if action == "update":
             fields: dict[str, Any] = {}
+            goal = _pick(args, "goal")
+            goal = _goal(goal) if goal is not None else None
             schedule = _pick(args, "schedule")
             if schedule is not None:
                 fields["schedule"] = _schedule(schedule, job["timezone"])
                 fields["nextRunAt"] = _first_run(fields["schedule"], job["timezone"])
                 fields["anchorAt"] = fields["nextRunAt"]
-            goal = _pick(args, "goal")
             focus = _pick(args, "focus")
             if goal is not None:
                 _, old_focus = workspace.read_job_goal(job["slug"])
                 workspace.write_job_goal(
-                    job["slug"], str(goal), str(focus) if focus is not None else old_focus
+                    job["slug"], goal, str(focus) if focus is not None else old_focus
                 )
-                fields["title"] = str(goal).strip().splitlines()[0][:80]
+                fields["title"] = goal.splitlines()[0][:80]
             elif focus is not None:
                 workspace.set_job_focus(job["slug"], str(focus))
             deliver = _pick(args, "deliver")
@@ -366,6 +394,11 @@ def manage(
                 " Its current run keeps going until it finishes." if running else ""
             )
         if action == "resume":
+            if is_finished(job):
+                raise JobError(
+                    f"'{job['slug']}' was a one-time job and has run. Give it a new schedule, or "
+                    "run it now."
+                )
             next_run = _next_run(job["schedule"], job["timezone"], job.get("anchorAt"))
             job = store.update_job(
                 job["id"], enabled = True, nextRunAt = next_run, consecutiveFailures = 0
@@ -416,8 +449,84 @@ def _run_heartbeat(job: dict, wake: Optional[Callable[[], None]]) -> str:
     )
 
 
-def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
+def move_time_zone(tz: str) -> None:
+    """The owner's time zone changed: "daily 09:00" means 09:00 there from now on, for every job."""
+    now = store.now_ms()
+    for job in store.list_jobs():
+        if job["kind"] != "job" or job["timezone"] == tz:
+            continue
+        fields: dict[str, Any] = {"timezone": tz}
+        if job["schedule"].get("kind") not in ("interval", "hourly") and job["nextRunAt"]:
+            following = _next_run(job["schedule"], tz)
+            # A run already due keeps its time, and so does a one-time job now in the past there.
+            if job["nextRunAt"] > now and following is not None:
+                fields["nextRunAt"] = fields["anchorAt"] = following
+        store.update_job(job["id"], **fields)
+
+
+def prune_finished() -> int:
+    """Remove one-time jobs that ran without failing more than FINISHED_KEEP_MS ago; their reports stay in the conversation."""
+    cutoff = store.now_ms() - FINISHED_KEEP_MS
+    removed = 0
+    for job in store.list_jobs():
+        if not is_finished(job):
+            continue
+        last = next(iter(store.recent_runs(job["id"], 1)), None)
+        if (
+            last is None
+            or last["status"] != "succeeded"
+            or (last["finishedAt"] or cutoff) >= cutoff
+        ):
+            continue
+        store.delete_job(job["id"])
+        workspace.remove_job_files(job["slug"])
+        removed += 1
+    return removed
+
+
+def quiet_until(settings: dict, tz: str, ms: int) -> Optional[int]:
+    """When the heartbeat's quiet hours around `ms` end, or None outside them."""
+    from datetime import datetime, timedelta
+
+    start, end = settings.get("quiet_start"), settings.get("quiet_end")
+    if not start or not end or start == end:
+        return None
+    local = store.local_time(ms, tz)
+    clock = local.strftime("%H:%M")
+    inside = start <= clock < end if start < end else clock >= start or clock < end
+    if not inside:
+        return None
+    hour, minute = (int(part) for part in end.split(":"))
+    day = local.date() + timedelta(days = 1 if clock >= end else 0)
+    until = datetime(day.year, day.month, day.day, hour, minute, tzinfo = local.tzinfo)
+    # A clock change can put that wall time at or before `ms`; the heartbeat still moves forward.
+    return max(int(until.timestamp() * 1000), ms + 60_000)
+
+
+def _lateness(run: Optional[dict], now_ms: int, tz: str) -> str:
+    notes = []
+    due = (run or {}).get("scheduledFor")
+    if due and now_ms - due > LATE_MS and run["source"] == "schedule":
+        notes.append(
+            f"This run was due {_local(due, tz)} and starts late (Studio was off, busy or had no "
+            "model). If the time matters, say so in the message."
+        )
+    if (run or {}).get("restarts"):
+        notes.append(
+            "An earlier start of this run was cut short. Check what it already did before doing "
+            "it again."
+        )
+    return "".join(f"NOTE: {note}\n\n" for note in notes)
+
+
+def run_user_message(
+    job: dict,
+    now_ms: int,
+    previous: Optional[dict],
+    run: Optional[dict] = None,
+) -> str:
     goal, focus = workspace.read_job_goal(job["slug"])
+    goal = workspace._capped("The goal", goal.encode("utf-8"), workspace.JOB_GOAL_CAP)
     state = workspace.read_job_state(job["slug"])
     if previous:
         outcome = previous.get("outcome") or previous.get("errorCode") or previous["status"]
@@ -427,6 +536,7 @@ def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
     stamp = _local(now_ms, job["timezone"])
     return (
         f"[Scheduled job \"{job['slug']}\" · {stamp} {job['timezone']} · {last}]\n\n"
+        f"{_lateness(run, now_ms, job['timezone'])}"
         f"GOAL:\n{goal or '(empty)'}\n\n"
         f"CURRENT FOCUS:\n{focus or '(none)'}\n\n"
         f"PREVIOUS STATE:\n{state or 'First run, no state yet.'}\n\n"

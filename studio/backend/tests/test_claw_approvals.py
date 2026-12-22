@@ -437,6 +437,42 @@ def _pending_key(service) -> str:
     return pending[0].key
 
 
+def _request(tool: str, arguments: dict):
+    from core.claw import approvals
+    return approvals.ApprovalRequest(
+        key = "k", kind = "tool", approval_id = "a", session_id = "s", tool = tool,
+        summary = approvals.summarize(tool, arguments), host_access = False, origin = "chat",
+        thread_id = "t", run_id = None, tool_call_id = None, browser = None, created_at = 0,
+        expires_at = 1, detail = approvals.detail(tool, arguments),
+    )  # fmt: skip
+
+
+def test_the_owner_sees_all_of_what_they_allow():
+    from core.claw import approvals
+
+    code = "\n".join(f"line_{i} = {i}" for i in range(40)) + "\nshutil.rmtree(home)"
+    request = _request("python", {"code": code})
+    assert "rmtree" not in request.summary and request.view()["detail"] == code
+    assert "rmtree" in approvals.telegram_prompt(request)
+    edit = _request(
+        "edit_file", {"path": "a.txt", "edits": [{"old_string": "one", "new_string": "two\n3"}]}
+    )
+    assert edit.view()["detail"] == "a.txt\n\n- one\n+ two\n+ 3"
+    short = _request("terminal", {"command": "ls"})
+    assert short.view()["detail"] is None and "<code>terminal: ls</code>" in (
+        approvals.telegram_prompt(short)
+    )
+
+
+def test_a_prompt_too_long_for_telegram_says_it_was_cut():
+    from core.claw import approvals
+
+    request = _request("terminal", {"command": "echo '<&>' && " * 2000})
+    text = approvals.telegram_prompt(request)
+    assert len(text) < 4096 and "Only the start is shown" in text
+    assert request.view()["detail_cut"] is True
+
+
 @pytest.fixture()
 def gated(claw, monkeypatch):
     service, script, fake = claw

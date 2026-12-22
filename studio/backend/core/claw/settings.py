@@ -35,6 +35,9 @@ class JobsSettings(_Strict):
 class HeartbeatSettings(_Strict):
     enabled: bool = False
     every_minutes: int = Field(default = 30, ge = 5, le = 1440)
+    # Local wall times, "22:00" to "07:00"; no scheduled check starts between them.
+    quiet_start: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_end: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class NotifySettings(_Strict):

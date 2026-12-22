@@ -93,9 +93,12 @@ class Delivery:
                 await channel.notice(text)
 
     async def prune_loop(self) -> None:
-        """Hourly send_file retention, with or without a push channel: window replies keep copies too."""
+        """Hourly retention, with or without a push channel: send_file copies (window replies keep them too) and finished one-time jobs."""
+        from core.claw import jobs
         while self.claw.running:
             await asyncio.to_thread(prune_sent_files)
+            if await asyncio.to_thread(jobs.prune_finished):
+                self.claw.emit("jobs_changed")
             await asyncio.sleep(3600)
 
     async def sender_loop(self, channel: Channel) -> None:
