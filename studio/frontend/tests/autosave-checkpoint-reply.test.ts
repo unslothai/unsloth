@@ -12,7 +12,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Exported = {
   headId: string | null;
-  messages: { parentId: string | null; message: Record<string, unknown> }[];
+  messages: { parentId: string | null; message: Record<string, unknown> & { id: string } }[];
 };
 
 type Note = (remoteId: string, items: Exported["messages"]) => void;
