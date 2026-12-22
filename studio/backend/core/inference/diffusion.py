@@ -5918,9 +5918,14 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
 
     if batch_max() <= 1:
         return
-    race_keys = batch_idle_race.enabled() and bool(
-        getattr(state, "cuda_graphs", ())
-        or "compiled" in (getattr(state, "speed_optims", None) or ())
+    race_keys = (
+        batch_idle_race.enabled()
+        and bool(
+            getattr(state, "cuda_graphs", ())
+            or "compiled" in (getattr(state, "speed_optims", None) or ())
+        )
+        # FLUX.3's idle race reads no copy, and making one slows the first image.
+        and _key_tokenizes(state.family, state.pipe)
     )
     with _KEY_TOKENIZERS_LOCK:
         wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
