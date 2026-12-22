@@ -1318,6 +1318,37 @@ def _qa_rows(n, prefix = "q"):
     return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
 
 
+def test_prepare_grpo_dataset_keeps_qa_context():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    train = dataset(
+        [
+            {"context": "Double", "question": "7", "answer": 14},
+            {"context": "Triple", "question": "7", "answer": 21},
+        ]
+    )
+    held = dataset(
+        [
+            {"context": None, "question": "2 - 2", "answer": 0},
+            {"context": "Square", "question": "7", "answer": 49},
+        ]
+    )
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        train, _grpo(system_prompt = "Math"), eval_dataset = held
+    )
+    prompts = info["dataset"]["prompt"]
+    assert [p[-1]["content"] for p in prompts] == ["Double\n\n7", "Triple\n\n7"]
+    assert prompts[0][0] == {"role": "system", "content": "Math"}
+    assert [p[-1]["content"] for p in evaluation["prompt"]] == ["2 - 2", "Square\n\n7"]
+    assert [str(a) for a in evaluation["answer"]] == ["0", "49"]
+    g = _grpo_module()
+    explicit, selector, _ = g.build_prompt_dataset(train, prompt_column = "question")
+    assert selector == "question" and explicit[0]["prompt"][-1]["content"] == "7"
+    structured = dataset([{"context": [1], "question": "7", "answer": 14}])
+    assert g.build_prompt_dataset(structured)[1] == "question"
+    with pytest.raises(g.GRPOConfigError, match = "context and question"):
+        g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
+
+
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
