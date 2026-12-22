@@ -328,6 +328,7 @@ PROFILES = {
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
     "dflash": {"spec": "dflash"},
     "dflash_mmoff": {"spec": "dflash", "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "mtp_q8proj": {"spec": "mtp", "free_mib": 22016, "q8_mmproj": True},
     "dflash_chain_tight": {
         "spec": "dflash",
         "env": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "1"},
@@ -635,6 +636,7 @@ def cells(full = None):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -1450,7 +1452,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
-    if prof.get("hide"):
+    if prof.get("hide") or prof.get("q8_mmproj"):
         # Same repo folder minus the hidden sidecars (fnmatch names): hard links in this cell's own
         # folder. The repo root, not the weights' folder, so a quant subfolder keeps its sidecars.
         import fnmatch
@@ -1463,7 +1465,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
 
         def _hidden(name):
-            return any(fnmatch.fnmatchcase(name, pat) for pat in prof["hide"])
+            return any(fnmatch.fnmatchcase(name, pat) for pat in prof.get("hide", ()))
 
         for here, dirs, files in os.walk(src):
             dirs[:] = [d for d in dirs if not _hidden(d)]
@@ -1472,6 +1474,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             for name in files:
                 if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
                     os.link(os.path.join(here, name), os.path.join(target, name))
+        if prof.get("q8_mmproj"):  # a made-up Q8_0 projector for a repo that ships none
+            from _sparse_file import extend_sparse
+            with open(os.path.join(dst, "mmproj-Q8_0.gguf"), "wb") as f:
+                extend_sparse(f, 640 * MIB)
         model_path = os.path.join(os.path.dirname(dst), rel)
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
