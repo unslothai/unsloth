@@ -496,6 +496,22 @@ test("a closed file keeps its bytes to reopen with, unless it is big", async () 
   assert.equal(state().closed.length, 0);
 });
 
+test("a reopened tab keeps its sites' session, which goes once it can't come back", async () => {
+  const { readPageStorage, writePageStorage } = await import("../src/features/browser/page-storage.ts");
+  const session = (id: string) => readPageStorage("https://a.example", id).session;
+  startWith("/1", "/2");
+  const [first, second] = state().tabs.map((tab) => tab.id);
+  for (const id of [first, second]) writePageStorage("https://a.example", id, "session", "user", id);
+  state().closeTab(second);
+  state().reopenTab();
+  assert.deepEqual([session(state().activeTabId ?? ""), session(second)], [[["user", second]], []]);
+  state().closeTab(first);
+  assert.equal(session(first).length, 1);
+  state().forgetClosedTabs();
+  closeActive(true);
+  assert.deepEqual([session(first), state().tabs.length], [[], 0]);
+});
+
 test("a reopened tab stays muted and names the closed one it stands for", () => {
   startWith("/1");
   const { id } = state().tabs[0];
