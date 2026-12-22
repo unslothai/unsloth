@@ -11647,6 +11647,24 @@ class VideoBackend:
         te_planned, _ = video_te_quant_request(
             fam, text_encoder_quant, base = base, speed_mode = load_kwargs.get("speed_mode")
         )
+        # The load's own decision, so the plan stages the hosted int8 file it reads instead of the dense shards.
+        if (
+            allow_device_probe
+            and not baking_loras
+            and self._unified_auto_int8(
+                fam,
+                kind = kind,
+                base = base,
+                transformer_quant = transformer_quant,
+                speed_mode = load_kwargs.get("speed_mode"),
+                memory_mode = load_kwargs.get("memory_mode"),
+                text_encoder_quant = te_planned,
+                gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                hf_token = hf_token,
+                ltx25_dev = ltx25_dev,
+            )
+        ):
+            transformer_quant = TQ_INT8
         # Same resolution as the load: an H3 auto pick the loader serves from a hosted checkpoint is
         # not staged dense first (66.3 GB unopened), else the swap lands outside the plan.
         transformer_quant = (
