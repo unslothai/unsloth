@@ -19,7 +19,10 @@ import {
 } from "../download-manager/download-manager-state";
 import type { ScanFolderStatus } from "../lib/scan-folder-status";
 import type { LocalSource } from "./constants";
-import { bumpGgufVariantsCacheVersion } from "./gguf-variants-cache-events";
+import {
+  bumpGgufVariantsCacheVersion,
+  getGgufVariantsCacheVersion,
+} from "./gguf-variants-cache-events";
 
 export type ModelInventoryFormat =
   | "gguf"
@@ -690,12 +693,18 @@ export async function listGgufVariants(
   );
 }
 
-/** A new `listGgufVariants` (`localOnly`, `includeCacheLocations`) of many models in one request,
- *  shared with later single listings; null where a model has no answer. */
+/** A new `listGgufVariants` (`localOnly`, `includeCacheLocations`) of many models in one request;
+ *  null where a model has no answer. Single listings share its answers once they are in: one asked
+ *  for meanwhile goes out alone, as the batch may be waiting on another model's slow folder. */
 export async function listLocalGgufVariants(
   targets: { id: string; localPath: string | null }[],
   hfToken?: string,
 ): Promise<(GgufVariantsResponse | null)[]> {
+  const asked = targets.map(({ id, localPath }) => {
+    const key = ggufVariantsCacheKey(id, hfToken, "offline", localPath, true);
+    ggufVariantsCache.delete(key);
+    return { key, version: getGgufVariantsCacheVersion(id) };
+  });
   const batch = withHubTimeout(GGUF_VARIANTS_TIMEOUT_MS, async (signal) => {
     const response = await authFetch("/api/hub/gguf-variants/local", {
       method: "POST",
@@ -715,20 +724,18 @@ export async function listLocalGgufVariants(
       response,
     );
   });
-  const listings = targets.map(({ id, localPath }, i) =>
-    shareGgufVariants(
-      ggufVariantsCacheKey(id, hfToken, "offline", localPath, true),
-      true,
-      batch.then(({ results }) => {
-        const listing = results[i];
-        if (!listing) {
-          throw new Error(`No on-disk listing for ${id}`);
-        }
-        return listing;
-      }),
-    ).catch(() => null),
+  const results = await batch.then(
+    (answer) => answer.results,
+    () => [],
   );
-  return Promise.all(listings);
+  return targets.map(({ id }, i) => {
+    const listing = results[i] ?? null;
+    // Invalidated meanwhile: the answer may predate the change, so later readers ask again.
+    if (listing && getGgufVariantsCacheVersion(id) === asked[i].version) {
+      void shareGgufVariants(asked[i].key, true, Promise.resolve(listing));
+    }
+    return listing;
+  });
 }
 
 /** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */

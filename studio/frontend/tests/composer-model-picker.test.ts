@@ -491,6 +491,12 @@ test("quants are read once per refresh of their list, and each open refreshes a 
     picker,
     /row\.kind === "localGguf" \? loraModels : cachedRefresh;/,
   );
+  // A failed read is due again on the next open, ahead of the effect that reads.
+  assert.match(
+    picker,
+    /if \(open\) \{\s+for \(const key of quantsFailed\.current\) \{\s+quantsReadFor\.current\.delete\(key\);[\s\S]{0,120}?\}, \[open\]\);\s+useEffect\(\(\) => \{\s+if \(!\(open \|\| prefetch\)\)/,
+  );
+  assert.match(picker, /if \(!read\) \{\s+quantsFailed\.current\.add\(row\.key\);/);
   // A read a later refresh replaced must not land over it.
   assert.match(picker, /\} else if \(isRead\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
   assert.match(picker, /\}, \[open, prefetch, rows, cachedRefresh, loraModels\]\);/);

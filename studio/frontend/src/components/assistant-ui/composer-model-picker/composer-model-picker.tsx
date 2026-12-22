@@ -2952,6 +2952,16 @@ export function ComposerModelPicker({
   // A row's quants are read once per refresh of the list it came from, whoever asked for that.
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
   const quantsReadFor = useRef(new Map<string, unknown>());
+  const quantsFailed = useRef(new Set<string>());
+  // Rows whose read failed are read again on the next open, not on every render meanwhile.
+  useEffect(() => {
+    if (open) {
+      for (const key of quantsFailed.current) {
+        quantsReadFor.current.delete(key);
+      }
+      quantsFailed.current.clear();
+    }
+  }, [open]);
   useEffect(() => {
     if (!(open || prefetch)) {
       return;
@@ -2970,6 +2980,7 @@ export function ComposerModelPicker({
     );
     for (const row of queue) {
       quantsReadFor.current.set(row.key, refreshOf(row));
+      quantsFailed.current.delete(row.key);
     }
     const land = (found: DiskQuantsRead[]) => {
       if (found.length === 0) {
@@ -3030,6 +3041,9 @@ export function ComposerModelPicker({
             ? await rowQuants(target).catch(() => null)
             : null;
           if (isRead(row)) {
+            if (!read) {
+              quantsFailed.current.add(row.key);
+            }
             land([[row.key, read?.quants ?? null, read?.partials ?? null]]);
           }
         },

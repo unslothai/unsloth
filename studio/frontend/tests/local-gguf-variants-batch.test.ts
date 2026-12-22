@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as cacheEvents from "../src/features/hub/inventory/gguf-variants-cache-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Listing = { repo_id: string; variants: { quant: string; downloaded: boolean }[] };
@@ -15,7 +16,7 @@ const listing = (id: string): Listing => ({
   variants: [{ quant: "Q4_K_M", downloaded: true }],
 });
 
-function loadApi(reply: (url: string, init: RequestInit) => Reply) {
+function loadApi(reply: (url: string, init: RequestInit) => Reply | Promise<Reply>) {
   const requests: { url: string; init: RequestInit }[] = [];
   const api = loadWithStubs<{
     listLocalGgufVariants: (
@@ -28,7 +29,7 @@ function loadApi(reply: (url: string, init: RequestInit) => Reply) {
     "@/features/auth": {
       authFetch: async (url: string, init: RequestInit) => {
         requests.push({ url, init });
-        const { ok, body } = reply(url, init);
+        const { ok, body } = await reply(url, init);
         return { ok, status: ok ? 200 : 500, json: async () => body };
       },
     },
@@ -46,7 +47,7 @@ function loadApi(reply: (url: string, init: RequestInit) => Reply) {
     "@/features/hub/stores/inventory-events": { bumpInventoryVersion: () => undefined },
     "@/lib/model-lifecycle-events": {},
     "../download-manager/download-manager-state": {},
-    "./gguf-variants-cache-events": { bumpGgufVariantsCacheVersion: () => undefined },
+    "./gguf-variants-cache-events": cacheEvents,
   });
   return { api, requests };
 }
@@ -124,4 +125,41 @@ test("one failed model is null, and only that one is not shared", async () => {
 test("a failed request answers null for each model instead of throwing", async () => {
   const { api } = loadApi(() => ({ ok: false, body: {} }));
   assert.deepEqual(await api.listLocalGgufVariants([target("o/a"), target("o/b")]), [null, null]);
+});
+
+test("a model asked for while its batch waits on another folder is answered alone", async () => {
+  let answer: (reply: Reply) => void = () => undefined;
+  const { api, requests } = loadApi((_url, init) =>
+    init.body
+      ? new Promise<Reply>((resolve) => {
+          answer = resolve;
+        })
+      : { ok: true, body: listing("o/healthy") },
+  );
+  const options = { localOnly: true, includeCacheLocations: true };
+  const batch = api.listLocalGgufVariants([target("o/stalled"), target("o/healthy")]);
+  const picked = await api.listGgufVariants("o/healthy", undefined, options);
+  assert.equal(picked.repo_id, "o/healthy");
+  answer({ ok: true, body: { results: [null, null] } });
+  assert.deepEqual(await batch, [null, null]);
+  // The batch's missing answer does not undo the one already in.
+  await api.listGgufVariants("o/healthy", undefined, options);
+  assert.equal(requests.length, 2);
+});
+
+test("a batch answer from before an invalidation is not shared", async () => {
+  let answer: () => void = () => undefined;
+  const { api, requests } = loadApi((url, init) =>
+    init.body
+      ? new Promise<Reply>((resolve) => {
+          answer = () => resolve(answerAll(url, init));
+        })
+      : { ok: true, body: listing("o/a") },
+  );
+  const batch = api.listLocalGgufVariants([target("o/a")]);
+  api.invalidateGgufVariantsCache("o/a");
+  answer();
+  assert.equal((await batch)[0]?.repo_id, "o/a");
+  await api.listGgufVariants("o/a", undefined, { localOnly: true, includeCacheLocations: true });
+  assert.equal(requests.length, 2);
 });
