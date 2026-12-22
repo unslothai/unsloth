@@ -89,7 +89,7 @@ def test_as_many_whole_layers_as_fit(card, capsys):
     part = card.model.__dict__["_unsloth_int8_lora_nf4_part"]
     for i, layer in enumerate(card.model.layers):
         assert {id(layer.up.base_layer) in part, id(layer.down.base_layer) in part} == {i < 6}
-    assert "12 of 20" in capsys.readouterr().out
+    assert "8 of the 20" in capsys.readouterr().out
 
 
 def test_a_base_that_fits_whole_is_switched_as_before(card, capsys):
@@ -97,6 +97,33 @@ def test_a_base_that_fits_whole_is_switched_as_before(card, capsys):
     assert _settle(card) == f8t.INT8_LORA_NF4_ON
     assert card.enabled == 20
     assert "_unsloth_int8_lora_nf4_part" not in card.model.__dict__
+
+
+def test_the_16bit_layers_of_a_mixed_checkpoint_give_memory_back(card, monkeypatch, capsys):
+    monkeypatch.setattr(f8t, "_nf4_int8_16bit_shrink", lambda model: 0.8 * GIB)
+    assert _settle(card) == f8t.INT8_LORA_NF4_ON
+    assert card.enabled == 20
+    assert "stay 4-bit" not in capsys.readouterr().out
+    # Converting: all 2 GiB may come before the first 16-bit layer shrinks.
+    card.model._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_PENDING
+    card.model._unsloth_int8_lora_auto = True
+    monkeypatch.setattr(f8t, "_nf4_int8_16bit_shrink", lambda model: 9 * GIB)
+    card.free = 2.4 * GIB
+    assert _settle(card) == f8t.INT8_LORA_NF4_ON
+    assert card.enabled == 18
+
+
+def test_what_a_16bit_layer_gives_back(card, monkeypatch):
+    linear = torch.nn.Linear(256, 512, bias = False, dtype = torch.bfloat16)
+    model = torch.nn.Sequential(_Lora(linear), _Lora(_nf4_linear()))
+    monkeypatch.setattr(torch.nn.Parameter, "is_cuda", True, raising = False)
+    monkeypatch.setattr(int8_lora, "eligible_base", lambda module: None)
+    monkeypatch.setattr(int8_lora, "_CACHE_T", False)
+    kernels = types.SimpleNamespace(offload_supported = lambda: True)
+    monkeypatch.setattr(f8t, "_load_fp8_lora_kernels", lambda: kernels)
+    assert f8t._nf4_int8_16bit_shrink(model) == 512 * 256 - 4 * 512
+    kernels.offload_supported = lambda: False
+    assert f8t._nf4_int8_16bit_shrink(model) == 0
 
 
 def test_a_larger_card_keeps_a_larger_margin(card):
