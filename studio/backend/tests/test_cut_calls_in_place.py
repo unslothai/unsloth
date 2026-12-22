@@ -59,7 +59,32 @@ def _gemma(calls):
     )
 
 
-_FORMATS = {"tagged": _tagged, "json": _json_block, "gemma": _gemma}
+def _own_message(calls):
+    return "".join(
+        f"<|end|><|assistant|> to=functions.{call['function']['name']}<|message|>"
+        + json.dumps(json.loads(call["function"]["arguments"]), ensure_ascii = False)
+        for call in calls
+    )
+
+
+def _bare_json(calls):
+    return "".join(
+        '{"name": "%s", "parameters": %s}'
+        % (
+            call["function"]["name"],
+            json.dumps(json.loads(call["function"]["arguments"]), ensure_ascii = False),
+        )
+        for call in calls
+    )
+
+
+_FORMATS = {
+    "tagged": _tagged,
+    "json": _json_block,
+    "gemma": _gemma,
+    "own message": _own_message,
+    "bare json": _bare_json,
+}
 
 
 def _server(write, refuses = False):
@@ -68,14 +93,24 @@ def _server(write, refuses = False):
     def _post(_self, path, body):
         if path != "/apply-template" or (refuses and body.get("continue_final_message")):
             return None
-        _question, last, *results = body["messages"]
+        _question, *reply = body["messages"]
+        if not reply:
+            return {"prompt": "<|user|>x<|end|><|assistant|>"}
+        last, *results = reply
         calls = last.get("tool_calls") or []
         assert body["add_generation_prompt"] is False
         # The server answers 400 to a prompt that would end in an assistant message with calls.
         assert [result["tool_call_id"] for result in results] == [call["id"] for call in calls]
         assert not calls or not body.get("continue_final_message")
-        prompt = f"<|user|>x<|assistant|>{last['content']}{write(calls)}"
-        return {"prompt": prompt + ("<|end|><|tool|>ok<|end|>" * len(results))}
+        text, asked = last["content"], "<|user|>x<|end|><|assistant|>"
+        if write is _own_message and body.get("continue_final_message"):
+            asked += f"<|thought|>{last.get('reasoning_content', '')}"
+        answered = "<|end|><|tool|>ok<|end|>" * len(results)
+        if write is _gemma:
+            return {"prompt": asked + write(calls) + answered + text}
+        if write is _bare_json and calls:
+            text = ""
+        return {"prompt": asked + text + write(calls) + answered}
 
     return _post
 
@@ -118,7 +153,7 @@ def _open_text(payload):
     last = payload["messages"][-1]
     assert payload["continue_final_message"] is True and payload["add_generation_prompt"] is False
     assert last["role"] == "assistant" and not last.get("tool_calls")
-    return last["content"]
+    return last["content"] or last["reasoning_content"]
 
 
 @pytest.mark.parametrize("name", _FORMATS)
@@ -147,6 +182,8 @@ def test_the_call_goes_on_where_it_stopped(monkeypatch, tmp_path, name, saved):
             [{"function": {"name": "edit_file", "arguments": json.dumps({**_EDIT, "edits": []})}}]
         )
         assert shown.startswith(opening.lstrip()[:20]) and "page.html" in shown
+        # A call that is its own message follows the thought, not an answer.
+        assert bool(payload["messages"][-1]["content"]) is (name != "own message")
         # It ends exactly where the arguments kept so far end.
         kept = json.loads(cut_calls._at_rest(raw[:cut]) + '"}]}')["edits"][0]["new_string"]
         end = kept[-60:] if name == "gemma" else json.dumps(kept[-60:], ensure_ascii = False)[1:-1]
@@ -211,6 +248,39 @@ def test_a_finished_call_before_it_runs_once_with_it(monkeypatch, tmp_path):
     )
     assert _open_text(payloads[1]).count("<tool_call>") == 2
     assert ran == [{"command": "ls"}, json.loads(raw)]
+
+
+def test_a_thought_stays_before_a_call_with_a_message_of_its_own(monkeypatch, tmp_path):
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_llama_post_json", _server(_own_message))
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    thought = "The page needs six hundred rows."
+    streams = [*_pieces("terminal", raw, [4000, 9000], thought = thought), _ANSWER]
+    payloads, _ = _run(monkeypatch, tmp_path, streams, ran = [], window = 32768)
+    for payload in payloads[1:3]:
+        assert _open_text(payload).startswith(f"{thought}\n<|end|><|assistant|> to=functions.")
+    turn = payloads[3]["messages"][-2]
+    assert turn["reasoning_content"] == thought and not turn["content"]
+    assert [json.loads(c["function"]["arguments"]) for c in turn["tool_calls"]] == [json.loads(raw)]
+
+
+@pytest.mark.parametrize("brings", ["nothing", "text", "thought", "no arguments"])
+def test_a_call_still_half_written_never_runs(monkeypatch, tmp_path, brings):
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    first = _pieces("terminal", raw, [4000])[0]
+    again = {"index": 0, "id": "new", "type": "function"}
+    again["function"] = {"name": "terminal", "arguments": ""}
+    delta = {
+        "nothing": {},
+        "text": {"content": "The page is fine."},
+        "thought": {"reasoning_content": "The page is fine."},
+        "no arguments": {"tool_calls": [again]},
+    }[brings]
+    second = [_sse(delta), _finish("stop"), _usage(9), _done()]
+    ran = []
+    payloads, _ = _run(monkeypatch, tmp_path, [first, second, _ANSWER], ran = ran)
+    assert len(payloads) == 3 and ran == []
+    assert payloads[2]["messages"][-1]["content"].startswith("This call did not run")
+    assert "continue_final_message" not in payloads[2]
 
 
 @pytest.mark.parametrize("problem", ["no template", "refused", "key", "rejected"])

@@ -53,6 +53,11 @@ class OpenReply(NamedTuple):
     streamed: set[str]
     shown_ahead: str
 
+    @property
+    def size(self) -> int:
+        """Characters of it that stand in the prompt."""
+        return sum(len(self.message.get(key) or "") for key in ("content", "reasoning_content"))
+
 
 def _without_dangling_escape(raw: str) -> str:
     end = _DANGLING_ESCAPE.search(raw)
@@ -108,12 +113,12 @@ def _from_line(text: str, limit: int) -> str:
 
 
 def open_call(
-    calls: list[dict], text: str, *, render: Callable[[dict], Optional[str]], limit: int
+    calls: list[dict], text: str, *, render: Callable[[Optional[dict]], Optional[str]], limit: int
 ) -> Optional[tuple[str, list[dict]]]:
     """A cut reply in the model's own words, for it to go on with, and its calls as far as they
     count; None where the cut is not inside a value. ``render`` gives the prompt that ends in one
-    assistant message. Of the value being written the last part is kept, all in ``limit``
-    characters."""
+    assistant message, or that asks for one. Of the value being written the last part is kept, all
+    in ``limit`` characters."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
     raw = _at_rest(last["function"]["arguments"])
     arguments = [_parsed(call["function"]["arguments"]) for call in whole]
@@ -140,10 +145,16 @@ def open_call(
                 for call, entry in zip([*whole, last], parsed)
             ],
         }
-        before, found, rest = (render(message) or "").rpartition(_TEXT_HERE)
+        prompt = render(message) or ""
+        _, found, rest = prompt.rpartition(_TEXT_HERE)
         shown, ends, _ = rest.partition(_CUT_HERE)
         if not (found and ends):
-            return None
+            # Some templates put the text after the calls, or leave it out.
+            start = render(None)
+            shown, ends, _ = prompt.partition(_CUT_HERE)
+            if not (start and ends and shown.startswith(start)):
+                return None
+            shown = shown[len(start) :]
         return text.rstrip() + shown if text.strip() else shown.lstrip()
 
     opening = _as_written("")
@@ -156,6 +167,14 @@ def open_call(
         # The format spells some characters with more than one.
         shown = _as_written(_from_line(body, room * len(end) // (len(shown) - len(opening))))
     return (shown, [*whole, last]) if shown else None
+
+
+def is_whole(call: dict) -> bool:
+    """Whether the model wrote this call to its end, as nothing repaired."""
+    try:
+        return isinstance(json.loads(call["function"]["arguments"], strict = False), dict)
+    except (TypeError, ValueError):
+        return False
 
 
 def written(raw: str) -> str:

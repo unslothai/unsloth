@@ -62503,9 +62503,13 @@ class LlamaCppBackend:
             and self._effective_context_length
         )
 
-    def _prompt_ending_in(self, message: dict, payload: dict, **resumed) -> Optional[str]:
-        """The prompt llama-server makes of a question and this reply, None where it refuses it."""
+    def _prompt_ending_in(self, message: Optional[dict], payload: dict, **resumed) -> Optional[str]:
+        """The prompt llama-server makes of a question and this reply, None where it refuses it.
+        Without a reply, the prompt that asks for one."""
         body = {key: payload[key] for key in ("tools", "chat_template_kwargs") if key in payload}
+        body["messages"] = [{"role": "user", "content": "x"}]
+        if message is None:
+            return (self._llama_post_json("/apply-template", body) or {}).get("prompt")
         # The server renders no prompt that ends in a call, and some templates none without results.
         results = [
             {
@@ -62516,7 +62520,7 @@ class LlamaCppBackend:
             }
             for call in message.get("tool_calls") or ()
         ]
-        body["messages"] = [{"role": "user", "content": "x"}, message, *results]
+        body["messages"] += [message, *results]
         reply = self._llama_post_json(
             "/apply-template", {**body, "add_generation_prompt": False, **resumed}
         )
@@ -63373,7 +63377,8 @@ class LlamaCppBackend:
             )
             if _open_reply is not None and messages[-1] is _open_reply.message:
                 # Swept before the template wrote it; its own markup has to stay.
-                sent = [*sent[:-1], {**sent[-1], "content": _open_reply.message["content"]}]
+                kept = "content" if _open_reply.message["content"] else "reasoning_content"
+                sent = [*sent[:-1], {**sent[-1], kept: _open_reply.message[kept]}]
             return sent
 
         def _recovery_turn(rows):
@@ -63530,7 +63535,7 @@ class LlamaCppBackend:
             opened = open_call(
                 calls,
                 _swept({"role": "assistant", "content": text})["content"],
-                render = lambda message: self._prompt_ending_in(_swept(message), payload),
+                render = lambda message: self._prompt_ending_in(message and _swept(message), payload),
                 limit = half_the_room(
                     carried,
                     written = written,
@@ -63543,13 +63548,18 @@ class LlamaCppBackend:
                 return None
             shown, kept_calls = opened
             shown = redact_studio_credentials(shown)
+            thought = thought_tail(thought, window // 4)
             message = {"role": "assistant", "content": shown}
+            if thought:
+                message["reasoning_content"] = thought
+            opening = (self._prompt_ending_in(None, payload) or "").rpartition("x")[2]
+            if opening.strip() and opening in shown:
+                # The call is a message of its own, which here can only follow the thought.
+                before = _swept({**message, "content": ""}).get("reasoning_content", "")
+                message.update(content = "", reasoning_content = f"{before}\n{shown}".lstrip("\n"))
             prompt = self._prompt_ending_in(message, payload, continue_final_message = True)
             if not prompt or not prompt.endswith(shown):
                 return None
-            thought = thought_tail(thought, window // 4)
-            if thought:
-                message["reasoning_content"] = thought
             kept, last = kept_calls[-1]["function"]["arguments"], calls[-1]
             ahead = last["function"]["arguments"][len(kept) :]
             grown = [*base, message]
@@ -63628,6 +63638,7 @@ class LlamaCppBackend:
             ReplyRoom,
             cut_turn,
             half_the_room,
+            is_whole,
             open_call,
             open_thought,
             thought_tail,
@@ -64135,7 +64146,9 @@ class LlamaCppBackend:
                 payload["continue_final_message"] = True
                 payload["add_generation_prompt"] = False
             _resumed_reasoning = (
-                conversation[-1]["reasoning_content"] if _resume_kind == "reasoning_content" else ""
+                conversation[-1]["reasoning_content"]
+                if _resume_kind == "reasoning_content" and _open_reply is None
+                else ""
             )
             payload["max_tokens"] = (
                 max_tokens
@@ -65568,11 +65581,16 @@ class LlamaCppBackend:
                     _carried = 0
                     if _open_reply:
                         # One reply again: what it said before the calls, and the calls as a whole.
-                        _carried = len(_open_reply.message["content"]) + len(_open_reply.thought)
+                        _carried = _open_reply.size
                         content_accum = _open_reply.text + content_accum
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
                         continue_final_message, _resume_kind = _caller_continue_final_message, None
+                        if _iter_finish_reason != "length" and not is_whole(
+                            [*tool_calls_acc.values()][-1]
+                        ):
+                            # Taken up again, and still not written to its end.
+                            _iter_finish_reason, _calls_go_on = "length", False
                         _open_reply = None
                     elif _resume_kind is not None:
                         _carried = len(_resumed_reasoning or trailing_assistant_text(conversation))
@@ -65696,7 +65714,7 @@ class LlamaCppBackend:
                             logger.info(
                                 "Tool call cut off after %d tokens; going on from its last %d characters",
                                 spent,
-                                len(_open_reply.message["content"]),
+                                _open_reply.size,
                             )
                             continue_final_message = True
                             _length_continuations += 1
