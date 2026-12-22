@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The model's checklist: the chat shows the latest call's list, so nothing is stored."""
-
 TOOL_NAME = "update_todos"
 STATUSES = ("pending", "in_progress", "completed")
 MAX_ITEMS = 20

@@ -98,7 +98,6 @@ export async function projectForFolder(
       selection.serverPath,
     );
   } catch (error) {
-    // Refused: the empty project and its managed folder go too.
     await deleteChatProject(project.id, { deleteFiles: true }).catch(
       () => undefined,
     );
@@ -131,7 +130,6 @@ function useStudioDevice(): StudioDevice | null {
 
 const HALF_STROKE = 0.5;
 
-/** Where the drawing starts: each icon's box has its own margin. */
 function inkStart(svg: Element): number {
   const shapes = [...svg.children].map(
     (shape) => shape.getBoundingClientRect().left,

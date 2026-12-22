@@ -427,7 +427,6 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
   const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   return (
     <ContextMenu>
-      {/* A box-less span: IconButton passes no handlers on, and the right-click bubbles to here. */}
       <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
       <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
         <SurfaceContextItem id="side" />
@@ -876,7 +875,6 @@ function AddressBar({
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState(false);
-  // Only a click: a new tab focuses the bar by itself, and the list would cover its page.
   const [browsing, setBrowsing] = useState(clicked);
   const pillRef = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -1024,7 +1022,6 @@ function AddressBar({
             "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
             hero ? "h-10 ps-1 text-ui-16" : onLeave ? "h-6 text-ui-11" : "h-8 text-ui-12p5",
             !hero && (editing ? "ps-2.5" : "ps-0"),
-            // The input keeps the full URL, so focusing never changes its text or selection.
             !editing && address && "text-transparent",
           )}
         />
@@ -2778,7 +2775,6 @@ const MAX_MOUNTED_TABS = 4;
 // Hidden pages share the chat's thread; keep only one ordinary page and three drafts.
 const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
-// Unmounting a loading page aborts its download.
 const MAX_LOADING_PAGES = 3;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {

@@ -7,7 +7,6 @@ export type WordRange = [start: number, end: number];
 
 const WORDS = /[\p{L}\p{N}\p{M}_]+|\s+|[^\p{L}\p{N}\p{M}_\s]/gu;
 const MAX_WORDS = 400;
-// Less alike than this, marking most of both lines says nothing.
 const MIN_ALIKE = 0.4;
 
 const inked = (text: string) => text.replace(/\s/g, "").length;

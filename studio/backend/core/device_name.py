@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The name people know this machine by, for the composer's Work in menu."""
-
 import os
 import platform
 import re
@@ -50,7 +48,6 @@ def _linux_pretty_name(path: str = "/etc/machine-info") -> Optional[str]:
 
 @lru_cache(maxsize = 1)
 def device_name() -> Optional[str]:
-    """The setting, then the OS's friendly name, then the hostname; None when none is known."""
     configured = _clean(os.environ.get("UNSLOTH_STUDIO_DEVICE_NAME"))
     if configured:
         return configured

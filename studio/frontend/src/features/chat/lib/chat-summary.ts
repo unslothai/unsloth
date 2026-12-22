@@ -35,7 +35,6 @@ type PartLike = {
   image?: unknown;
 };
 
-// Where the server copies attachments for tools (core/inference/tools.py _ATTACHMENTS_DIR).
 const ATTACHMENTS_DIR = ".unsloth_attachments/";
 
 function firstImage(content: unknown): string | null {

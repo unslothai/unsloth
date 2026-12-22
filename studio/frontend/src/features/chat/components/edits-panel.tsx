@@ -46,8 +46,6 @@ import {
   type ProjectChanges,
   type ProjectFileDiff,
   getProjectChanges,
-  getProjectFileDiff,
-  readProjectFile,
 } from "../api/chat-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -55,13 +53,15 @@ import {
   editsOfMessage,
   unifiedDiff,
 } from "../lib/chat-edits";
-import { useChatEdits } from "../stores/chat-edits-store";
+import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { splitProjectPath } from "../utils/project-files";
 import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import {
   openEditedFile,
   openProjectChange,
+  readProjectDiff,
+  readEditedFile,
   useFilesProjectId,
   useFilesProjectTurns,
 } from "./chat-files-menu";
@@ -77,6 +77,7 @@ type Scope = ChatScope | ProjectChangeScope;
 
 type ChangedFile = {
   path: string;
+  oldPath?: string;
   name: string;
   dir: string;
   status: ProjectChangeStatus;
@@ -85,9 +86,6 @@ type ChangedFile = {
   edited?: EditedFile;
   diff?: string;
 };
-
-const isNew = (status: ProjectChangeStatus) =>
-  status === "added" || status === "untracked";
 
 const STATUS_CLASS: Partial<Record<ProjectChangeStatus, string>> = {
   added: "text-emerald-700 dark:text-emerald-400",
@@ -113,8 +111,9 @@ function folderFiles(
   changes: ProjectChanges["changes"],
   edits: readonly EditedFile[],
 ): ChangedFile[] {
-  return changes.map(({ path, status, added = 0, removed = 0 }) => ({
+  return changes.map(({ path, oldPath, status, added = 0, removed = 0 }) => ({
     path,
+    oldPath,
     ...splitProjectPath(path),
     status,
     added,
@@ -159,7 +158,6 @@ function useFolderChanges(
   return state?.projectId === projectId ? state : null;
 }
 
-/** Mounts what it holds once it is near the view, so opening every file stays quick. */
 function WhenNear({
   height,
   children,
@@ -182,7 +180,6 @@ function WhenNear({
 
 const HOLD_MS = 1200;
 
-/** Scrolls to a file and stays there while the diffs around it load, until the reader scrolls. */
 function holdInView(list: HTMLElement, path: string): void {
   const until = performance.now() + HOLD_MS;
   const stop = new AbortController();
@@ -221,7 +218,7 @@ function FileDiff({
   refresh,
   onOpen,
 }: {
-  projectId: string;
+  projectId: string | null;
   file: ChangedFile;
   scope: Scope;
   refresh: string;
@@ -237,9 +234,9 @@ function FileDiff({
   const folder = scope === "branch" || scope === "uncommitted" ? scope : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh and again only ask again
   useEffect(() => {
-    if (!folder) return;
+    if (!folder || !projectId) return;
     const controller = new AbortController();
-    getProjectFileDiff(projectId, path, folder, controller.signal).then(
+    readProjectDiff(projectId, path, folder, controller.signal).then(
       setFetched,
       () => {
         if (!controller.signal.aborted) setFetched("failed");
@@ -255,7 +252,7 @@ function FileDiff({
   );
   const readSource = () => {
     if (diff === undefined) return;
-    readProjectFile(projectId, path)
+    readEditedFile(projectId, useEditsStore.getState().session, path)
       .then((blob) => (blob.size > MAX_SOURCE_BYTES ? "" : blob.text()))
       .catch(() => "")
       .then((text) => setSource({ of: diff, text }));
@@ -286,7 +283,11 @@ function FileDiff({
       <Message>
         {fetched && fetched !== "failed" && fetched.binary
           ? t("chatExtras.edits.binary")
-          : t("chatExtras.edits.noChanges")}
+          : t(
+              file.oldPath
+                ? "chatExtras.edits.onlyRenamed"
+                : "chatExtras.edits.noChanges",
+            )}
       </Message>
     );
   return (
@@ -309,7 +310,19 @@ function FileDiff({
   );
 }
 
+const pathTitle = ({ path, oldPath }: ChangedFile) =>
+  oldPath ? `${oldPath} → ${path}` : path;
+
+const STATUS_LETTER: Partial<Record<ProjectChangeStatus, string>> = {
+  added: "A",
+  untracked: "A",
+  deleted: "D",
+  renamed: "R",
+};
+
 function FileLabel({ file }: { file: ChangedFile }) {
+  const letter = STATUS_LETTER[file.status];
+  const old = file.oldPath && splitProjectPath(file.oldPath);
   return (
     <>
       <ChatFileIcon
@@ -323,6 +336,22 @@ function FileLabel({ file }: { file: ChangedFile }) {
         className="size-3.5"
       />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5 text-ui-13">
+        {old ? (
+          <>
+            <span
+              dir="auto"
+              data-edits-old-name=""
+              className="min-w-0 truncate text-muted-foreground"
+            >
+              {old.dir === file.dir ? old.name : file.oldPath}
+            </span>
+            <HugeiconsIcon
+              icon={ArrowRight02Icon}
+              strokeWidth={1.75}
+              className="size-3 shrink-0 self-center text-muted-foreground rtl:-scale-x-100"
+            />
+          </>
+        ) : null}
         <span
           dir="auto"
           className={cn("min-w-0 truncate", STATUS_CLASS[file.status])}
@@ -336,9 +365,9 @@ function FileLabel({ file }: { file: ChangedFile }) {
         ) : null}
       </span>
       <span className="flex shrink-0 items-center gap-1 pb-px text-xs">
-        {isNew(file.status) || file.status === "deleted" ? (
+        {letter ? (
           <span aria-hidden={true} className={STATUS_CLASS[file.status]}>
-            {isNew(file.status) ? "A" : "D"}
+            {letter}
           </span>
         ) : null}
         <Counts added={file.added} removed={file.removed} />
@@ -415,7 +444,7 @@ function FileSection({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          onMouseEnter={titleWhenCut(file.path)}
+          onMouseEnter={titleWhenCut(pathTitle(file))}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 ps-3 pe-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         >
           <HugeiconsIcon
@@ -467,7 +496,7 @@ function FileList({
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLocaleLowerCase();
   const found = files.filter((file) =>
-    file.path.toLocaleLowerCase().includes(wanted),
+    pathTitle(file).toLocaleLowerCase().includes(wanted),
   );
   return (
     <aside
@@ -517,7 +546,7 @@ function FileList({
               key={file.path}
               type="button"
               onClick={() => onPick(file)}
-              onMouseEnter={titleWhenCut(file.path)}
+              onMouseEnter={titleWhenCut(pathTitle(file))}
               className="flex h-[calc(28px*var(--ui-space-scale,1))] w-full cursor-pointer items-center gap-2 rounded-full px-3 text-start transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <FileLabel file={file} />
@@ -685,17 +714,16 @@ export function EditsPanel() {
     });
 
   const openFile = (file: ChangedFile) => {
-    if (!projectId) return;
     const opened =
-      ofFolder || !file.edited
+      projectId && (ofFolder || !file.edited)
         ? openProjectChange(
             projectId,
             file.path,
             file.status,
             scope === "branch" ? "branch" : "uncommitted",
           )
-        : openEditedFile(projectId, file.edited, "changes");
-    opened.catch(() =>
+        : file.edited && openEditedFile(projectId, file.edited, "changes");
+    opened?.catch(() =>
       toast.error(t("browser.surfaces.editsOpenFailed", { name: file.name })),
     );
   };
@@ -707,7 +735,7 @@ export function EditsPanel() {
     holdInView(list, file.path);
   };
 
-  if (!projectId || (edits.length === 0 && changes && !changes.repo))
+  if (edits.length === 0 && (!projectId || (changes && !changes.repo)))
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
         {t("browser.surfaces.editsEmpty")}

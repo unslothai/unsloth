@@ -11,28 +11,29 @@ import { useEffect } from "react";
 import { type EditedFile, chatEdits } from "../lib/chat-edits";
 import { useChatActive } from "../runtime-provider";
 import { useEditsStore } from "../stores/chat-edits-store";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 import { useFilesProjectId } from "./chat-files-menu";
 
 export function EditsBridge() {
   const projectId = useFilesProjectId();
+  const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const session =
+    sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId) ??
+    "";
   const serialized = useAuiState(({ thread }) => {
-    if (!projectId) return "[]";
+    if (!session) return "[]";
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
-    return JSON.stringify(
-      chatEdits(
-        thread.messages,
-        sandboxSessionIdFor(undefined, projectId) ?? "",
-        live,
-      ),
-    );
+    return JSON.stringify(chatEdits(thread.messages, session, live));
   });
   const shown = useChatActive();
   useEffect(() => {
     useEditsStore.setState({
       files: shown ? (JSON.parse(serialized) as EditedFile[]) : [],
+      session,
     });
-  }, [serialized, shown]);
+  }, [serialized, session, shown]);
   useEffect(() => () => useEditsStore.setState({ files: [] }), []);
   return null;
 }

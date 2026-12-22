@@ -24,42 +24,26 @@ test.beforeEach(() => {
   for (const tab of chatTabs(state())) state().closeTab(tab.id);
 });
 
-test("an Unsloth view opens once per chat, research once per run", () => {
-  state().openSurface({ surface: "files" });
+test("an Unsloth view opens once per chat, research once per run, and a new tab turns into it or closes", () => {
+  state().newTab();
   const files = active();
-  state().openUrl("https://a.example/", { newTab: true });
-  state().openSurface({ surface: "files" });
-  assert.deepEqual([active(), state().open], [files, true]);
+  state().openSurface({ surface: "files" }, files);
+  assert.deepEqual([shown(), active()], [["files"], files]);
+  state().newTab();
+  state().openSurface({ surface: "files" }, active());
+  assert.deepEqual([shown(), active(), state().open], [["files"], files, true]);
   for (const runId of ["r1", "r2", "r1"]) state().openSurface({ surface: "research", runId });
-  assert.deepEqual(shown(), ["files", "web", "research:r1", "research:r2"]);
+  assert.deepEqual(shown(), ["files", "research:r1", "research:r2"]);
   assert.equal(chatTabs(state()).find((tab) => tab.id === active())?.openKey, "surface:research:r1");
 });
 
-test("picking a view on a new tab turns that tab into it, or closes it when the view is already open", () => {
-  state().newTab();
-  const blank = active();
-  state().openSurface({ surface: "files" }, blank);
-  assert.deepEqual([shown(), active()], [["files"], blank]);
-  state().newTab();
-  state().openSurface({ surface: "files" }, active());
-  assert.deepEqual([shown(), active()], [["files"], blank]);
-});
-
 test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown views are dropped", () => {
-  const base = { title: "", favicon: null, documentType: null, displayUrl: null, loading: false, reloadKey: 0, zoom: 1, nativeHistory: null, nativeError: null, customTitle: null, muted: false, pinnedId: null, chat: "single:a" };
-  const tabs = [["files"], ["plan"], ["side"], ["research", "r1"], ["terminal"], ["research"]].map(([surface, runId], index) => ({
-    ...base,
-    id: `${index}`,
-    history: [{ kind: "surface", surface, runId }],
-    index: 0,
-    openKey: ["surface", surface, runId].filter(Boolean).join(":"),
-  }));
+  state().openSurface({ surface: "side" });
+  const [tab] = chatTabs(state());
+  const tabs = [["plan"], ["research", "r1"], ["terminal"], ["research"]].map(([surface, runId], index) => ({ ...tab, id: `${index}`, openKey: ["surface", surface, runId].filter(Boolean).join(":"), history: [{ kind: "surface", surface, runId }] }));
   // biome-ignore lint/suspicious/noExplicitAny: saved data is untrusted by design
-  const raw = serializeTabSession({ tabs: tabs as any, chat: "single:a", chats: {}, open: true, activeTabId: "0", fullView: false, floating: false });
-  assert.deepEqual(
-    parseTabSession(raw).tabs.map((tab) => tab.openKey),
-    ["surface:files", "surface:plan", "surface:side", "surface:research:r1"],
-  );
+  const raw = serializeTabSession({ ...state(), tabs: tabs as any, activeTabId: "0" });
+  assert.deepEqual(parseTabSession(raw).tabs.map(({ openKey }) => openKey), ["surface:plan", "surface:research:r1"]);
 });
 
 test("the step list has one name wherever it shows, in every language", async () => {
@@ -72,7 +56,6 @@ test("the step list has one name wherever it shows, in every language", async ()
 });
 
 test("tiles keep the default order until one is moved; new ones join at the end, missing ones leave no gap", () => {
-  assert.deepEqual(arrangeTiles(["runSettings", "plan", "side"], null), ["runSettings", "plan", "side"]);
-  assert.deepEqual(arrangeTiles(["runSettings", "plan", "side", "files"], ["side", "runSettings"]), ["side", "runSettings", "plan", "files"]);
-  assert.deepEqual(arrangeTiles(["plan"], ["side", "plan"]), ["plan"]);
+  assert.deepEqual(arrangeTiles(["plan", "side"], null), ["plan", "side"]);
+  assert.deepEqual(arrangeTiles(["plan", "side", "files"], ["side", "activity"]), ["side", "plan", "files"]);
 });

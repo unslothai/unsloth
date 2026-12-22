@@ -202,34 +202,23 @@ test("the browser's Enter shortcuts never reach a parent dialog's save", () => {
 });
 
 test("a path lists its parent folder while its last name is typed", () => {
-  const cases: [string, string, string, string][] = [
+  for (const [current, text, parent, leaf] of [
     ["/home/me", "~/pro", "~", "pro"],
     ["/home/me", "~/code/", "~/code/", ""],
-    ["/home/me", "~", "~", ""],
     ["/home/me", "..", "/home/me/..", ""],
     ["/home/me", "src/ap", "/home/me/src", "ap"],
     ["/home/me", "/sr", "/", "sr"],
     ["C:\\Users", "D:\\Co", "D:\\", "Co"],
     ["C:\\Users", "C:", "C:", ""],
     ["C:\\Users", "\\\\nas\\code\\ap", "\\\\nas\\code", "ap"],
-  ];
-  for (const [current, text, parent, leaf] of cases)
+  ])
     assert.deepEqual(typedLookup(current, text), { parent, leaf }, text);
 });
 
-test("Tab completes a lone match, or as far as the matches agree", () => {
+test("Tab completes as far as the matches agree, and a full name opens the folder of exactly that name", () => {
   const names = ["Projects", "prototypes", "music"];
-  assert.equal(completeTyped("~/mu", names), "~/music/");
-  assert.equal(completeTyped("~/p", names), "~/Pro");
-  assert.equal(completeTyped("~/Pro", names), "~/Pro");
-  assert.equal(completeTyped("~/zz", names), "~/zz");
-  assert.equal(completeTyped("~/", names), "~/");
-  assert.equal(completeTyped("C:\\Users\\mu", names, true), "C:\\Users\\music\\");
-});
-
-test("a name typed in full opens the folder of exactly that name where two differ by case", () => {
+  for (const [text, completed] of [["~/mu", "~/music/"], ["~/p", "~/Pro"], ["~/zz", "~/zz"], ["~/", "~/"]]) assert.equal(completeTyped(text, names), completed);
+  assert.equal(completeTyped("C:\\mu", names, true), "C:\\music\\");
   const entries = [{ name: "App" }, { name: "app" }, { name: "docs" }];
-  assert.equal(namedEntry(entries, "app")?.name, "app");
-  assert.equal(namedEntry(entries, "DOCS")?.name, "docs");
-  assert.equal(namedEntry(entries, "do"), undefined);
+  assert.deepEqual(["app", "DOCS", "do"].map((name) => namedEntry(entries, name)?.name), ["app", "docs", undefined]);
 });

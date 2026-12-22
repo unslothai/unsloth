@@ -384,7 +384,10 @@ export function DiffView({
       ? same(`${index}`, row, tokens)
       : line(`${index}`, row, tokens, words.get(index));
   };
-  const tail = lines && rows === all ? lines.length - nextAfter + 1 : 0;
+  // A closing note marks the file's last line, or where a diff was cut off: nothing below is unmodified.
+  const ends = rows.at(-1)?.kind === "note";
+  const tail =
+    lines && rows === all && !ends ? lines.length - nextAfter + 1 : 0;
   return (
     <div
       dir="ltr"

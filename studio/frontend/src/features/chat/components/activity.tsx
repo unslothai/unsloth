@@ -55,15 +55,14 @@ import {
   describeActivity,
   describeGroup,
   groupActivity,
+  researchState,
   toolDetail,
+  withoutResearchCall,
 } from "../lib/activity";
 import type { TaskItem } from "../lib/task-list";
 import { useChatActive } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import {
-  terminalResearchStatuses,
-  useResearchRunStore,
-} from "../stores/research-run-store";
+import { useResearchRunStore } from "../stores/research-run-store";
 import { RowAction } from "./edits";
 import { useSideChatRunning } from "./side-chat";
 import { PlanSection, useTaskList, useTaskListRunning } from "./task-list";
@@ -87,6 +86,15 @@ const useClearedStore = create<{
   unfolded: Record<string, boolean>;
 }>(() => ({ cleared: {}, unfolded: {} }));
 const NONE: ReadonlySet<string> = new Set();
+
+// Here, not in the rows: a step that finishes, or joins a group, moves to another list and remounts.
+const useOpenStore = create<{ open: Record<string, boolean> }>(() => ({
+  open: {},
+}));
+const setOpen = (id: string, open: boolean) =>
+  useOpenStore.setState((state) => ({ open: { ...state.open, [id]: open } }));
+const useAnyOpen = (items: readonly { id: string }[]) =>
+  useOpenStore((state) => items.some(({ id }) => state.open[id]));
 
 export function useToolsRunning(): boolean {
   return useToolActivityStore((state) =>
@@ -213,8 +221,17 @@ function Elapsed({ id }: { id: string }) {
   );
 }
 
+const DETAIL_REFRESH_MS = 1000;
+
 function Detail({ item }: { item: Item }) {
-  const [detail] = useState(() => item.detail?.() ?? null);
+  const [detail, setDetail] = useState(() => item.detail?.() ?? null);
+  useEffect(() => {
+    const read = () => setDetail(item.detail?.() ?? null);
+    read();
+    if (item.state !== "running") return;
+    const timer = window.setInterval(read, DETAIL_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [item]);
   if (!detail) return null;
   const { input, output } = detail;
   const receipt =
@@ -251,7 +268,7 @@ function Detail({ item }: { item: Item }) {
 
 function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const open = useOpenStore((state) => state.open[item.id] ?? false);
   const text = item.text ?? describeActivity(item, tr);
   const expandable = Boolean(item.detail);
   return (
@@ -260,7 +277,7 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
         <button
           type="button"
           aria-expanded={expandable ? open : undefined}
-          onClick={expandable ? () => setOpen(!open) : item.open}
+          onClick={expandable ? () => setOpen(item.id, !open) : item.open}
           onMouseEnter={titleWhenCut(text)}
           className={ROW_BUTTON}
         >
@@ -294,15 +311,19 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
 }
 
 function GroupRow({
+  id,
   items,
   tr,
   locale,
 }: {
+  id: string;
   items: Item[];
   tr: ActivityTranslate;
   locale: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const key = `group:${id}`;
+  const stepOpen = useAnyOpen(items);
+  const open = useOpenStore((state) => state.open[key]) ?? stepOpen;
   const text = describeGroup(items, tr, locale);
   return (
     <li className="flex flex-col">
@@ -310,7 +331,7 @@ function GroupRow({
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={() => setOpen(key, !open)}
           onMouseEnter={titleWhenCut(text)}
           className={ROW_BUTTON}
         >
@@ -352,9 +373,13 @@ function useActivityItems(chat: string): Item[] {
   const runTitle = useResearchRunStore((state) =>
     runId ? state.sessions[runId]?.run.plan?.title : undefined,
   );
+  const runMessageId = useResearchRunStore((state) =>
+    runId ? state.sessions[runId]?.run.assistantMessageId : undefined,
+  );
   const sideRunning = useSideChatRunning(chat);
   return useMemo(() => {
-    const items: Item[] = tools.map((tool) => ({
+    const calls = runStatus ? withoutResearchCall(tools, runMessageId) : tools;
+    const items: Item[] = calls.map((tool) => ({
       ...tool,
       open: () =>
         requestJumpToMessage(tool.messageId, (message) =>
@@ -369,12 +394,7 @@ function useActivityItems(chat: string): Item[] {
     if (runId && runStatus) {
       items.push({
         id: `research:${runId}`,
-        state:
-          runStatus === "failed"
-            ? "failed"
-            : terminalResearchStatuses.has(runStatus)
-              ? "done"
-              : "running",
+        state: researchState(runStatus),
         kind: "research",
         subject: runTitle ?? t("browser.surfaces.research"),
         open: () =>
@@ -394,7 +414,7 @@ function useActivityItems(chat: string): Item[] {
       });
     }
     return items;
-  }, [tools, runId, runStatus, runTitle, sideRunning, t]);
+  }, [tools, runId, runStatus, runTitle, runMessageId, sideRunning, t]);
 }
 
 const GROUP_LABEL = "px-3 text-ui-12 font-medium text-muted-foreground";
@@ -434,8 +454,10 @@ export function ActivityView({
   const t = useT();
   const cleared = useClearedStore((state) => state.cleared[chat]) ?? NONE;
   const { running, finished, failed } = arrangeActivity(items, cleared);
+  const finishedOpen = useAnyOpen(finished);
   const showFinished =
-    useClearedStore((state) => state.unfolded[chat]) ?? running.length === 0;
+    useClearedStore((state) => state.unfolded[chat]) ??
+    (running.length === 0 || finishedOpen);
   const setShowFinished = (shown: boolean) =>
     useClearedStore.setState((state) => ({
       unfolded: { ...state.unfolded, [chat]: shown },
@@ -516,6 +538,7 @@ export function ActivityView({
                   group.items.length > 1 ? (
                     <GroupRow
                       key={group.id}
+                      id={group.id}
                       items={group.items}
                       tr={tr}
                       locale={locale}

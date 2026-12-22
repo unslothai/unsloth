@@ -587,7 +587,6 @@ export function FolderBrowser({
                   className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                   data-testid="folder-browser-input"
                 />
-                {/* Keeps its width: narrowing a pasted path's field would hide the caret. */}
                 <span
                   aria-hidden={!typedPath}
                   className={cn(

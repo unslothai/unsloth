@@ -374,7 +374,6 @@ export function SideChatPanel() {
 
 function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string; chat: string }) {
   const aui = useAui();
-  // Desktop drops are window-wide: without this, a file joins the main chat's draft.
   const { ref: nativeDrop } = useNativeFileDrop({
     onFiles: async (files) => {
       await Promise.all(files.map((file) => aui.composer().addAttachment(file)));

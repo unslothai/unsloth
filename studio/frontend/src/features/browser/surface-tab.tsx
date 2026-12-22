@@ -198,10 +198,18 @@ function TileMenuRow({ tile, shown }: { tile: TileInfo; shown: boolean }) {
   const t = useT();
   const label = shown ? t("browser.surfaces.unpin") : t("browser.surfaces.pin");
   return (
-    <DropdownMenuItem disabled={false} onSelect={() => tile.open?.()} className={cn(!tile.open && "text-muted-foreground")}>
+    <DropdownMenuItem
+      // Never `disabled`: the pin in the row still works.
+      aria-disabled={!tile.open}
+      onSelect={(event) => (tile.open ? tile.open() : event.preventDefault())}
+      className={cn(!tile.open && "cursor-default text-muted-foreground")}
+    >
       <HugeiconsIcon icon={tile.icon} strokeWidth={1.75} className="size-icon" />
-      <span className="min-w-0 flex-1 truncate">{tile.label}</span>
-      {tile.shortcut ? <MenuShortcut id={tile.shortcut} /> : null}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{tile.label}</span>
+        {tile.open ? null : <span className="text-xs opacity-80">{tile.hint}</span>}
+      </span>
+      {tile.shortcut && tile.open ? <MenuShortcut id={tile.shortcut} /> : null}
       <button
         type="button"
         aria-label={`${label}: ${tile.label}`}

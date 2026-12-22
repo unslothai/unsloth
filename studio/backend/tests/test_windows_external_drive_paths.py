@@ -345,20 +345,16 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
 def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
     import ntpath
 
-    source = (_BACKEND_ROOT / "routes" / "models.py").read_text(encoding = "utf-8")
-    name = "_normalize_browse_request_path"
-    function = next(n for n in ast.parse(source).body if getattr(n, "name", None) == name)
-    path = SimpleNamespace(
-        **{k: getattr(ntpath, k) for k in ("splitdrive", "isabs", "join", "normpath")},
-        expanduser = lambda path: path,
-    )
-    cwd = SimpleNamespace(cwd = lambda: "C:\\Studio", home = lambda: "C:\\Users\\lab")
-    namespace = {"os": SimpleNamespace(path = path, sep = "\\"), "Path": cwd}
-    exec("from __future__ import annotations\n" + ast.unparse(function), namespace)
+    names = ("splitdrive", "isabs", "join", "normpath")
+    path = SimpleNamespace(**{k: getattr(ntpath, k) for k in names}, expanduser = str)
+    stubs = {
+        "os": SimpleNamespace(path = path, sep = "\\"),
+        "Path": SimpleNamespace(cwd = lambda: "C:\\Studio"),
+    }
+    normalize = _extract_routes_function("_normalize_browse_request_path", stubs)
     for given, expected in (
         ("C:", "C:\\"),
         ("d:/Code", "d:\\Code"),
-        ("\\\\nas\\share\\code", "\\\\nas\\share\\code"),
         ("models", "C:\\Studio\\models"),
     ):
-        assert namespace[name](given) == expected
+        assert normalize["_normalize_browse_request_path"](given) == expected

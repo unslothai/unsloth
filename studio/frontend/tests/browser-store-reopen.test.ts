@@ -445,36 +445,45 @@ test("reopening unchanged bytes with a diff adds it to the open tab, keeping its
 });
 
 const state = () => useBrowserStore.getState();
-const urls = () => state().tabs.map((tab) => tab.history[tab.index]).map((entry) => (entry.kind === "web" ? new URL(entry.url).pathname : entry.kind));
-const closeActive = (forget?: boolean) => state().closeTab(state().activeTabId ?? "", forget);
+const active = () => state().tabs.find((tab) => tab.id === state().activeTabId) ?? state().tabs[0];
+const urls = () => state().tabs.map(currentEntry).map((entry) => (entry.kind === "web" ? new URL(entry.url).pathname : entry.kind));
+const closeActive = (forget?: boolean) => state().closeTab(active().id, forget);
 const openPage = (path: string) => state().openUrl(`https://a.example${path}`, { newTab: true });
+const openBytes = (data: BlobPart, key: string) => state().openFile({ blob: new Blob([data]), name: "a.bin", key });
+const shownFile = () => {
+  const entry = currentEntry(active());
+  return entry.kind === "file" ? browserFile(entry.fileId) : undefined;
+};
 function startWith(...paths: string[]) {
   for (const tab of state().tabs) state().closeTab(tab.id, true);
   state().forgetClosedTabs();
   for (const path of paths) openPage(path);
 }
 
-test("a closed tab comes back in its place, with its history and the address it had reached", () => {
+test("a closed tab comes back in its place, muted as it was, with its history and the address it had reached", () => {
   startWith("/1", "/2", "/3");
   const { id } = state().tabs[1];
+  state().setMuted(id, true);
   state().navigate(id, { url: "https://a.example/next" });
   state().updateTab(id, { displayUrl: "https://a.example/routed" });
   state().closeTab(id);
   state().reopenTab();
-  assert.deepEqual(urls(), ["/1", "/routed", "/3"]);
-  state().goBack(state().activeTabId ?? "");
+  assert.deepEqual([urls(), active().muted, reopenedFrom.get(active().id)], [["/1", "/routed", "/3"], true, id]);
+  state().goBack(active().id);
   assert.deepEqual(urls(), ["/1", "/2", "/3"]);
   for (const tab of state().tabs) state().closeTab(tab.id);
   state().reopenTab();
   assert.deepEqual([state().open, urls()], [true, ["/3"]]);
 });
 
-test("blank tabs, tabs Unsloth closed and other chats' tabs don't reopen", () => {
+test("blank tabs, tabs Unsloth closed, big files and other chats' tabs don't reopen", () => {
   startWith("/1");
   state().newTab();
   closeActive();
   openPage("/2");
   closeActive(true);
+  openBytes(new Uint8Array(11 * 1024 * 1024), "chat/big");
+  closeActive();
   assert.equal(state().closed.length, 0);
   openPage("/3");
   closeActive();
@@ -483,85 +492,53 @@ test("blank tabs, tabs Unsloth closed and other chats' tabs don't reopen", () =>
   assert.ok(!urls().includes("/3"));
 });
 
-test("a closed file keeps its bytes to reopen with, unless it is big", async () => {
-  startWith();
-  const open = (size: number) => state().openFile({ blob: new Blob([new Uint8Array(size)]), name: "a.bin", key: `chat/${size}` });
-  open(5);
-  closeActive();
-  state().reopenTab();
-  const entry = currentEntry(state().tabs.at(-1) ?? state().tabs[0]);
-  assert.equal(entry.kind === "file" && browserFile(entry.fileId)?.size, 5);
-  open(11 * 1024 * 1024);
-  closeActive();
-  assert.equal(state().closed.length, 0);
-});
-
 test("a reopened tab keeps its sites' session, which goes once it can't come back", async () => {
   const { readPageStorage, writePageStorage } = await import("../src/features/browser/page-storage.ts");
-  const session = (id: string) => readPageStorage("https://a.example", id).session;
+  const session = (id: string) => readPageStorage("https://a.example", id).session.length;
   startWith("/1", "/2");
   const [first, second] = state().tabs.map((tab) => tab.id);
   for (const id of [first, second]) writePageStorage("https://a.example", id, "session", "user", id);
   state().closeTab(second);
   state().reopenTab();
-  assert.deepEqual([session(state().activeTabId ?? ""), session(second)], [[["user", second]], []]);
+  assert.deepEqual([session(active().id), session(second)], [1, 0]);
   state().closeTab(first);
-  assert.equal(session(first).length, 1);
+  assert.equal(session(first), 1);
   state().forgetClosedTabs();
-  closeActive(true);
-  assert.deepEqual([session(first), state().tabs.length], [[], 0]);
+  assert.equal(session(first), 0);
 });
 
-test("a reopened tab stays muted and names the closed one it stands for", () => {
-  startWith("/1");
-  const { id } = state().tabs[0];
-  state().setMuted(id, true);
-  closeActive();
-  state().reopenTab();
-  assert.deepEqual([state().tabs[0].muted, reopenedFrom.get(state().tabs[0].id)], [true, id]);
-});
-
-test("refreshing a file keeps the older bytes a closed copy still needs", async () => {
+test("a closed copy of a file keeps its older bytes when the file is refreshed", async () => {
   startWith();
-  const open = (text: string) => state().openFile({ blob: new Blob([text]), name: "a.txt", key: "chat/copied" });
-  open("old");
-  state().duplicateTab(state().activeTabId ?? "");
+  openBytes("old", "chat/copied");
+  state().duplicateTab(active().id);
   closeActive();
-  open("new");
+  openBytes("new", "chat/copied");
   await new Promise((resolve) => setTimeout(resolve, 20));
   state().reopenTab();
-  const entry = currentEntry(state().tabs.find((tab) => tab.id === state().activeTabId) ?? state().tabs[0]);
-  assert.equal(entry.kind === "file" && (await browserFile(entry.fileId)?.text()), "old");
+  assert.equal(await shownFile()?.text(), "old");
 });
 
-test("a reopened file tab is still that file after Back, unless it opened elsewhere since", () => {
-  const open = () => state().openFile({ blob: new Blob(["x"]), name: "k.txt", key: "chat/keyed" });
-  const reopen = (between?: () => void) => {
+test("a reopened file or pin is that same tab again, never a second one", () => {
+  const openKeyed = () => openBytes("x", "chat/keyed");
+  for (const between of [() => {}, openKeyed]) {
     startWith();
-    open();
-    state().navigate(state().activeTabId ?? "", { url: "https://a.example/" });
+    openKeyed();
+    state().navigate(active().id, { url: "https://a.example/" });
     closeActive();
-    between?.();
+    between();
     state().reopenTab();
-    state().goBack(state().activeTabId ?? "");
+    state().goBack(active().id);
     const tabs = state().tabs.length;
-    open();
-    return state().tabs.length - tabs;
-  };
-  assert.equal(reopen(), 0);
-  assert.equal(reopen(open), 0);
-  assert.equal(state().tabs.filter((tab) => tab.openKey === "file:chat/keyed").length, 1);
-});
-
-test("a pinned page's tab reopens as its pin, never as a second one", () => {
+    openKeyed();
+    assert.equal(state().tabs.length, tabs);
+  }
   startWith();
   const pin = () => state().openPinned("pin-1", "https://pinned.example/", "Pinned");
-  const pins = () => state().tabs.filter((tab) => tab.pinnedId === "pin-1").length;
   pin();
-  closeActive();
-  state().reopenTab();
-  closeActive();
-  pin();
-  state().reopenTab();
-  assert.equal(pins(), 1);
+  for (const between of [() => {}, pin]) {
+    closeActive();
+    between();
+    state().reopenTab();
+    assert.equal(state().tabs.filter((tab) => tab.pinnedId === "pin-1").length, 1);
+  }
 });

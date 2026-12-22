@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   listSandboxFiles,
   saveSandboxFile,
@@ -52,7 +53,7 @@ import {
   fileKind,
   formatSize,
 } from "@/features/library";
-import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { type TranslationKey, translate, useLocale, useT } from "@/i18n";
 import {
   downloadFile,
   downloadUrl,
@@ -89,12 +90,14 @@ import { create } from "zustand";
 import {
   type ProjectChangeScope,
   type ProjectChangeStatus,
+  type ProjectFileDiff,
   getProjectFileDiff,
   readProjectFile,
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
-import { useChatEdits } from "../stores/chat-edits-store";
+import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
+import { refreshChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -1085,12 +1088,22 @@ function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | 
   return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
 }
 
+export function readEditedFile(
+  projectId: string | null,
+  sessionId: string,
+  path: string,
+): Promise<Blob> {
+  return projectId
+    ? readProjectFile(projectId, path)
+    : loadSandboxFile(sessionId, path);
+}
+
 export async function openEditedFile(
-  projectId: string,
+  projectId: string | null,
   file: EditedFile,
   view: "preview" | "changes",
 ): Promise<boolean> {
-  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
+  const sessionId = useEditsStore.getState().session;
   return openChatFile(
     {
       id: `edit:${file.path}`,
@@ -1101,8 +1114,18 @@ export async function openEditedFile(
       sandbox: { sessionId, name: file.path },
       edits: [unifiedDiff(file)],
     },
-    { view, load: () => readProjectFile(projectId, file.path) },
+    { view, load: () => readEditedFile(projectId, sessionId, file.path) },
   );
+}
+
+/** A diff past the server's limit ends in a note, which every view of it shows as its last row. */
+export async function readProjectDiff(
+  ...args: Parameters<typeof getProjectFileDiff>
+): Promise<ProjectFileDiff> {
+  const read = await getProjectFileDiff(...args);
+  if (!read.truncated || !read.diff) return read;
+  const note = translate("chatExtras.edits.cutOff");
+  return { ...read, diff: `${read.diff.replace(/\n$/, "")}\n\\ ${note}` };
 }
 
 export async function openProjectChange(
@@ -1111,7 +1134,7 @@ export async function openProjectChange(
   status: ProjectChangeStatus,
   scope?: ProjectChangeScope,
 ): Promise<boolean> {
-  const { diff } = await getProjectFileDiff(projectId, path, scope);
+  const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
   return openChatFile(
@@ -1146,6 +1169,11 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
   }, { load: () => readProjectFile(projectId, path) });
 }
 
+function rereadProject(): void {
+  useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
+  refreshChatProjects();
+}
+
 export function FilesProjectBridge() {
   const projectId = useChatProjectScope();
   useEffect(() => {
@@ -1154,9 +1182,14 @@ export function FilesProjectBridge() {
   }, [projectId]);
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
-    if (!running) return;
-    return () => useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
-  }, [running]);
+    if (!projectId) return;
+    window.addEventListener("focus", rereadProject);
+    return () => window.removeEventListener("focus", rereadProject);
+  }, [projectId]);
+  useEffect(() => {
+    if (!projectId || !running) return;
+    return rereadProject;
+  }, [projectId, running]);
   return null;
 }
 
@@ -1313,8 +1346,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : // Unsloth's menu surface around the sidebar's sections and rows.
-              "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
+            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
         )}
         style={
           filesPage

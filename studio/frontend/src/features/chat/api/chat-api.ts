@@ -1484,6 +1484,7 @@ export type ProjectChanges = {
   changes: {
     path: string;
     status: ProjectChangeStatus;
+    oldPath?: string;
     added?: number;
     removed?: number;
   }[];

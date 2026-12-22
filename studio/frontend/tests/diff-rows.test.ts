@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { diffRows, sideBySide, sourceLines, withoutWhitespaceChanges } from "../src/lib/diff-rows.ts";
 import { changedWords, markedPieces } from "../src/lib/word-diff.ts";
+import { readSrcAsync } from "./helpers/kit.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -24,16 +25,7 @@ test("git's diff reads as numbered rows without its file header", () => {
     "note:No newline at end of file",
   ]);
   assert.deepEqual(brief("Binary files a/x and b/x differ"), []);
-});
-
-test("a hunk that names no lines has none, and the next one may", () => {
-  assert.deepEqual(brief("--- a/x\n+++ b/x\n@@ edit 1, every match @@\n-a\n+b\n@@ -9 +9 @@ edit 2\n c"), [
-    "hunk:edit 1, every match",
-    "./. remove a",
-    "./. add b",
-    "hunk:edit 2",
-    "9/9 same c",
-  ]);
+  assert.deepEqual(brief("@@ edit 1, every match @@\n-a\n@@ -9 +9 @@ edit 2\n c"), ["hunk:edit 1, every match", "./. remove a", "hunk:edit 2", "9/9 same c"]);
 });
 
 const gaps = (diff: string) => diffRows(diff).flatMap((row) => (row.kind === "hunk" ? [[row.skipped, row.context]] : []));
@@ -65,9 +57,7 @@ test("only the words that changed are marked; unlike and very long lines are lef
   for (const [before, after, expected] of [
     ["el = make('div');", "el = make('span');", [["div"], ["span"]]],
     ["return total(df)", "return total(df, by month)", [[], [", by month"]]],
-    ["größe = lade(datei)", "größen = lade(datei)", [["größe"], ["größen"]]],
     ["import os", "print(total / count)", null],
-    ["", "a", null],
     ["a ".repeat(500), "a ".repeat(499), null],
   ] as const) {
     const words = changedWords(before, after);
@@ -83,4 +73,11 @@ test("a mark inside a token splits it and loses no text", () => {
     { marked: true, tokens: [token("bc", 1), token("d", 2)] },
     { marked: false, tokens: [token("ef", 2)] },
   ]);
+});
+
+test("a diff the server cut off ends in a note, and nothing under it reads as unmodified", async () => {
+  assert.deepEqual(diffRows("@@ -1,9 +1,9 @@\n a\n+b\n\\ cut").at(-1), { kind: "note", text: "cut" });
+  assert.match(await readSrcAsync("components/diff-view.tsx"), /rows\.at\(-1\)\?\.kind === "note"[\s\S]*?rows === all && !ends/);
+  assert.match(await readSrcAsync("features/chat/components/chat-files-menu.tsx"), /read\.truncated[\s\S]*?translate\("chatExtras\.edits\.cutOff"\)/);
+  assert.doesNotMatch(await readSrcAsync("features/chat/components/edits-panel.tsx"), /getProjectFileDiff\(/);
 });

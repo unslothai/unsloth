@@ -244,7 +244,6 @@ export const MAX_TAB_TITLE_CHARS = 120;
 export const reopenedFrom = new Map<string, string>();
 const closedSessions = new Set<string>();
 
-/** A closed tab keeps its sites' sessionStorage only while it can be reopened. */
 function dropClosedSessions(closed: readonly ClosedTab[]): void {
   for (const id of closedSessions) {
     if (closed.some((item) => item.tab.id === id)) continue;
@@ -415,7 +414,6 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  /** `forget`: Unsloth closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
   reopenTab: () => BrowserTab | null;
@@ -970,7 +968,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const copy = { ...copyTab(tab), openKey, muted, pinnedId };
       copyTabPageStorage(tab.id, copy.id);
       dropClosedSessions(get().closed);
-      // It is the same tab again, so its files keep their keys, unless one opened elsewhere since.
       copy.history.forEach((entry, index) => {
         const from = tab.history[index];
         if (entry.kind !== "file" || from.kind !== "file" || !from.openKey) return;
@@ -1028,7 +1025,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return { tabs: patchTab(state.tabs, tabId, (current) => ({ ...current, ...patch })) };
       }),
     focusAddress: () => set((state) => ({ focusAddressSequence: state.focusAddressSequence + 1 })),
-    // On a file no star answers, and the next page shown would be bookmarked instead.
     bookmarkPage: () =>
       set((state) => {
         const tab = state.tabs.find((candidate) => candidate.id === state.activeTabId);
