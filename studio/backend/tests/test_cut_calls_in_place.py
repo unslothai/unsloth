@@ -332,3 +332,33 @@ def test_a_call_that_repeats_itself_is_not_taken_up_again(monkeypatch, tmp_path)
 )
 def test_arguments_end_at_the_last_thing_written(text, kept):
     assert cut_calls._at_rest(text) == kept
+
+
+def _game(functions):
+    parts = ["<!doctype html>", "<script>", "const birds = [];"]
+    for n in range(functions):
+        parts += [
+            f"function step{n}(bird) {{",
+            *[f"  bird.y += {n} * {k};" for k in range(12)],
+            "}",
+        ]
+    return "\n".join(parts)
+
+
+def test_a_long_value_keeps_an_outline_of_its_start():
+    text = _game(30) + "\nfunction last(bird) {\n  bird.x"
+    short = cut_calls._in_short(text, 4000)
+    assert len(short) <= 4000 and text.endswith(short[-2500:])
+    # Every function written so far is there once, in order.
+    names = [line for line in short.split("\n") if line.startswith("function ")]
+    assert names == [line for line in text.split("\n") if line.startswith("function ")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\n".join(f"line {n} of a letter" for n in range(900)), "word " * 4000],
+    ids = ["lines", "one line"],
+)
+def test_a_text_without_blocks_keeps_only_its_end(text):
+    short = cut_calls._in_short(text, 4000)
+    assert text.endswith(short) and 3500 < len(short) <= 4000

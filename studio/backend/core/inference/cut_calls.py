@@ -112,13 +112,46 @@ def _from_line(text: str, limit: int) -> str:
     )
 
 
+def _outline(text: str, limit: int) -> str:
+    """Of a text laid out by indentation, as code is, the lines that open its blocks and those at its
+    left edge, outermost first: each level that fits ``limit`` characters as a whole."""
+    lines = text.split("\n")
+    indents = [len(line) - len(line.lstrip()) if line.strip() else None for line in lines]
+    levels: dict[tuple[int, bool], list[int]] = {}
+    below = 0
+    for at in range(len(lines) - 1, -1, -1):
+        if indents[at] is None:
+            continue
+        # A closing bracket opens nothing.
+        if len(lines[at].strip()) > 2 and (not indents[at] or below > indents[at]):
+            levels.setdefault((indents[at], below <= indents[at]), []).append(at)
+        below = indents[at]
+    shown: list[int] = []
+    for _, level in sorted(levels.items()):
+        size = sum(len(lines[at]) + 1 for at in level)
+        if size <= limit:
+            limit -= size
+            shown += level
+    return "\n".join(lines[at] for at in sorted(shown))
+
+
+def _in_short(text: str, limit: int) -> str:
+    """The end of a text that goes on, and before it an outline of the rest: a model that sees only
+    the end writes again what stood before."""
+    if len(text) <= limit:
+        return text
+    end = _from_line(text, limit - limit // 4)
+    outline = _outline(text[: -len(end)], limit // 4)
+    return f"{outline}\n{end}" if outline else _from_line(text, limit)
+
+
 def open_call(
     calls: list[dict], text: str, *, render: Callable[[Optional[dict]], Optional[str]], limit: int
 ) -> Optional[tuple[str, list[dict]]]:
     """A cut reply in the model's own words, for it to go on with, and its calls as far as they
     count; None where the cut is not inside a value. ``render`` gives the prompt that ends in one
-    assistant message, or that asks for one. Of the value being written the last part is kept, all
-    in ``limit`` characters."""
+    assistant message, or that asks for one. Of the value being written an outline and the last part
+    are kept, all in ``limit`` characters."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
     raw = _at_rest(last["function"]["arguments"])
     arguments = [_parsed(call["function"]["arguments"]) for call in whole]
@@ -161,11 +194,11 @@ def open_call(
     if opening is None or 2 * len(opening) > limit:
         return None
     room = limit - len(opening)
-    end = _from_line(body, room)
+    end = _in_short(body, room)
     shown = _as_written(end)
     if shown and len(shown) > limit:
         # The format spells some characters with more than one.
-        shown = _as_written(_from_line(body, room * len(end) // (len(shown) - len(opening))))
+        shown = _as_written(_in_short(body, room * len(end) // (len(shown) - len(opening))))
     return (shown, [*whole, last]) if shown else None
 
 
