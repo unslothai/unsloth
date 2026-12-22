@@ -394,12 +394,7 @@ def test_hardware_and_engine_choices_stay_on_their_machine():
 
 
 def test_collections_keep_hub_entries_portable_and_travel_whole_as_machine_specific(tmp_path):
-    hub_alias, local_alias = (
-        {"name": "team", "model": "org/model", "load_settings": {"max_seq_length": 4096}},
-        {"name": "mine", "model": "/home/source/models/custom"},
-    )
     rows = {
-        "openai_api_model_aliases": [hub_alias, local_alias],
         "model_sampling_defaults": {"org/model": {"top_p": 0.9}, "/models/a.gguf": {"top_p": 1}},
         "model_picker_pinned": ["org/model"],
         "rag_embedding_pinned": ["/models/embed"],
@@ -407,14 +402,12 @@ def test_collections_keep_hub_entries_portable_and_travel_whole_as_machine_speci
     }
     document = settings_cmd.build_export_document(rows, portable_only = False)
     assert document["portable"] == {
-        "openai_api_model_aliases": [hub_alias],
         "model_sampling_defaults": {"org/model": {"top_p": 0.9}},
         "model_picker_pinned": ["org/model"],
         "model_picker_pinned_connected": [],
     }
     assert document["machine_specific"] == {
-        key: rows[key]
-        for key in ("model_sampling_defaults", "openai_api_model_aliases", "rag_embedding_pinned")
+        key: rows[key] for key in ("model_sampling_defaults", "rag_embedding_pinned")
     }
     # The whole list wins over its portable part when both are applied.
     sections = settings_cmd.parse_settings_document(json.dumps(document), "s.json")
@@ -436,21 +429,15 @@ def test_a_stored_null_is_exported_once(tmp_path):
 
 @pytest.mark.parametrize("name", ["s.yaml", "s.json"])
 def test_split_collections_round_trip_and_keep_the_destination_local_models(tmp_path, name):
-    hub = {"name": "team", "model": "org/model", "load_settings": {"max_seq_length": 4096}}
-    local = {"name": "mine", "model": "/source/custom"}
     source, dest, out = tmp_path / "a", tmp_path / "b", tmp_path / name
     source_rows = {
-        "openai_api_model_aliases": [local, hub],
         "model_sampling_defaults": {"/source/a": {"top_p": 1}, "org/model": {"top_p": 0.9}},
         "model_picker_pinned": ["/source/a", "org/model"],
     }
     _seed(source, source_rows)
-    clash = {"name": "TEAM", "model": "/dest/clash"}
-    kept = {"name": "home", "model": "/dest/custom"}
     _seed(
         dest,
         {
-            "openai_api_model_aliases": [clash, kept, {"name": "old", "model": "org/old"}],
             "model_sampling_defaults": {"/dest/b": {"top_p": 0.5}, "org/old": {"top_p": 0.1}},
             "model_picker_pinned": ["/dest/b"],
         },
@@ -462,7 +449,6 @@ def test_split_collections_round_trip_and_keep_the_destination_local_models(tmp_
         result = runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
         assert result.exit_code == 0, result.output
         assert _rows(dest) == {
-            "openai_api_model_aliases": [hub, kept],
             "model_sampling_defaults": {"org/model": {"top_p": 0.9}, "/dest/b": {"top_p": 0.5}},
             "model_picker_pinned": ["org/model", "/dest/b"],
         }
@@ -499,13 +485,11 @@ def test_a_translate_model_from_a_saved_connection_stays_on_its_machine(tmp_path
     assert _transfer(tmp_path, source, dest, "--include-machine") == source
 
 
-def test_a_kept_local_alias_never_becomes_the_target_of_an_imported_one(tmp_path):
-    chat = {"name": "chat", "model": "gpt2"}
-    kept = {"name": "home", "model": "/dest/custom"}
-    dest = {"openai_api_model_aliases": [{"name": "gpt2", "model": "/models/custom"}, kept]}
-    assert _transfer(tmp_path, {"openai_api_model_aliases": [chat]}, dest) == {
-        "openai_api_model_aliases": [chat, kept]
-    }
+def test_aliases_only_travel_with_the_machine_settings(tmp_path):
+    source = {"openai_api_model_aliases": [{"name": "chat", "model": "org/model"}]}
+    dest = {"openai_api_model_aliases": [{"name": "home", "model": "gpt2"}]}
+    assert _transfer(tmp_path, source, dest) == dest
+    assert _transfer(tmp_path, source, dest, "--include-machine") == source
 
 
 def test_the_rag_model_rows_travel_and_reset_together(tmp_path):
@@ -537,23 +521,15 @@ def test_null_rag_companions_stay_with_their_local_model(tmp_path):
     assert _transfer(tmp_path, source, dest, "--include-machine") == source
 
 
-@pytest.mark.parametrize(
-    ("key", "limit"), [("openai_api_model_aliases", 100), ("model_picker_pinned", 512)]
-)
-def test_kept_local_entries_never_exceed_the_limit(key, limit, capsys):
-    aliases = key == "openai_api_model_aliases"
-
-    def entries(model, count):
-        ids = [f"{model}{i}" for i in range(count)]
-        return [{"name": i.strip("/"), "model": i} for i in ids] if aliases else ids
-
-    imported, current = entries("org/m", limit - 1), entries("/m", 3)
-    if aliases:
-        imported = [{**entry, "name": f"n{i}"} for i, entry in enumerate(imported)]
+def test_kept_local_pins_never_exceed_the_limit(capsys):
+    imported = [f"org/m{i}" for i in range(511)]
+    current = ["/m0", "/m1", "/m2"]
     changes = settings_cmd.plan_import(
-        {"portable": {key: imported}}, {key: current}, include_machine = False
+        {"portable": {"model_picker_pinned": imported}},
+        {"model_picker_pinned": current},
+        include_machine = False,
     )
-    assert changes[key] == imported + current[:1]
+    assert changes["model_picker_pinned"] == imported + current[:1]
     assert "2 of this machine's own will be removed" in capsys.readouterr().err
 
 
@@ -594,16 +570,6 @@ def test_client_preferences_the_file_does_not_carry_are_kept(tmp_path):
     scale = {"client_preferences": {"interfaceScale": 90, "updatedAt": 9}}
     assert _transfer(tmp_path, scale, dest) == {
         "client_preferences": {"interfaceScale": 90, "chat": {"a": True}, "updatedAt": 9}
-    }
-
-
-def test_a_kept_alias_never_points_at_an_imported_alias_name(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "weights").mkdir()
-    imported = {"name": "weights", "model": "org/model"}
-    dest = {"openai_api_model_aliases": [{"name": "home", "model": "weights"}]}
-    assert _transfer(tmp_path, {"openai_api_model_aliases": [imported]}, dest) == {
-        "openai_api_model_aliases": [imported]
     }
 
 

@@ -68,11 +68,10 @@ PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
         "studio_mcp_enabled",
         "studio_mcp_disabled_tools",
         "preview_public_sharing_enabled",
-        # Model defaults, pins, aliases, and load/unload policy
+        # Model defaults, pins, and load/unload policy
         "model_picker_pinned",
         "model_picker_pinned_connected",
         "model_sampling_defaults",
-        "openai_api_model_aliases",
         "openai_api_auto_switch_model",
         "openai_api_auto_download_model",
         "openai_api_auto_unload_idle_seconds",
@@ -112,6 +111,8 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
         "systemone_connection_modalities",
         # Per-model engine, GPU and offload choices
         "openai_api_auto_switch_overrides",
+        # Names that must not clash with this machine's models, which only a running Studio can list
+        "openai_api_model_aliases",
         "developer_mode_video_cpu",
         "lan_access_auto_start",
         "lan_access_port",
@@ -139,12 +140,10 @@ _MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
         "model_picker_pinned_connected",
         "rag_embedding_pinned",
         "model_sampling_defaults",
-        "openai_api_model_aliases",
     }
 )
 _CUSTOM_TRANSLATE_MODEL = "custom"
-# Studio's limits (MAX_MODEL_ALIASES, MAX_PINNED_MODELS). It ignores every alias when there are too many.
-_MAX_ALIASES = 100
+# Studio's own limit (MAX_PINNED_MODELS).
 _MAX_PINS = 512
 # A path, or a provider connection saved in this machine's database.
 _LOCAL_MODEL = re.compile(r"(?:connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
@@ -431,29 +430,11 @@ def _keep_local_entries(key: str, value: Any, current: Any) -> Any:
     if isinstance(value, list) and isinstance(current, list):
         if _same_json([entry for entry in current if not _is_local_model(entry)], value):
             return current
-        # Studio drops every alias when two share a name, so an imported one replaces a local one.
-        # The same goes for an alias, imported or kept, that points at another alias's name.
-        names = {
-            str(entry.get(field)).lower()
-            for entry in value
-            if isinstance(entry, dict)
-            for field in ("name", "model")
-        }
-        kept = [
-            entry
-            for entry in current
-            if _is_local_model(entry)
-            and entry not in value
-            and not (
-                isinstance(entry, dict)
-                and names & {str(entry.get(field)).lower() for field in ("name", "model")}
-            )
-        ]
-        limit = _MAX_ALIASES if key == "openai_api_model_aliases" else _MAX_PINS
-        room = max(0, limit - len(value))
+        kept = [entry for entry in current if _is_local_model(entry) and entry not in value]
+        room = max(0, _MAX_PINS - len(value))
         if len(kept) > room:
             typer.echo(
-                f"Warning: '{key}' holds at most {limit} entries; "
+                f"Warning: '{key}' holds at most {_MAX_PINS} entries; "
                 f"{len(kept) - room} of this machine's own will be removed.",
                 err = True,
             )
