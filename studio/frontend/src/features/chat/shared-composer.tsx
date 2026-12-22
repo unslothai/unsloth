@@ -2072,7 +2072,7 @@ export function SharedComposer({
               loadedContextLength: loadedContextFields(resp).loadedContextLength,
             }),
             ...paneQwenParams,
-            ...engineParamsFrom(resp),
+            ...engineParamsFrom(resp, paneEngineFields.load_in_4bit),
             ...(targetIsGguf
               ? {}
               : {

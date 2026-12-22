@@ -4396,7 +4396,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       store.setParams(
         {
           ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId, reasoningEnabled),
-          ...engineParamsFrom(loadResp),
+          ...engineParamsFrom(loadResp, request.load_in_4bit),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4771,7 +4771,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
               DEFAULT_CHAT_MODEL_REPO,
               reasoningEnabled,
             ),
-            ...engineParamsFrom(loadResp),
+            ...engineParamsFrom(loadResp, request.load_in_4bit),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
               unreportedWindowMaxTokens(loadResp.is_gguf ?? false, store.params.maxTokens),

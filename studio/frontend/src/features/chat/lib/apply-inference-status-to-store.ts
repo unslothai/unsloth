@@ -229,10 +229,16 @@ export type ApplyInferenceStatusOptions = {
   adoptingExistingServerModel?: boolean;
 };
 
-/** The engine settings a load or status response reports, in the params shape Run settings reads. */
-export function engineParamsFrom(resp: LoadModelResponse | InferenceStatusResponse) {
+/** The engine settings a load or status response reports, in the params shape Run settings reads.
+ * `loadIn4bit` is the choice as requested, which only a status reports, so a model started with
+ * --no-load-in-4bit reloads in 16-bit too. */
+export function engineParamsFrom(
+  resp: LoadModelResponse | InferenceStatusResponse,
+  loadIn4bit: boolean,
+) {
+  const engine = resp.engine ?? "auto";
   return {
-    engine: resp.engine ?? "auto",
+    engine,
     enginePrecision: resp.engine_precision ?? "auto",
     engineParallelism: resp.engine_parallelism ?? "tensor",
     engineKvCacheDtype: resp.engine_kv_cache_dtype ?? "auto",
@@ -240,18 +246,8 @@ export function engineParamsFrom(resp: LoadModelResponse | InferenceStatusRespon
     engineGpuMemoryUtilization: resp.engine_gpu_memory_utilization ?? null,
     engineMtp: resp.engine_mtp ?? "auto",
     engineParallelRequests: resp.engine_parallel_requests ?? null,
-  };
-}
-
-/** The resident engine launch settings, in the store's params shape. */
-function residentEngineParams(status: InferenceStatusResponse) {
-  return {
-    ...engineParamsFrom(status),
-    // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
-    // record false because they take engine_precision instead, so they leave the choice alone.
-    ...((status.engine ?? "auto") === "auto"
-      ? { loadIn4bit: status.load_in_4bit !== false }
-      : {}),
+    // vLLM / SGLang take engine_precision instead, so they leave the choice alone.
+    ...(engine === "auto" ? { loadIn4bit: resp.is_gguf === true || loadIn4bit } : {}),
   };
 }
 
@@ -274,7 +270,7 @@ export function applyActiveModelStatusToStore(
   adoptCachedRepoConfig(checkpointId, status.gguf_variant ?? null);
 
   const store = useChatRuntimeStore.getState();
-  const residentEngine = residentEngineParams(status);
+  const residentEngine = engineParamsFrom(status, status.load_in_4bit !== false);
   if (
     (Object.keys(residentEngine) as (keyof typeof residentEngine)[]).some(
       (key) => (store.params[key] ?? null) !== residentEngine[key],

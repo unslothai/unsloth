@@ -122,6 +122,35 @@ test("Run settings show the engine an auto-load or Compare load reported", () =>
   }
 });
 
+test("Run settings and rollback keep the precision an auto-load or Compare load asked for", () => {
+  const commits = ["api/chat-adapter.ts", "shared-composer.tsx"].flatMap((file) =>
+    loadCommits(`features/chat/${file}`),
+  );
+  const resp = { model: "org/next", is_gguf: false, engine: "auto" };
+  for (const load_in_4bit of [false, true]) {
+    for (const commit of commits) {
+      store.setState((state) => ({ params: { ...state.params, loadIn4bit: !load_in_4bit } }));
+      const asked = { load_in_4bit };
+      commit({ loadResp: resp, resp, request: asked, paneEngineFields: asked, sel: { id: "org/next" } });
+      assert.equal(currentRuntimePerModelConfig().loadIn4bit, load_in_4bit);
+    }
+  }
+});
+
+test("a resident hydrates the 4-bit switch unless vLLM or SGLang runs it", () => {
+  const hydrated = [
+    { load_in_4bit: false },
+    { load_in_4bit: true },
+    { is_gguf: true, load_in_4bit: null },
+    { engine: "vllm", load_in_4bit: false },
+  ].map((status) => {
+    store.setState((state) => ({ params: { ...state.params, loadIn4bit: undefined } }));
+    applier.applyActiveModelStatusToStore({ active_model: "org/next", loading: [], loaded: [], ...status } as never);
+    return store.getState().params.loadIn4bit;
+  });
+  assert.deepEqual(hydrated, [false, true, true, undefined]);
+});
+
 test("New chat keeps the load path of a Compare model", () => {
   const [commit] = loadCommits("features/chat/shared-composer.tsx");
   store.setState((state) => ({ newChatModel: { ...state.newChatModel, modelId: "" } }));

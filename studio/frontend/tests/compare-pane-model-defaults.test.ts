@@ -69,6 +69,7 @@ const commitPaneLoad = new Function(
   "withComparePaneReasoning",
   "reasoningCapsFromLoad",
   "pane",
+  "paneEngineFields",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
 
@@ -116,6 +117,7 @@ function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: obj
     withComparePaneReasoning,
     reasoningCapsFromLoad,
     "model1",
+    { load_in_4bit: true },
   );
 }
 

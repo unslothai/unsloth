@@ -22,6 +22,7 @@ const { residentRuntimeMatchesConfig } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
 
+
 const standing = {
   speculativeType: "auto",
   gpuMemoryMode: "auto" as const,
@@ -135,26 +136,7 @@ test("every default-engine load path sends the choice, vLLM and SGLang never 4-b
   );
 });
 
-test("only a default-engine resident hydrates the switch, and an unload resets 16-bit", () => {
-  const applier = readSrc(
-    "features/chat/lib/apply-inference-status-to-store.ts",
-  );
-  const start = applier.indexOf("function residentEngineParams(");
-  const body = applier.slice(
-    applier.indexOf("return {", start),
-    applier.indexOf("\n}\n", start),
-  );
-  const run = new Function("engineParamsFrom", "status", body);
-  const hydrate = (status: Record<string, unknown>) => run(() => ({}), status);
-  assert.equal(hydrate({ load_in_4bit: false }).loadIn4bit, false);
-  assert.equal(hydrate({ load_in_4bit: true }).loadIn4bit, true);
-  // A managed engine leaves the default-engine choice as the user left it.
-  assert.equal(
-    "loadIn4bit" in hydrate({ engine: "vllm", load_in_4bit: false }),
-    false,
-  );
-  assert.equal(hydrate({ is_gguf: true, load_in_4bit: null }).loadIn4bit, true);
-
+test("an unload resets 16-bit", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.match(
     runtime,

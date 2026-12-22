@@ -174,6 +174,7 @@ function autoLoad(commit: string, modelId: string, response: object): boolean {
     unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
     replayMaxTokensCap: policy.replayMaxTokensCap,
     engineParamsFrom,
+    request: { load_in_4bit: true },
     loadedContextFields,
   });
   return reasoningEnabled;
