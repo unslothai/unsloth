@@ -3885,7 +3885,7 @@ def _patch_peft_for_native_fp8(model):
         return False
     for module in modules:
         if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
-            continue
+            continue  # Packed GGUF / MXFP4, never fp8; `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)

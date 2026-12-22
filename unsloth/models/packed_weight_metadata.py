@@ -29,7 +29,8 @@ def weight_metadata(
     dtype,
     device = None,
 ):
-    """`device`: layer's card when blocks sit in host RAM. Sharded weights decode: PEFT needs their DTensor type."""
+    """One-element stand-in (values are not real) while PEFT only reads metadata, else None: a real read decodes the
+    matrix. `device`: layer's card when blocks sit in host RAM. Sharded weights decode: PEFT needs their DTensor type."""
     if not getattr(_READING, "depth", 0) or hasattr(packed, "device_mesh"):
         return None
     return torch.zeros((), dtype = dtype, device = device or packed.device).expand(tuple(shape))
