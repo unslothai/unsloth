@@ -14,25 +14,32 @@ import {
 } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { type McpServerConfig, listMcpServers, useMcpServersDialogStore } from "@/features/chat";
+import { type KnowledgeBase, listKnowledgeBases } from "@/features/rag";
 import { useT } from "@/i18n";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
+import { FileSearchIcon } from "@/lib/hugeicons-derived";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { useClawSettings } from "../settings/use-claw-settings";
 
 const matches = (query: string, ...words: string[]) =>
   !query || words.some((word) => word.toLowerCase().includes(query.toLowerCase()));
 
-/** Chat's Browser use and MCP rows, bound to the agent's own settings instead of the chat's. */
+/** Chat's Browser use, knowledge and MCP rows, bound to the agent's own settings instead of the chat's. */
 export function ClawMenuTools({ query }: { query: string }): ReactElement | null {
   const t = useT();
   const { settings, save } = useClawSettings();
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
+  const [bases, setBases] = useState<KnowledgeBase[]>([]);
   useEffect(() => {
     listMcpServers().then(setServers, () => setServers([]));
+    listKnowledgeBases().then(setBases, () => setBases([]));
   }, []);
   if (!settings) return null;
   const browserOn = settings.browser.chat;
   const browserLabel = t("settings.chat.menu.browserUse");
   const mcpOn = settings.mcp.chat.length > 0;
+  const knowledgeLabel = t("claw.settings.studio.knowledge");
+  const base = bases.some((entry) => entry.id === settings.knowledge.base) ? settings.knowledge.base : null;
   const toggleServer = (id: string) => {
     const current = settings.mcp.chat;
     void save({ mcp: { chat: current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id] } });
@@ -50,6 +57,29 @@ export function ClawMenuTools({ query }: { query: string }): ReactElement | null
             description={browserOn ? plusOffText("Browser use") : PLUS_ITEM_DESCRIPTIONS.browserUse}
           />
         </DropdownMenuItem>
+      ) : null}
+      {bases.length > 0 && matches(query, knowledgeLabel, "documents files rag") ? (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger className={base ? "text-primary font-medium" : undefined}>
+            <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
+            <PlusItemText label={knowledgeLabel} description={PLUS_ITEM_DESCRIPTIONS.chatWithFiles} />
+          </DropdownMenuSubTrigger>
+          <PlusSubContent collisionPadding={16} className="w-[calc(260px*var(--ui-space-scale,1))]">
+            {[{ id: null, name: t("claw.settings.studio.knowledgeNone") }, ...bases].map((entry) => (
+              <DropdownMenuItem
+                key={entry.id ?? "none"}
+                className={entry.id !== null && entry.id === base ? "text-primary font-medium" : undefined}
+                onSelect={(event) => {
+                  event.preventDefault();
+                  void save({ knowledge: { base: entry.id } });
+                }}
+              >
+                <PlusItemText label={entry.name} />
+                {entry.id === base ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
+              </DropdownMenuItem>
+            ))}
+          </PlusSubContent>
+        </DropdownMenuSub>
       ) : null}
       {matches(query, "MCP", "servers plugins connectors") ? (
         <DropdownMenuSub>

@@ -42,7 +42,7 @@ export type ClawEffect =
   | { kind: "conversationChanged"; threadId: string }
   | { kind: "jobsChanged" }
   | { kind: "settingsChanged" }
-  | { kind: "delivery"; job: string | null; text: string; telegram: boolean; alert: boolean }
+  | { kind: "delivery"; job: string | null; source: string | null; text: string; telegram: boolean; alert: boolean }
   | { kind: "approval"; approval: ClawApproval }
   | { kind: "approvalSettled"; key: string; outcome: string; by: string | null; decision?: string }
   | { kind: "browserAction"; event: ClawEvent }
@@ -154,6 +154,7 @@ export function applyClawEvent(
       effects.push({
         kind: "delivery",
         job: (event.job as string) ?? null,
+        source: (event.job_kind as string) ?? null,
         text: String(event.text ?? ""),
         telegram: event.telegram === true,
         alert: event.kind === "alert",

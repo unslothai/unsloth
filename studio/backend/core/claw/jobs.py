@@ -508,7 +508,7 @@ def _lateness(run: Optional[dict], now_ms: int, tz: str) -> str:
     due = (run or {}).get("scheduledFor")
     if due and now_ms - due > LATE_MS and run["source"] == "schedule":
         notes.append(
-            f"This run was due {_local(due, tz)} and starts late (Studio was off, busy or had no "
+            f"This run was due {_local(due, tz)} and starts late (Unsloth was off, busy or had no "
             "model). If the time matters, say so in the message."
         )
     if (run or {}).get("restarts"):

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { PowerIcon, TelegramIcon } from "@hugeicons/core-free-icons";
+import { PowerIcon } from "@hugeicons/core-free-icons";
 import { SlothIcon } from "@/features/claw/sloth-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
@@ -14,6 +14,7 @@ import { CompactRowsContext } from "@/features/settings/components/settings-row"
 import { useT } from "@/i18n";
 import { browserTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
+import { TelegramLogo } from "../telegram-logo";
 import { patchClawSettings } from "../api";
 import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { ClawAccessChoice } from "../settings/access-select";
@@ -85,12 +86,12 @@ export function ClawSetupCard(): ReactElement {
               >
                 {telegram?.paired ? (
                   <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                    <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4 text-[#229ED9]" />
+                    <TelegramLogo />
                     {t("claw.setup.telegramConnected", { bot: telegram.bot_username })}
                   </span>
                 ) : (
                   <Button variant="outline" size="sm" className="rounded-full" onClick={() => setPane("settings")}>
-                    <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
+                    <TelegramLogo />
                     {t("claw.setup.telegramConnect")}
                   </Button>
                 )}

@@ -2,12 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { TelegramIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import type { PromptQueueUIEntry, PromptQueueUIItem } from "@/features/chat";
 import { translate, useT } from "@/i18n";
+import { TelegramLogo } from "../telegram-logo";
 import { ClawApiError, unqueueClawMessage } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import type { PendingSend } from "../events";
@@ -95,12 +94,7 @@ export function useClawPromptQueue(): ClawPromptQueue | null {
     (item: PromptQueueUIItem): ReactNode =>
       telegramIds.has(item.id) ? (
         <span className="flex shrink-0" title={t("claw.queue.fromTelegram")}>
-          <HugeiconsIcon
-            icon={TelegramIcon}
-            strokeWidth={1.75}
-            className="size-4 text-[#229ED9]"
-            aria-label={t("claw.queue.fromTelegram")}
-          />
+          <TelegramLogo alt={t("claw.queue.fromTelegram")} />
         </span>
       ) : null,
     [telegramIds, t],

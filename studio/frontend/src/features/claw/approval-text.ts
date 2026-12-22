@@ -3,7 +3,7 @@
 
 import type { ClawApproval } from "./types";
 
-export type ApprovalActionId = "terminal" | "python" | "editFile" | "webSearch" | "mcp" | "browser" | "other";
+export type ApprovalActionId = "terminal" | "python" | "editFile" | "webSearch" | "mcp" | "browser" | "stopTraining" | "createSkill" | "other";
 export type ApprovalOriginId = "chat" | "job" | "heartbeat" | "browser";
 
 export function approvalAction(
@@ -15,6 +15,9 @@ export function approvalAction(
   if (tool === "python") return { id: "python" };
   if (tool === "edit_file") return { id: "editFile" };
   if (tool === "web_search") return { id: "webSearch" };
+  // The studio tool asks for nothing else.
+  if (tool === "studio") return { id: "stopTraining" };
+  if (tool === "create_skill") return { id: "createSkill" };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (mcp) return { id: "mcp", values: { server: mcp[1], tool: mcp[2] } };
   return { id: "other", values: { tool } };

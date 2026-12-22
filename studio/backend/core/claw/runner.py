@@ -79,7 +79,7 @@ class JobRunner:
         job = await asyncio.to_thread(store.get_job_by_id, run["jobId"])
         if job is None:
             return
-        error = f"Studio stopped {run['restarts'] + 1} times while this run was going."
+        error = f"Unsloth stopped {run['restarts'] + 1} times while this run was going."
         await self.settle_job(job, run, "failed", None, "", "interrupted", error, [])
 
     def following_run(self, job: dict) -> Optional[int]:
@@ -282,7 +282,10 @@ class JobRunner:
         if thread_id is not None:
             claw.broker.expire_turn(thread_id, chat_only = False)
         files = context.files if context is not None else []
-        worked = worked or any(part.get("type") == "tool-call" for part in parts)
+        worked = worked or any(
+            part.get("type") == "tool-call" and part.get("toolName") != prompt.SKILL_CARD
+            for part in parts
+        )
         if (
             status == "failed"
             and not worked

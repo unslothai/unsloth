@@ -159,6 +159,7 @@ class Conversation:
                 thread_id = thread_id,
                 kind = item.get("kind"),
                 job = item.get("job"),
+                job_kind = item.get("jobKind"),
                 text = item.get("text", "")[:300],
                 telegram = bool(item.get("telegram")),
             )
@@ -241,7 +242,7 @@ class Conversation:
             "session_id": workspace.session_id(),
             "context_overflow": "truncate_oldest",
             "breakdown": True,
-            **claw.tool_fields("chat", state.get("vision", False)),
+            **claw.tool_fields("chat", state.get("vision", False), context = context),
             **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
         }
         for key in ("run_tools_locally", "background_tool_calls", "nudge_tool_calls"):
@@ -282,7 +283,7 @@ class Conversation:
             why = (
                 "a reply is in progress"
                 if turn_active
-                else f"Studio could not count it now: {refusal}"
+                else f"Unsloth could not count it now: {refusal}"
                 if refusal
                 else "it could not be counted right now"
             )

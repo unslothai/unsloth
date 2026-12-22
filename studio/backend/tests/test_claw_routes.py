@@ -171,6 +171,7 @@ def test_the_attachment_route_refuses_escapes(app, client, tmp_path):
 def test_memory_files_refuse_a_stale_save_and_an_oversized_one(client):
     listing = client.get("/api/claw/files").json()["files"]
     assert [item["name"] for item in listing][:3] == ["IDENTITY.md", "SOUL.md", "USER.md"]
+    assert all(item["learned"] == [] for item in listing)  # Template text is not something learned.
     opened = client.get("/api/claw/files/USER.md").json()
     assert opened["text"].startswith("# User") and opened["cap"] == 2048
     saved = client.put(
@@ -181,6 +182,13 @@ def test_memory_files_refuse_a_stale_save_and_an_oversized_one(client):
     stale = client.put("/api/claw/files/USER.md", json = {"text": "other", "etag": opened["etag"]})
     assert stale.status_code == 409
     assert client.get("/api/claw/files/USER.md").json()["text"] == "# User\n\n- Name: Ana\n"
+    memory = (
+        "# Memory\n\n## Work\n- **Acme** ships Friday\n- Language:\n- [ ] Call `Bo`\n1. c\n2. d\n"
+    )
+    assert client.put("/api/claw/files/MEMORY.md", json = {"text": memory}).status_code == 200
+    learned = {i["name"]: i["learned"] for i in client.get("/api/claw/files").json()["files"]}
+    assert learned["USER.md"] == ["Name: Ana"]
+    assert learned["MEMORY.md"] == ["Acme ships Friday", "Call Bo", "c"]
     big = client.put("/api/claw/files/MEMORY.md", json = {"text": "x" * (300 * 1024)})
     assert big.status_code == 413
     assert client.get("/api/claw/files/secrets.json").status_code == 404

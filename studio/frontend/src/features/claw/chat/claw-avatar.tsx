@@ -142,10 +142,10 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
           type="button"
           aria-label={t("claw.avatar.options")}
           title={t("claw.avatar.options")}
-          className="absolute right-[-6%] bottom-[-6%] flex size-8 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]"
+          className="absolute right-[-6%] bottom-[-6%] flex size-7 items-center justify-center rounded-full border border-border bg-background text-foreground opacity-0 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] transition group-hover/avatar:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-transparent dark:bg-[color-mix(in_oklab,var(--background),white_18%)] dark:hover:bg-[color-mix(in_oklab,var(--background),white_26%)]"
           data-claw-avatar-edit=""
         >
-          <HugeiconsIcon icon={Edit03Icon} strokeWidth={2} className="size-4" />
+          <HugeiconsIcon icon={Edit03Icon} strokeWidth={2} className="size-3.5" />
         </button>
       </DialogTrigger>
       <DialogContent

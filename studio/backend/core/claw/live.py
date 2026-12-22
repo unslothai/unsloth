@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from loggers import get_logger
 
+from core.claw.prompt import SKILL_CARD
 from storage import chat_generation_runs_db as runs_db
 
 logger = get_logger(__name__)
@@ -187,7 +188,11 @@ class RunMirror:
 
     def _card_ids(self, parts: list[dict]) -> tuple[list[dict], dict[str, str]]:
         calls = [
-            part for part in parts if isinstance(part, dict) and part.get("type") == "tool-call"
+            part
+            for part in parts
+            if isinstance(part, dict)
+            and part.get("type") == "tool-call"
+            and part.get("toolName") != SKILL_CARD
         ]
         if len(calls) != len(self._cards) or any(card[1] is None for card in self._cards):
             return parts, {}

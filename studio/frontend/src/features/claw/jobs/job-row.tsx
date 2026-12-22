@@ -13,10 +13,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
+import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import {
   MoreHorizontalIcon,
-  PauseIcon,
   PencilEdit02Icon,
   TrashIcon,
 } from "@hugeicons/core-free-icons";

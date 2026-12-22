@@ -8351,10 +8351,14 @@ const ClawComposerMenu: FC<{
               {query ? null : <PlusMenuSection>{t("claw.menu.mention")}</PlusMenuSection>}
               {mentionRows.map((item) => (
                 <DropdownMenuItem key={`${item.kind}:${item.name}`} onSelect={() => pickMention(item)}>
-                  {item.kind === "job" ? <HugeiconsIcon icon={Clock01Icon} strokeWidth={2} /> : <FileGlyph />}
+                  {item.kind === "file" ? (
+                    <FileGlyph />
+                  ) : (
+                    <HugeiconsIcon icon={item.kind === "job" ? Clock01Icon : Scroll01Icon} strokeWidth={2} />
+                  )}
                   <PlusItemText
                     label={`@${item.name}`}
-                    description={item.kind === "job" ? item.detail || t("claw.menu.job") : t("claw.menu.file")}
+                    description={item.detail || t(`claw.menu.${item.kind}`)}
                   />
                 </DropdownMenuItem>
               ))}

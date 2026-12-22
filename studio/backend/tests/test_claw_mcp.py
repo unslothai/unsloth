@@ -175,7 +175,7 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
     assert notices.count("Couldn't reach the MCP server GitHub, so this reply doesn't use it.") == 2
     out = await _sent(fake, seq, count = 3)
     assert _texts(out) == [
-        "<b>You, in Unsloth Studio:</b>\n<blockquote>and pull requests?</blockquote>",
+        "<b>You, in Unsloth:</b>\n<blockquote>and pull requests?</blockquote>",
         "[claw] MCP servers unreachable (GitHub): answered without them.",
         "answered without MCP",
     ]

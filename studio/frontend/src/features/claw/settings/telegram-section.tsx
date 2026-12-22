@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { CheckmarkCircle02Icon, Copy01Icon, TelegramIcon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, CheckmarkCircle02Icon, Copy01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import QRCode from "react-qr-code";
@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import { openLink } from "@/lib/open-link";
+import { TelegramLogo } from "../telegram-logo";
 import {
   cancelTelegramPairing,
   removeTelegramToken,
@@ -68,9 +69,9 @@ export function TelegramPairingCard({
     );
   }
   return (
-    <div className="flex flex-col gap-4 py-3" data-claw-pairing="waiting">
+    <div className="@container flex flex-col gap-4 py-3" data-claw-pairing="waiting">
       <p className="text-sm font-medium">{t("claw.settings.pairing.title")}</p>
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex flex-col gap-5 @sm:flex-row @sm:items-start @sm:justify-between">
         <ol className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
           <li className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <span>1. {t("claw.settings.pairing.step1", { bot })}</span>
@@ -80,7 +81,7 @@ export function TelegramPairingCard({
                 variant="primary"
                 onClick={() => openLink(pairing.deep_link as string)}
               >
-                <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
+                <TelegramLogo />
                 {t("claw.settings.pairing.openInTelegram")}
               </Button>
             ) : null}
@@ -196,107 +197,118 @@ export function TelegramSection({
       anchor="telegram"
       description={t("claw.settings.telegram.intro", { name })}
       aside={
-        <Button size="sm" variant="ghost" onClick={() => openLink("https://t.me/BotFather")}>
-          <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
+        <Button size="sm" variant="outline" onClick={() => openLink("https://t.me/BotFather")}>
+          <TelegramLogo />
           {t("claw.settings.telegram.openBotFather")}
+          <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
         </Button>
       }
     >
-      <SettingsRow
-        label={t("claw.settings.telegram.token")}
-        wideControl={true}
-        description={
-          showTokenField ? (
-            tokenError ? (
-              <span className="text-destructive" data-claw-token-error="">{tokenError}</span>
-            ) : (
-              t("claw.settings.telegram.tokenHint")
-            )
-          ) : undefined
-        }
-      >
-        {telegram.token_from_env ? (
-          <span className="text-sm text-muted-foreground">
-            {t("claw.settings.telegram.tokenFromEnv", { variable: "UNSLOTH_CLAW_TELEGRAM_TOKEN" })}
-          </span>
-        ) : showTokenField ? (
-          <form
-            className="flex w-full items-center gap-2 sm:w-auto"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (token.trim()) void saveToken();
-            }}
-          >
-            <Input
-              type="password"
-              autoComplete="off"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              className="h-control min-w-0 flex-1 sm:w-52"
-              aria-label={t("claw.settings.telegram.token")}
-              data-claw-token=""
-            />
-            <Button type="submit" size="sm" variant="primary" disabled={!token.trim() || checking}>
-              {checking ? <Spinner className="size-3.5" /> : null}
-              {checking ? t("claw.settings.telegram.saving") : t("claw.settings.telegram.save")}
-            </Button>
-            {editing ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setEditing(false);
-                  setToken("");
-                  setTokenError(null);
-                }}
-              >
-                {t("claw.settings.telegram.cancel")}
-              </Button>
-            ) : null}
-          </form>
-        ) : (
-          <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4 text-[#229ED9]" />
-            {telegram.bot_username ? `@${telegram.bot_username}` : t("claw.settings.telegram.tokenSet")}
-            {telegram.paired && status?.running ? (
+      {telegram.token_from_env || !showTokenField ? (
+        <SettingsRow
+          label={telegram.bot_username ? `@${telegram.bot_username}` : t("claw.settings.telegram.token")}
+          description={
+            telegram.token_from_env ? (
+              t("claw.settings.telegram.tokenFromEnv", { variable: "UNSLOTH_CLAW_TELEGRAM_TOKEN" })
+            ) : telegram.paired && status?.running ? (
               <span
                 className={telegram.connected ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}
                 title={telegram.connected ? undefined : (telegram.last_error ?? undefined)}
               >
-                {"· "}
                 {telegram.connected
                   ? t("claw.settings.telegram.connected")
                   : telegram.last_error
                     ? `${t("claw.settings.telegram.notConnected")}: ${telegram.last_error}`
                     : t("claw.settings.telegram.notConnected")}
               </span>
-            ) : null}
-            <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+            ) : (
+              t("claw.settings.telegram.tokenSet")
+            )
+          }
+          field={!telegram.token_from_env}
+        >
+          {telegram.token_from_env ? null : (
+            <Button size="sm" variant="outline" className="rounded-full" onClick={() => setEditing(true)}>
               {t("claw.settings.telegram.change")}
             </Button>
-          </span>
-        )}
-      </SettingsRow>
+          )}
+        </SettingsRow>
+      ) : (
+        <SettingsRow
+          label={t("claw.settings.telegram.token")}
+          description={
+            tokenError ? (
+              <span className="text-destructive" title={tokenError} data-claw-token-error="">{tokenError}</span>
+            ) : (
+              t("claw.settings.telegram.tokenHint")
+            )
+          }
+          below={
+            <form
+              className="flex items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (token.trim()) void saveToken();
+              }}
+            >
+              <Input
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                className="h-9 min-w-0 flex-1"
+                aria-label={t("claw.settings.telegram.token")}
+                data-claw-token=""
+              />
+              <Button type="submit" size="sm" variant="primary" disabled={!token.trim() || checking}>
+                {checking ? <Spinner className="size-3.5" /> : null}
+                {checking ? t("claw.settings.telegram.saving") : t("claw.settings.telegram.save")}
+              </Button>
+              {editing ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditing(false);
+                    setToken("");
+                    setTokenError(null);
+                  }}
+                >
+                  {t("claw.settings.telegram.cancel")}
+                </Button>
+              ) : null}
+            </form>
+          }
+        />
+      )}
       {telegram.token_set ? (
         <SettingsRow
           label={
             telegram.paired
+              ? t("claw.settings.telegram.label")
+              : t("claw.settings.pairing.title")
+          }
+          description={
+            telegram.paired
               ? t("claw.settings.telegram.pairedWith", { id: String(telegram.owner_user_id ?? "") })
               : t("claw.settings.telegram.notPaired", { name })
           }
+          action={
+            telegram.paired && !waiting
+              ? { label: t("claw.settings.telegram.pairAgain"), onClick: () => void pair(), id: "pair-again", icon: Refresh01Icon }
+              : undefined
+          }
+          field={!waiting}
         >
-          {waiting ? null : (
-            <span className="flex items-center gap-2">
-              <Button size="sm" variant="outline" onClick={() => void pair()}>
-                {telegram.paired ? t("claw.settings.telegram.pairAgain") : t("claw.settings.telegram.pair")}
-              </Button>
-              {telegram.paired ? (
-                <Button size="sm" variant="outline" onClick={() => setConfirm("unpair")}>
-                  {t("claw.settings.telegram.unpair")}
-                </Button>
-              ) : null}
-            </span>
+          {waiting ? null : telegram.paired ? (
+            <Button size="sm" variant="outline" className="rounded-full" onClick={() => setConfirm("unpair")}>
+              {t("claw.settings.telegram.unpair")}
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" className="rounded-full" onClick={() => void pair()}>
+              {t("claw.settings.telegram.pair")}
+            </Button>
           )}
         </SettingsRow>
       ) : null}
@@ -326,8 +338,8 @@ export function TelegramSection({
         </>
       ) : null}
       {telegram.token_set && !telegram.token_from_env ? (
-        <SettingsRow label={t("claw.settings.telegram.removeBotLabel", { name })}>
-          <Button size="sm" variant="destructive" onClick={() => setConfirm("remove")}>
+        <SettingsRow label={t("claw.settings.telegram.removeBotLabel", { name })} field={true}>
+          <Button size="sm" variant="destructive" className="rounded-full" onClick={() => setConfirm("remove")}>
             {t("claw.settings.telegram.removeBot")}
           </Button>
         </SettingsRow>

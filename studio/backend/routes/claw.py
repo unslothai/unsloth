@@ -133,9 +133,7 @@ async def claw_start(
     if payload.full_access:
         from auth.policy import full_access_permitted
         if not full_access_permitted():
-            raise HTTPException(
-                status_code = 403, detail = "Full access is not allowed on this Studio."
-            )
+            raise HTTPException(status_code = 403, detail = "Full access is turned off in Unsloth.")
     try:
         return await _service(request).start(
             lease_id = payload.lease_id,
@@ -467,7 +465,7 @@ async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
     from auth.policy import full_access_permitted
 
     if patch.get("access") == "full" and not full_access_permitted():
-        raise HTTPException(status_code = 403, detail = "Full access is not allowed on this Studio.")
+        raise HTTPException(status_code = 403, detail = "Full access is turned off in Unsloth.")
     try:
         on_disk = await asyncio.to_thread(claw_config.load_config, apply_env = False)
         updated = settings.apply_patch(on_disk, patch)
@@ -929,6 +927,8 @@ def _read_memory(name: str) -> bytes:
 @router.get("/files")
 async def claw_files(subject: str = Depends(owner)):
     def listing() -> dict:
+        from core.claw import workspace
+
         _workspace_ready()
         out = []
         for name in MEMORY_FILES:
@@ -937,7 +937,13 @@ async def claw_files(subject: str = Depends(owner)):
             except HTTPException:
                 data = b""
             out.append(
-                {"name": name, "size": len(data), "cap": _file_cap(name), "etag": _etag(data)}
+                {
+                    "name": name,
+                    "size": len(data),
+                    "cap": _file_cap(name),
+                    "etag": _etag(data),
+                    "learned": workspace.learned(name, data.decode("utf-8", "replace")),
+                }
             )
         return {"files": out}
 

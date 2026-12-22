@@ -426,7 +426,7 @@ def test_run_reconnects_past_the_last_event_seen(home, studio, monkeypatch):
     result = CliRunner().invoke(app, ["claw", "-v"])
     assert result.exit_code == 130, result.output
     assert result.output.count("<- owner: first") == 1
-    assert "reconnected to Unsloth Studio" in result.output
+    assert "reconnected to Unsloth" in result.output
     assert "[notice] after reconnect" in result.output
     events = [r["path"] for r in studio.requests if r["path"].startswith("/api/claw/events")]
     assert len(events) == 2
@@ -595,7 +595,7 @@ def test_status_from_a_running_studio(home, studio):
     }
     result = CliRunner().invoke(app, ["claw", "status"])
     assert result.exit_code == 0, result.output
-    assert f"yes (Studio at {studio.base})" in result.output
+    assert f"yes (Unsloth at {studio.base})" in result.output
     assert "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL" in result.output
     assert f"yes (owner {OWNER_ID})" in result.output
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output

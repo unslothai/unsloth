@@ -10,15 +10,17 @@ import {
   Clock01Icon,
   Download04Icon,
   FavouriteIcon,
-  TelegramIcon,
+  Telescope02Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import { AudioPlayer } from "@/components/assistant-ui/audio-player";
 import { authFetch } from "@/features/auth";
 import { useT } from "@/i18n";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
+import { TelegramLogo } from "../telegram-logo";
 import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
 import { useInClawThread } from "../claw-thread-context";
 import { useClawStore } from "../store";
@@ -92,7 +94,7 @@ export const ClawChannelBadge: FC = () => {
       aria-label={t("claw.message.fromTelegram")}
       data-claw-channel="telegram"
     >
-      <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
+      <TelegramLogo />
     </span>
   );
 };
@@ -210,6 +212,12 @@ export const ClawSentFiles: FC = () => {
   );
 };
 
+const DELIVERY_ICONS: Record<string, IconSvgElement> = {
+  heartbeat: FavouriteIcon,
+  training: TestTubeOutlineIcon,
+  research: Telescope02Icon,
+};
+
 export const ClawDeliveryHeader: FC = () => {
   const t = useT();
   const meta = useClawMeta();
@@ -218,9 +226,10 @@ export const ClawDeliveryHeader: FC = () => {
   if (!delivery) return null;
   const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone) : "";
   const alert = delivery.kind === "alert";
+  const source = delivery.jobKind;
   const who =
-    delivery.jobKind === "heartbeat"
-      ? t("claw.delivery.heartbeat")
+    source === "heartbeat" || source === "training" || source === "research"
+      ? t(`claw.delivery.${source}`)
       : t("claw.delivery.job", { name: delivery.job ?? "" });
   return (
     <div
@@ -231,7 +240,7 @@ export const ClawDeliveryHeader: FC = () => {
       data-claw-delivery={delivery.kind ?? "finding"}
     >
       <HugeiconsIcon
-        icon={alert ? Alert02Icon : delivery.jobKind === "heartbeat" ? FavouriteIcon : Clock01Icon}
+        icon={alert ? Alert02Icon : (DELIVERY_ICONS[source ?? ""] ?? Clock01Icon)}
         strokeWidth={1.75}
         className="size-3.5"
       />
@@ -243,7 +252,7 @@ export const ClawDeliveryHeader: FC = () => {
           title={t("claw.delivery.alsoTelegram")}
           aria-label={t("claw.delivery.alsoTelegram")}
         >
-          <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-3.5" />
+          <TelegramLogo className="size-3.5" />
         </span>
       ) : null}
     </div>

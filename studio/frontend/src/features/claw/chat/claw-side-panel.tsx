@@ -3,7 +3,6 @@
 
 import "@/i18n/en/surfaces";
 import {
-  ArrowLeft01Icon,
   BellIcon,
   Clock01Icon,
   Settings01Icon,
@@ -31,12 +30,11 @@ import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
-import { FileGlyph } from "@/lib/file-icon";
 import { cn } from "@/lib/utils";
-import { deleteClawConversation, getClawJobs, listClawConversations, listClawFiles } from "../api";
+import { deleteClawConversation, getClawJobs, listClawConversations } from "../api";
 import { outcomeLabel, useWhen, verdictDot } from "../jobs/run-labels";
 import { CLAW_PANEL_KEY, onClawEffect, useClawStore } from "../store";
-import type { ClawConversation, ClawJob, ClawJobs, ClawMemoryFile, ClawRun } from "../types";
+import type { ClawConversation, ClawJob, ClawJobs, ClawRun } from "../types";
 import { ApprovalItem } from "./claw-approval-item";
 import { conversationTitle, conversationWhen } from "./conversation-labels";
 import { clawRunState, modelLabel } from "./claw-state";
@@ -83,7 +81,7 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
   const state = clawRunState(status, busy);
   const waiting = (status?.approvals ?? []).filter((approval) => approval.outcome === null).length;
   return (
-    <span className={cn("relative block shrink-0", size === "sm" ? "size-12" : "size-20")}>
+    <span className={cn("relative block shrink-0", size === "sm" ? "size-12" : "size-16")}>
       <ClawAvatarImage />
       {size === "lg" ? null : (
       <span
@@ -276,29 +274,39 @@ export function ClawSidePanel(): ReactElement {
         <Tabs
           value={visible}
           onValueChange={(value) => openPanel(value === "customize" ? "settings" : (value as Exclude<VisibleTab, "customize">))}
-          className="mx-5 mt-5 mb-3 flex shrink-0 items-center"
+          className="mx-5 mt-3 mb-2 flex shrink-0 items-center"
         >
           <TabsList
             unstyled={true}
             aria-label={t("claw.tabs.label")}
-            className="hub-tab-toggle relative gap-1 rounded-2xl p-1"
+            className="hub-tab-toggle relative flex h-9 w-full rounded-full p-1"
           >
-            {VISIBLE_TABS.map((value) => (
+            {VISIBLE_TABS.map((value, index) => (
               <TabsTrigger
                 key={value}
                 value={value}
-                indicator={<SegmentedPill group="claw-panel-tabs" className="rounded-xl" />}
-                className="h-auto flex-none cursor-pointer rounded-xl border-0 p-0"
+                indicator={<SegmentedPill group="claw-panel-tabs" />}
+                className="h-full min-w-0 cursor-pointer border-0 p-0 [&>span:last-child]:size-full"
                 data-claw-tab={value}
               >
                 <Tooltip>
                   <TooltipTrigger asChild={true}>
-                    <span className="flex h-9 w-13 items-center justify-center">
+                    <span className="flex size-full items-center justify-center">
+                      {/* A line between two tabs, gone beside the highlighted one. */}
+                      {index > 0 ? (
+                        <span
+                          aria-hidden={true}
+                          className={cn(
+                            "absolute inset-y-1.5 start-0 w-px bg-border transition-opacity",
+                            (value === visible || VISIBLE_TABS[index - 1] === visible) && "opacity-0",
+                          )}
+                        />
+                      ) : null}
                       <span className="relative flex">
                         <HugeiconsIcon
                           icon={TAB_ICONS[value]}
-                          strokeWidth={value === visible ? 2 : 1.75}
-                          className="size-[calc(var(--icon-size)*1.1)]"
+                          strokeWidth={1.75}
+                          className="size-icon"
                         />
                         {value === "activity" && waiting > 0 ? (
                           <span className="absolute -top-1.5 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
@@ -309,7 +317,7 @@ export function ClawSidePanel(): ReactElement {
                       <span className="sr-only">{labels[value]}</span>
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom">{labels[value]}</TooltipContent>
+                  <TooltipContent side="top">{labels[value]}</TooltipContent>
                 </Tooltip>
               </TabsTrigger>
             ))}
@@ -317,7 +325,7 @@ export function ClawSidePanel(): ReactElement {
         </Tabs>
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" data-claw-panel-scroll="">
-        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-6 h-6 shrink-0 bg-gradient-to-b from-background to-transparent" />
+        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" />
         {tab === "activity" ? (
           <ActivityList filter={filter} />
         ) : tab === "chats" ? (
@@ -325,31 +333,14 @@ export function ClawSidePanel(): ReactElement {
         ) : (
           <Suspense fallback={<Spinner className="mx-auto my-10 size-4" />}>
             <div
-              className={cn(
-                "flex flex-1 flex-col pt-3 [&_[data-claw-pane]]:px-5",
-                tab === "memory" && "min-h-[calc(24rem*var(--ui-space-scale,1))]",
-              )}
+              className="flex flex-1 flex-col pt-3 [&_[data-claw-pane]]:px-5"
             >
               {tab === "jobs" ? (
                 <ClawJobsPane />
               ) : tab === "memory" ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => openPanel("settings")}
-                    className="mb-2 ml-4 flex w-fit cursor-pointer items-center gap-1 rounded-full py-1 pr-2.5 pl-1.5 text-ui-13 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
-                    data-claw-customize-back=""
-                  >
-                    <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-4" />
-                    {t("claw.tabs.settings")}
-                  </button>
-                  <ClawMemoryPane />
-                </>
+                <ClawMemoryPane />
               ) : (
-                <>
-                  <MemoryFiles onOpen={() => openPanel("memory")} />
-                  <ClawSettingsPane />
-                </>
+                <ClawSettingsPane />
               )}
             </div>
           </Suspense>
@@ -429,7 +420,7 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
   }
   return (
     <div className="flex flex-col items-center px-5 text-center" data-claw-status-strip="">
-      <span className="relative">
+      <span className="group/avatar relative">
         <ClawAvatar size="lg" badge={false} />
         <ClawAvatarEditor name={name} />
       </span>
@@ -439,13 +430,13 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
         <button
           type="button"
           onClick={() => setEditingName(true)}
-          className="mt-3 cursor-text rounded-full px-2 font-heading text-ui-20 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
+          className="mt-2 cursor-text rounded-full px-2 font-heading text-ui-20 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
           title={t("claw.avatar.editName")}
         >
           {name}
         </button>
       )}
-      <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 text-ui-12 text-muted-foreground">
+      <div className="mt-0.5 flex flex-wrap items-center justify-center gap-x-2 text-ui-11 text-muted-foreground">
         {facts.map((fact, index) => (
           <span key={isValidElement(fact) ? fact.key : null} className="flex items-center gap-2">
             {index > 0 ? <span aria-hidden={true}>·</span> : null}
@@ -729,53 +720,5 @@ function ConversationList(): ReactElement {
         onConfirm={confirmDelete}
       />
     </>
-  );
-}
-
-// Kept apart from the pane module, which loads lazily; the editor's own list uses the same keys.
-const MEMORY_DESCRIPTIONS: Record<string, string> = {
-  "IDENTITY.md": "identity",
-  "SOUL.md": "soul",
-  "USER.md": "user",
-  "AGENTS.md": "agents",
-  "TOOLS.md": "tools",
-  "MEMORY.md": "memory",
-  "HEARTBEAT.md": "heartbeat",
-};
-
-/** The memory files at the top of Customize; one opens in the editor. */
-function MemoryFiles({ onOpen }: { onOpen: () => void }): ReactElement | null {
-  const t = useT();
-  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
-  const [files, setFiles] = useState<ClawMemoryFile[] | null>(null);
-  useEffect(() => {
-    listClawFiles().then(
-      (result) => setFiles(result.files),
-      () => setFiles([]),
-    );
-  }, []);
-  if (!files || files.length === 0) return null;
-  return (
-    <section className="mb-6 flex flex-col px-5" data-claw-memory-files="">
-      <h2 className="text-ui-15 font-semibold text-foreground">{t("claw.memory.title")}</h2>
-      <p className="text-ui-13 text-muted-foreground">{t("claw.memory.hint", { name })}</p>
-      <div className="mt-2 flex flex-col divide-y divide-border/60">
-        {files.map((file) => {
-          const key = MEMORY_DESCRIPTIONS[file.name];
-          return (
-            <Row
-              key={file.name}
-              icon={<FileGlyph strokeWidth={1.75} className="size-4.5" />}
-              title={file.name}
-              meta={key ? t(`claw.memory.descriptions.${key}` as TranslationKey) : undefined}
-              onClick={() => {
-                useClawStore.setState({ memoryFile: file.name });
-                onOpen();
-              }}
-            />
-          );
-        })}
-      </div>
-    </section>
   );
 }

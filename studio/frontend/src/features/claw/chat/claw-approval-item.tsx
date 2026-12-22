@@ -25,7 +25,7 @@ import { useClawView } from "./use-claw-view";
 function settledLabel(approval: ClawApproval, t: ReturnType<typeof useT>): string {
   if (approval.outcome === "allowed" || approval.outcome === "denied") {
     const verb = approval.outcome === "allowed" ? "allowed" : "denied";
-    const where = approval.by === "telegram" ? "Telegram" : "Studio";
+    const where = approval.by === "telegram" ? "Telegram" : "Unsloth";
     return t(`claw.approvals.settled.${verb}${where}` as TranslationKey);
   }
   return t(`claw.approvals.settled.${approval.outcome ?? "cancelled"}` as TranslationKey);

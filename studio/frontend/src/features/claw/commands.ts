@@ -23,6 +23,9 @@ export const CLAW_COMMANDS: readonly ClawCommand[] = [
   { command: "/delete", key: "delete", arg: { key: "nameArg" } },
   { command: "/heartbeat", key: "heartbeat", arg: { text: "on|off" } },
   { command: "/model", key: "model", arg: { key: "idArg" } },
+  { command: "/training", key: "training" },
+  { command: "/research", key: "research", arg: { key: "questionArg" } },
+  { command: "/skills", key: "skills" },
   { command: "/stop", key: "stop" },
   { command: "/retry", key: "retry" },
   { command: "/new", key: "new" },
@@ -33,6 +36,11 @@ export function matchingCommands(text: string): readonly ClawCommand[] {
   if (!match) return [];
   const word = `/${match[1].toLowerCase()}`;
   return CLAW_COMMANDS.filter((item) => item.command.startsWith(word));
+}
+
+/** Opens the Skills dialog, as /skills does in Chat; Telegram answers it with a list. */
+export function isSkillsCommand(text: string): boolean {
+  return /^\/skills\s*$/i.test(text.trim());
 }
 
 export function isHelpCommand(text: string): boolean {

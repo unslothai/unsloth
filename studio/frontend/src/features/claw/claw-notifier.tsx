@@ -74,9 +74,13 @@ export function ClawNotifier(): null {
         toast.dismiss(`claw-approval-${effect.key}`);
       } else if (effect.kind === "delivery") {
         if (!hidden || effect.telegram) return;
-        const title = effect.job
-          ? translate("claw.notify.deliveryTitle", { name: clawName(), job: effect.job })
-          : translate("claw.notify.heartbeatTitle", { name: clawName() });
+        const { source } = effect;
+        const title =
+          source === "training" || source === "research"
+            ? clawName() // the text opens with what finished
+            : effect.job && source !== "heartbeat"
+              ? translate("claw.notify.deliveryTitle", { name: clawName(), job: effect.job })
+              : translate("claw.notify.heartbeatTitle", { name: clawName() });
         notifyDesktop(`claw-delivery:${Date.now()}`, title, effect.text.slice(0, 300), open);
       } else if (effect.kind === "turnFinished" && effect.status === "failed" && hidden) {
         const title = translate("claw.notify.turnFailedTitle", { name: clawName() });

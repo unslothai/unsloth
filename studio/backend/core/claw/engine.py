@@ -79,6 +79,23 @@ def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
         return {}
 
 
+def _skill_card(event: dict) -> Optional[dict]:
+    """The part Chat keeps for an @skill that was loaded, or could not be, before the reply."""
+    from core.claw.prompt import SKILL_CARD
+
+    if event.get("type") != "skill_load" or event.get("status") not in ("loaded", "unavailable"):
+        return None
+    args = {"name": event.get("name"), "resource": "SKILL.md", "_studio_skill_load": True}
+    return {
+        "type": "tool-call",
+        "toolCallId": str(event.get("load_id")),
+        "toolName": SKILL_CARD,
+        "args": args,
+        "argsText": json.dumps(args),
+        "result": event.get("detail") or "",
+    }
+
+
 def _task_cancelling() -> bool:
     task = asyncio.current_task()
     cancelling = getattr(task, "cancelling", None) if task is not None else None
@@ -168,7 +185,15 @@ async def run_turn(
         setattr(payload, name, value)
 
     serving: dict = {}
-    steps = _ToolSteps(on_text, on_event)
+
+    def seen(event: dict) -> None:
+        card = _skill_card(event)
+        if card is not None:
+            steps.parts.append(card)
+        if on_event is not None:
+            on_event(event)
+
+    steps = _ToolSteps(on_text, seen)
     producer: Optional[asyncio.Future] = None
     response = None
     try:

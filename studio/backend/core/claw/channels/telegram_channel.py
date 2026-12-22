@@ -14,6 +14,7 @@ from loggers import get_logger
 
 from core.claw import config as claw_config
 from core.claw import store, workspace
+from core.claw.voice import VoiceUnavailable
 from core.claw.channels.base import (
     Channel,
     ChannelRefused,
@@ -33,7 +34,7 @@ BOT_STATE_KEY = "telegram_bot"
 TYPING_EVERY_S = 4.0
 ALBUM_WAIT_S = 2.0
 CONNECT_RETRY_S = (5, 15, 30, 60, 120, 300)
-OWNER_LABELS = {"studio": "You, in Unsloth Studio:"}
+OWNER_LABELS = {"studio": "You, in Unsloth:"}
 CONFLICT_TEXT = (
     "Another program is reading this bot's updates (Telegram 409). Stop it and restart the claw."
 )
@@ -308,10 +309,14 @@ class TelegramChannel(Channel):
             await self.claw.run_command(self.name, text.strip())
             return
         files = await self._download(message)
+        if files and (message.get("voice") or message.get("video_note")):
+            try:
+                text = await self._written_out(files[-1])
+            except VoiceUnavailable as exc:
+                await self.claw.delivery.notify(f"[claw] {exc}", origins = (self.name,), durable = True)
+                return
         if not text.strip() and not files:
-            if message.get("voice") or message.get("audio") or message.get("video_note"):
-                await self.notice("[claw] Voice messages are not supported yet. Please type it.")
-            elif message.get("sticker"):
+            if message.get("sticker"):
                 await self.notice("[claw] Stickers are not supported.")
             return
         reply_to = None
@@ -355,6 +360,17 @@ class TelegramChannel(Channel):
                 self.owner_chat, int(message["message_id"]), "Expired: this request is gone."
             )
 
+    async def _written_out(self, saved: dict) -> str:
+        """A voice message's words. Polling waits for them, so the owner's messages keep their order."""
+        from core.claw import voice
+        from core.claw.channels.telegram import DOWNLOAD_LIMIT
+
+        await self.client.send_chat_action(self.owner_chat, "typing")
+        data = await asyncio.to_thread(workspace.read_file, saved["path"], DOWNLOAD_LIMIT)
+        text = await voice.transcribe(self.claw, data or b"")
+        saved["note"] = voice.NOTE
+        return text
+
     async def _download(self, message: dict) -> list[dict]:
         from core.claw.files import describe_file
 
@@ -367,7 +383,7 @@ class TelegramChannel(Channel):
             targets.append(
                 (document["file_id"], document.get("file_name"), document.get("mime_type"))
             )
-        for key in ("video", "animation", "audio"):
+        for key in ("video", "animation", "audio", "voice", "video_note"):
             item = message.get(key)
             if isinstance(item, dict):
                 targets.append((item["file_id"], item.get("file_name"), item.get("mime_type")))

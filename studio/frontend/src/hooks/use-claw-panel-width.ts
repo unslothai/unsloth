@@ -14,6 +14,8 @@ const store = createPanelWidthStore({
   min: CLAW_PANEL_WIDTH_MIN,
   max: CLAW_PANEL_WIDTH_MAX,
   fallback: CLAW_PANEL_WIDTH_DEFAULT,
+  // 416 up to a 1600px window, 500 at 1920, 560 from about 2150.
+  grow: { viewportFraction: 0.26, max: 560 },
 });
 
 export const clampClawPanelWidth = store.clamp;

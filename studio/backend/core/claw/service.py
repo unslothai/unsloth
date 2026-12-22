@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Optional
 from loggers import get_logger
 
 from core.claw import config as claw_config
-from core.claw import jobs, prompt, store, workspace
+from core.claw import jobs, prompt, research, store, workspace
 from core.claw.approvals import ApprovalBroker, TurnInfo, claw_confirmation_rule, trusted_prefixes
 from core.claw.browser import CLAW_BROWSER_TOOLS, BrowserHosts
 from core.claw.channels.base import Channel, Inbound
@@ -29,6 +29,7 @@ from core.claw.live import RunMirror
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
 from core.claw.tools import ClawContext
+from core.claw.watch import StudioWatcher
 
 logger = get_logger(__name__)
 
@@ -36,8 +37,17 @@ WATCHDOG_S = 120.0
 OWNER_STATE_KEY = "owner_subject"
 STARTED_STATE_KEY = "first_started_at"
 
-CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
-JOB_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image"]
+# Studio offers generate_image and generate_video only while a model that makes them is loaded.
+JOB_TOOLS = [
+    "web_search",
+    "python",
+    "terminal",
+    "edit_file",
+    "view_image",
+    "generate_image",
+    "generate_video",
+]
+CHAT_TOOLS = [*JOB_TOOLS, "search_conversation"]
 
 _service: Optional["ClawService"] = None
 
@@ -69,7 +79,7 @@ async def autostart(app: Any, delay_s: float = 3.0) -> None:
         await service.start(owner_subject = str(subject or OWNER_USERNAME))
     except Exception as exc:
         service.last_error = str(exc)[:400]
-        logger.exception("claw: could not start at Studio's start")
+        logger.exception("claw: could not start at Unsloth's start")
 
 
 class ClawConflict(Exception):
@@ -103,6 +113,7 @@ class ClawService:
         self.broker = ApprovalBroker(self)
         self.hosts = BrowserHosts(self)
         self.studio = StudioChannel(self)
+        self.watcher = StudioWatcher(self)
         self.telegram = None
         self.telegram_paused = False
         self._turns: dict[str, TurnInfo] = {}
@@ -307,7 +318,7 @@ class ClawService:
                 home_lock.acquire(timeout = 0)
             except Timeout:
                 raise ClawConflict(
-                    "Another Unsloth Studio process is running the claw for this Studio home."
+                    "Another Unsloth process is running the claw for this home folder."
                 ) from None
             self.starting = True
             try:
@@ -342,6 +353,7 @@ class ClawService:
                 self._supervised("chat", self.lane.loop),
                 self._supervised("jobs", self.runner.loop),
                 self._supervised("prune", self.delivery.prune_loop),
+                self._supervised("studio", self.watcher.loop),
             ]
             if self.controller == "cli":
                 self._tasks.append(asyncio.create_task(self._watchdog(), name = "claw-watchdog"))
@@ -349,12 +361,12 @@ class ClawService:
                 await asyncio.to_thread(self._set_enabled, True)
             if self._given_up:
                 await self.delivery.notify(
-                    "[claw] Studio stopped several times while answering your last message, so it was "
+                    "[claw] Unsloth stopped several times while answering your last message, so it was "
                     "not tried again. Send /retry to try once more.",
                     durable = True,
                     kind = "turn",
                     action = "retry",
-                    window_text = "Studio stopped several times while answering your last message.",
+                    window_text = "Unsloth stopped several times while answering your last message.",
                 )
             self.models.start_failure_shown = False
             await self.models.preload()
@@ -450,7 +462,9 @@ class ClawService:
                     logger.exception("claw: the %s loop was cancelled from below", name)
                 except Exception:
                     logger.exception("claw: the %s loop failed", name)
-                    self.emit("error", f"The {name} loop failed and restarted; see the Studio log.")
+                    self.emit(
+                        "error", f"The {name} loop failed and restarted; see the Unsloth log."
+                    )
                 if self.running:
                     await asyncio.sleep(1)
 
@@ -504,6 +518,15 @@ class ClawService:
             minutes = int(self.config["heartbeat"].get("every_minutes") or 30)
             return f"The heartbeat is now on (every {minutes} min)."
 
+        def run_async(coroutine: Any, timeout_s: float) -> Any:
+            return asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout_s)
+
+        def loaded_model() -> Optional[str]:
+            return run_async(self.models.model_state(), 30).get("model")
+
+        def start_research(question: str) -> str:
+            return research.start(self, question, loaded_model())
+
         mcp_key = "chat" if kind == "chat" else "jobs"
         return ClawContext(
             kind = kind,
@@ -516,7 +539,32 @@ class ClawService:
             status = self.commands.status_text,
             heartbeat_on = heartbeat_on,
             mcp = tuple(self.usable_mcp((self.config.get("mcp") or {}).get(mcp_key) or [])),
+            knowledge = self.usable_knowledge(),
+            run_async = run_async if loop is not None else None,
+            research = start_research if loop is not None else None,
+            loaded_model = loaded_model if loop is not None else None,
         )
+
+    def usable_knowledge(self) -> Optional[str]:
+        """The chosen knowledge base's id, while it still exists."""
+        base = (self.config.get("knowledge") or {}).get("base")
+        if not base:
+            return None
+        from core.rag import store as rag_store
+        from storage import rag_db
+
+        try:
+            conn = rag_db.get_metadata_connection()
+            try:
+                return base if rag_store.get_kb(conn, base) else None
+            finally:
+                conn.close()
+        except Exception:
+            logger.exception("claw: could not read the knowledge bases")
+            return None
+
+    def skills_offered(self) -> bool:
+        return bool((self.config.get("skills") or {}).get("enabled", True))
 
     def browser_offered(self, kind: str) -> bool:
         """Whether the owner turned browser use on for this kind, not whether a window hosts it now: that changes between turns, and a change in the prompt or tools re-reads the whole conversation."""
@@ -535,6 +583,7 @@ class ClawService:
             tz or self.timezone,
             workspace_dir,
             browser = self.browser_offered(kind),
+            training_alerts = bool((self.config.get("training") or {}).get("notify", True)),
             window = window,
         )
 
@@ -549,6 +598,11 @@ class ClawService:
         enabled = [name for name in names if vision or name != "view_image"]
         if self.browser_offered(kind):
             enabled += list(CLAW_BROWSER_TOOLS)
+        if self.skills_offered():
+            enabled += ["read_skill", "create_skill"] if kind == "chat" else ["read_skill"]
+        knowledge = context.knowledge if context is not None else None
+        if knowledge:
+            enabled.append("search_knowledge_base")
         return {
             "enable_tools": True,
             "enabled_tools": enabled,
@@ -559,6 +613,7 @@ class ClawService:
             # Jobs only: in chat the reply to the nudge would reach the owner.
             "nudge_tool_calls": nudge,
             "background_tool_calls": True,
+            **({"rag_scope": {"kb_id": knowledge}} if knowledge else {}),
         }
 
     def approval_timeout_s(self, kind: str) -> float:
@@ -724,7 +779,7 @@ class ClawService:
             parts[1], "allow" if parts[2] == "a" else "deny", "telegram"
         )
         if result == "studio_only":
-            return "Decide in Unsloth Studio", False
+            return "Decide in Unsloth", False
         if result == "stale":
             return (
                 "Already answered" if request.outcome not in (None, "expired") else "Expired"
@@ -760,7 +815,7 @@ class ClawService:
             logger.exception("claw: could not close the old conversation's MCP sessions")
         self.emit("conversation_changed", thread_id = new, origin = origin)
         if origin != "telegram" and self.telegram is not None and self.telegram.bound():
-            await self.telegram.notice("New conversation started from Unsloth Studio.")
+            await self.telegram.notice("New conversation started from Unsloth.")
         return new
 
     def channels_view(self) -> dict:

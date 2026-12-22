@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations), offered only to the claw's own requests."""
+"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations, studio, start_research), offered only to the claw's own requests."""
 
 from __future__ import annotations
 
 import contextvars
+import json
 import mimetypes
 import os
 import shutil
@@ -38,6 +39,11 @@ class ClawContext:
     heartbeat_on: Optional[Callable[[], str]] = None
     mcp: tuple[str, ...] = ()
     thread_id: Optional[str] = None
+    knowledge: Optional[str] = None
+    # Runs a coroutine on the server's loop from a tool thread: (coroutine, timeout in seconds).
+    run_async: Optional[Callable[[Any, float], Any]] = None
+    research: Optional[Callable[[str], str]] = None
+    loaded_model: Optional[Callable[[], Optional[str]]] = None
 
 
 # Set around the claw's own completion only; tasks and tool threads inherit it, no request field can.
@@ -171,8 +177,52 @@ SEARCH_PAST_CONVERSATIONS = _fn(
     [],
 )
 
+STUDIO = _fn(
+    "studio",
+    "Unsloth on this computer: the owner's model training, models, hardware and creations.\n"
+    "- training: progress, loss and time left of the run going now, and how earlier runs ended.\n"
+    "- stop_training: stop the run going now and save it, only when the owner asked for it.\n"
+    "- models: the chat model loaded now and the models downloaded here.\n"
+    "- system: GPU, memory and disk use now.\n"
+    "- library: pictures, videos, audio and fine-tuned models made in Unsloth, newest first "
+    "(query filters by words).\n"
+    "- get_file: copy a picture, video or audio from library into the workspace by its id.",
+    {
+        "action": {
+            "type": "string",
+            "enum": ["training", "stop_training", "models", "system", "library", "get_file"],
+        },
+        "query": {"type": "string", "description": "For library: words to look for"},
+        "id": {"type": "string", "description": "For get_file: an id from library"},
+    },
+    ["action"],
+)
+START_RESEARCH = _fn(
+    "start_research",
+    "Start Deep Research in Unsloth: many searches over several minutes, then a long report "
+    "with sources, sent to the owner on its own when it is ready. Use it when the owner asks for "
+    "research, a report or a thorough comparison; for a quick fact use web_search.",
+    {
+        "question": {
+            "type": "string",
+            "description": "The whole request in a few self-contained sentences: topics, scope, "
+            "and what the report should cover.",
+        }
+    },
+    ["question"],
+)
+
 TOOL_NAMES = frozenset(
-    {"send_file", "job", "job_done", "heartbeat", "claw_status", "search_past_conversations"}
+    {
+        "send_file",
+        "job",
+        "job_done",
+        "heartbeat",
+        "claw_status",
+        "search_past_conversations",
+        "studio",
+        "start_research",
+    }
 )
 
 
@@ -182,10 +232,18 @@ def offered() -> Optional[list[dict]]:
     if context is None:
         return None
     if context.kind == "chat":
-        return [SEND_FILE, JOB, HEARTBEAT, CLAW_STATUS, SEARCH_PAST_CONVERSATIONS]
+        return [
+            SEND_FILE,
+            JOB,
+            HEARTBEAT,
+            CLAW_STATUS,
+            SEARCH_PAST_CONVERSATIONS,
+            STUDIO,
+            START_RESEARCH,
+        ]
     if context.kind == "heartbeat":
-        return [SEND_FILE, JOB_DONE, HEARTBEAT]
-    return [SEND_FILE, JOB_DONE]
+        return [SEND_FILE, JOB_DONE, HEARTBEAT, STUDIO]
+    return [SEND_FILE, JOB_DONE, STUDIO]
 
 
 def execute(name: str, arguments: dict) -> Optional[str]:
@@ -218,6 +276,12 @@ def execute(name: str, arguments: dict) -> Optional[str]:
             return context.status() if context.status else "Status is unavailable."
         if name == "search_past_conversations":
             return _search_past_conversations(context, args)
+        if name == "studio":
+            from core.claw import studio_tools
+            return studio_tools.run(context, args)
+        if name == "start_research":
+            question = str(_first(args, "question", "query", "topic") or "")
+            return context.research(question) if context.research else "Research is unavailable."
     except Exception as exc:
         logger.exception("claw tool %s failed", name)
         return f"Error: {name} failed: {exc}"
@@ -235,6 +299,32 @@ def after_edit(arguments: Any, result: str) -> str:
     except Exception:
         logger.exception("claw: could not check the edited file's size")
         return result
+
+
+def search_words(query: str) -> str:
+    """The automatic knowledge search's query; the claw's own turns carry times and reports around it."""
+    if current() is None:
+        return query
+    from core.claw import prompt
+
+    return prompt.asked(query)
+
+
+def after_media(result: str) -> str:
+    """generate_image or generate_video's result; the claw's picture or video goes out with its reply."""
+    context = current()
+    if context is None or "\n__FILES__:" not in result:
+        return result
+    head, _, rest = result.partition("\n__FILES__:")
+    try:
+        saved = json.loads(rest.split("\n", 1)[0])
+        notes = [_send_file(context, {"path": item["name"]}) for item in saved]
+    except Exception:
+        logger.exception("claw: could not attach a generated file")
+        return result
+    sent = all(note.startswith("Queued ") for note in notes)
+    note = "It goes to the owner with your reply; do not send it again." if sent else notes[0]
+    return f"{head}\n{note}\n__FILES__:{rest}"
 
 
 def _first(args: dict, *names: str) -> Any:

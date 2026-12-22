@@ -62,6 +62,18 @@ class BrowserSettings(_Strict):
     jobs: bool = False
 
 
+class SkillSettings(_Strict):
+    enabled: bool = True
+
+
+class KnowledgeSettings(_Strict):
+    base: Optional[str] = Field(default = None, max_length = 200)
+
+
+class TrainingSettings(_Strict):
+    notify: bool = True
+
+
 class ClawSettings(_Strict):
     enabled: bool = False
     timezone: str = "UTC"
@@ -75,6 +87,9 @@ class ClawSettings(_Strict):
     approvals: ApprovalSettings = Field(default_factory = ApprovalSettings)
     mcp: McpSettings = Field(default_factory = McpSettings)
     browser: BrowserSettings = Field(default_factory = BrowserSettings)
+    skills: SkillSettings = Field(default_factory = SkillSettings)
+    knowledge: KnowledgeSettings = Field(default_factory = KnowledgeSettings)
+    training: TrainingSettings = Field(default_factory = TrainingSettings)
 
     @field_validator("timezone")
     @classmethod

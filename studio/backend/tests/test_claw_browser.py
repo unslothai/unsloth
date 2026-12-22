@@ -271,5 +271,5 @@ async def test_gate_questions_are_broker_requests_settled_from_telegram(claw, ap
         predicate = lambda o: any(m.get("edited_message_id") == prompt2["message_id"] for m in o),
     )
     edit2 = next(m for m in edits if m.get("edited_message_id") == prompt2["message_id"])
-    assert edit2["text"].startswith("Denied in Studio")
+    assert edit2["text"].startswith("Denied in Unsloth")
     assert await service.broker.decide(key2, "allow", "telegram") == "stale"

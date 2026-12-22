@@ -14,6 +14,7 @@ import {
 } from "../src/features/claw/events.ts";
 import { clawMessagePlaces } from "../src/features/claw/queue.ts";
 import type { ClawApproval, ClawStatus } from "../src/features/claw/types.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 function status(overrides: Partial<ClawStatus> = {}): ClawStatus {
   return {
@@ -290,6 +291,7 @@ test("a delivery counts as unseen and says whether Telegram had it", () => {
     type: "delivery",
     kind: "finding",
     job: "gguf-watch",
+    job_kind: "job",
     text: "3 new",
     telegram: false,
   });
@@ -297,6 +299,7 @@ test("a delivery counts as unseen and says whether Telegram had it", () => {
   assert.deepEqual(result.effects[1], {
     kind: "delivery",
     job: "gguf-watch",
+    source: "job",
     text: "3 new",
     telegram: false,
     alert: false,
@@ -393,4 +396,17 @@ test("a send the claw's queue lists before the send returns shows once, under on
   // Another window's send (its client id unknown here) keeps the claw's id.
   const other = clawMessagePlaces(busy, []);
   assert.deepEqual(other.waiting.map((item) => item.id), ["i9"]);
+});
+
+test("the command menu wears each feature's own icon", () => {
+  const menu = readSrc("features/claw/chat/claw-menu-items.ts");
+  for (const [command, icon, home] of [
+    ["research", "Telescope02Icon", "features/chat/components/deep-research-composer-button.tsx"],
+    ["training", "TestTubeOutlineIcon", "features/settings/components/sidebar-nav-customizer.tsx"],
+    ["model", "DashboardCircleIcon", "components/assistant-ui/composer-model-picker/composer-model-picker.tsx"],
+    ["skills", "Scroll01Icon", "features/chat/skills-composer-button.tsx"],
+  ]) {
+    assert.match(menu, new RegExp(`\\b${command}: ${icon},`));
+    assert.match(readSrc(home), new RegExp(`\\b${icon}\\b`));
+  }
 });

@@ -3,56 +3,71 @@
 
 import {
   Clock01Icon,
-  CpuIcon,
+  DashboardCircleIcon,
+  FavouriteIcon,
   HelpCircleIcon,
   InformationCircleIcon,
   PencilEdit02Icon,
   PieChartIcon,
-  PlayIcon,
-  Pulse01Icon,
   Refresh01Icon,
+  Scroll01Icon,
+  Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { PauseIcon, StopIcon } from "@/lib/media-control-icons";
-import { getClawJobs, listClawFiles } from "../api";
+import { PlayGlyph } from "@/lib/play-icon";
+import { listSkills } from "@/features/chat";
+import { getClawJobs, getClawSettings, listClawFiles } from "../api";
 import { CLAW_COMMANDS, type ClawCommand } from "../commands";
 
 export { CLAW_COMMANDS, type ClawCommand };
 
-// Studio's own glyphs where it has one: New chat's pencil, Scheduled's clock, the media Stop and Pause.
+// The app's icon for each feature (Train's tube, Deep Research's telescope, the Model hub's circles).
+// Context has none elsewhere, so its pie is this menu's own.
 export const CLAW_COMMAND_ICONS: Record<string, IconSvgElement> = {
   help: HelpCircleIcon,
   status: InformationCircleIcon,
   context: PieChartIcon,
   jobs: Clock01Icon,
-  run: PlayIcon,
+  run: PlayGlyph,
   pause: PauseIcon,
-  resume: PlayIcon,
+  resume: PlayGlyph,
   delete: TrashIcon,
-  heartbeat: Pulse01Icon,
-  model: CpuIcon,
+  heartbeat: FavouriteIcon,
+  model: DashboardCircleIcon,
+  training: TestTubeOutlineIcon,
+  research: Telescope02Icon,
+  skills: Scroll01Icon,
   stop: StopIcon,
   retry: Refresh01Icon,
   new: PencilEdit02Icon,
 };
 
 export interface ClawMention {
-  kind: "job" | "file";
+  kind: "skill" | "job" | "file";
   name: string;
   detail: string;
 }
 
-/** Jobs and memory files the composer can @-mention, fetched each time the menu opens. */
+/** Skills, jobs and memory files the composer can @-mention, fetched each time the menu opens. */
 export function useClawMentions(open: boolean): ClawMention[] {
   const [mentions, setMentions] = useState<ClawMention[]>([]);
   useEffect(() => {
     if (!open) return;
     let live = true;
-    void Promise.all([getClawJobs().catch(() => null), listClawFiles().catch(() => null)]).then(([jobs, files]) => {
+    void Promise.all([
+      getClawJobs().catch(() => null),
+      listClawFiles().catch(() => null),
+      listSkills().catch(() => []),
+      getClawSettings().catch(() => null),
+    ]).then(([jobs, files, skills, settings]) => {
       if (!live) return;
       setMentions([
+        ...(settings?.skills.enabled ? skills : [])
+          .filter((skill) => skill.valid && !skill.shadowed && skill.enabled && skill.user_invocable !== false)
+          .map((skill) => ({ kind: "skill" as const, name: skill.name, detail: skill.description })),
         ...(jobs?.jobs ?? [])
           .filter((job) => job.kind === "job")
           .map((job) => ({ kind: "job" as const, name: job.slug, detail: job.title })),

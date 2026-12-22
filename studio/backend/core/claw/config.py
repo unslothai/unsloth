@@ -38,6 +38,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
     "mcp": {"chat": [], "jobs": [], "trusted": []},
     "browser": {"chat": True, "jobs": False},
+    "skills": {"enabled": True},
+    "knowledge": {"base": None},
+    "training": {"notify": True},
 }
 
 

@@ -560,18 +560,18 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     fake.inject_text("tidy my home folder")
     prompt = await _prompt(fake)
     assert _buttons(prompt) == ["Deny"]
-    assert "Decide in Unsloth Studio" in prompt["text"]
+    assert "Decide in Unsloth" in prompt["text"]
     key = _pending_key(service)
     fake.press(prompt["message_id"], f"ap:{key}:a")
     assert await _until(lambda: any(m["method"] == "answerCallbackQuery" for m in fake.sent))
     ack = next(m for m in fake.sent if m["method"] == "answerCallbackQuery")
-    assert ack["text"] == "Decide in Unsloth Studio"
+    assert ack["text"] == "Decide in Unsloth"
     assert service.broker.requests[key].outcome is None
     assert tool_approvals.tool_decision_is_pending(gate.approval_ids[0])
     assert await service.broker.decide(key, "allow", "telegram") == "studio_only"
     assert await service.broker.decide(key, "allow", "studio") == "done"
     edit = await _edit_of(fake, prompt["message_id"])
-    assert edit["text"].startswith("Allowed in Studio")
+    assert edit["text"].startswith("Allowed in Unsloth")
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert gate.results == ["removed 3 folders"]
 

@@ -17,7 +17,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
-import { syncShownThreadScroll } from "@/features/chat";
+import { ChatSkillsDialog, syncShownThreadScroll } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
@@ -46,6 +46,7 @@ export function ClawStage({
   const unavailable = useClawStore((state) => state.unavailable);
   const { pane } = useClawView();
   const panelOpen = useClawStore((state) => state.panelOpen);
+  const skillsOpen = useClawStore((state) => state.skillsOpen);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   const chatColumn = useRef<HTMLDivElement>(null);
@@ -106,6 +107,9 @@ export function ClawStage({
         </div>
       </div>
       {(panelOpen || pane !== "chat") && status !== null ? <ClawSidePanel /> : null}
+      {skillsOpen ? (
+        <ChatSkillsDialog open={true} onOpenChange={(open) => useClawStore.setState({ skillsOpen: open })} />
+      ) : null}
       </div>
     </ClawThreadContext.Provider>
   );

@@ -246,13 +246,19 @@ def test_claw_tools_offered_only_inside_a_claw_request(ws):
             "heartbeat",
             "claw_status",
             "search_past_conversations",
+            "studio",
+            "start_research",
         ]
         assert "not available" in tools.execute("job_done", {"notify": True, "message": "x"})
     finally:
         tools.deactivate(token)
     token = tools.activate(_context(ws, kind = "job", slug = "s"))
     try:
-        assert [t["function"]["name"] for t in tools.offered()] == ["send_file", "job_done"]
+        assert [t["function"]["name"] for t in tools.offered()] == [
+            "send_file",
+            "job_done",
+            "studio",
+        ]
         assert "not available" in tools.execute("job", {"action": "list"})
     finally:
         tools.deactivate(token)

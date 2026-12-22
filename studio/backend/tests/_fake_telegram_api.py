@@ -116,6 +116,11 @@ class FakeTelegram:
             fields["caption"] = caption
         return self._push({"message": self._message(from_id, None, **fields)})
 
+    def inject_voice(self, path: str) -> dict:
+        fid, size = self._register_file(path)
+        voice = {"file_id": fid, "file_unique_id": fid, "duration": 3, "file_size": size}
+        return self._push({"message": self._message(OWNER_ID, None, voice = voice)})
+
     def inject_photo(
         self,
         path: str,

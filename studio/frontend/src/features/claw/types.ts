@@ -131,6 +131,9 @@ export interface ClawSettings {
   };
   mcp: { chat: string[]; jobs: string[]; trusted: string[] };
   browser: { chat: boolean; jobs: boolean };
+  skills: { enabled: boolean };
+  knowledge: { base: string | null };
+  training: { notify: boolean };
 }
 
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
@@ -215,6 +218,8 @@ export interface ClawMemoryFile {
   size: number;
   cap: number | null;
   etag: string;
+  /** The first few things written in it beyond the starting template. */
+  learned: string[];
 }
 
 export interface ClawEvent {

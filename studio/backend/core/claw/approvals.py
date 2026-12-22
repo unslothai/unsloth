@@ -37,6 +37,7 @@ def claw_confirmation_rule(
     trusted_prefixes: tuple[str, ...] = (),
 ) -> Callable[[str, Any], Optional[bool]]:
     """The claw's rule for state.tool_policy.confirmation_override: True asks, False runs, None leaves it to Studio's off-mode rule."""
+    from core.claw.studio_tools import STOP_TRAINING
     from core.inference.tools import is_always_safe_tool, is_high_risk_tool_call
 
     def rule(name: str, arguments: Any) -> Optional[bool]:
@@ -48,6 +49,8 @@ def claw_confirmation_rule(
             return mode == "all" and bool(args.get("url"))
         if is_always_safe_tool(name):
             return False
+        if name == "studio":
+            return str(args.get("action") or "").strip().lower() == STOP_TRAINING
         if name.startswith("mcp__"):
             if any(name.startswith(prefix) for prefix in trusted_prefixes):
                 return False
@@ -130,6 +133,10 @@ def summarize(tool: str, arguments: Any) -> str:
         text = str(args.get("url") or args.get("query") or "")
     elif tool == "edit_file":
         text = str(args.get("path") or args.get("file_path") or "")
+    elif tool == "studio":
+        text = "Stop the training run going now and save it"
+    elif tool == "create_skill":
+        text = f"{args.get('name') or ''}: {args.get('description') or ''}"
     elif tool.startswith("mcp__"):
         _, server, call = (tool.split("__", 2) + ["", ""])[:3]
         body = json.dumps(args, ensure_ascii = False)
@@ -157,6 +164,8 @@ def detail(tool: str, arguments: Any) -> str:
             lines += [f"- {line}" for line in str(edit.get("old_string") or "").splitlines()]
             lines += [f"+ {line}" for line in str(edit.get("new_string") or "").splitlines()]
         text = "\n".join(lines)
+    elif tool == "create_skill":
+        text = f"{summarize(tool, arguments)}\n\n{args.get('instructions') or ''}"
     elif tool.startswith("mcp__"):
         _, server, call = (tool.split("__", 2) + ["", ""])[:3]
         text = f"{server} / {call}\n{json.dumps(args, ensure_ascii = False, indent = 2)}"
@@ -450,20 +459,18 @@ def telegram_prompt(request: ApprovalRequest) -> str:
         what = f"<code>{html.escape(f'{_tool_label(request)}: {shown}')}</code>"
     lines = ["Approve this action?", what]
     if cut:
-        lines.append(
-            "Only the start is shown. Read all of it in Unsloth Studio before you allow it."
-        )
+        lines.append("Only the start is shown. Read all of it in Unsloth before you allow it.")
     if request.origin.startswith("job:"):
         lines.append(f"Job: {html.escape(request.origin[4:])}")
     elif request.origin == "heartbeat":
         lines.append("Heartbeat check")
     if request.host_access:
-        lines.append("Decide in Unsloth Studio: this reaches files outside the sandbox.")
+        lines.append("Decide in Unsloth: this reaches files outside the sandbox.")
     return "\n".join(lines)
 
 
 def telegram_outcome(request: ApprovalRequest) -> str:
-    where = {"studio": " in Studio", "telegram": " on Telegram"}.get(request.by or "", "")
+    where = {"studio": " in Unsloth", "telegram": " on Telegram"}.get(request.by or "", "")
     head = {
         "allowed": f"Allowed{where}",
         "denied": f"Denied{where}",

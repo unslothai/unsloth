@@ -113,6 +113,30 @@ def seed_templates() -> list[str]:
     return created
 
 
+def learned(
+    name: str,
+    text: str,
+    limit: int = 3,
+) -> list[str]:
+    """The first lines of a memory file that say something: no headings, template text or blank fields."""
+    stock = {line.strip() for line in TEMPLATES.get(name, "").splitlines()}
+    out: list[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line in stock or line.startswith(("#", "```", "---", "<!--")):
+            continue
+        line = (
+            re.sub(r"^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", line)
+            .replace("**", "")
+            .replace("`", "")
+        )
+        if line and not line.endswith(":"):
+            out.append(line[:160])
+            if len(out) == limit:
+                break
+    return out
+
+
 def _read(name: str) -> str:
     try:
         data = read_file(name, 1 << 20)

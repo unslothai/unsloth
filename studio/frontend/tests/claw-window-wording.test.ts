@@ -7,6 +7,7 @@ import { approvalAction, approvalOrigin } from "../src/features/claw/approval-te
 import {
   CLAW_COMMANDS,
   isHelpCommand,
+  isSkillsCommand,
   matchingCommands,
 } from "../src/features/claw/commands.ts";
 import { clawTime, firstStartZone } from "../src/features/claw/time-zone.ts";
@@ -39,7 +40,7 @@ test("typing / lists the commands, and the list narrows as the command is typed"
   assert.equal(matchingCommands("/").length, CLAW_COMMANDS.length);
   assert.deepEqual(
     matchingCommands("/r").map((item) => item.command),
-    ["/run", "/resume", "/retry"],
+    ["/run", "/resume", "/research", "/retry"],
   );
   assert.deepEqual(matchingCommands("/run gguf"), []);
   assert.deepEqual(matchingCommands("hello /run"), []);
@@ -47,6 +48,8 @@ test("typing / lists the commands, and the list narrows as the command is typed"
   assert.equal(isHelpCommand("/help"), true);
   assert.equal(isHelpCommand(" /help "), true);
   assert.equal(isHelpCommand("/helpme"), false);
+  assert.equal(isSkillsCommand(" /Skills "), true);
+  assert.equal(isSkillsCommand("/skills weekly"), false);
 });
 
 test("the window's commands are the ones the backend answers, in its order", () => {

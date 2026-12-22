@@ -2,124 +2,144 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { Alert02Icon, CheckmarkCircle02Icon, File01Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, ArrowLeft01Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type TranslationKey, useT } from "@/i18n";
-import { cn } from "@/lib/utils";
-import { useAskClaw } from "../chat/use-ask-claw";
+import { toast } from "@/lib/toast";
 import { createWakeDedupe } from "@/lib/wake-dedupe";
-import { ClawApiError, getClawFile, listClawFiles, saveClawFile } from "../api";
-import { onClawEffect, useClawStore } from "../store";
-import type { ClawMemoryFile } from "../types";
+import { ClawApiError, getClawFile, saveClawFile } from "../api";
+import { useAskClaw } from "../chat/use-ask-claw";
+import { useClawView } from "../chat/use-claw-view";
+import { SETTINGS_CARD } from "../settings/settings-ui";
+import { onClawEffect, refreshClawStatus, useClawStore } from "../store";
+import { MemoryDoc, type MemoryParts, joinMemory, splitMemory } from "./memory-doc";
+import { FIELD_FILES, memoryDescriptionKey, memoryTitleKey } from "./memory-files";
 
-export const DESCRIPTION_KEYS: Record<string, string> = {
-  "IDENTITY.md": "identity",
-  "SOUL.md": "soul",
-  "USER.md": "user",
-  "AGENTS.md": "agents",
-  "TOOLS.md": "tools",
-  "MEMORY.md": "memory",
-  "HEARTBEAT.md": "heartbeat",
+// As the backend: past this share of the limit the model is told to shorten the file.
+const NEARLY_FULL = 0.8;
+const SAVE_AFTER_MS = 700;
+
+// The starting template's own labels; one the agent or owner added shows as written.
+const FIELD_KEYS: Record<string, TranslationKey> = {
+  Name: "claw.memory.fields.name",
+  "What to call them": "claw.memory.fields.callYou",
+  Language: "claw.memory.fields.language",
+  Timezone: "claw.settings.timezone.label",
+  Notes: "claw.memory.titles.memory",
+  "What you are": "claw.memory.fields.role",
 };
+
+const INPUT =
+  "min-h-9 resize-none rounded-[18px] border border-border bg-background px-3 py-2 text-sm leading-snug md:text-sm dark:border-transparent";
 
 function kb(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${Number((bytes / 1024).toFixed(1))} KB`;
 }
 
-// As the backend: past this share of the limit the model is told to shorten the file.
-const NEARLY_FULL = 0.8;
-
-interface Opened {
-  name: string;
-  text: string;
-  etag: string;
-  cap: number | null;
-}
-
 export function ClawMemoryPane(): ReactElement {
-  const t = useT();
-  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
-  const [files, setFiles] = useState<ClawMemoryFile[] | null>(null);
-  const [selected, setSelected] = useState<string>(() => useClawStore.getState().memoryFile ?? "USER.md");
-  const [opened, setOpened] = useState<Opened | null>(null);
-  const [draft, setDraft] = useState("");
-  const [state, setState] = useState<"idle" | "loading" | "saving" | "saved" | "conflict" | "error">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState<string | null>(null);
-  const loadList = useCallback(() => {
-    listClawFiles().then((result) => setFiles(result.files), () => setFiles((current) => current ?? []));
-  }, []);
-  const [reads, setReads] = useState(0);
-  useEffect(() => {
-    let live = true;
-    getClawFile(selected).then(
-      (file) => {
-        if (!live) return;
-        setOpened(file);
-        setDraft(file.text);
-        setError(null);
-        setLoadFailed(null);
-        setState("idle");
-      },
-      (reason: unknown) => {
-        if (!live) return;
-        setLoadFailed(reason instanceof Error ? reason.message : String(reason));
-        setState("error");
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [selected, reads]);
-  const shown = useRef({ selected, opened, draft, state });
-  useLayoutEffect(() => {
-    shown.current = { selected, opened, draft, state };
-  });
-  const sync = useCallback(() => {
-    loadList();
-    const { selected: asked, opened: was } = shown.current;
-    if (was?.name !== asked) return;
-    getClawFile(asked).then(
-      (file) => {
-        const now = shown.current;
-        if (now.selected !== asked || now.opened !== was || now.state === "loading" || now.state === "saving") return;
-        if (file.etag === was.etag) return;
-        if (now.draft !== was.text) {
-          setState("conflict");
-          return;
-        }
-        setOpened(file);
-        setDraft(file.text);
-        setError(null);
-        setLoadFailed(null);
-        setState("idle");
-      },
-      () => {},
-    );
-  }, [loadList]);
-  useEffect(
-    () =>
-      useClawStore.subscribe((store) => {
-        if (store.memoryFile) {
-          setSelected(store.memoryFile);
-          useClawStore.setState({ memoryFile: null });
-        }
-      }),
-    [],
-  );
+  const [file, setFile] = useState<string>(() => useClawStore.getState().memoryFile ?? "USER.md");
   useEffect(() => {
     useClawStore.setState({ memoryFile: null });
-    loadList();
+    return useClawStore.subscribe((store) => {
+      if (store.memoryFile) {
+        setFile(store.memoryFile);
+        useClawStore.setState({ memoryFile: null });
+      }
+    });
+  }, []);
+  return <MemoryEditor key={file} file={file} />;
+}
+
+type SaveState = "idle" | "saving" | "saved" | "conflict" | "error";
+
+/** One memory file as a page: its "Label: value" lines as fields, the rest as text, saved as you type. */
+function MemoryEditor({ file }: { file: string }): ReactElement {
+  const t = useT();
+  const { setPane } = useClawView();
+  const ask = useAskClaw();
+  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
+  const doc = useRef<MemoryDoc | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const refused = useRef(false);
+  const [parts, setParts] = useState<MemoryParts | null>(null);
+  const [cap, setCap] = useState<number | null>(null);
+  const [state, setState] = useState<SaveState>("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const opened = await getClawFile(file);
+      // What was typed while this was read stays.
+      if (doc.current?.dirty && !refused.current) return;
+      if (doc.current?.etag === opened.etag && !refused.current) return;
+      refused.current = false;
+      doc.current = new MemoryDoc(file, opened.text, opened.etag, saveClawFile);
+      setParts(splitMemory(opened.text, FIELD_FILES.includes(file)));
+      setCap(opened.cap);
+      setError(null);
+      setState("idle");
+    } catch (reason) {
+      if (doc.current) return;
+      setError(`${t("claw.memory.loadFailed", { file })} (${reason instanceof Error ? reason.message : String(reason)})`);
+      setState("error");
+    }
+  }, [file, t]);
+
+  /** True once nothing is left to save. */
+  const save = useCallback(
+    async (force = false): Promise<boolean> => {
+      window.clearTimeout(timer.current);
+      const open = doc.current;
+      if (!open || !open.dirty) return true;
+      if (refused.current && !force) return false;
+      setState("saving");
+      setError(null);
+      try {
+        await open.flush(force);
+        refused.current = false;
+        setState("saved");
+        // The name in the header comes from this file.
+        if (file === "IDENTITY.md") void refreshClawStatus();
+        return true;
+      } catch (reason) {
+        const status = reason instanceof ClawApiError ? reason.status : 0;
+        refused.current = status === 409;
+        setState(status === 409 ? "conflict" : "error");
+        if (status !== 409) {
+          setError(
+            status === 413 ? t("claw.memory.tooLarge") : reason instanceof Error ? reason.message : String(reason),
+          );
+        }
+        return false;
+      }
+    },
+    [file, t],
+  );
+
+  const latest = useRef(save);
+  useEffect(() => {
+    latest.current = save;
+  }, [save]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const sync = () => {
+      if (!doc.current?.dirty) void load();
+    };
     const off = onClawEffect((effect) => {
       if (effect.kind === "turnFinished" || effect.kind === "jobsChanged") sync();
     });
     const isFreshWake = createWakeDedupe();
     const onWake = () => {
-      if (!document.hidden && isFreshWake()) sync();
+      if (document.hidden) void latest.current();
+      else if (isFreshWake()) sync();
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
@@ -128,172 +148,148 @@ export function ClawMemoryPane(): ReactElement {
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [loadList, sync]);
-  const open = (name: string) => {
-    setState("loading");
-    setError(null);
-    if (name === selected) setReads((count) => count + 1);
-    else setSelected(name);
+  }, [load]);
+
+  // Leaving by any other way than Back: the last words still get saved, or the owner is told.
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+      const open = doc.current;
+      if (!open?.dirty) return;
+      const failed = () => toast.error(`${open.name}: ${t("claw.settings.saveFailed")}`);
+      if (refused.current) failed();
+      else open.flush().catch(failed);
+    },
+    [t],
+  );
+
+  const edit = (next: MemoryParts) => {
+    if (!doc.current) return;
+    setParts(next);
+    doc.current.draft = joinMemory(next);
+    if (refused.current) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => void latest.current(), SAVE_AFTER_MS);
   };
-  const dirty = opened !== null && draft !== opened.text;
-  const save = async (force = false) => {
-    if (!opened) return;
-    setState("saving");
-    setError(null);
-    try {
-      const { etag } = await saveClawFile(opened.name, draft, force ? null : opened.etag);
-      setOpened({ ...opened, text: draft, etag });
-      setState("saved");
-      loadList();
-      window.setTimeout(() => setState((current) => (current === "saved" ? "idle" : current)), 1800);
-    } catch (reason) {
-      if (reason instanceof ClawApiError && reason.status === 409) {
-        setState("conflict");
-        return;
-      }
-      setError(
-        reason instanceof ClawApiError && reason.status === 413
-          ? t("claw.memory.tooLarge")
-          : reason instanceof Error
-            ? reason.message
-            : String(reason),
-      );
-      setState("error");
-    }
+  const editBody = (body: string) => {
+    if (!parts) return;
+    const first = parts.body === "" && parts.gap === "\n";
+    edit({ ...parts, gap: first ? "\n\n" : parts.gap, body });
   };
-  const bytes = new TextEncoder().encode(draft).length;
-  const overCap = opened?.cap != null && bytes > opened.cap;
-  const nearCap = opened?.cap != null && bytes >= opened.cap * NEARLY_FULL;
-  const ask = useAskClaw();
+  const back = async () => {
+    if (!(await save())) return;
+    useClawStore.setState({ libraryTab: "memory" });
+    setPane("settings");
+  };
+
+  const bytes = parts ? new TextEncoder().encode(joinMemory(parts)).length : 0;
+  const nearCap = cap != null && bytes >= cap * NEARLY_FULL;
+  const overCap = cap != null && bytes > cap;
+  const title = t(memoryTitleKey(file));
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-6 pb-10 font-heading @container/memory max-sm:px-4" data-claw-pane="memory">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-ui-15 font-semibold text-foreground">{t("claw.memory.title")}</h2>
-        <p className="text-ui-13 text-muted-foreground">{t("claw.memory.hint", { name })}</p>
+    <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-1 flex-col gap-4 px-5 pb-10" data-claw-pane="memory" data-claw-memory-open={file}>
+      <div className="flex min-h-7 items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => void back()}
+          className="-ml-1.5 flex w-fit cursor-pointer items-center gap-1 rounded-full py-1 pr-2.5 pl-1 text-ui-13 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
+          data-claw-customize-back=""
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-4" />
+          {t("claw.settings.library.memory")}
+        </button>
+        <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status" data-claw-memory-state={state}>
+          {state === "saving" ? (
+            t("claw.memory.saving")
+          ) : state === "saved" ? (
+            <>
+              <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5" />
+              {t("claw.memory.saved")}
+            </>
+          ) : null}
+        </span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-4 @3xl/memory:flex-row @3xl/memory:gap-6">
-        <div className="flex flex-wrap gap-1 @3xl/memory:w-56 @3xl/memory:shrink-0 @3xl/memory:gap-0.5 @3xl/memory:flex-col @3xl/memory:flex-nowrap" role="tablist">
-          {(files ?? []).map((file) => {
-            const active = file.name === selected;
-            return (
-              <button
-                key={file.name}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  if (file.name !== selected) open(file.name);
-                }}
-                title={t(`claw.memory.descriptions.${DESCRIPTION_KEYS[file.name]}` as TranslationKey)}
-                className="flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground aria-selected:bg-muted aria-selected:text-foreground"
-                data-claw-file={file.name}
-              >
-                <HugeiconsIcon icon={File01Icon} strokeWidth={1.75} className="size-4 shrink-0" />
-                <span
-                  className={cn(
-                    "truncate",
-                    file.cap != null && file.size > file.cap && "text-amber-600 dark:text-amber-400",
-                  )}
-                >
-                  {file.name}
-                </span>
-              </button>
-            );
-          })}
+      <div className="flex flex-col gap-0.5">
+        <h2 className="flex items-baseline justify-between gap-3 text-ui-15 font-semibold text-foreground">
+          {title}
+          <span className="text-xs font-normal text-muted-foreground">{file}</span>
+        </h2>
+        <p className="text-ui-13 text-muted-foreground">{t(memoryDescriptionKey(file))}</p>
+      </div>
+      {state === "conflict" ? (
+        <div className="flex flex-col gap-3 rounded-2xl bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300" data-claw-conflict="">
+          <span className="flex items-center gap-2">
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-4 shrink-0" />
+            {t("claw.memory.conflict", { name })}
+          </span>
+          <span className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" className="rounded-full" onClick={() => void load()}>
+              {t("claw.memory.loadTheirs")}
+            </Button>
+            <Button size="sm" variant="dark" className="rounded-full" onClick={() => void save(true)}>
+              {t("claw.memory.keepMine")}
+            </Button>
+          </span>
         </div>
-        <div className="flex min-h-[calc(22rem*var(--ui-space-scale,1))] min-w-0 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-1">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">{selected}</span>
-              <span className="truncate text-ui-13 text-muted-foreground">
-                {t(`claw.memory.descriptions.${DESCRIPTION_KEYS[selected]}` as TranslationKey)}
-              </span>
-            </div>
-            <span className="flex items-center gap-2">
-              {state === "saved" ? (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5" />
-                  {t("claw.memory.saved")}
-                </span>
-              ) : dirty ? (
-                <span className="text-xs text-muted-foreground">{t("claw.memory.unsaved")}</span>
-              ) : null}
-              <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => opened && setDraft(opened.text)}>
-                {t("claw.memory.revert")}
-              </Button>
-              <Button size="sm" variant="primary" disabled={!dirty || state === "saving"} onClick={() => void save()}>
-                {state === "saving" ? <Spinner className="size-3.5" /> : null}
-                {state === "saving" ? t("claw.memory.saving") : t("claw.memory.save")}
-              </Button>
-            </span>
-          </div>
-          {state === "conflict" ? (
-            <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300" data-claw-conflict="">
-              <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-4 shrink-0" />
-              <span className="min-w-0 flex-[1_1_14rem]">{t("claw.memory.conflict", { name })}</span>
-              <Button size="sm" variant="outline" onClick={() => open(selected)}>
-                {t("claw.memory.loadTheirs")}
-              </Button>
-              <Button size="sm" variant="dark" onClick={() => void save(true)}>
-                {t("claw.memory.keepMine")}
-              </Button>
+      ) : null}
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {parts ? (
+        <>
+          {parts.fields.length > 0 ? (
+            <div className={SETTINGS_CARD} data-claw-memory-fields="">
+              {parts.fields.map((field, index) => (
+                <label key={index} className="grid grid-cols-[min(36%,7.5rem)_minmax(0,1fr)] items-center gap-x-3 py-2.5">
+                  <span className="text-sm leading-snug font-medium wrap-anywhere text-foreground">
+                    {field.label in FIELD_KEYS ? t(FIELD_KEYS[field.label]) : field.label}
+                  </span>
+                  <Textarea
+                    rows={1}
+                    value={field.value}
+                    onChange={(event) => {
+                      const value = event.target.value.replace(/\s*\n\s*/g, " ");
+                      edit({ ...parts, fields: parts.fields.map((entry, at) => (at === index ? { ...entry, value } : entry)) });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+                    }}
+                    className={INPUT}
+                  />
+                </label>
+              ))}
             </div>
           ) : null}
-          {state === "loading" && opened?.name !== selected ? (
-            <div className="flex flex-1 items-center justify-center">
-              <Spinner className="size-5" />
-            </div>
-          ) : (
-            <Textarea
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-                  event.preventDefault();
-                  if (dirty) void save();
-                }
-              }}
-              spellCheck={false}
-              fieldSizing="fixed"
-              aria-label={selected}
-              className="min-h-0 flex-1 rounded-2xl border-0 bg-muted px-5 py-4 font-mono text-ui-13 leading-relaxed md:text-ui-13 dark:bg-muted/40 dark:focus-visible:bg-muted/60"
-              data-claw-editor=""
-            />
-          )}
-          <div className="flex flex-wrap items-center justify-end gap-2 px-1 text-xs text-muted-foreground">
-            {state === "error" && (loadFailed !== null || error) ? (
-              <span className="mr-auto text-destructive">
-                {loadFailed !== null
-                  ? `${t("claw.memory.loadFailed", { file: selected })} (${loadFailed})`
-                  : error}
+          <Textarea
+            value={parts.body}
+            onChange={(event) => editBody(event.target.value)}
+            placeholder={t("claw.memory.bodyPlaceholder", { name })}
+            aria-label={title}
+            className={`${parts.fields.length > 0 ? "min-h-24" : "min-h-56"} resize-none rounded-2xl border-0 bg-muted/50 px-4 py-3 text-sm leading-relaxed md:text-sm dark:bg-muted/40 dark:focus-visible:bg-muted/60`}
+            data-claw-editor=""
+          />
+          {nearCap && cap != null ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className={overCap ? "text-amber-600 dark:text-amber-400" : undefined}>
+                {overCap ? t("claw.memory.overCap", { name }) : t("claw.memory.size", { size: kb(bytes), cap: kb(cap), name })}
               </span>
-            ) : null}
-            {overCap && opened?.cap != null ? (
-              <span className="text-amber-600 dark:text-amber-400">{t("claw.memory.overCap", { name })}</span>
-            ) : null}
-            {nearCap && !dirty && opened?.cap != null ? (
               <Button
                 size="xs"
-                variant="ghost"
+                variant="outline"
                 className="rounded-full"
-                onClick={() =>
-                  ask(t("claw.memory.tidyPrompt", { file: opened.name, cap: kb(opened.cap ?? 0) }))
-                }
+                onClick={() => {
+                  void save().then((done) => {
+                    if (done) ask(t("claw.memory.tidyPrompt", { file, cap: kb(cap) }));
+                  });
+                }}
                 data-claw-tidy=""
               >
                 {t("claw.memory.tidy", { name })}
               </Button>
-            ) : null}
-            <span
-              className={cn("tabular-nums", overCap && "text-amber-600 dark:text-amber-400")}
-              title={opened?.cap != null ? t("claw.memory.size", { size: kb(bytes), cap: kb(opened.cap), name }) : undefined}
-            >
-              {t("claw.memory.sizeNoCap", { size: kb(bytes) })}
-              {opened?.cap != null ? ` / ${kb(opened.cap)}` : null}
-            </span>
-          </div>
-        </div>
-      </div>
+            </div>
+          ) : null}
+        </>
+      ) : error ? null : (
+        <Spinner className="mx-auto my-10 size-5" />
+      )}
     </div>
   );
 }

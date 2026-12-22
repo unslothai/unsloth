@@ -13,6 +13,7 @@ export function NumberInput({
   compact = false,
   className,
   title,
+  unit,
 }: {
   value: number;
   min: number;
@@ -22,6 +23,8 @@ export function NumberInput({
   compact?: boolean;
   className?: string;
   title?: string;
+  /** Shown right after the number, clear of the input's up/down arrows. */
+  unit?: string;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));
   const [shown, setShown] = useState(value);
@@ -39,7 +42,7 @@ export function NumberInput({
     setDraft(String(clamped));
     if (clamped !== value) onSave(clamped);
   };
-  return (
+  const input = (
     <Input
       type="number"
       inputMode="numeric"
@@ -55,5 +58,18 @@ export function NumberInput({
       }}
       className={`${compact ? "h-8" : "h-control"} w-24 tabular-nums ${className ?? ""}`}
     />
+  );
+  if (!unit) return input;
+  return (
+    <span className="relative block">
+      {input}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 start-[calc(0.875rem+1px)] flex items-center text-base tabular-nums md:text-sm"
+      >
+        <span className="invisible">{draft}</span>
+        <span className="ms-1 text-muted-foreground">{unit}</span>
+      </span>
+    </span>
   );
 }

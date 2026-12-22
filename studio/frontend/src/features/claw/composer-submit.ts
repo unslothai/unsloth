@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { translate, useT } from "@/i18n";
 import { ClawApiError, sendClawMessage } from "./api";
 import { CLAW_MAX_FILES } from "./claw-attachments";
-import { isClawCommand, isHelpCommand } from "./commands";
+import { isClawCommand, isHelpCommand, isSkillsCommand } from "./commands";
 import { useClawThread } from "./claw-thread-context";
 import { withReplyQuote } from "./chat/claw-reply";
 import { useClawStore } from "./store";
@@ -44,6 +44,10 @@ export function useClawComposerSubmit(): (() => void) | null {
     store.clearCards();
     if (command && isHelpCommand(text)) {
       store.addCard({ text: "", markdown: false, kind: "help" });
+      return;
+    }
+    if (command && isSkillsCommand(text)) {
+      useClawStore.setState({ skillsOpen: true });
       return;
     }
     if (!command) {

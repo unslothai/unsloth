@@ -55,9 +55,9 @@ class _ClawGroup(TyperGroup):
 
 claw_app = typer.Typer(
     cls = _ClawGroup,
-    help = "Run a personal agent you talk to over Telegram, inside Unsloth Studio.",
+    help = "Run a personal agent you talk to over Telegram, inside Unsloth.",
     epilog = "Other options are `unsloth run` load settings for the model, used when this "
-    "command starts Studio: --engine, --context-length, --gpus, or llama-server flags such as "
+    "command starts Unsloth: --engine, --context-length, --gpus, or llama-server flags such as "
     "--cache-type-k q8_0 --cache-type-v q8_0. See `unsloth run --help`.",
     invoke_without_command = True,
     context_settings = {
@@ -352,8 +352,8 @@ class _Studio:
             self._token = _studio_token()
             if not self._token:
                 raise _StudioAuthError(
-                    "Couldn't authenticate with the local Unsloth Studio (no admin account in "
-                    "its auth database). Open Studio once in a browser, then retry."
+                    "Couldn't authenticate with the local Unsloth (no admin account in "
+                    "its auth database). Open Unsloth once in a browser, then retry."
                 )
         return self._token
 
@@ -415,7 +415,7 @@ def _refuse_while_running() -> None:
     status = _remote_status(base) if base else None
     if status and status.get("running"):
         _fail(
-            f"The claw is running in Unsloth Studio at {base}. Pair from the Claw window, or "
+            f"The claw is running in Unsloth at {base}. Pair from the Claw window, or "
             "stop the claw first (Stop in the Claw window, or Ctrl+C in its `unsloth claw` "
             "terminal), then run this again."
         )
@@ -547,8 +547,8 @@ def status():
         rows = [
             ("Configured", _yes_no(remote.get("configured")) + (f" (bot @{bot})" if bot else "")),
             ("Paired", _yes_no(telegram.get("paired")) + (f" (owner {owner})" if owner else "")),
-            ("Running", _yes_no(remote.get("running")) + f" (Studio at {base})"),
-            ("Model", (remote.get("model") or {}).get("id") or "whatever Studio has loaded"),
+            ("Running", _yes_no(remote.get("running")) + f" (Unsloth at {base})"),
+            ("Model", (remote.get("model") or {}).get("id") or "whatever Unsloth has loaded"),
             ("Access", remote.get("access") or "sandbox"),
             ("Timezone", remote.get("timezone") or "UTC"),
             ("Claw home", remote.get("claw_home") or str(cfg.claw_home())),
@@ -571,11 +571,11 @@ def status():
             ("Paired", _yes_no(cfg.is_paired(config)) + (f" (owner {owner})" if owner else "")),
             (
                 "Running",
-                "no (Unsloth Studio is not running)"
+                "no (Unsloth is not running)"
                 if base is None
-                else f"unknown (Studio at {base} has no claw support)",
+                else f"unknown (Unsloth at {base} has no claw support)",
             ),
-            ("Model", config.get("model") or "whatever Studio has loaded"),
+            ("Model", config.get("model") or "whatever Unsloth has loaded"),
             ("Access", config.get("access") or "sandbox"),
             ("Timezone", config.get("timezone") or "UTC"),
             ("Claw home", str(cfg.claw_home())),
@@ -754,7 +754,7 @@ def _follow_events(
             response = None
         if response is not None:
             if lost_since is not None:
-                typer.echo(f"{_clock(None)}  reconnected to Unsloth Studio")
+                typer.echo(f"{_clock(None)}  reconnected to Unsloth")
             lost_since = None
             backoff = _RECONNECT_INITIAL_S
             try:
@@ -777,16 +777,14 @@ def _follow_events(
             except (OSError, ValueError):
                 pass
         if server is not None and server.poll() is not None:
-            return "The Unsloth Studio server this command started has exited."
+            return "The Unsloth server this command started has exited."
         now = time.monotonic()
         if lost_since is None:
             lost_since = now
-            typer.echo(
-                f"{_clock(None)}  lost the Unsloth Studio event stream; reconnecting", err = True
-            )
+            typer.echo(f"{_clock(None)}  lost the Unsloth event stream; reconnecting", err = True)
         elif now - lost_since > _RECONNECT_GIVE_UP_S:
             gone = int(_RECONNECT_GIVE_UP_S)
-            return f"Unsloth Studio at {studio.base} has not answered for {gone} s."
+            return f"Unsloth at {studio.base} has not answered for {gone} s."
         time.sleep(backoff)
         backoff = min(backoff * 2, _RECONNECT_MAX_S)
 
@@ -834,7 +832,7 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
         *(["--model", model, *run_args] if model else []),
     ]
     log_path = Path(tempfile.gettempdir()) / f"unsloth-claw-studio-{os.getpid()}.log"
-    typer.echo("Starting Unsloth Studio")
+    typer.echo("Starting Unsloth")
     typer.echo(f"Server log: {log_path}")
     log_path.unlink(missing_ok = True)
     log = os.fdopen(os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
@@ -858,7 +856,7 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
         if server.poll() is not None:
             tail = start_mod._redacted_log_tail(log_path)
             start_mod._shutdown_auto_served()
-            _fail(f"Unsloth Studio stopped before it was ready. Last log lines:\n{tail}")
+            _fail(f"Unsloth stopped before it was ready. Last log lines:\n{tail}")
         healthy = healthy or start_mod._studio_healthy(base)
         if healthy and (not model or "Model loaded:" in start_mod._read_log(log_path)):
             if model:
@@ -866,9 +864,7 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
             return base, server
         time.sleep(1.0)
     start_mod._shutdown_auto_served()
-    _fail(
-        f"Unsloth Studio did not become ready in {_PLAIN_STUDIO_START_TIMEOUT_S} s. See {log_path}."
-    )
+    _fail(f"Unsloth did not become ready in {_PLAIN_STUDIO_START_TIMEOUT_S} s. See {log_path}.")
 
 
 def _attach_or_start(
@@ -879,23 +875,23 @@ def _attach_or_start(
     base = find_studio_server()
     if base is not None:
         if not is_loopback_url(base):
-            _fail(f"The claw runs only on a local Unsloth Studio; {base} is not on this computer.")
+            _fail(f"The claw runs only on a local Unsloth; {base} is not on this computer.")
         if not verify_studio_identity(base):
             _fail(
-                f"Couldn't verify that {base} is your Unsloth Studio (another user or program "
+                f"Couldn't verify that {base} is your Unsloth (another user or program "
                 "may own that port)."
             )
         if run_args:
             _fail(
-                f"Unsloth Studio is already running at {base}, so {' '.join(run_args)} cannot "
-                "change how it loads a model. Load the model with those settings in Studio, or "
-                "stop Studio and run this again.",
+                f"Unsloth is already running at {base}, so {' '.join(run_args)} cannot "
+                "change how it loads a model. Load the model with those settings in Unsloth, or "
+                "stop Unsloth and run this again.",
                 code = 2,
             )
         if api_base_flag:
             typer.echo(
-                f"Warning: Unsloth Studio is already running at {base} and uses its own Telegram "
-                "API base setting; --telegram-api-base applies only to a Studio this command "
+                f"Warning: Unsloth is already running at {base} and uses its own Telegram "
+                "API base setting; --telegram-api-base applies only to an Unsloth this command "
                 "starts.",
                 err = True,
             )
@@ -903,7 +899,7 @@ def _attach_or_start(
     expected = os.environ.get("UNSLOTH_STUDIO_URL", _DEFAULT_STUDIO_URL).rstrip("/")
     if not is_loopback_url(expected) or urlparse(expected).scheme != "http":
         _fail(
-            f"No Unsloth Studio answers at {expected}, and the claw starts one only on a "
+            f"No Unsloth answers at {expected}, and the claw starts one only on a "
             "local http:// address."
         )
     expected = start_mod._effective_base(expected)
@@ -943,7 +939,7 @@ def _stop_claw(studio: _Studio, lease_id: str, server, keep_studio: bool) -> Non
         if server is not None:
             if keep_studio and start_mod._keep_auto_served():
                 typer.echo(
-                    f"Unsloth Studio is still running at {studio.base}. "
+                    f"Unsloth is still running at {studio.base}. "
                     "Stop it with: unsloth studio stop"
                 )
             else:
@@ -957,10 +953,10 @@ def _leave_attached(studio: _Studio, server, keep_studio: bool) -> None:
     """Stop following a claw Studio runs; a Studio this command started (its claw autostarted) goes as on any exit."""
     from unsloth_cli.commands import start as start_mod
     if server is None:
-        typer.echo("The claw keeps running in Unsloth Studio.")
+        typer.echo("The claw keeps running in Unsloth.")
     elif keep_studio and start_mod._keep_auto_served():
         typer.echo(
-            f"The claw keeps running in Unsloth Studio at {studio.base}. "
+            f"The claw keeps running in Unsloth at {studio.base}. "
             "Stop it with: unsloth studio stop"
         )
     else:
@@ -1022,14 +1018,13 @@ def _run_claw(
             detail = _http_error_detail(exc)
             if exc.code == 404:
                 detail = (
-                    "this Unsloth Studio has no claw support; update it with "
-                    "`unsloth studio update`"
+                    "this Unsloth has no claw support; update it with `unsloth studio update`"
                 )
             elif exc.code == 400:
                 detail += " Run `unsloth claw setup` to fix the configuration."
             _fail(f"Couldn't start the claw: {detail}")
         except (urllib.error.URLError, OSError) as exc:
-            _fail(f"Couldn't reach Unsloth Studio at {base}: {getattr(exc, 'reason', None) or exc}")
+            _fail(f"Couldn't reach Unsloth at {base}: {getattr(exc, 'reason', None) or exc}")
     except BaseException:
         if server is not None:
             from unsloth_cli.commands import start as start_mod
@@ -1042,7 +1037,7 @@ def _run_claw(
     stats = _Stats()
     if started.get("attached"):
         typer.echo(
-            f"The claw runs in Unsloth Studio at {base} (@{bot}, {access}), started from the "
+            f"The claw runs in Unsloth at {base} (@{bot}, {access}), started from the "
             "Claw window. Following it; Ctrl+C stops following."
         )
         try:
@@ -1054,9 +1049,7 @@ def _run_claw(
         typer.echo(reason, err = True)
         _leave_attached(studio, server, keep_studio)
         raise typer.Exit(code = 1)
-    typer.echo(
-        f"Claw running as @{bot} in Unsloth Studio at {base} ({access}). Press Ctrl+C to stop."
-    )
+    typer.echo(f"Claw running as @{bot} in Unsloth at {base} ({access}). Press Ctrl+C to stop.")
     try:
         reason = _follow_events(studio, lease_id, verbose, stats, server, since_ms)
     except KeyboardInterrupt:
@@ -1078,21 +1071,21 @@ def claw(
         None,
         "--model",
         help = "Load this model (REPO[:VARIANT]) for the claw. Default: claw.json's model, "
-        "else what Studio has loaded.",
+        "else what Unsloth has loaded.",
     ),
     full_access: bool = typer.Option(
         False, "--full-access", help = "Run tools on this computer without the sandbox."
     ),
     keep_studio: bool = typer.Option(
-        False, "--keep-studio", help = "Leave a Studio this command started running after Ctrl+C."
+        False, "--keep-studio", help = "Leave an Unsloth this command started running after Ctrl+C."
     ),
     studio_url: Optional[str] = typer.Option(
         None,
         "--studio-url",
-        help = "Local Unsloth Studio URL. Default: the running one, else http://127.0.0.1:8888.",
+        help = "Local Unsloth URL. Default: the running one, else http://127.0.0.1:8888.",
     ),
     telegram_api_base: Optional[str] = typer.Option(
-        None, "--telegram-api-base", help = "Bot API base URL for a Studio this command starts."
+        None, "--telegram-api-base", help = "Bot API base URL for an Unsloth this command starts."
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help = "Print full message texts."),
 ):

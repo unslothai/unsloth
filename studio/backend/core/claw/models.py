@@ -133,9 +133,7 @@ class ModelKeeper:
                 if waiting == "loading":
                     text = f"[claw] {model} is loading. I will reply when it is ready."
                 else:
-                    text = (
-                        "[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID."
-                    )
+                    text = "[claw] No model is loaded in Unsloth. Load one, or send /model ID."
                 await claw.delivery.notify(
                     text,
                     origins = origins,
@@ -330,7 +328,7 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
         return ""
     name = workspace.identity_name() or "Slothy"
     return (
-        f"No model is loaded, so {name} can't reply yet. Load one in Studio, or choose one in "
+        f"No model is loaded, so {name} can't reply yet. Load one in Unsloth, or choose one in "
         f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."
     )
 

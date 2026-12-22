@@ -88,7 +88,7 @@ async def test_new_from_the_window_moves_telegram_to_the_new_conversation(claw):
     await service.run_command("studio", "/new", reply)
     assert replies == []
     out = await _sent(fake, seq)
-    assert _texts(out) == ["New conversation started from Unsloth Studio."]
+    assert _texts(out) == ["New conversation started from Unsloth."]
     second = store.get_state(conversation.THREAD_STATE_KEY)
     assert second != first
     assert any(e["type"] == "conversation_changed" for e in service.events.recent())
@@ -135,7 +135,7 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
     out = await _sent(fake, 0, count = 2)
     assert _texts(out) == [
-        "<b>You, in Unsloth Studio:</b>\n<blockquote>write a long answer</blockquote>",
+        "<b>You, in Unsloth:</b>\n<blockquote>write a long answer</blockquote>",
         "[claw] Stopped.",
     ]
     assert service.status()["notices"] == []

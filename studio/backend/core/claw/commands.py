@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from core.claw import jobs, store, workspace
+from core.claw import jobs, research, store, studio_tools, workspace
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -25,6 +25,9 @@ HELP = (
     ("/run NAME, /pause NAME, /resume NAME, /delete NAME", "manage a job"),
     ("/heartbeat on|off", "periodic checks of HEARTBEAT.md"),
     ("/model [ID]", "show or switch the model"),
+    ("/training", "the training run going now and how earlier ones ended"),
+    ("/research QUESTION", "start Deep Research and get its report here"),
+    ("/skills", "list the skills to use with @NAME in a message"),
     ("/stop", "cancel the current reply"),
     ("/retry", "retry the last message that failed"),
     ("/new", "start a fresh conversation (the old one stays in the Agent window)"),
@@ -127,10 +130,41 @@ class CommandRouter:
         elif command == "/model":
             # A load takes minutes: polling (new messages, /stop) must not wait for it.
             claw.spawn(claw.models.switch(arg, reply), "claw-model")
+        elif command == "/training":
+            await reply(await asyncio.to_thread(studio_tools.training_text, tz))
+        elif command == "/research":
+            if not arg:
+                await reply("Usage: /research QUESTION")
+                return
+            state = await claw.models.model_state()
+            result = await asyncio.to_thread(research.start, claw, arg, state.get("model"))
+            await reply(
+                "Deep Research started. The report comes here when it is ready."
+                if result == research.STARTED
+                else result.removeprefix("Error: ")
+            )
+        elif command == "/skills":
+            await reply(await asyncio.to_thread(skills_text, claw.skills_offered()))
         elif command == "/pair":
             await reply("Already paired.")
         else:
             await reply(f"Unknown command {command}.\n\n{HELP_TEXT}")
+
+
+def skills_text(offered: bool) -> str:
+    """The skills an @NAME loads, one per line."""
+    from core.inference.skills import enabled_skills
+
+    if not offered:
+        return "Skills are off in the Agent settings."
+    skills = [skill for skill in enabled_skills() if skill.get("user_invocable") is not False]
+    if not skills:
+        return "No skill is on. Turn skills on in Unsloth, under Skills."
+    lines = []
+    for skill in skills:
+        about = " ".join(str(skill.get("description") or "").split())
+        lines.append(f"@{skill['name']}: {about if len(about) <= 120 else about[:117] + '...'}")
+    return "Skills:\n" + "\n".join(lines) + "\nWrite @NAME in a message to use one."
 
 
 def help_items() -> list[dict]:

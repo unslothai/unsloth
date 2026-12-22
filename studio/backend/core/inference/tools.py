@@ -7269,6 +7269,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "heartbeat",
         "claw_status",
         "search_past_conversations",
+        "start_research",
     }
 )
 
@@ -16557,16 +16558,15 @@ def execute_tool(
             from .generate_image_tool import run_generate_image as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
+        from core.claw.tools import after_media
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                run_media_tool(
-                    arguments,
-                    workdir = _get_workdir(session_id),
-                    cancel_event = cancel_event,
-                    timeout = effective_timeout,
-                ),
-                name,
+            made = run_media_tool(
+                arguments,
+                workdir = _get_workdir(session_id),
+                cancel_event = cancel_event,
+                timeout = effective_timeout,
             )
+            return _fit_result_to_room(after_media(made), name)
     return f"Unknown tool: {name}"
 
 
@@ -17240,7 +17240,9 @@ def _build_rag_autoinject(
     if not enabled and not whole_doc_requested:
         return None
     thread_id = rag_scope.get("thread_id")
-    query = _last_user_text(conversation)
+    from core.claw.tools import search_words
+
+    query = search_words(_last_user_text(conversation))
     try:
         from core.inference import instruction_pin
         from core.rag.tool import (
