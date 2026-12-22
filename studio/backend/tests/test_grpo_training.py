@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides  # noqa: E402
+from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -198,9 +199,42 @@ def test_numeric_match_compares_whole_fractions():
             "1,000/4",
             "Use 1/2 cup.",
         ],
-        ["2", "0.5", "3", "2.5", "4", "0.5"],
+        ["2", "0.5", "3", "2.5", "250", "0.5"],
     ) == [0, 1, 1, 1, 1, 1]
     assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_fractions_before_a_comma(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    half = _chat("The probability is 1/2, or one half.")
+    assert _score(
+        spec,
+        [half, half, "1/0, undefined", "0.5", "1/2,500"],
+        ["0.5", "2", "0", "1/2, exactly", "0.5"],
+    ) == [1, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, denominator",
+    [
+        ("1,000/2", "500", "2"),
+        ("1/2,500, roughly", "0.0004", "2500"),
+        ("-3,000 / 1,000,", "-3", "1000"),
+        (r"-\frac{1,500}{3}", "-500", "3"),
+        (r"$\frac{1}{1,000}$", "0.001", "1000"),
+    ],
+)
+def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, value, denominator):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, fraction, value, denominator]
+    assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
+    parse_number = _grpo_module().parse_number
+    assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
@@ -366,6 +400,24 @@ def _dataset(rows):
     return datasets.Dataset.from_list(rows)
 
 
+def test_openmath_expected_answer_is_the_reference():
+    row = {"problem": "Double 7", "generated_solution": "7 + 7", "expected_answer": "14"}
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    assert info["dataset"][0] == evaluation[0]
+    assert info["dataset"][0] == {
+        "prompt": [{"role": "user", "content": "Double 7"}],
+        "answer": "14",
+    }
+    grpo = _grpo_module()
+    assert grpo.build_prompt_dataset(_dataset([{**row, "answer": "0"}]))[2] == "answer"
+    chat = [{"role": "user", "content": "Double 7"}, {"role": "assistant", "content": "14"}]
+    mapped, _, answer = grpo.build_prompt_dataset(
+        _dataset([{"messages": chat, "expected_answer": "0"}])
+    )
+    assert (answer, mapped[0]["answer"]) == ("messages", "14")
+
+
 def test_question_answer_columns_become_chat_prompts():
     grpo = _grpo_module()
     ds = _dataset([{"question": "1+1?", "answer": "#### 2", "extra": 1}])
@@ -404,6 +456,36 @@ def test_explicit_columns_and_numeric_answers():
     mapped, _, _ = grpo.build_prompt_dataset(ds, "q", "gold", rewards = GSM8K_REWARDS)
     assert mapped[0]["prompt"] == [{"role": "user", "content": "2*3"}]
     assert mapped[0]["answer"] == "6"
+
+
+def test_qa_answer_lists_and_dicts_compare_against_their_first_answer():
+    grpo = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    nq = _dataset([{"question": "2+2?", "answer": ["4", "four"]}])
+    trivia = _dataset(
+        [
+            {
+                "question": "Who?",
+                "answer": {"aliases": ["Dave", "David Seville"], "value": "David Seville"},
+            }
+        ]
+    )
+    squad = _dataset(
+        [
+            {
+                "question": "Where?",
+                "answers": {"text": ["Paris", "Paris, France"], "answer_start": [0, 0]},
+            }
+        ]
+    )
+    assert grpo.build_prompt_dataset(nq, rewards = rewards)[0][0]["answer"] == "4"
+    blank_first = _dataset([{"question": "Capital?", "answer": ["", " ", "Berlin"]}])
+    assert grpo.build_prompt_dataset(blank_first, rewards = rewards)[0][0]["answer"] == "Berlin"
+    assert grpo.build_prompt_dataset(trivia, rewards = rewards)[0][0]["answer"] == "David Seville"
+    mapped = grpo.build_prompt_dataset(squad, answer_column = "answers", rewards = rewards)[0]
+    assert mapped[0]["answer"] == "Paris"
+    exact_match = grpo.build_reward_functions(rewards)[0][0]
+    assert exact_match(completions = ["Paris"], answer = [mapped[0]["answer"]]) == [1.0]
 
 
 def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
@@ -960,9 +1042,9 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "resolve_tensorboard_dir": lambda d: d,
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
         "_optimizer_overrides": _optimizer_overrides,
+        "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
@@ -979,6 +1061,22 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         [{"prompt": [{"role": "user", "content": f"q{i}"}], "answer": "#### 4"} for i in range(6)]
     )
     return host_cls(), dataset, recorded, finalized
+
+
+def test_train_grpo_writes_tensorboard_logs_to_the_chosen_folder(monkeypatch, tmp_path):
+    from utils.paths import tensorboard_root
+
+    monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "unset")
+    host, dataset, _, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo()).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        max_steps = 3,
+        enable_tensorboard = True,
+        tensorboard_dir = "tb",
+    )
+    assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(tensorboard_root() / "tb")
 
 
 def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
@@ -1299,6 +1397,37 @@ def _prepare_harness():
 
 def _qa_rows(n, prefix = "q"):
     return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
+
+
+def test_prepare_grpo_dataset_keeps_qa_context():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    train = dataset(
+        [
+            {"context": "Double", "question": "7", "answer": 14},
+            {"context": "Triple", "question": "7", "answer": 21},
+        ]
+    )
+    held = dataset(
+        [
+            {"context": None, "question": "2 - 2", "answer": 0},
+            {"context": "Square", "question": "7", "answer": 49},
+        ]
+    )
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        train, _grpo(system_prompt = "Math"), eval_dataset = held
+    )
+    prompts = info["dataset"]["prompt"]
+    assert [p[-1]["content"] for p in prompts] == ["Double\n\n7", "Triple\n\n7"]
+    assert prompts[0][0] == {"role": "system", "content": "Math"}
+    assert [p[-1]["content"] for p in evaluation["prompt"]] == ["2 - 2", "Square\n\n7"]
+    assert [str(a) for a in evaluation["answer"]] == ["0", "49"]
+    g = _grpo_module()
+    explicit, selector, _ = g.build_prompt_dataset(train, prompt_column = "question")
+    assert selector == "question" and explicit[0]["prompt"][-1]["content"] == "7"
+    structured = dataset([{"context": [1], "question": "7", "answer": 14}])
+    assert g.build_prompt_dataset(structured)[1] == "question"
+    with pytest.raises(g.GRPOConfigError, match = "context and question"):
+        g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():

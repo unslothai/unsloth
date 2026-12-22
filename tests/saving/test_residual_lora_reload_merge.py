@@ -115,6 +115,7 @@ def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, p
         "trust_remote_code": False,
         "fast_pissa": False,
         "fast_lora_init": None,
+        "_report_unplaced": contextlib.nullcontext(),
         "block_swap_shaped": lambda *args, **kwargs: contextlib.nullcontext(),
     }
     exec(compile(ast.Module([_load_blocks()[path]], []), "loader.py", "exec"), namespace)

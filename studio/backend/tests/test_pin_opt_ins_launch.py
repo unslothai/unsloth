@@ -43,8 +43,13 @@ CELLS = {
     "g_cpu16": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r16|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
     "ink12": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib",
+    "ink16": "cuda-linux|inkling2_mini_q4kxl|v16|g4|r64|pin_oi_lib",
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
     "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "nc24": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib",
+    "nc24_nomark": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_nomark",
+    "nc24_off": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_off",
+    "g12_nomark": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_nomark",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
@@ -277,73 +282,48 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
         assert _env(plans[key], "GGML_CPU_REPACK_Q51") is None, key
 
 
-def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans):
-    for key in ("g12", "ink12"):
+def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
+    lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16")
+    for key in lending:
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == "20480", key
-    # Kill switch, experts on the CPU (no cache), a 24 GB card, CPU, Qwen4 on a 24 GB CUDA card, NemoChonk,
-    # Qwen4 on a ROCm build that cannot lend its indexer cache, stock build.
-    for key in (
-        "g12_off",
-        "g12_ot",
-        "ink12_ot",
-        "g24",
-        "ink24",
-        "q4_rocm16_nomark",
-        "q4_16_nomark",
-        "g_cpu",
-        "ink_cpu",
-        "q4",
-        "nc16",
-    ):
-        assert _env(plans[key], KV_LEND) is None, key
-    assert _env(plans["g12_stock"], KV_LEND) is None
-
-
-def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_launches(plans):
-    for key in ("g16_rocm", "g16_rocm_hip", "q4_rocm16", "g16", "q4_16"):
-        assert "--moe-cache-mib" in plans[key]["argv"], key
-        argv = plans[key]["argv"]
-        assert int(argv[len(argv) - 1 - argv[::-1].index("-c") + 1]) >= 2 * 20480, key
-        assert _env(plans[key], KV_LEND) == "20480", key
-    assert _env(plans["q4_rocm16_nomark"], KV_LEND) is None
-    assert _env(plans["q4_16_nomark"], KV_LEND) is None
-
-
-def test_kv_lend_carry_reaches_the_rocm_16gb_gemma_lend_launch_only(plans):
-    for key in ("g16_rocm", "g16_rocm_hip"):
-        assert _env(plans[key], KV_LEND) == "20480", key
-        assert _env(plans[key], KV_LEND_CARRY) == "1", key
-    # Qwen4 on ROCm (measured slower), Gemma 4 on CUDA 16 GB (unmeasured), 12 / 24 GB, CPU, stock builds.
-    for key in (
-        "q4_rocm16",
-        "q4_rocm16_nomark",
-        "g16",
-        "q4_16",
-        "g12",
-        "g12_off",
-        "g12_ot",
-        "g24",
-        "ink12",
-        "g_cpu",
-        "g12_stock",
-        "g16_rocm_hip_stock",
-    ):
+        assert _env(plans[key], SHARE) == "0", key
+    # Every other cell stays off: kill switch, a build without the growth fix, no expert cache, other cards, Qwen4 on
+    # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
+    for key in CELLS:
+        if key not in lending:
+            assert _env(plans[key], KV_LEND) is None, key
         assert _env(plans[key], KV_LEND_CARRY) is None, key
+    # Lending changes the environment alone.
+    for lend, plain in (
+        ("g12", "g12_nomark"),
+        ("nc24", "nc24_nomark"),
+        ("q4_rocm16", "q4_rocm16_nomark"),
+    ):
+        argv = [
+            [
+                a
+                for a in plans[k]["argv"][1:]
+                if "api-key" not in a and "/" not in a and not a.isdigit()
+            ]
+            for k in (lend, plain)
+        ]
+        assert argv[0] == argv[1], lend
 
 
-def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
+def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
     share = "LLAMA_SHARE_COMPUTE_BUFFERS"
-    # Without the opt-in build the Auto launch still shares; with it, lending replaces the sharing.
+    # Lending would turn the sharing off, and Gemma 4 does not lend on ROCm.
     assert _env(plans["g16_rocm_hip_stock"], share) == "1"
     assert _env(plans["g16_rocm_hip_stock"], KV_LEND) is None
-    assert _env(plans["g16_rocm_hip"], share) == "0"
+    assert _env(plans["g16_rocm_hip"], share) == "1"
+    assert _env(plans["g16_rocm_hip"], KV_LEND) is None
     stock = {k: v for k, v in plans["g16_rocm_hip_stock"]["env_added"].items() if k != share}
-    lend = {
+    opted = {
         k: v
         for k, v in plans["g16_rocm_hip"]["env_added"].items()
         if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, share)
     }
-    assert lend == stock
+    assert opted == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})

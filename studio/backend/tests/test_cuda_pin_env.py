@@ -842,7 +842,7 @@ def test_pin_log_line_reports_verify6():
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
 
 
-POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
@@ -890,6 +890,19 @@ def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
 @pytest.mark.parametrize("value", ["0", "", "1"])
 def test_inherited_cpu_pool_value_wins(value):
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_expert_pin_wins(value):
+    env = {"GGML_CPU_EXPERT_PIN": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}
+    assert env == {"GGML_CPU_EXPERT_PIN": value}
+
+
+def test_expert_pin_only_with_our_pool():
+    # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
 
 
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
@@ -1306,6 +1319,7 @@ def _miss(
     link = PCIE3_X16,
     cores = 16,
     vram = 12282,
+    cpu_share = False,
 ):
     return (
         lc._cuda_pin_env(
@@ -1320,6 +1334,7 @@ def _miss(
             gpu_total_mib = vram,
             host_link_gbps = lambda: link,
             physical_cores = lambda: cores,
+            cpu_share = cpu_share,
         )
         or {}
     )
@@ -1381,3 +1396,13 @@ def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert MISS not in _miss(miss_lib)
     assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"
+
+
+def test_cpu_miss_keeps_workers_pinned(miss_lib):
+    pin = "GGML_CPU_EXPERT_PIN"
+    share = {"cmd": SHARE_CMD, "cpu_share": True}
+    out = _miss(miss_lib, **share)
+    assert out[MISS] == out["LLAMA_MOE_CPU_POOL"] == "1" and pin not in out
+    assert pin not in _miss(None, env = {MISS: "1"}, **share)
+    assert _miss(miss_lib, link = PCIE4_X16, **share)[pin] == "0"
+    assert _miss(miss_lib, env = {MISS: "0"}, **share)[pin] == "0"
