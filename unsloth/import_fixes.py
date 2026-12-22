@@ -6631,12 +6631,10 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
 
 
 def fix_transformers_trainer_removed_attributes():
-    """Put back what the OnlineDPO, XPO and Nash-MD trainers of older TRL still read from Trainer: `use_apex` (TRL <=
-    0.23, removed in transformers 5.0) and `_nested_gather` (TRL <= 0.27, removed in 5.2)."""
+    """Restore `use_apex` (TRL <=0.23, removed in transformers 5.0), `_nested_gather` (TRL <=0.27, removed in 5.2)."""
     try:
         from transformers import Trainer
 
-        # transformers 4 sets its own value on each instance.
         if not hasattr(Trainer, "use_apex"):
             Trainer.use_apex = False
         if hasattr(Trainer, "_nested_gather"):
