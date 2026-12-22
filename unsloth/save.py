@@ -7573,6 +7573,13 @@ def _unsloth_save_lora_gguf(
                 "checkout. A full llama.cpp source checkout is required for LoRA GGUF export."
             )
 
+        # transformers 5 renames Granite hybrid layer_types; unpatched, q_proj / k_proj are written unpermuted.
+        try:
+            from unsloth_zoo.llama_cpp import _patch_granite_layer_types
+            _patch_granite_layer_types(os.path.dirname(converter))
+        except ImportError:
+            pass
+
         out_gguf = os.path.join(lora_dir, f"{model_name}-lora-{outtype}.gguf")
         partial_gguf = _partial_gguf_path(out_gguf)
         scratch_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
