@@ -625,6 +625,7 @@ async function recoverRun(
     watchResearchRun: async function* () {},
     isPermanentResearchError: () => false,
     toast: { error() {} },
+    notifyPromptQueueRunFailed() {},
     ...options.context,
   });
   vm.runInContext(executable, context);

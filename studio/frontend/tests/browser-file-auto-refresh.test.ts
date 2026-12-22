@@ -257,6 +257,42 @@ test("a closed tab's refetcher does not outlive it", () => {
   assert.ok(!hasRefetcher("file:sandbox:s10:log.md"));
 });
 
+test("Reload on a reopened tab reads the file again without fetching while it is closed", async () => {
+  const state = useBrowserStore.getState;
+  let reads = 0;
+  const id = openChatFile("sandbox:restore:log.md", "v1", async () => {
+    reads++;
+    return new Blob(["v2"]);
+  });
+  state().closeTab(id);
+  assert.equal(reads, 0);
+  const reopened = state().reopenTab();
+  assert.ok(reopened);
+  assert.equal(await shownText(reopened.id), "v1");
+  state().reload(reopened.id);
+  await flush();
+  assert.equal(reads, 1);
+  assert.equal(await shownText(reopened.id), "v2");
+  state().closeTab(reopened.id, true);
+  assert.equal(hasRefetcher("file:sandbox:restore:log.md"), false);
+});
+
+test("a project open shares read order with a sandbox refresh of the same file", async () => {
+  const session = "project-42";
+  const key = "sandbox:project-42:files/index.html";
+  const pending: ((body: Blob) => void)[] = [];
+  const open = loadSandboxFile(session, "files/index.html", () =>
+    new Promise<Blob>((resolve) => pending.push(resolve)),
+  );
+  const source = openChatFile(key, "v1");
+  globals.__authFetch = async () => new Response("v2");
+  refreshSandboxFileTabs(session, "files/index.html");
+  await flush();
+  assert.equal(await shownText(source), "v2");
+  pending[0](new Blob(["v1"]));
+  assert.equal(await (await open).text(), "v2");
+});
+
 test("the refetcher prune scans every chat, not just the closing tab's", () => {
   // Two tabs share one openKey across two chats. The prune must look at every remaining tab, so
   // closing one chat's tab keeps the key the other chat still shows; closing the last drops it.

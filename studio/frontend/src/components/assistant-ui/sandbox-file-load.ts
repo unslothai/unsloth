@@ -13,9 +13,14 @@ function asBlob(response: Response): Promise<Blob> {
 }
 
 /** Fetches a chat-folder file with the session's credentials. */
-export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
+export function loadSandboxFile(
+  sessionId: string,
+  file: string,
+  read?: () => Promise<Blob>,
+): Promise<Blob> {
   const path = sandboxFilePath(sessionId, file);
-  return readFileBlob(() => authFetch(path).then(asBlob), path);
+  // Project reads use a different endpoint but share the same tab and read order.
+  return readFileBlob(read ?? (() => authFetch(path).then(asBlob)), path);
 }
 
 /** Fetches a backend-served file with the session's credentials. */
