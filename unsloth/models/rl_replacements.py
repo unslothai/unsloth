@@ -4604,7 +4604,13 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                 for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
                     if _bk_ not in _tokenizer_kwargs_:
                         _tokenizer_kwargs_[_bk_] = _bv_
-            _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
+            # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
+            if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
+                _x_ = self.processing_class.apply_chat_template(
+                    _example_["prompt"], tokenize=False, add_generation_prompt=True, **_tokenizer_kwargs_
+                )
+            else:
+                _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
             prompts_text.append(_x_)
     """
     replacement = textwrap.dedent(replacement).strip()
