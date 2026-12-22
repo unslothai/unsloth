@@ -92,7 +92,7 @@ from .diffusion_comfy_quant import (
 )
 from .diffusion_single_file_trust import assert_safetensors_file, single_file_load_allowed
 from .diffusers_safetensors import component_safetensors_kwargs, pipeline_safetensors_kwargs
-from .diffusion_prequant import scoped_local_files_only
+from .diffusion_prequant import scoped_local_files_only, take_damaged_file_notice
 from .video_moe_pair import moe_expert_of, moe_partner_filename, moe_pick_pairs
 from .diffusion_cache import (
     FBCACHE_MIN_STEPS,
@@ -2628,6 +2628,7 @@ class _VideoLoadState:
     h3_residency: Any = None
     resolved: Optional[dict] = None
     bg_compile: Any = None
+    load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
 @dataclass(frozen = True)
@@ -9423,6 +9424,7 @@ class VideoBackend:
                     with pinned_repo_revision(
                         kwargs.get("_base_fetch_repo"), kwargs.get("_base_fetch_revision")
                     ):
+                        take_damaged_file_notice()  # one left by a failed attempt
                         self.load_pipeline(**kwargs)
 
             if forced_offline:
@@ -21277,6 +21279,7 @@ class VideoBackend:
             "render_engagement": _render_engagement(getattr(state, "pipe", None)),
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
+            "load_notice": getattr(state, "load_notice", None),
         }
 
 

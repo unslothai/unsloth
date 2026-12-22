@@ -131,6 +131,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   // Provenance per Advanced control; set only with a loaded model, absent on older backends.
   resolved?: Record<string, DiffusionResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Default steps / guidance the backend renders the loaded model with (file header before base repo).
   generation_defaults?: { steps?: number; guidance?: number } | null;
   // Prompt upsampler (FLUX.3), default-on flag; absent on older backend: no Enhance toggle.
