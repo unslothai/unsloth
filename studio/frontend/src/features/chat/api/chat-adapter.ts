@@ -4824,7 +4824,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
-          pickedInChat,
+            pickedInChat,
             trackQueuedSettings: !options?.preserveVisibleSettings,
           });
         const store = useChatRuntimeStore.getState();

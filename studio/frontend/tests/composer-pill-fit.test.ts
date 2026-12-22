@@ -104,7 +104,11 @@ test("a longer model name re-fits the row before it paints, not a frame later", 
     new URL("../src/hooks/use-composer-pill-fit.ts", import.meta.url),
     "utf8",
   );
-  assert.match(hook, /new MutationObserver\(\(\) => measure\(row\)\)/);
+  assert.match(
+    hook,
+    /new MutationObserver\(\(records\) => \{\s*if \(!records\.every\(isTypedText\)\) measure\(row\);/,
+  );
+  assert.match(hook, /target\.nodeName === "TEXTAREA"/);
   assert.match(
     hook,
     /mutations\.observe\(row\.parentElement \?\? row, \{\s*childList: true,\s*characterData: true,\s*subtree: true,/,

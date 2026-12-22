@@ -71,6 +71,13 @@ export function measurePillCompact(
   return fitted;
 }
 
+/** React mirrors each keystroke into the textarea's text node; that never moves the pills. */
+function isTypedText({ target }: MutationRecord) {
+  return (
+    target.nodeName === "TEXTAREA" || target.parentNode?.nodeName === "TEXTAREA"
+  );
+}
+
 /** `forceCompact` counts pills but cannot see label widths, so measure the laid-out row. */
 export function useComposerPillFit(forceCompact: boolean) {
   const [row, setRow] = useState<HTMLElement | null>(null);
@@ -117,7 +124,9 @@ export function useComposerPillFit(forceCompact: boolean) {
       resize.observe(sibling);
     }
     // Runs before layout; `schedule` is a frame late and paints a wrapped row first.
-    const mutations = new MutationObserver(() => measure(row));
+    const mutations = new MutationObserver((records) => {
+      if (!records.every(isTypedText)) measure(row);
+    });
     mutations.observe(row.parentElement ?? row, {
       childList: true,
       characterData: true,
