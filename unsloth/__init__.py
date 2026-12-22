@@ -102,7 +102,7 @@ try:
 except Exception:
     pass
 
-# Before any gloo process group exists: torch 2.8 to 2.15 can corrupt the heap with gloo's default two worker threads.
+# Must run before any gloo process group exists.
 from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
 
 _limit_gloo_worker_threads()

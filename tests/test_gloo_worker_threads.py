@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/_gloo_worker_threads.py: gloo groups run on one worker thread where torch's two share a std::string."""
-
 import os
 import subprocess
 import sys
@@ -51,7 +49,6 @@ print("OK", flush = True)
 dist.destroy_process_group()
 """
 
-# What torch's PowerSGD DDP hook does: a callback, run on the worker thread, waits for another collective.
 NESTED_WAIT = """
 guard.limit_gloo_worker_threads()
 dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
@@ -63,7 +60,6 @@ print("OK", flush = True)
 dist.destroy_process_group()
 """
 
-# Unpatched torch 2.8 to 2.15 dies here within about a second.
 STRESS = """
 import time
 guard.limit_gloo_worker_threads()

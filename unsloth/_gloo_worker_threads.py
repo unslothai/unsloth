@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One worker thread per gloo process group on torch 2.8 to 2.15.
-
-ProcessGroupGloo runs collectives on two worker threads, and on these versions both store the finished collective's
-name in one std::string without a lock (pytorch/pytorch#179848, gone in torch 2.16). A name over 15 characters lives on
-the heap, so two collectives finishing together can free it twice: "double free or corruption" or "malloc(): unaligned
-tcache chunk detected", at once or at a later allocation. DTensor.full_tensor() on gloo is such a collective
-(ALLGATHER_COALESCED). With one worker thread nothing shares the string; collectives of a group then run one at a time,
-in the order they were issued. A future callback that waits for another collective of its own group (torch's PowerSGD DDP
-hook) then never returns: UNSLOTH_GLOO_ONE_WORKER_THREAD=0 keeps torch's two threads for those."""
+"""Gloo's two worker threads race on a std::string in torch 2.8 to 2.15 and corrupt the heap (pytorch/pytorch#179848).
+Each group gets one; a callback that waits on another collective of its group (torch's PowerSGD) then deadlocks, so
+UNSLOTH_GLOO_ONE_WORKER_THREAD=0 opts out."""
 
 import functools
 import os
@@ -29,7 +23,6 @@ def _affected(version):
 
 
 def _options(cls, timeout, extra):
-    """What torch builds when it is given a timeout instead of options, but for the thread count."""
     options = cls._Options()
     if timeout is not None:
         options._timeout = timeout
@@ -37,26 +30,23 @@ def _options(cls, timeout, extra):
     options._devices = [cls.create_device(interface = name) for name in interfaces] or [
         cls.create_default_device()
     ]
-    for name, value in extra.items():  # torch 2.14 adds enable_reconfigure
+    for name, value in extra.items():
         setattr(options, name, value)
     return options
 
 
 def limit_gloo_worker_threads():
-    """Give every gloo process group created from now on one worker thread. Returns whether they do."""
     if os.environ.get("UNSLOTH_GLOO_ONE_WORKER_THREAD", "1") == "0":
         return False
     try:
         import torch
-    except (
-        Exception
-    ):  # MLX installs run without torch, and a broken one is reported later with a hint
+    except Exception:  # MLX installs have no torch; a broken one gets its hint later
         return False
 
     if not _affected(torch.__version__):
         return False
     cls = getattr(getattr(torch._C, "_distributed_c10d", None), "ProcessGroupGloo", None)
-    if cls is None:  # a torch build without distributed or gloo
+    if cls is None:
         return False
     init = cls.__init__
     if getattr(init, _LIMITED, False):
