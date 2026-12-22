@@ -15,6 +15,7 @@ Image = pytest.importorskip("PIL.Image")
 
 from core.inference import video_gallery, video_restyle  # noqa: E402
 from core.inference.video_cosmos3 import decode_continuation_clip  # noqa: E402
+from core.rag.media import _video_items  # noqa: E402
 
 SWITCH = "UNSLOTH_VIDEO_DECODE_BT709"
 _BANDS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (200, 60, 60), (230, 180, 140), (40, 120, 60))
@@ -112,6 +113,7 @@ _READERS = {
         p.read_bytes(), keep = "first", fps = 24, count = 1
     )[0],
     "h3_training": _training_frame,
+    "rag": lambda p: Image.open(io.BytesIO(_video_items(str(p), "clip")[0].jpeg)),
 }
 
 
@@ -130,8 +132,8 @@ def _worst(image) -> int:
 @pytest.mark.parametrize("reader", _READERS)
 def test_bt709_clips_are_read_in_their_own_colours(tmp_path, reader, name):
     path = _write(tmp_path / "clip.mp4", name, audio = reader == "h3_training")
-    # the thumbnail is a lossy WebP
-    assert _worst(_READERS[reader](path)) <= (8 if reader == "thumbnail" else 4)
+    # thumbnail (WebP) and rag (JPEG) are lossy
+    assert _worst(_READERS[reader](path)) <= (8 if reader in ("thumbnail", "rag") else 4)
 
 
 @pytest.mark.parametrize("name", _OTHER_CLIPS)

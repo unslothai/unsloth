@@ -8,15 +8,15 @@ from __future__ import annotations
 import os
 from typing import Any
 
-# Kill switch: "0" reads every clip with swscale's default (BT.601) matrix again.
+# "0" restores swscale's default (BT.601) matrix.
 DECODE_BT709_ENV = "UNSLOTH_VIDEO_DECODE_BT709"
 _BT709 = 1
 _RANGE_JPEG = 2
 
 
 def tagged_rgb_kwargs(frame: Any) -> dict:
-    """Arguments for ``frame.to_image`` / ``frame.reformat`` to RGB. The pinned PyAV 15.1 ignores a frame's matrix tag
-    unless both matrices are named, so BT.709 is read as BT.601. Empty for every other frame: those decode as before."""
+    """``to_image`` / ``reformat`` arguments for a BT.709 frame, else empty. PyAV < 17 ignores the matrix tag unless
+    both matrices are named."""
     if os.environ.get(DECODE_BT709_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return {}
     try:
@@ -35,7 +35,6 @@ def tagged_rgb_kwargs(frame: Any) -> dict:
 
 
 def copy_color_tags(source: Any, target: Any) -> None:
-    """Copy the colour tags between codec contexts when the pixels are re-encoded without a matrix change."""
     if not str(getattr(source, "pix_fmt", None) or "").startswith("yuv"):
         return  # RGB-coded clip: its "gbr" matrix label on yuv420p breaks the VP9 encoder
     names = ["color_primaries", "color_trc", "colorspace"]
