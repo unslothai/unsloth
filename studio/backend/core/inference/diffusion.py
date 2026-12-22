@@ -9977,7 +9977,7 @@ class DiffusionBackend:
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
                     if not torchao_survives_plan(
-                        planned, rung, reclaimable_host_mib = reclaimable_host_mib
+                        planned, rung, reclaimable_host_mib = reclaimable_host_mib, staged = True
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12453,7 +12453,7 @@ class DiffusionBackend:
                     seeded_placement = (
                         None
                         if seeded_plan is None
-                        else torchao_offload_plan(seeded_plan, pipeline_seed_scheme)
+                        else torchao_offload_plan(seeded_plan, pipeline_seed_scheme, staged = True)
                     )
                     if (
                         seeded_placement is not None

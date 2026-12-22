@@ -2509,9 +2509,11 @@ def torchao_offload_plan(
     *,
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
+    staged: bool = False,
 ) -> Optional[Any]:
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
-    ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins."""
+    ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``staged``: the caller also
+    takes a stream with no up-front pin where ``torchao_stream_staged`` runs one (WSL2)."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2521,7 +2523,7 @@ def torchao_offload_plan(
         return None
     if not torchao_scheme_streams(
         scheme, torchao_version = torchao_version
-    ) or not _torchao_stream_pinnable(plan, reclaimable_host_mib):
+    ) or not _torchao_stream_pinnable(plan, reclaimable_host_mib, staged = staged):
         # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
         whole = _low_vram_whole_module(plan)
         return whole if whole is not None and _model_offload_fits_quantised(whole) else None
@@ -2530,14 +2532,45 @@ def torchao_offload_plan(
     return torchao_streaming_plan(plan)
 
 
-def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
-    """Lazy pinning refuses torchao and the stream-free fallback ran ~35x slower, so require an up-front pin."""
+# "0": a torchao denoiser streams only from an up-front pinned copy, so WSL2 loads bf16 whenever the plan offloads.
+STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
+
+
+def torchao_stream_staged() -> bool:
+    """Whether torchao denoiser blocks stream from pageable host memory: the block prefetcher copies each one through
+    its bounded pinned window (``GroupPrefetcher._bound_staging``), as it does for the bf16 blocks loaded otherwise,
+    which are twice the bytes. Only on WSL2 with an NVIDIA card, whose pinned memory cap rules out an up-front pin."""
+    if (
+        _env_off(STAGED_TORCHAO_STREAM_ENV)
+        or _env_off(GROUP_OFFLOAD_PIN_ENV)
+        or not _streaming_prefetch_enabled()
+        or not host_pinning_allowed()
+    ):
+        return False
+    from .diffusion_offload_prefetch import async_prefetch_enabled
+
+    torch = sys.modules.get("torch")
+    return (
+        async_prefetch_enabled()
+        and sys.platform != "win32"
+        and _pinned_memory_capped()
+        and not (torch is not None and is_rocm_torch(torch))
+    )
+
+
+def _torchao_stream_pinnable(
+    plan: Any,
+    reclaimable_host_mib: int = 0,
+    staged: bool = False,
+) -> bool:
+    """The stream-free fallback ran ~35x slower, so require an up-front pin. ``staged``: or ``torchao_stream_staged``,
+    whose pageable host copy has to fit the same share of free host RAM."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
     if forced in ("0", "off", "false", "no"):
         return False
     if forced in ("1", "on", "true", "yes"):
         return True
-    if _pinned_memory_capped():
+    if _pinned_memory_capped() and not (staged and torchao_stream_staged()):
         return False
     try:
         est = plan.estimates
@@ -2584,6 +2617,7 @@ def torchao_survives_plan(
     *,
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
+    staged: bool = False,
 ) -> bool:
     return (
         torchao_offload_plan(
@@ -2591,6 +2625,7 @@ def torchao_survives_plan(
             scheme,
             torchao_version = torchao_version,
             reclaimable_host_mib = reclaimable_host_mib,
+            staged = staged,
         )
         is not None
     )
@@ -2639,7 +2674,8 @@ def _torchao_group_offload_kwargs(
     pinned_mib: Optional[list] = None,
 ) -> dict[str, Any]:
     """Group-offload kwargs a torchao ``module`` survives. Frozen first (swap_tensors on a requires_grad torchao weight
-    hits an unimplemented ``aten.view``); the stream needs an up-front pin within ``pinned_mib``, a shared running total."""
+    hits an unimplemented ``aten.view``); the stream needs an up-front pin within ``pinned_mib``, a shared running total,
+    or ``torchao_stream_staged``."""
     classes = _torchao_weight_classes(module)
     if not classes:
         return kwargs
@@ -2667,6 +2703,9 @@ def _torchao_group_offload_kwargs(
             if pinned_mib is not None:
                 pinned_mib[0] = already + need
             return {**kwargs, "low_cpu_mem_usage": False}
+        # Denoiser blocks only: the prefetcher that bounds the staging never drives a leaf-level encoder.
+        if kwargs.get("offload_type") == "block_level" and torchao_stream_staged():
+            return kwargs
     safe = {
         k: v
         for k, v in kwargs.items()
