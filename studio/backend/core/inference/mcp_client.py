@@ -545,7 +545,7 @@ def _session_log_id(url: str) -> str:
 
 # httpx prints a redirect's Location as sent, so it can be relative. An apostrophe inside a word is part of the URL.
 _URL_IN_TEXT = re.compile(
-    r"(?:(https?://)(?:[^/\s?#@'\"]*@)?([^/\s?#'\"]+)|(?<=Redirect location: '))(?:[^\s'\"]|'(?=\w))*",
+    r"(?:(https?://)(?:[^/\s?#'\"]*@)?([^/\s?#@'\"]+)|(?<=Redirect location: '))(?:[^\s'\"]|'(?=\w))*",
     re.IGNORECASE,
 )
 
@@ -567,20 +567,21 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
 
 
 # A command's flags, its files and packages, and words such as "mcp-server".
-_NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._/-]+(@.*)?")
+_NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._:/-]+(@.*)?")
 
 
 def _hide_address(error: BaseException, url: str) -> None:
-    """Hides what could be a key. A URL with a login or a query, or sharing a key-like piece with the app's address (a
-    redirect can move one), keeps its host only, and the piece on its own is dropped. Other URLs stay: a
-    docs link, or the address a redirect says to use instead."""
+    """Hides what could be a key: each key-like piece of the app's address wherever it appears, and all but the
+    host of a URL with a login or a query. Other URLs stay: a docs link, or the address a redirect says to use."""
     exe, urls, words, values = "", [url], [], []
     try:
         if is_stdio(url):
             exe, *args = parse_stdio_command(url)
             urls = [match[0] for arg in args for match in _URL_IN_TEXT.finditer(arg)]
             others = " ".join(_URL_IN_TEXT.sub(" ", arg) for arg in args)
-            words = re.split(r"[=:,\s\"'{}]", others)
+            words = re.split(r"[\s\"'{}]", others)
+            # A key can hold these itself, so look for it whole and in parts.
+            words += [word.partition("=")[2] for word in words] + re.split(r"[=:,\s\"'{}]", others)
         for parts in map(urlsplit, urls):
             userinfo = parts.netloc.rpartition("@")[0]
             words += parts.path.split("/")
@@ -592,17 +593,15 @@ def _hide_address(error: BaseException, url: str) -> None:
     # A server quotes a key decoded.
     private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
 
-    def hide(match):
-        named = re.search("[?@]", match[0]) or any(piece in match[0] for piece in private)
-        return _host_only(match) if named else match[0]
-
     def rewrite(text):
         if exe:
             text = text.replace(exe, _without_value(exe))
-        text = _URL_IN_TEXT.sub(hide, text)
+        # Before the URLs, whose end a decoded key can hide.
         for piece in sorted(private, key = len, reverse = True):
             text = text.replace(piece, "...")
-        return text
+        return _URL_IN_TEXT.sub(
+            lambda url: _host_only(url) if re.search("[?@]", url[0]) else url[0], text
+        )
 
     _rewrite_error(error, rewrite)
 

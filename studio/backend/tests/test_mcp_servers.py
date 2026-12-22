@@ -1481,7 +1481,7 @@ def test_hiding_the_address_keeps_other_links():
         "Redirect location: '/s/SECRET'",
         "Redirect location: 'short/?k=1'",
         "Redirect to https://other.test/short?token=new not followed",
-        "https://me:short@app.test/mcp refused",
+        "https://me:abc@short@app.test/mcp refused",
         "Redirect to https://app.test/mcp?key=AbC'short not followed",
         "HTTPS://App.test/s/short?k=QUERYKEY refused",
         "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
@@ -1555,6 +1555,10 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
     mcp_client._hide_address(error, "https://app.test/mcp?id=SECRET&key=SECRET%2B1%3D")
     assert str(error) == "Invalid API key: ..., sent as ..."
 
+    error = RuntimeError("Redirect to https://app.test/s/Ab 1/SECRET/mcp not followed")
+    mcp_client._hide_address(error, "https://app.test/s/Ab%201%2FSECRET/mcp")
+    assert str(error) == "Redirect to https://app.test/s/.../mcp not followed"
+
 
 @pytest.mark.parametrize(
     "arguments, key",
@@ -1563,6 +1567,7 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
         ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
         ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
         ("""--headers '{"Authorization":"Bearer SECRET1"}'""", "SECRET1"),
+        ("--key=SEC:RET1,SECRET1", "SEC:RET1,SECRET1"),
         ("https://api2.app.test/s/SECRET1/mcp", "SECRET1"),
         ("--url=https://app.test/mcp?a=1&key=se-cret", "se-cret"),
     ],
