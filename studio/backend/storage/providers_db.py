@@ -457,7 +457,6 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
 
 
 def runs_tools_only_on_peer(row: Optional[dict]) -> bool:
-    """Only a Remote Unsloth peer can run tools, so the flag means nothing on another type."""
     return bool(
         row and row.get("provider_type") == "unsloth_studio" and row.get("remote_tools_only")
     )

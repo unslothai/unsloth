@@ -4656,7 +4656,7 @@ export const pl = {
       remoteToolsOnly: {
         label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
         description:
-          "Narzędzia, wyszukiwanie w sieci i MCP działają tylko na zdalnym Unsloth. Jeśli nie może ich uruchomić, wiadomość nie zostanie wysłana, a czat poda powód.",
+          "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
       },
       firstTokenWait: {
         useSettings: "Limit z ustawień",

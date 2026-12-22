@@ -4471,7 +4471,7 @@ export const de = {
       remoteToolsOnly: {
         label: "Tools nie auf diesem Computer ausführen",
         description:
-          "Tools, Websuche und MCP laufen nur auf dem entfernten Unsloth. Kann es sie nicht ausführen, wird deine Nachricht nicht gesendet und der Chat nennt den Grund.",
+          "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",

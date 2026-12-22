@@ -24,7 +24,6 @@ _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
 # Past the peer's 20 s cold-thumbnail deadline.
 _THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
 _REMOTE_FILE_TIMEOUT = httpx.Timeout(60.0, connect = 5.0)
-# (when, why the peer cannot run tools, or None when it can)
 _probe_cache: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
 
 PEER_UNREACHABLE = "unreachable"
@@ -96,7 +95,6 @@ async def remote_tools_problem(
     *,
     recheck: bool = False,
 ) -> Optional[str]:
-    """Why the peer cannot run tools, or None; ``recheck`` ignores a cached problem."""
     credential = hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest()
     key = (base_url, credential)
     now = time.monotonic()
@@ -109,7 +107,6 @@ async def remote_tools_problem(
             problem = handshake_problem(response.json())
         elif response.status_code in (401, 403):
             problem = PEER_REFUSED_KEY
-        # A tunnel or proxy answers 5xx for a peer that is down.
         elif response.status_code >= 500:
             problem = PEER_UNREACHABLE
         else:
@@ -198,7 +195,6 @@ def relay_sse_line(
 
 
 def tools_only_there_refusal(name: str, why: str) -> str:
-    """``why`` is a PEER_* problem or a sentence."""
     return (
         f"This message was not sent, because {name} is set to never run tools on this computer. "
         f"{_PROBLEM_TEXT.get(why, why)}"

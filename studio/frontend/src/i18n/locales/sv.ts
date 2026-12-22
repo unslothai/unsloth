@@ -4599,7 +4599,7 @@ export const sv = {
       remoteToolsOnly: {
         label: "Kör aldrig verktyg på den här datorn",
         description:
-          "Verktyg, webbsökning och MCP körs bara på fjärr-Unsloth. Om det inte kan köra dem skickas inte ditt meddelande och chatten förklarar varför.",
+          "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",

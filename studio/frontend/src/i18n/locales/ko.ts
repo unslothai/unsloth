@@ -4392,7 +4392,7 @@ export const ko = {
       remoteToolsOnly: {
         label: "이 컴퓨터에서 도구를 실행하지 않기",
         description:
-          "도구, 웹 검색, MCP는 원격 Unsloth에서만 실행됩니다. 원격에서 실행할 수 없으면 메시지가 전송되지 않고 채팅에 이유가 표시됩니다.",
+          "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",

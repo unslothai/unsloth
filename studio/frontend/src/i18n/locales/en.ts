@@ -4353,7 +4353,7 @@ export const en = {
       remoteToolsOnly: {
         label: "Never run tools on this computer",
         description:
-          "Tools, web search and MCP only run on the remote Unsloth. If it can't run them, your message isn't sent and the chat says why.",
+          "If the remote Unsloth can't run a tool, your message isn't sent.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",

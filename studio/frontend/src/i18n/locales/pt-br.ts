@@ -4434,7 +4434,7 @@ export const ptBR = {
       remoteToolsOnly: {
         label: "Nunca executar ferramentas neste computador",
         description:
-          "Ferramentas, pesquisa na web e MCP só são executados no Unsloth remoto. Se ele não puder executá-los, sua mensagem não é enviada e o chat explica o motivo.",
+          "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
       },
       firstTokenWait: {
         useSettings: "Limite das configurações",

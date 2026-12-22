@@ -4668,7 +4668,7 @@ export const es419 = {
       remoteToolsOnly: {
         label: "Nunca ejecutar herramientas en esta computadora",
         description:
-          "Las herramientas, la búsqueda web y MCP solo se ejecutan en el Unsloth remoto. Si no puede ejecutarlas, tu mensaje no se envía y el chat explica por qué.",
+          "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",

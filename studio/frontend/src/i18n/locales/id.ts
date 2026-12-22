@@ -4608,7 +4608,7 @@ export const id = {
       remoteToolsOnly: {
         label: "Jangan pernah jalankan alat di komputer ini",
         description:
-          "Alat, pencarian web, dan MCP hanya berjalan di Unsloth jarak jauh. Jika tidak bisa menjalankannya, pesan Anda tidak dikirim dan obrolan menjelaskan alasannya.",
+          "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",

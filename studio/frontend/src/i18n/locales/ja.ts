@@ -4379,7 +4379,7 @@ export const ja = {
       remoteToolsOnly: {
         label: "このコンピューターではツールを実行しない",
         description:
-          "ツール、ウェブ検索、MCP はリモートの Unsloth でのみ実行されます。実行できない場合、メッセージは送信されず、チャットに理由が表示されます。",
+          "リモートの Unsloth がツールを実行できない場合、メッセージは送信されません。",
       },
       firstTokenWait: {
         useSettings: "設定の上限",

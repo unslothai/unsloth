@@ -4652,7 +4652,7 @@ export const nl = {
       remoteToolsOnly: {
         label: "Tools nooit op deze computer uitvoeren",
         description:
-          "Tools, zoeken op het web en MCP worden alleen op de externe Unsloth uitgevoerd. Als dat niet kan, wordt je bericht niet verzonden en vertelt de chat waarom.",
+          "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",

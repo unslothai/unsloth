@@ -4608,7 +4608,7 @@ export const tr = {
       remoteToolsOnly: {
         label: "Araçları bu bilgisayarda asla çalıştırma",
         description:
-          "Araçlar, web araması ve MCP yalnızca uzak Unsloth üzerinde çalışır. Çalıştıramazsa mesajınız gönderilmez ve sohbet nedenini belirtir.",
+          "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",

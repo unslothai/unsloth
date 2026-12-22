@@ -4410,7 +4410,7 @@ export const zhTW = {
       remoteToolsOnly: {
         label: "絕不在這部電腦上執行工具",
         description:
-          "工具、網頁搜尋和 MCP 只會在遠端 Unsloth 上執行。如果無法執行，你的訊息不會送出，聊天中會說明原因。",
+          "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
       },
       firstTokenWait: {
         useSettings: "依照設定",

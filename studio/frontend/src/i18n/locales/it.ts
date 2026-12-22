@@ -4245,7 +4245,7 @@ export const it = {
       remoteToolsOnly: {
         label: "Non eseguire mai strumenti su questo computer",
         description:
-          "Strumenti, ricerca web e MCP vengono eseguiti solo sull’Unsloth remoto. Se non può eseguirli, il messaggio non viene inviato e la chat spiega perché.",
+          "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
       },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",

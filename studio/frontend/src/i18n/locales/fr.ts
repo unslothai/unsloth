@@ -4472,7 +4472,7 @@ export const fr = {
       remoteToolsOnly: {
         label: "Ne jamais exécuter d’outils sur cet ordinateur",
         description:
-          "Les outils, la recherche web et MCP s’exécutent uniquement sur l’Unsloth distant. S’il ne peut pas les exécuter, votre message n’est pas envoyé et la discussion indique pourquoi.",
+          "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
       },
       firstTokenWait: {
         useSettings: "Limite des paramètres",

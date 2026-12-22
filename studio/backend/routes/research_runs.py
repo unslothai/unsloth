@@ -326,7 +326,6 @@ def _refuse_tools_only_on_peer(provider: dict | None) -> None:
 
 
 def _refuse_run_tools_only_on_peer(run: dict) -> None:
-    """The setting may have been turned on after the run was created."""
     provider_id = _run_inference(run).get("providerId")
     if provider_id:
         _refuse_tools_only_on_peer(providers_db.get_provider(provider_id))

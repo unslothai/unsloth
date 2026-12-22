@@ -4608,7 +4608,7 @@ export const vi = {
       remoteToolsOnly: {
         label: "Không bao giờ chạy công cụ trên máy tính này",
         description:
-          "Công cụ, tìm kiếm web và MCP chỉ chạy trên Unsloth từ xa. Nếu không thể chạy chúng, tin nhắn của bạn sẽ không được gửi và cuộc trò chuyện sẽ nêu lý do.",
+          "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
       },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",

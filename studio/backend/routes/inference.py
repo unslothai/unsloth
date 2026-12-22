@@ -34778,7 +34778,7 @@ async def _proxy_to_external_provider(
         and (managed is None or managed.supports_tools)
         and payload.stream is True
         and _explicit_studio_tool_loop_requested(payload)
-        # Saved memory alone opens the loop too, and its tool only runs here.
+        # Saved memory alone opens the loop too.
         and (not tools_only_there or payload.enable_tools is True or bool(payload.mcp_enabled))
         # Hosted-only selections proxy through unchanged. Last, to avoid scanning skill roots.
         and not _selects_only_provider_hosted_tools(payload, provider_type, _enabled_agent_skills())
@@ -35497,7 +35497,7 @@ async def _proxy_to_external_provider(
             shared_by_owner = bool((saved_provider_snapshot or {}).get("shared_by_owner")),
         )
         if _peer_problem is None and tools_only_there:
-            # The peer does not keep this chat, so it would drop the request.
+            # The peer would drop it: it does not keep the chat.
             if payload.compact_context:
                 _peer_problem = (
                     "Compacting runs on this computer. Turn off Tools, Search and MCP and compact "
@@ -36581,14 +36581,12 @@ async def _proxy_to_external_provider(
 
 
 async def _peer_only_connection(payload, row: Optional[dict] = None) -> Optional[dict]:
-    """A request with its own key skips the saved row, so it is read here."""
     if row is None and payload.provider_id:
         row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     return row if providers_db.runs_tools_only_on_peer(row) else None
 
 
 def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool) -> Optional[str]:
-    """Why a Remote Unsloth peer cannot run this turn's tools, or None when it can."""
     from core.inference.llama_keepwarm import is_unattended
 
     if not ui_events:
@@ -36607,7 +36605,6 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
         return "Full access can't be used there. Pick another permission and try again."
     if payload.sandbox_level == "low":
         return "The Low sandbox level can't be used there. Set Sandbox to High and try again."
-    # Create image's generate_image is this machine's Unsloth tools MCP server.
     if payload.create_image_server or set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS:
         return (
             "Images and videos can only be created on this computer. Turn that off and try again."
@@ -38246,7 +38243,7 @@ async def produce_openai_chat_completions(
 
     # Before routing splits, or unsupported parts are silently dropped.
     _reject_unsupported_content_parts(payload)
-    # Copied here, a refused attachment would mark the chat as having files on this machine for good.
+    # A copy would mark a refused chat as having files here for good.
     if not (payload.sandbox_attachments and await _peer_only_connection(payload)):
         await _materialize_sandbox_attachments(payload)
     from core.inference import file_history
@@ -43798,7 +43795,6 @@ _SANDBOX_MEDIA_TYPES = {
 
 
 def _chat_history_needs_this_machine(payload) -> bool:
-    """Saved memory and compacted turns are kept here, with the tools that search them."""
     return (
         bool(payload.compact_context)
         or _memory_tool_requested(payload)

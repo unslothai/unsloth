@@ -4626,7 +4626,7 @@ export const cs = {
       remoteToolsOnly: {
         label: "Nikdy nespouštět nástroje na tomto počítači",
         description:
-          "Nástroje, vyhledávání na webu a MCP běží jen na vzdáleném Unsloth. Pokud je nemůže spustit, zpráva se neodešle a chat uvede důvod.",
+          "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
       },
       firstTokenWait: {
         useSettings: "Limit z nastavení",

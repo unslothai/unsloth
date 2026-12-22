@@ -4347,7 +4347,7 @@ export const zhCN = {
       remoteToolsOnly: {
         label: "绝不在此电脑上运行工具",
         description:
-          "工具、网页搜索和 MCP 只在远程 Unsloth 上运行。如果它无法运行，你的消息不会发送，聊天中会说明原因。",
+          "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",
