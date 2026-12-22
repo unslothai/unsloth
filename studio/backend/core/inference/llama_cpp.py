@@ -29699,8 +29699,7 @@ class LlamaCppBackend:
             _full_search_path = path_dirs + [d for d in existing_path.split(";") if d]
             LlamaCppBackend._warn_missing_windows_cuda_runtime(binary_dir, _full_search_path)
 
-            # An older ROCm prebuilt bundles rocblas.dll without its Tensile kernels. Where they are bundled, another SDK's
-            # must not replace them: rocBLAS aborts when that SDK has none for this GPU.
+            # Only for an older prebuilt without its own Tensile kernels: rocBLAS aborts if the SDK's lack this GPU.
             _hip_path = os.environ.get("HIP_PATH", os.environ.get("ROCM_PATH", ""))
             if _hip_path and not os.path.isdir(os.path.join(binary_dir, "rocblas", "library")):
                 _rocblas_lib = os.path.join(_hip_path, "bin", "rocblas", "library")
