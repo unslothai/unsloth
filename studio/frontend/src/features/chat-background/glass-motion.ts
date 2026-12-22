@@ -63,7 +63,6 @@ export interface GlassMotion {
   /** Mark `el` moving for `ms` from now (extends a hold already running). Idempotent. */
   hold(el: Element, ms: number): void;
   holdMotion(el: Element, ms: number, pageMs?: number): void;
-  /** The sidebar's still copy went away: what is left of a hold it sat out applies now. */
   resumeStanding(): void;
   /** Surfaces a scroll of `scroller` moves: the surface holding it and the glass floating over it (null: typing). */
   scrollTargets(scroller: Element): Element[] | null;

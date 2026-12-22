@@ -2849,7 +2849,7 @@ const ThreadGlassCover: FC = () => {
   useLayoutEffect(() => {
     const viewport = childWithClass(ref.current?.parentElement, "aui-thread-viewport");
     if (!ref.current || !viewport) return;
-    // Mounted by a change of look, the dock has already measured: take its values from the viewport.
+    // Mounted by a change of look, after the dock measured: copy the viewport's values.
     for (const name of THREAD_COMPOSER_VARS) ref.current.style.setProperty(name, viewport.style.getPropertyValue(name));
   }, [needed]);
   if (!needed) return null;

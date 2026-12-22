@@ -418,7 +418,6 @@ for (const frame of [false, true]) {
     const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
     advance(1000);
     assert.ok(el.hasAttribute(glass.STATIC_GLASS_ATTR), "a spinner over a live blur blurs the whole sidebar again on every step");
-    // What index.css does under the copy: the lens still reads the same blur and the same fill.
     style.backdropFilter = "none";
     assert.deepEqual([glassOf()?.filter, glassOf()?.style.backgroundColor], [live?.filter, "rgb(1, 2, 3)"]);
     advance(5000);

@@ -126,8 +126,7 @@ const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el
 
 const layers = (fills: string[]) => fills.map((c) => `linear-gradient(${c}, ${c})`).reverse().join(", ");
 
-/** The style drawing a surface's glass, its own or its ::before's (the Desktop sidebar frame, layered panels), and its
- * filter; null without one. Under a still copy the filter is off in that style, so it is read from the attribute. */
+/** The style drawing a surface's glass, and its filter. Under a still copy the computed filter is none: read the attribute. */
 export function glassLayer(el: HTMLElement): { style: CSSStyleDeclaration; filter: string } | null {
   const still = el.getAttribute(STATIC_GLASS_ATTR);
   if (still) return { style: getComputedStyle(el, el.matches(FRAME) ? "::before" : null), filter: still };
@@ -321,7 +320,6 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     const layer = build(t, filter, fills);
     const container = t.frame ? host : host.parentElement;
     container.insertBefore(layer, container.firstChild);
-    // The filter it stands in for: a lens on the sidebar blurs its wallpaper by the same amount.
     host.setAttribute(STATIC_GLASS_ATTR, filter);
     engaged = { host, layer, key, filter };
   };
