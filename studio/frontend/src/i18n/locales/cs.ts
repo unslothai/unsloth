@@ -1265,8 +1265,6 @@ export const cs = {
     },
     navigation: {
       newChat: "Nový chat",
-      returnToChat: "Zpět do chatu",
-      returnToChats: "Zpět k chatům ({count})",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",
       chatUnread: "Nepřečteno",
@@ -1564,6 +1562,7 @@ export const cs = {
       custom: "Vlastní aplikace",
       add: "Přidat",
       manageApps: "Spravovat propojené aplikace",
+      moreAppsOn: "Další zapnuté aplikace ({count})",
       connect: "Připojit",
       signIn: "Přihlásit se",
       signOut: "Odhlásit se",

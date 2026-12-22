@@ -1263,8 +1263,6 @@ export const vi = {
     },
     navigation: {
       newChat: "Cuộc trò chuyện mới",
-      returnToChat: "Quay lại Trò chuyện",
-      returnToChats: "Quay lại {count} cuộc trò chuyện",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
       chatUnread: "Chưa đọc",
@@ -1562,6 +1560,7 @@ export const vi = {
       custom: "Ứng dụng tùy chỉnh",
       add: "Thêm",
       manageApps: "Quản lý ứng dụng đã kết nối",
+      moreAppsOn: "Ứng dụng khác đang bật ({count})",
       connect: "Kết nối",
       signIn: "Đăng nhập",
       signOut: "Đăng xuất",

@@ -1162,8 +1162,6 @@ export const ar = {
     },
     navigation: {
       newChat: "محادثة جديدة",
-      returnToChat: "العودة إلى المحادثة",
-      returnToChats: "العودة إلى المحادثات قيد التشغيل ({count})",
       chatGenerating: "جارٍ الإنشاء",
       chatAwaitingApproval: "بانتظار الموافقة",
       chatUnread: "غير مقروءة",
@@ -1458,6 +1456,7 @@ export const ar = {
       custom: "تطبيق مخصّص",
       add: "إضافة",
       manageApps: "إدارة التطبيقات المتصلة",
+      moreAppsOn: "تطبيقات أخرى مفعّلة ({count})",
       connect: "اتصال",
       signIn: "تسجيل الدخول",
       signOut: "تسجيل الخروج",

@@ -1167,8 +1167,6 @@ export const en = {
     },
     navigation: {
       newChat: "New chat",
-      returnToChat: "Return to Chat",
-      returnToChats: "Return to {count} Chats",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",
       chatUnread: "Unread",
@@ -1457,6 +1455,7 @@ export const en = {
       custom: "Custom app",
       add: "Add",
       manageApps: "Manage connected apps",
+      moreAppsOn: "More apps on ({count})",
       connect: "Connect",
       signIn: "Sign in",
       signOut: "Sign out",

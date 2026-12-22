@@ -1207,8 +1207,6 @@ export const zhTW = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 個聊天",
       chatGenerating: "產生中",
       chatAwaitingApproval: "等候核准",
       chatUnread: "未讀",
@@ -1504,6 +1502,7 @@ export const zhTW = {
       custom: "自訂應用程式",
       add: "新增",
       manageApps: "管理已連結的應用程式",
+      moreAppsOn: "更多已開啟的應用程式 ({count})",
       connect: "連線",
       signIn: "登入",
       signOut: "登出",

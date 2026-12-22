@@ -1163,8 +1163,6 @@ export const ja = {
     },
     navigation: {
       newChat: "新規チャット",
-      returnToChat: "チャットに戻る",
-      returnToChats: "{count} 件のチャットに戻る",
       chatGenerating: "生成中",
       chatAwaitingApproval: "承認待ち",
       chatUnread: "未読",
@@ -1459,6 +1457,7 @@ export const ja = {
       custom: "カスタムアプリ",
       add: "追加",
       manageApps: "連携アプリを管理",
+      moreAppsOn: "ほかにオンのアプリ ({count})",
       connect: "接続",
       signIn: "ログイン",
       signOut: "ログアウト",
