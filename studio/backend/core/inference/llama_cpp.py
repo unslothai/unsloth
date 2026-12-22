@@ -39695,19 +39695,23 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # Never for a user --mmproj.
+                        # Skip variants the Vision switch would drop, but keep audio-only encoders.
+                        _can_fetch_mmproj_sibling = bool(
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and (not disable_vision or _mmproj_env_is_audio_only(mmproj_path))
+                        )
                         _mm_drafter_floor_fetch = bool(
                             (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                         )
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
+                            _can_fetch_mmproj_sibling
                             and _mmproj_small_sibling_enabled()
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                             and not _mmproj_small_siblings(mmproj_path)[:1]
                             and (
                                 _mm_drafter_floor_fetch
@@ -39740,16 +39744,10 @@ class LlamaCppBackend:
                             except Exception as exc:  # noqa: BLE001 - optional companion
                                 logger.debug("Smaller projector fetch failed: %s", exc)
                                 _mmproj_small_fetched = None
-                        # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
+                        # Q8_0 projector for the drafter-floor plan.
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
-                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
-                            and not _extra_args_set_spec_type(extra_args)
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
-                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                            _can_fetch_mmproj_sibling
+                            and _mm_drafter_floor_fetch
                             and not _mmproj_q8_sibling(mmproj_path)
                             and not _mmproj_small_fetched
                             and not (
