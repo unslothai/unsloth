@@ -9086,6 +9086,19 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
 
 
+def test_a_turn_with_a_clip_is_held_to_the_context_window(monkeypatch):
+    from core.inference import context_refusal
+
+    _stub_prepare_inputs(monkeypatch)
+    backend = _vision_backend(budget = None, window = 1024)
+    prompt = "placeholder describe this recording"
+
+    assert backend._sized_generation(prompt, 16, audio = [[0.0]]) == (16, 524)
+    assert backend._sized_generation(prompt, None, audio = [[0.0]]) == (1024 - 524, 524)
+    with pytest.raises(context_refusal.ContextBudgetExceeded):
+        backend._sized_generation(prompt, 16, images = [object()], audio = [[0.0]])
+
+
 @pytest.mark.parametrize("spliced", [0, 255])
 def test_pre_generation_counts_take_the_columns_a_spliced_image_fills(monkeypatch, spliced):
     """FastVLM fills an image's features in place of its one placeholder id; its ids undercount."""

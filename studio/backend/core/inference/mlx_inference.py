@@ -7186,9 +7186,9 @@ class MLXInferenceBackend:
         if prompt_tokens is None and isinstance(prompt, list):
             prompt_tokens = prompt
         budget = getattr(self, "_kv_context_budget", None)
-        # Without a budget, media is prepared only where its placeholder count misses spliced columns.
+        # Without a budget, only a clip or a picture with spliced columns is prepared for its count.
         splices = bool(images) and getattr(self, "_media_splices", False)
-        if prompt_tokens is None and (budget or splices):
+        if prompt_tokens is None and (budget or splices or audio):
             try:
                 prompt_tokens = range(self._count_prompt_tokens(prompt, images, audio, videos))
             except Exception as exc:
