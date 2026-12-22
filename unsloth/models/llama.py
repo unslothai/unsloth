@@ -452,8 +452,7 @@ def _cached_prefill_defaults(
 
 
 def _cached_decode_position_ids(past_key_values, input_ids, position_ids):
-    # A decode step called without position_ids (a manual cache loop, not generate) continues after
-    # the cache as transformers does; the decode path reads position_ids.max() otherwise.
+    # Decode reads position_ids.max(); with none passed, continue after the cache as transformers does.
     if position_ids is None:
         past_len = past_key_values[0][0].shape[-2]
         position_ids = torch.full(
@@ -2317,8 +2316,7 @@ def CausalLM_fast_forward(fast_forward_inference):
     ) -> Union[Tuple, CausalLMOutputWithPast]:
         # Not a named parameter: HF's find_labels would make it a required eval label.
         shift_labels = kwargs.pop("shift_labels", None)
-        # transformers 5.24 callers pass the cache as `cache`. It is a named parameter: generate rejects a
-        # caller's own cache (`generate(..., past_key_values = prompt_cache)`) the signature does not name.
+        # transformers 5.24 passes the cache as `cache`; generate() rejects a kwarg the signature lacks.
         if cache is not None:
             past_key_values = cache
         # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
@@ -2329,7 +2327,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             past_key_values = None
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
             position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
-            # As the prefill branch below: without it a step called without return_dict returns a tuple.
+            # As in the prefill branch below: else a decode step without return_dict returns a tuple.
             if return_dict is None:
                 return_dict = config_return_dict(self.config)
             if labels is None and shift_labels is None and _decode_graphs.enabled():

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reusing a KV cache on the fast forwards as on transformers: a manual decode step,
-model(input_ids = next_token, past_key_values = cache), continues after the cache and returns a model
-output, and generate() accepts a cache the caller passes in. CPU checks on stubbed decoders."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -31,8 +27,7 @@ def _forward(module_name, decoder = None):
 
 
 def _step(monkeypatch, module_name, **kwargs):
-    """One cached single-token forward on a stub: (output, what the decoder was called with)."""
-    # The eager step on every device: the CUDA graph replay returns None without positions.
+    # Eager decode on every device: the CUDA graph replay returns None without positions.
     monkeypatch.setattr(llama_module._decode_graphs, "enabled", lambda: False)
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     torch.manual_seed(0)
@@ -70,7 +65,6 @@ def _step(monkeypatch, module_name, **kwargs):
 
 @pytest.mark.parametrize("module_name", FORWARDS)
 def test_decode_step_without_position_ids_continues_after_the_cache(monkeypatch, module_name):
-    # main: AttributeError: 'NoneType' object has no attribute 'max' in the decode path.
     cache = _cache()
     _, seen = _step(monkeypatch, module_name, past_key_values = cache)
     assert seen["position_ids"].tolist() == [[PAST]] * BSZ
@@ -87,7 +81,6 @@ def test_decode_step_keeps_the_position_ids_generate_passes(monkeypatch, module_
 
 @pytest.mark.parametrize("module_name", FORWARDS)
 def test_decode_step_returns_a_model_output_unless_asked_for_a_tuple(monkeypatch, module_name):
-    # main, Llama forward: a bare tuple, so `.logits` / `.past_key_values` of the step fail.
     output, _ = _step(monkeypatch, module_name, past_key_values = _cache())
     assert isinstance(output, CausalLMOutputWithPast)
     assert output.logits.shape == (BSZ, 1, VOCAB)
@@ -98,7 +91,6 @@ def test_decode_step_returns_a_model_output_unless_asked_for_a_tuple(monkeypatch
 
 @pytest.mark.parametrize("module_name", FORWARDS)
 def test_decode_step_reads_the_cache_keyword(monkeypatch, module_name):
-    # transformers 5.24 spells past_key_values `cache`; a non-None `cache` wins as before.
     cache = _cache()
     output, seen = _step(monkeypatch, module_name, cache = cache)
     assert seen["past_key_values"] is cache
@@ -111,9 +103,6 @@ def test_decode_step_reads_the_cache_keyword(monkeypatch, module_name):
 
 @pytest.mark.parametrize("module_name", FORWARDS)
 def test_generate_accepts_a_caller_cache(module_name):
-    # generate(..., past_key_values = prompt_cache) reaches transformers' model-kwargs check as
-    # `cache` on 5.24+, which reads the forward's signature. main: "The following `model_kwargs`
-    # are not used by the model: ['cache']".
     from transformers import LlamaConfig, LlamaForCausalLM
 
     class FastForwardModel(LlamaForCausalLM):

@@ -206,8 +206,6 @@ def MistralForCausalLM_fast_forward(
     **kwargs,
 ) -> Union[Tuple, CausalLMOutputWithPast]:
     shift_labels = kwargs.pop("shift_labels", None)
-    # transformers 5.24 callers pass the cache as `cache`. It is a named parameter: generate rejects a
-    # caller's own cache (`generate(..., past_key_values = prompt_cache)`) the signature does not name.
     if cache is not None:
         past_key_values = cache
     # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
