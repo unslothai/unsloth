@@ -20,7 +20,10 @@ class FakeRecognition extends EventTarget {
     FakeRecognition.last = this;
   }
 
+  starts = 0;
+
   start() {
+    this.starts += 1;
     this.dispatchEvent(new Event("start"));
   }
 
@@ -209,4 +212,19 @@ test("a pause does not end the session, and text from both sides is kept", async
   FakeRecognition.last?.emit(0, [["after", true]]);
   await session.stop();
   assert.deepEqual(recent, ["before after"]);
+});
+
+test("stopping while the microphone reopens does not listen again", async () => {
+  const session = new StudioWebSpeechDictationAdapter().listen();
+  const wait = () => new Promise((resolve) => setImmediate(resolve));
+  await wait();
+  const recognition = FakeRecognition.last;
+  assert.ok(recognition);
+  session.pause();
+  recognition.stop = () => {};
+  session.resume();
+  const stopped = session.stop();
+  await wait();
+  assert.equal(recognition.starts, 1);
+  await stopped;
 });

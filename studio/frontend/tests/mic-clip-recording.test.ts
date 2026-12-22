@@ -437,3 +437,18 @@ test("a clip is kept when the microphone is unplugged mid-recording", async () =
   assert.equal(clips.length, 1);
   assert.deepEqual(toasts, ["settings.voice.dictation.micDisconnected"]);
 });
+
+test("a microphone granted after stop is released, not recorded from", async () => {
+  let attach = () => {};
+  const session = listenForAudioClip(() => new Promise<void>((done) => (attach = done)));
+  await flush();
+  const recorder = lastRecorder;
+  session.pause?.();
+  session.resume?.();
+  const stopped = session.stop();
+  await flush();
+  assert.equal(lastRecorder, recorder);
+  attach();
+  await stopped;
+  assert.equal(session.status.type, "ended");
+});

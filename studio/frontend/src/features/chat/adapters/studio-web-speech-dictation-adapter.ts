@@ -222,6 +222,7 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       stop: async () => {
         if (!ended && started) {
           stopping = true;
+          opening += 1;
           progress.setPhase("transcribing");
           stopRequestedAt = performance.now();
           recognition.stop();

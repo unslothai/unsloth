@@ -82,6 +82,7 @@ export function listenForAudioClip(
       void begin();
     },
     stop: async () => {
+      opening += 1;
       if (!ended) progress.setPhase("transcribing");
       const active = recorder;
       recorder = null;
