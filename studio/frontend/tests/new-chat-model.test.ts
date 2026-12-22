@@ -17,6 +17,7 @@ const {
   clearDeletedProviderSelection,
   forgetNewChatModel,
   noteLoadedModelForNewChat,
+  readLoadedStatus,
   useChatRuntimeStore,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
@@ -145,6 +146,40 @@ test("removing a connection drops New chat's model while another chat is open", 
   assert.deepEqual(store().newChatModel, NONE);
   assert.equal(storage.has(REMEMBERED), false);
   assert.equal(store().params.checkpoint, OTHER_CLOUD);
+});
+
+test("a saved chat's other quant of the same model does not replace New chat's quant", () => {
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  openSavedChat();
+  store().setCheckpoint(LOCAL, "Q8_0");
+  // The status read after a load, or one on another page, repeats the chat's quant.
+  leaveSavedChat();
+  store().setCheckpoint(LOCAL, "Q8_0");
+  assert.equal(store().newChatModel.ggufVariant, "Q4_K_M");
+
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  store().setCheckpoint(LOCAL, "Q8_0");
+  assert.equal(store().newChatModel.ggufVariant, "Q8_0");
+});
+
+test("another quant loaded from a saved chat does not reach a New chat opened meanwhile", async () => {
+  for (const [pickedInChat, expected] of [
+    [true, "Q4_K_M"],
+    [false, "Q8_0"],
+  ] as const) {
+    leaveSavedChat();
+    store().setCheckpoint(LOCAL, "Q4_K_M");
+    // The load itself leaves the store's quant alone; the status read moves it.
+    noteLoadedModelForNewChat(model(LOCAL, "Q8_0"), pickedInChat);
+    await readLoadedStatus(
+      async () => store().setCheckpoint(LOCAL, "Q8_0"),
+      pickedInChat,
+    );
+    assert.equal(store().activeGgufVariant, "Q8_0");
+    assert.equal(store().newChatModel.ggufVariant, expected);
+    store().clearCheckpoint();
+    forgetNewChatModel();
+  }
 });
 
 test("a local model does not keep the cloud model's hosted tools", () => {

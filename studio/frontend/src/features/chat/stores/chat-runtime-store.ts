@@ -6178,7 +6178,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // With none of its own, New chat would adopt a loaded local model anyway.
       const setsNewChatModel = state.chatOwnsModel
         ? newChatModelId === "" && !isExternalModelId(modelId)
-        : checkpointChanged || newChatModelId === modelId;
+        : checkpointChanged ||
+          (newChatModelId === modelId &&
+            // Another quant of its repo can be the last chat's.
+            (state.newChatModel.ggufVariant === null ||
+              state.newChatModel.ggufVariant === state.activeGgufVariant));
       // Only external selections persist; a stale local id would race the freshly loaded model.
       if (setsNewChatModel) saveLastExternalCheckpoint(isExternalModelId(modelId) ? modelId : null);
       if (checkpointChanged && !state.settingsHydrated) {
@@ -8651,6 +8655,18 @@ export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boo
   if (pickedInChat && current.modelId !== "" && !same) return;
   saveLastExternalCheckpoint(null);
   useChatRuntimeStore.setState({ newChatModel: model });
+}
+
+/** The status read after a saved chat's load names its quant while the store still holds New chat's. */
+export async function readLoadedStatus(
+  read: () => Promise<void>,
+  pickedInChat: boolean,
+): Promise<void> {
+  const kept = useChatRuntimeStore.getState().newChatModel;
+  await read();
+  if (pickedInChat && useChatRuntimeStore.getState().newChatModel.modelId === kept.modelId) {
+    useChatRuntimeStore.setState({ newChatModel: kept });
+  }
 }
 
 /** New chat has no model to go back to once that model is gone. */
