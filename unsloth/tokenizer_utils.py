@@ -1257,7 +1257,12 @@ def _sync_pad_token_id(model, tokenizer):
     unsloth_zoo raised after adding a pad, leaving the config on an id the fallback tokenizer lacks)."""
     if model is None or tokenizer is None:
         return model
-    inner = getattr(tokenizer, "tokenizer", None) or tokenizer
+    # Only processors unwrap; MistralCommonBackend is an HF tokenizer with a raw .tokenizer.
+    try:
+        from transformers import ProcessorMixin
+    except ImportError:
+        ProcessorMixin = ()
+    inner = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
     pad_id = getattr(inner, "pad_token_id", None)
     if type(pad_id) is not int or pad_id < 0:
         return model
