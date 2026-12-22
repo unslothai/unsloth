@@ -260,6 +260,8 @@ def test_numeric_match_scientific_notation_spellings_agree(notation):
         (r"2 \times 3 \times 10^3", 3.0),
         ("5 - 10^3", 3.0),
         (r"\frac{1}{10^{10}}", 10.0),
+        (r"\frac{10^3}{\pi}", 3.0),
+        (r"\dfrac{2 \times 10^3}{x}", 3.0),
         ("2^{10^6}", 6.0),
         (r"\log_{10}(10^3)", 3.0),
         (r"\log_{10} 10^3", 3.0),

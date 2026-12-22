@@ -167,7 +167,7 @@ _POWER_OF_TEN = _re.compile(
 )
 # What makes the power only part of a larger expression: 2 - 10^3, \sqrt{2} \times 10^3, \frac{1}{10^3}, 1{,}200.
 _INSIDE_EXPRESSION = _re.compile(
-    r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div)|\}\s*\{|\{,\}"
+    r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div|[cdt]?frac)|\}\s*\{|\{,\}"
     r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
     rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*$"
 )
