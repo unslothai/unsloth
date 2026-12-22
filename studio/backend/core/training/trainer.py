@@ -120,7 +120,6 @@ from utils.paths import (
     ensure_dir,
     resolve_dataset_path,
     resolve_output_dir,
-    resolve_tensorboard_dir,
 )
 from trl import SFTTrainer, SFTConfig
 
@@ -148,6 +147,7 @@ from .training import (
     TrainingProgress,
     _optimizer_overrides,
     _regularization_overrides,
+    _tensorboard_overrides,
     apply_save_strategy,
     create_mlx_trainer_adapter,
     should_use_mlx_training_backend,
@@ -1597,10 +1597,7 @@ class UnslothTrainer:
             "disable_tqdm": _hf_stdout_progress_disabled(),
         }
 
-        if training_args.get("enable_tensorboard", False):
-            config["logging_dir"] = str(
-                resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-            )
+        config.update(_tensorboard_overrides(training_args))
 
         # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
         # 1.0 as one step, so full warmup is sent just under 1.
@@ -5452,10 +5449,7 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
-                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-                )
+            config_args.update(_tensorboard_overrides(training_args))
             logger.info(
                 f"[DEBUG] dataset_num_proc={config_args['dataset_num_proc']} (is_audio={self.is_audio}, is_audio_vlm={self.is_audio_vlm}, _cuda_audio_used={self._cuda_audio_used})"
             )
@@ -6136,10 +6130,7 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
-                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-                )
+            config_args.update(_tensorboard_overrides(training_args))
             if training_args.get("warmup_ratio") is not None:
                 config_args["warmup_ratio"] = training_args["warmup_ratio"]
             elif training_args.get("warmup_steps") is not None:
@@ -6334,10 +6325,7 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
-                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-                )
+            config_args.update(_tensorboard_overrides(training_args))
             if training_args.get("warmup_ratio") is not None:
                 config_args["warmup_ratio"] = training_args["warmup_ratio"]
             elif training_args.get("warmup_steps") is not None:

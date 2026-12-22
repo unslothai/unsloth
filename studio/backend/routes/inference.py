@@ -32031,7 +32031,7 @@ def _decode_audio_mono_with_av(
             joined = grown
         joined[sample_count - len(block) : sample_count] = block
 
-    with _av_open(av, io.BytesIO(raw), options = NO_PROTOCOLS) as container:
+    with _av_open(av, io.BytesIO(raw), container_options = NO_PROTOCOLS) as container:
         if not container.streams.audio:
             raise ValueError("audio container has no audio stream")
         for frame in container.decode(default_audio_stream(container)):
@@ -59032,8 +59032,10 @@ async def load_diffusion_model_gated(
         if needs_gpu:
             from core.inference.gpu_residency import media_fit_kwargs
 
+            # Priced as it loads: an automatic load is cache-only.
+            fit_request = request.model_copy(update = {"local_files_only": not allow_network})
             fit_kwargs = await asyncio.to_thread(
-                media_fit_kwargs, DIFFUSION, request, gpu_ordinal, multi_model_mode
+                media_fit_kwargs, DIFFUSION, fit_request, gpu_ordinal, multi_model_mode
             )
             from core.inference.ensure_model import chat_kept_refusal, media_load_spares_chat
             from core.inference.gpu_arbiter import GpuOwnerBusyError
@@ -61425,8 +61427,13 @@ async def _wait_image_load_tail(stopped = None) -> Optional[bool]:
     while await asyncio.to_thread(_image_load_in_flight):
         if stopped is not None and stopped():
             return None
-        if time.monotonic() >= deadline or not await asyncio.to_thread(_image_load_tail_only):
+        if time.monotonic() >= deadline:
             return False
+        if not await asyncio.to_thread(_image_load_tail_only):
+            # The tail may have ended between the two reads: refuse only a load that is still in flight.
+            if await asyncio.to_thread(_image_load_in_flight):
+                return False
+            break
         await asyncio.sleep(_IMAGE_LOAD_TAIL_POLL_S)
     if stopped is not None and stopped():
         return None

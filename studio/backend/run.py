@@ -1769,6 +1769,7 @@ class _AsyncLogFile:
     ):
         import collections
         import threading
+        from loggers.config import stdout_file_writers
 
         self._fh = fh
         self._max_chars = max_queued_chars or self._MAX_QUEUED_CHARS
@@ -1778,7 +1779,9 @@ class _AsyncLogFile:
         self._closed = False
         self._dropped = 0
         self._dropped_total = 0
-        self._cond = threading.Condition(threading.Lock())
+        # Condition's default RLock: a finalizer collected under it can write to stderr from this thread.
+        self._cond = threading.Condition()
+        stdout_file_writers.append(self)
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
         self._worker.start()
         if hasattr(os, "register_at_fork"):
@@ -1793,11 +1796,14 @@ class _AsyncLogFile:
 
             os.register_at_fork(after_in_child = _after_fork_in_child)
 
+    def holds_lock(self):
+        return self._cond._is_owned()
+
     def _reset_after_fork(self):
         # The writer thread does not survive a fork; the parent still writes its own queue.
         import threading
 
-        self._cond = threading.Condition(threading.Lock())
+        self._cond = threading.Condition()
         self._queue.clear()
         self._queued_chars = 0
         self._busy = False
@@ -1839,6 +1845,8 @@ class _AsyncLogFile:
 
     def flush(self):
         # Non-blocking by design: logging calls flush() after every record, often on the event loop.
+        if not self._closed:
+            return
         with self._cond:
             if self._direct_locked():
                 try:
@@ -1856,18 +1864,19 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
+                # Busy and taken whole first, so a finalizer that writes from here on lands in the next batch.
+                self._busy = True
+                queue, self._queue = self._queue, type(self._queue)()
+                self._queued_chars = 0
                 try:
-                    batch = "".join(self._queue)
+                    batch = "".join(queue)
                 except TypeError:
                     # Never let one bad item end the thread: every later write would be lost with it.
-                    text = [item for item in self._queue if isinstance(item, str)]
+                    text = [item for item in queue if isinstance(item, str)]
                     batch = "".join(text)
-                    self._dropped += len(self._queue) - len(text)
-                    self._dropped_total += len(self._queue) - len(text)
-                self._queue.clear()
-                self._queued_chars = 0
+                    self._dropped += len(queue) - len(text)
+                    self._dropped_total += len(queue) - len(text)
                 dropped, self._dropped = self._dropped, 0
-                self._busy = True
             try:
                 if dropped:
                     self._fh.write(
@@ -1891,6 +1900,8 @@ class _AsyncLogFile:
         with self._cond:
             if self._closed or not self._worker.is_alive():
                 return not self._queue
+            # A finalizer's write as the writer began to wait had nobody to notify.
+            self._cond.notify_all()
             return self._cond.wait_for(lambda: not self._queue and not self._busy, timeout)
 
     def close(self, timeout = 10.0):

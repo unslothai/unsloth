@@ -94,7 +94,9 @@ def test_plans_differ_only_in_the_picture_limit():
     with open(GOLDEN, encoding = "utf-8") as f:
         rows = dict(line.rstrip("\n").split("  ", 1) for line in f if "|px_lib" in line)
     raised = {k: v for k, v in rows.items() if k.endswith("|px_lib")}
-    assert raised
+    # 12 GB spills under --fit; 16 GB keeps its projector on the CPU.
+    want = {"v12": [], "v16": [], "v24": ["img=2048"], "v32": ["img=4096"], "v48": ["img=4096"]}
+    assert {k.split("|")[2] for k in raised if "muse" in k} == set(want)
     for key, plan in raised.items():
         if "muse" not in key:
             assert " img=" not in plan
@@ -102,7 +104,7 @@ def test_plans_differ_only_in_the_picture_limit():
         parts = plan.split(" ")
         img = [p for p in parts if p.startswith("img=")]
         assert [p for p in parts if p not in img] == rows[key + "_off"].split(" ")
-        assert bool(img) == ("fit=off" in parts)
+        assert img == want[key.split("|")[2]]
         assert " img=" not in rows[key + "_txt"]
         assert " img=1500" in rows[key + "_user"]
 

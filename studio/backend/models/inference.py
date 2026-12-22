@@ -2359,6 +2359,10 @@ class _InferenceRuntimeFields(BaseModel):
             "backend failure from a fit that placed no layers; both log 0/M."
         ),
     )
+    gpu_backend_error: Optional[str] = Field(
+        None,
+        description = "Why gpu_backend_unavailable is set, when Unsloth could establish it.",
+    )
     offload_overridden: bool = Field(
         False,
         description = (
