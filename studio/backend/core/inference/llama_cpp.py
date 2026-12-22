@@ -6421,6 +6421,38 @@ def _spec_disk_spill_drop(
     return host_need > max(0.0, float(host_avail_mib) - headroom_mib) * mib
 
 
+# A MoE whose host-resident experts outgrow usable RAM pages them in from disk. Op offload uploads
+# every host expert tensor to the GPU for each prompt micro-batch, so each one re-reads all of them
+# from disk; the CPU's MUL_MAT_ID reads only the routed experts. 41.5 GB qwen35moe on a 16 GB
+# RX 9060 XT with 15 GB RAM: pp512 never finished in 18 min with it on, 19.6 t/s with it off.
+_DISK_SPILL_OP_OFFLOAD_ENV = "UNSLOTH_DISK_SPILL_OP_OFFLOAD"
+_NO_OP_OFFLOAD_FLAG = "--no-op-offload"
+_OP_OFFLOAD_FLAGS = frozenset({"--op-offload", _NO_OP_OFFLOAD_FLAG})
+
+
+def _disk_spill_op_offload_flags(
+    argv: Sequence[str],
+    caps: Mapping[str, object],
+    *,
+    pages_from_disk: bool,
+    moe: bool,
+    discrete_gpu: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--no-op-offload`` for a discrete-GPU MoE load that pages from disk; an explicit op-offload
+    flag, the expert cache (which places experts itself) or UNSLOTH_DISK_SPILL_OP_OFFLOAD=1 keeps the default."""
+    env = os.environ if env is None else env
+    if str(env.get(_DISK_SPILL_OP_OFFLOAD_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
+        return []
+    if not (pages_from_disk and moe and discrete_gpu):
+        return []
+    if _extra_args_set_any_flag(argv, _OP_OFFLOAD_FLAGS | {"--moe-cache-mib"}):
+        return []
+    if _NO_OP_OFFLOAD_FLAG not in (caps.get("flags") or {}):
+        return []
+    return [_NO_OP_OFFLOAD_FLAG]
+
+
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # ROCm: q8_0 KV decodes slower than f16 at depth (MTP, R9700 / gfx1151, no HIP quantized-KV kernel), so a resident f16 plan keeps f16 from 64K.
@@ -52907,6 +52939,28 @@ class LlamaCppBackend:
                     self._record_memory_state(cmd, env)
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
+
+                _spill_op_flags = _disk_spill_op_offload_flags(
+                    cmd,
+                    server_caps,
+                    # The opt-out hides the warning, not the paging.
+                    pages_from_disk = bool(_offload_msg)
+                    or (self._host_offload_warning_opted_out() and _launch_is_oversized()),
+                    moe = self.n_moe_layers > 0,
+                    discrete_gpu = not _child_has_no_gpu
+                    and self._discrete_gpu_for_expert_spill(
+                        [row[0] for row in _reachable_gpus], _reachable_gpus, _shared_gpu_ids
+                    ),
+                    env = env,
+                )
+                if _spill_op_flags:
+                    cmd = [*cmd, *_spill_op_flags]
+                    logger.info(
+                        "MoE experts page from disk: %s, so prompt processing reads only the "
+                        "routed experts instead of uploading every one per batch (%s=1 keeps op offload).",
+                        " ".join(_spill_op_flags),
+                        _DISK_SPILL_OP_OFFLOAD_ENV,
+                    )
 
                 # Windows: the host-RAM advisory above loads anyway, but private host memory past
                 # the commit limit fails mid-load with no clean error, so refuse before the spawn.
