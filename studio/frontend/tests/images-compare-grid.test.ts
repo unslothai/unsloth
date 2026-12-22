@@ -20,6 +20,7 @@ import { createCompareRun, gridParameters, gridRecipeFields, gridTitles, sliceCe
 import { joinAxisList, parseAxisValues, splitAxisList } from "../src/features/images/compare/compare-values.ts";
 import { drawCellsInTurn, gridInfotext, gridLayout, MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, withPngText, wrapText } from "../src/features/images/compare/compose-grid.ts";
 import { parseA1111Parameters, pngTextChunks } from "../src/features/images/lib/image-metadata.ts";
+import { newRecordProbeBaseline, recoveredGalleryItems } from "../src/lib/gallery-flags.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const values = (text: string, type: "int" | "float" | "str") => {
@@ -441,12 +442,17 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(loaders, /once\(\(\) => import\("@\/features\/images"\)\)/);
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
-  assert.match(page, /generateDiffusionImage\(requestFor\(i\), { id: sequenceId, more: i < runTotal - 1 }\)/);
-  assert.match(page, /compare\?\.onImages\(i, res\.images\)/);
+  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
+  assert.match(page, /compare\?\.onImages\(i, pending\.available\(res\.images\)\)/);
+  // An archive can finish during settlement, before the recovered cell is delivered.
+  const attached = page.indexOf("pendingGallery.current = pending");
+  const recovered = page.indexOf("compare?.onImages(i, gained)", attached);
+  const detached = page.indexOf("pendingGallery.current = null", attached);
+  assert.ok(attached >= 0 && recovered > attached && detached > recovered);
   // The lost-response branch also reports the cell, from the records the gallery gained.
   assert.match(
     page,
-    /const gained = galleryCache\.images\.filter\(\(image\) => !knownIds\.has\(image\.id\)\);\s+compare\?\.onImages\(i, gained\)/,
+    /const gained = recoveredGalleryItems\(probeBaseline, \[\.\.\.galleryCache\.images, \.\.\.pending\.archived\(\)\]\);\s+compare\?\.onImages\(i, gained\)/,
   );
   assert.match(page, /workflow === "create"/);
 });
@@ -527,6 +533,21 @@ test("LoRA weight cells: every weighted cell runs before any adapter-free one, a
     if (!lora && !attached) compiled = true;
     attached = lora;
   }
+});
+
+test("older paged archives cannot claim a lost compare cell with the same seed", () => {
+  const p = plan([{ axisId: "seed", text: "11, 12" }]);
+  const run = createCompareRun(p, sdxl(), { keepRandomSeeds: false, seedFieldEmpty: false });
+  run.request(1, base(), 5);
+  const initial = [{ id: "known", created_at: 10 }];
+  const baseline = newRecordProbeBaseline(initial, true, new Set(["known"]));
+  const old = { id: "old", seed: 12, created_at: 5, order_at: 20 };
+  const fresh = { id: "fresh", seed: 12, created_at: 15, order_at: 4 };
+  const gained = recoveredGalleryItems(baseline, [old, fresh, fresh]);
+  assert.deepEqual(gained, [fresh]);
+  run.onImages(1, gained as never);
+  assert.equal(run.results[1]?.id, "fresh");
+  assert.deepEqual(recoveredGalleryItems(baseline, [old]), []);
 });
 
 test("a lost-response recovery hands the cell its own record, matched by seed", () => {
