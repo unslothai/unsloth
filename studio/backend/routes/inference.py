@@ -60411,6 +60411,9 @@ async def list_gallery_images(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Images page opened (settings lists archived rows only)
+        from utils.torch_warmup import warm_media_imports_on_page_open
+        warm_media_imports_on_page_open()
 
     # Validate inside the pager so offset/limit/has_more count only valid rows (else scroll stalls).
     def _valid_gallery_image(record: dict) -> bool:
