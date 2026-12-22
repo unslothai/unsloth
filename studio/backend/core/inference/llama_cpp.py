@@ -14644,6 +14644,7 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
 
 
 _LOOP_ARCH = "inkling2_loop"
+# Not the fix itself: an env read by the looped expert copies, which need the fix and ship with it.
 _MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
 
 
