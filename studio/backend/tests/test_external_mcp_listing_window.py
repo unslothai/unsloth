@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,7 @@ def _route(
     select = None,
     api_type = "chat_completions",
     engine = None,
+    template = None,
     **overrides,
 ):
     """Runs the external route for a saved custom connection until it selects tools or enters the loop."""
@@ -62,7 +64,7 @@ def _route(
             return None
 
         async def served_engine(self, model):
-            return None, None
+            return None, template
 
         async def served_chat_template(self, model):
             return None
@@ -185,6 +187,57 @@ def test_only_supported_engines_keep_a_stable_listing_between_matches(
     assert run.mcp_match_exchange == ({} if stable else None)
 
 
+_OPENS_NO_THOUGHT_AFTER_TOOLS = """{%- for m in messages %}<{{ m.role }}>{{ m.content }}
+{% endfor -%}
+{%- if add_generation_prompt and messages[-1].role != "tool" %}<assistant>
+{%- if enable_thinking %}<think>{% endif %}{% endif %}"""
+
+
+@pytest.mark.parametrize(
+    "template, thinking, costs",
+    [
+        (_OPENS_NO_THOUGHT_AFTER_TOOLS, True, True),
+        (_OPENS_NO_THOUGHT_AFTER_TOOLS, False, False),
+        (
+            _OPENS_NO_THOUGHT_AFTER_TOOLS.replace('and messages[-1].role != "tool" ', ""),
+            True,
+            False,
+        ),
+    ],
+)
+def test_matches_that_would_cost_the_reasoning_are_marked(monkeypatch, template, thinking, costs):
+    async def select(*args, **kwargs):
+        return [_SEARCH_SPEC]
+
+    exchange = {"events": [], "messages": [{"role": "tool"}], "names": ["mcp__srv__ping"]}
+    monkeypatch.setattr(tools_mod, "mcp_match_exchange", lambda messages, tools: exchange)
+    run = _route(
+        monkeypatch,
+        65_536,
+        select = select,
+        engine = "strata",
+        template = template,
+        thread_id = "chat",
+        enable_thinking = thinking,
+    )
+    assert run.mcp_match_exchange.get("costs_thinking", False) is costs
+    assert run.loaded_mcp_tools == ("mcp__srv__ping",)
+
+
+def test_a_held_listing_does_not_hide_whether_the_reply_starts_in_a_thought():
+    from routes.inference import _upstream_tool_healing_context
+
+    class _Client:
+        async def served_engine(self, model):
+            return None, _OPENS_NO_THOUGHT_AFTER_TOOLS
+
+    _, closers_for = _drive(_upstream_tool_healing_context(_Client(), "custom", "m", None))
+    body = {"messages": [{"role": "user", "content": "hi"}], "tools": [_SEARCH_SPEC] * 2}
+    for thinking, closers in ((True, ("</think>",)), (False, ())):
+        body["chat_template_kwargs"] = {"enable_thinking": thinking, "tools": [_SEARCH_SPEC]}
+        assert closers_for(body) == closers
+
+
 @pytest.mark.parametrize("engine", ["strata", "llama_cpp"])
 def test_deferred_schema_only_reaches_the_llama_parser(monkeypatch, engine):
     import json
@@ -193,6 +246,7 @@ def test_deferred_schema_only_reaches_the_llama_parser(monkeypatch, engine):
 
     from core.inference import external_provider
     from core.inference.external_provider import ExternalProviderClient
+    from core.inference.external_tool_transport import OAICompatTransport
 
     bodies = []
 
@@ -216,11 +270,13 @@ def test_deferred_schema_only_reaches_the_llama_parser(monkeypatch, engine):
             assert client.supports_mcp_match_exchange
             for name in ("ping", "pong"):
                 extra = {"type": "function", "function": {"name": f"mcp__srv__{name}"}}
-                async for _ in client.stream_chat_completion(
+                transport = OAICompatTransport(client, model = "local")
+                transport.grammar_tools = [_SEARCH_SPEC, extra]
+                async for _ in transport.stream(
                     messages = [{"role": "user", "content": name}],
-                    model = "local",
                     tools = [_SEARCH_SPEC],
-                    grammar_tools = [_SEARCH_SPEC, extra],
+                    tool_choice = None,
+                    cancel_event = threading.Event(),
                 ):
                     pass
 

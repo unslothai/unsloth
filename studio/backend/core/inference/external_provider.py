@@ -2556,8 +2556,8 @@ class ExternalProviderClient:
         if tools:
             body["tools"] = tools
             if grammar_tools and served_kind == "llama_cpp":
-                # As in the GGUF loop, the parser needs every callable name, but
-                # only the held listing belongs in the cached prompt prefix.
+                # As in the GGUF loop: the parser needs every callable name, the cached prompt
+                # only the held listing.
                 from core.inference.chat_template_helpers import neutralize_tool_descriptions
                 body["tools"] = neutralize_tool_descriptions(grammar_tools)
                 body.setdefault("chat_template_kwargs", {})["tools"] = tools
@@ -8513,7 +8513,7 @@ class ExternalProviderClient:
 
     @property
     def supports_mcp_match_exchange(self) -> bool:
-        """Only opt in known engines after the custom connection's template probe."""
+        """Engines that accept calls to a tool missing from the prompt's list; ask after ``served_engine``."""
         if self.provider_type == "llama_cpp":
             return True
         return (

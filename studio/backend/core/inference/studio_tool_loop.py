@@ -1671,6 +1671,8 @@ async def _stream_with_studio_tools(
         and not forced_tool_name(tool_choice)
         and not run.continue_final_message
         and (unlimited or remaining > 0)
+        # A knowledge-base search already ends the prompt in a tool result.
+        and (autoinject or not exchange.get("costs_thinking"))
     ):
         for event in exchange["events"]:
             yield _sse(event)
@@ -1726,11 +1728,11 @@ async def _stream_with_studio_tools(
         provider_error_line: str | None = None
         provider_error: Any = None
 
+        # A model that searches again and finds nothing new is not using the found tools, so declare them.
+        held = exchange is not None and not controller.mcp_search_stalled
         # Text healing still needs the schemas delivered in search results.
-        active_tools = controller.active_tools(include_deferred = exchange is None)
-        decoding_tools = (
-            controller.active_tools(include_deferred = True) if exchange is not None else active_tools
-        )
+        active_tools = controller.active_tools(include_deferred = not held)
+        decoding_tools = controller.active_tools(include_deferred = True) if held else active_tools
         if hasattr(transport, "grammar_tools"):
             transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None
         loaded = (
@@ -2353,7 +2355,7 @@ async def _stream_with_studio_tools(
                         window,
                         run.max_tokens,
                         getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = exchange is None),
+                        controller.active_tools(include_deferred = not held),
                         turn,
                         calls,
                         tool_messages,

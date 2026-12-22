@@ -2356,12 +2356,60 @@ def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monke
             [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
         ]
     )
+    transport.grammar_tools = None
     messages = [{"role": "user", "content": "ping"}]
     lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.grammar_tools == [search, ping]
     assert transport.requests[0]["messages"] == messages + exchange["messages"]
     assert [request["tools"] for request in transport.requests] == [[search], [search]]
     assert [c["name"] for c in executed] == [name]
     assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
+
+
+def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping, pong = _tool("mcp__srv1__ping"), _tool("mcp__srv1__pong")
+    specs = {tool["function"]["name"]: tool for tool in (ping, pong)}
+    found = iter([[ping], [pong], [ping]])
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda result: next(found))
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: specs[n] for n in names if n in specs}
+    )
+
+    def ask(query):
+        call = json.dumps({"name": "mcp_tool_search", "arguments": {"query": query}})
+        return [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([ask("ping"), ask("pong"), ask("send a ping"), done])
+    exchange = {"names": ["mcp__srv1__ping"]}
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
+
+
+@pytest.mark.parametrize(
+    "tool_choice, costs_thinking, knowledge_base, injected",
+    [
+        ({"type": "function", "function": {"name": "web_search"}}, False, False, False),
+        ("none", False, False, False),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_mcp_match_stays_out_where_it_does_not_help(
+    monkeypatch, executed, tool_choice, costs_thinking, knowledge_base, injected
+):
+    found = {"events": [], "messages": [{"role": "tool", "content": "passage"}]}
+    monkeypatch.setattr(
+        loop_mod, "build_rag_autoinject", lambda *a, **k: found if knowledge_base else None
+    )
+    match = {"role": "tool", "content": "matches"}
+    transport = FakeTransport([[_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    exchange = {"events": [], "messages": [match], "costs_thinking": costs_thinking}
+    _run(transport, tool_choice = tool_choice, mcp_match_exchange = exchange)
+    assert (match in transport.requests[0]["messages"]) is injected
 
 
 def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):

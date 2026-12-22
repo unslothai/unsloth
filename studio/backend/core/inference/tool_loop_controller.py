@@ -623,6 +623,20 @@ def _coerce_by_property(value: Any, spec: Any, depth: int, repair: bool) -> Any:
     return value
 
 
+def _restore_string_arguments(arguments: Mapping[str, Any], tool: Mapping[str, Any]) -> dict:
+    """A server that never got the tool's schema (Strata) reads every value as JSON, so text such as
+    ``123`` or a JSON file arrives as a number or an object where the tool wants a string."""
+    properties = ((tool.get("function") or {}).get("parameters") or {}).get("properties") or {}
+    return {
+        name: json.dumps(value, ensure_ascii = False, indent = 2)
+        if value is not None
+        and not isinstance(value, str)
+        and _read_schema(properties.get(name))[1] == "string"
+        else value
+        for name, value in arguments.items()
+    }
+
+
 def coerce_arguments_by_schema(
     arguments: Mapping[str, Any],
     properties: Any,
@@ -1380,6 +1394,8 @@ class ToolLoopController:
             )
         self._auto_heal_tool_calls = auto_heal_tool_calls
         self._deduplicate_tool_calls = deduplicate_tool_calls
+        self.mcp_search_stalled = False
+        self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
@@ -1607,6 +1623,8 @@ class ToolLoopController:
             tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
+        if extra_schema is not None:
+            arguments = _restore_string_arguments(arguments, extra_schema)
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
@@ -1739,10 +1757,15 @@ class ToolLoopController:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
-                for spec in _mcp_tool_search_specs(result_text):
-                    name = _tool_name_from_schema(spec) if isinstance(spec, Mapping) else None
-                    if name:
-                        self._allowed_tool_names.add(name)
+                names = {
+                    _tool_name_from_schema(spec)
+                    for spec in _mcp_tool_search_specs(result_text)
+                    if isinstance(spec, Mapping)
+                } - {None, ""}
+                self._allowed_tool_names |= names
+                if self._mcp_found is not None and names <= self._mcp_found:
+                    self.mcp_search_stalled = True
+                self._mcp_found = names | (self._mcp_found or set())
             elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
                 # Also while the catalog is listed in full, for a later turn that defers it.
                 self._remember_mcp_tools([decision.tool_name])

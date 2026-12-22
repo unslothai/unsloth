@@ -896,6 +896,30 @@ def test_a_malformed_container_is_repaired_only_when_healing(text, repaired):
     assert at_seam(False) == text
 
 
+def test_a_string_the_server_parsed_without_a_schema_is_a_string_again(monkeypatch):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__write"
+    text = {"type": "string"}
+    spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    spec["function"]["parameters"]["properties"] = {
+        "sha": text,
+        "content": {"anyOf": [text, {"type": "null"}]},
+        "branch": {"anyOf": [text, {"type": "null"}]},
+        "page": {"type": "integer"},
+    }
+    monkeypatch.setattr(controller_mod, "_mcp_tool_specs", lambda names: {name: spec})
+    controller = controller_mod.ToolLoopController(
+        tools = [{"type": "function", "function": {"name": "mcp_tool_search"}}],
+        loaded_mcp_tools = (name,),
+    )
+    sent = {"sha": 1234567, "content": {"private": True}, "branch": None, "page": 2}
+    call = {"id": "c1", "function": {"name": name, "arguments": json.dumps(sent)}}
+    got = controller.prepare_call(call).arguments
+    assert (got["sha"], got["branch"], got["page"]) == ("1234567", None, 2)
+    assert json.loads(got["content"]) == {"private": True}
+
+
 def test_an_mcp_tool_call_parsed_from_xml_arrives_typed():
     content = (
         "<function=mcp__notes__search>"
