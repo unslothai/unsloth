@@ -8855,20 +8855,18 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# Muse Glimmer 1.5 (DFlash2 block 8) resident: 7 beat 3 everywhere measured on CUDA; UNSLOTH_MUSE_DFLASH_DEEP=0 keeps 3.
+# Resident Muse: 7 beat 3 in CUDA measurements.
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# ngram-mod runs first, DFlash2 when it offers nothing. Default on only where measured (RTX 5090: copy-heavy 1.5-8x
-# over DFlash2 alone; R9700: 1.4-2.8x over ngram-mod alone).
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
 _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm"})
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 # Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
 # 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
-# ROCm takes the same steps: 0 at 571904 on an R9700 and a W6800.
+# ROCm follows the same steps (R9700, W6800).
 _DFLASH_NGRAM_CHAIN_COST_ARCH = "muse-glimmer"
 _DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE = 1.36
 _DFLASH_NGRAM_CHAIN_MID_CTX = (200_192, 232_192)
@@ -20937,7 +20935,6 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
     ) -> bool:
-        """Whether the DFlash-only drafter fits free VRAM with margin and room; Qwen4 keeps the spill rule."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:

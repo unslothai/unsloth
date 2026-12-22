@@ -138,7 +138,6 @@ def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
     "profile", ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user"]
 )
 def test_rocm_plans_muse_like_cuda(plans, profile):
-    """Same drafter, projector, slots and context on a 24 GB card."""
     for arm in ("default", "off", "tight"):
         (_a, cuda), (_b, rocm) = (
             _plan(plans, arm, g, profile) for g in ("cuda-linux", "rocm-linux")
