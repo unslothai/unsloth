@@ -10,7 +10,7 @@ import email.utils
 import json
 import ssl
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import httpx
 import pytest
@@ -71,6 +71,7 @@ def _stream(
     base_url: str = "https://gateway.example/v1",
     api_type: str = "chat_completions",
     model: str = "test-model",
+    first_token_timeout_minutes: Optional[int] = None,
 ):
     requests: list[httpx.Request] = []
     sleeps: list[float] = []
@@ -91,6 +92,7 @@ def _stream(
             base_url = base_url,
             api_key = "k",
             api_type = api_type,
+            first_token_timeout_minutes = first_token_timeout_minutes,
         )
         lines = [
             line
@@ -225,13 +227,51 @@ def test_persistent_connect_error_surfaces_502(monkeypatch):
 
 def test_timeouts_have_a_separate_retry_budget(monkeypatch):
     def handler(request, attempt):
-        raise httpx.ReadTimeout("no response headers", request = request)
+        raise httpx.ConnectTimeout("connect timed out", request = request)
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
     assert len(requests) == retry_mod.MAX_TIMEOUT_RETRIES + 1
     assert len(sleeps) == retry_mod.MAX_TIMEOUT_RETRIES
+    assert '"code": "502"' in out
+    assert "connect timed out" in out
+
+
+def test_first_token_timeout_is_not_retried(monkeypatch):
+    def handler(request, attempt):
+        raise httpx.ReadTimeout("no response headers", request = request)
+
+    requests, sleeps, out = _stream(monkeypatch, handler, first_token_timeout_minutes = 1)
+
+    assert len(requests) == 1 and sleeps == []
     assert '"code": "504"' in out
+    assert "Timeout waiting for custom to start responding" in out
+    assert "how long to wait" in out
+
+
+def test_retry_warning_does_not_log_the_provider_body(monkeypatch):
+    warnings = []
+
+    def capture_warning(message, *args, **kwargs):
+        warnings.append(message % args)
+
+    monkeypatch.setattr(ep_mod.logger, "warning", capture_warning)
+
+    def handler(request, attempt):
+        if attempt == 1:
+            return httpx.Response(
+                429,
+                json = {"error": {"message": "private prompt content echoed by provider"}},
+            )
+        return httpx.Response(
+            200, content = _sse(), headers = {"content-type": "text/event-stream"}
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 2
+    assert len(warnings) == 1
+    assert all("private prompt content" not in warning for warning in warnings)
 
 
 def test_certificate_failure_is_not_retried(monkeypatch):

@@ -2049,8 +2049,9 @@ async def _stream_with_retries(
 
     Covers 408/409/429 (except account quota caps) and 5xx responses, plus connection and
     timeout failures before any response header. Once a 200 response is yielded this never
-    retries: output already delivered to the client cannot be taken back. The last failed
-    response or transport error passes through unchanged.
+    retries: output already delivered to the client cannot be taken back. The first-token
+    waiting limit is a user configured deadline, not a transient failure, so it is surfaced
+    without a retry. The last failed response or transport error passes through unchanged.
     """
     if not retry_transient or provider_type in _NON_RETRYING_PROVIDER_TYPES:
         async with bounds.opened(request_factory()) as response:
@@ -2061,7 +2062,6 @@ async def _stream_with_retries(
     while True:
         delivered = False
         retry_status: Optional[int] = None
-        retry_error_text = ""
         delay: Optional[float] = None
         try:
             async with bounds.opened(request_factory()) as response:
@@ -2076,9 +2076,8 @@ async def _stream_with_retries(
                     yield response
                     return
                 retry_status = response.status_code
-                retry_error_text = error_text
         except httpx.TransportError as exc:
-            if delivered:
+            if delivered or isinstance(exc, _FirstTokenTimeout):
                 raise
             delay = state.next_transport_delay(exc)
             if delay is None:
@@ -2096,11 +2095,10 @@ async def _stream_with_retries(
             await asyncio.sleep(delay)
             continue
         logger.warning(
-            "%s returned %d for %s (%s); retry %d/%d in %.1fs",
+            "%s returned %d for %s; retry %d/%d in %.1fs",
             provider_type,
             retry_status,
             model,
-            retry_error_text[:300],
             state.attempt,
             _PROVIDER_MAX_RETRIES,
             delay,
