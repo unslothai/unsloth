@@ -1563,6 +1563,8 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
         ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
         ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
         ("""--headers '{"Authorization":"Bearer SECRET1"}'""", "SECRET1"),
+        ("https://api2.app.test/s/SECRET1/mcp", "SECRET1"),
+        ("--url=https://app.test/mcp?a=1&key=se-cret", "se-cret"),
     ],
 )
 def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, key):

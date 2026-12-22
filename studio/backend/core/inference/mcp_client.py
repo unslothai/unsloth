@@ -574,18 +574,20 @@ def _hide_address(error: BaseException, url: str) -> None:
     """Hides what could be a key. A URL with a login or a query, or sharing a key-like piece with the app's address (a
     redirect can move one), keeps its host only, and the piece on its own is dropped. Other URLs stay: a
     docs link, or the address a redirect says to use instead."""
-    exe = ""
-    if is_stdio(url):
-        try:
+    exe, urls, words, values = "", [url], [], []
+    try:
+        if is_stdio(url):
             exe, *args = parse_stdio_command(url)
-        except ValueError:
-            return
-        words, values = [word for arg in args for word in re.split(r"[=:,\s\"'{}]", arg)], []
-    else:
-        parts = urlsplit(url)
-        userinfo = parts.netloc.rpartition("@")[0]
-        words = parts.path.split("/")
-        values = [p.partition("=")[2] or p for p in parts.query.split("&")] + userinfo.split(":")
+            urls = [match[0] for arg in args for match in _URL_IN_TEXT.finditer(arg)]
+            others = " ".join(_URL_IN_TEXT.sub(" ", arg) for arg in args)
+            words = re.split(r"[=:,\s\"'{}]", others)
+        for parts in map(urlsplit, urls):
+            userinfo = parts.netloc.rpartition("@")[0]
+            words += parts.path.split("/")
+            values += [p.partition("=")[2] or p for p in parts.query.split("&")]
+            values += userinfo.split(":")
+    except ValueError:
+        return
     values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
     # A server quotes a key decoded.
     private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
