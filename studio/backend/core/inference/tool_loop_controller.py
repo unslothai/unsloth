@@ -1246,9 +1246,12 @@ class RagSearchProgress:
 
         body, suffix = _split_frontend_suffix(result, tool_name)
         _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
-        sources = json.loads(payload) if found else []
+        # A quoted chat message can end in text that only looks like a source map.
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            sources = []
         # A result cut to the room left can list passages the model never received.
-        # A quoted chat message can end in a list that only looks like a source map.
         shown = {
             source["chunkId"]
             for source in sources

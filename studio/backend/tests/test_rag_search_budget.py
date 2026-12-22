@@ -149,7 +149,16 @@ def test_a_new_passage_clears_the_nudge(monkeypatch, run):
     assert [i for i, result in enumerate(results) if NUDGE in result] == [3, 7]
 
 
-@pytest.mark.parametrize("tail", ["[1]", '["a.pdf"]', '[{"text": 5}]', '[{"chunkId": [1]}]'])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "[1]",
+        '["a.pdf"]',
+        '[{"text": 5}]',
+        '[{"chunkId": [1]}]',
+        '[]\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]',
+    ],
+)
 def test_a_quoted_message_that_looks_like_a_source_map_is_left_alone(tail):
     result = f"[1.1.0 user] What does this log mean?{tools.RAG_SOURCES_SENTINEL}{tail}"
     assert RagSearchProgress().annotate("search_conversation", result) == result
