@@ -137,8 +137,8 @@ def unplanned(card, monkeypatch):
     monkeypatch.setattr(g8, "_stored_probe", lambda index, slot, fn: True)
     assert g8.unlisted_config(0) == g8._FALLBACK_CONFIG
     # a CPU tensor's device index is None
-    for d in (g8._CUT_PLAN, g8._CUT_FAMILY, g8._CUT_SETTLED):
-        d[None] = d[0]
+    g8._CUT_PLAN[None], g8._CUT_FAMILY[None] = g8._CUT_PLAN[0], g8._CUT_FAMILY[0]
+    g8._CUT_SETTLED[None] = g8._CUT_SETTLED[0]
     ran = []
     monkeypatch.setattr(cut, "launch", lambda *a, **k: ran.append(a[6]) or a[0])
     monkeypatch.setattr(g8, "reference", lambda *a: ran.append("triton") or a[0])
