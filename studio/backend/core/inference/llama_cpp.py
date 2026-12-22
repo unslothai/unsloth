@@ -42508,9 +42508,10 @@ class LlamaCppBackend:
                         )
                         _mm_ctx_cost = None
                         # Host RAM is the same memory on an integrated GPU: the move frees nothing there.
-                        _mm_ctx_cpu_ok = _mm_chain_snap[
-                            1
-                        ] <= _MMPROJ_CTX_CPU_MAX_BYTES and _own_vram([i for i, _f in gpus])
+                        _mm_ctx_cpu_ok = (
+                            _own_vram([i for i, _f in gpus])
+                            and _mm_chain_snap[1] <= _MMPROJ_CTX_CPU_MAX_BYTES
+                        )
                         if (
                             not explicit_ctx
                             and not _mm_needs_fit
