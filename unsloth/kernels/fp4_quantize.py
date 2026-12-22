@@ -34,7 +34,9 @@ NVFP4_GROUP = 16
 MXFP4_GROUP = 32
 # e4m3 holds 2^-9 (subnormal) .. 2^8 exactly: 17 octaves of power-of-two MX scales under one global scale.
 _E4M3_POW2_SPAN = 17
-_ROW_CHUNK = 4096  # rows quantized per step: bounds the fp32 temporaries to a few times one chunk
+_CHUNK_ELEMENTS = (
+    1 << 23
+)  # quantized per step: the fp32 temporaries are about 8 times this, 0.25 GiB
 # Largest finite power of two in fp32: a global scale above it is inf, and 0 * inf decodes all-zero blocks to NaN.
 _FP32_POW2_MAX = 2.0**127
 
@@ -116,6 +118,11 @@ def _pack_nibbles(codes):
     return (codes[..., 0::2] | (codes[..., 1::2] << 4)).contiguous()
 
 
+def chunk_rows(cols):
+    """Rows of a weight with `cols` columns quantized per step."""
+    return max(1, _CHUNK_ELEMENTS // cols)
+
+
 def _check_weight(weight, group):
     if weight.dim() != 2:
         raise ValueError(f"Unsloth: FP4 quantization needs a 2-D weight, got {tuple(weight.shape)}")
@@ -195,8 +202,9 @@ def nvfp4_quantize_weight(weight, method = None):
     g = g.clamp(max = _FP32_POW2_MAX)
     packed = torch.empty((N, K // 2), dtype = torch.uint8, device = weight.device)
     scales = torch.empty((N, K // NVFP4_GROUP), dtype = torch.float8_e4m3fn, device = weight.device)
-    for r0 in range(0, N, _ROW_CHUNK):
-        r1 = min(N, r0 + _ROW_CHUNK)
+    step = chunk_rows(K)
+    for r0 in range(0, N, step):
+        r1 = min(N, r0 + step)
         blocks = weight[r0:r1].to(torch.float32).view(r1 - r0, K // NVFP4_GROUP, NVFP4_GROUP)
         bmax = blocks.abs().amax(dim = -1)
         q, s = _nvfp4_pick_scales(blocks, bmax, g, method)
@@ -218,8 +226,9 @@ def mxfp4_quantize_weight(weight, method = None):
     packed = torch.empty((N, K // 2), dtype = torch.uint8, device = weight.device)
     exps = torch.empty((N, G), dtype = torch.int16, device = weight.device)
     nonzero = torch.empty((N, G), dtype = torch.bool, device = weight.device)
-    for r0 in range(0, N, _ROW_CHUNK):
-        r1 = min(N, r0 + _ROW_CHUNK)
+    step = chunk_rows(K)
+    for r0 in range(0, N, step):
+        r1 = min(N, r0 + step)
         w = weight[r0:r1].to(torch.float32).view(r1 - r0, G, MXFP4_GROUP)
         bmax = w.abs().amax(dim = -1)
         e = torch.floor(torch.log2(bmax.clamp(min = 2.0**-126))) - 2

@@ -176,9 +176,14 @@ def test_auto_offload_keeps_a_model_that_fits_in_fp4(tmp_path, monkeypatch, fmt)
         )[0]
 
     assert layers(1536, 512) > 0
+    dense = layers(800, 16)
     with oq.onthefly_fp4_loading(fmt):
         assert layers(1536, 512) == 0
-        assert 0 < layers(1200, 16) < layers(800, 16)
+        # Quantizing the largest weight takes more than the 16 MiB asked for: leave room for the load itself.
+        assert 0 < layers(900, 16) < layers(800, 16)
+        # When no count keeps that much free, the 16-bit plan decides.
+        monkeypatch.setattr(oq, "_QUANTIZE_CHUNK_COPIES", 100)
+        assert layers(800, 16) == dense
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
