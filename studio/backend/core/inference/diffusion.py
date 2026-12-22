@@ -599,6 +599,7 @@ from .diffusion_denoiser_prequant import (
     PIPELINE_SEED_DECLINED,
     denoiser_prequant_cached,
     denoiser_prequant_source,
+    hosted_int8_takes_loras,
     pipeline_seed_supported,
     prequant_artifact_label,
 )
@@ -1433,7 +1434,7 @@ def _load_lora_specs(pipe: Any) -> list:
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, _LOAD_LORA_SPECS_ATTR, ()) or ()]
 
 
-# Adapters baked into a quantized single file; ``_unsloth_loras_baked`` also stays set after a declined quantize.
+# Adapters baked into weights that arrived quantized (a single file, the hosted int8 denoiser); ``_unsloth_loras_baked`` also stays set after a declined quantize.
 _QUANT_FILE_LORA_BAKE_ATTR = "_unsloth_quant_file_loras_baked"
 # ``(module, adapter, base)`` for every baked LoRA scale held as a device tensor; ``base`` is lora_alpha / r.
 _PINNED_LORA_SCALES_ATTR = "_unsloth_pinned_lora_scales"
@@ -9793,7 +9794,8 @@ class DiffusionBackend:
             mode = TQ_AUTO if auto else normalize_transformer_quant(raw)
             if mode is None:
                 return None
-            if _has_active_lora(loras):
+            lora = _has_active_lora(loras)
+            if lora and not hosted_int8_takes_loras(fam):
                 return None
             # 'balanced' group-offload hooks refuse torchao weights. low_vram / cpu_offload (whole-module) seed on the
             # host when the weights survive, only the winning rung (a lower one would change the runtime's scheme),
@@ -9805,6 +9807,8 @@ class DiffusionBackend:
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
+                    if lora:
+                        return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
                         fam,
@@ -9890,9 +9894,16 @@ class DiffusionBackend:
                     join_probe_table_prewarm(probe, discard = True)
                 if scheme is None or scheme == TQ_AUTO:
                     return None
+                # Adapters go onto a torchao int8 file, as on a ComfyUI one; another pick keeps the dense build.
+                if lora and (
+                    scheme != TQ_INT8
+                    or native_quant_scheme(target, scheme, family = getattr(fam, "name", None))
+                    is not None
+                ):
+                    return None
                 # Under auto, a rung whose plan still offloads yields to the next resident rung; an explicit scheme is never swapped, only honored or refused.
                 rungs: list[str] = [scheme]
-                if auto and not forced_offload:
+                if auto and not forced_offload and not lora:
                     try:
                         from .diffusion_transformer_quant import auto_scheme_candidates
                         below = list(
@@ -15124,9 +15135,12 @@ class DiffusionBackend:
                     split_refine = _SplitPreviewRefine()
                     split_expected = _layer_split_expected(pipe, plan, split_refine)
                     # A torchao (or torchao-free resident) int8 DiT must be compiled: eager is ~30x slower, losing to GGUF.
-                    if comfy_compile and _has_active_lora(loras):
+                    # The hosted int8 denoiser arrives quantized, like a ComfyUI file.
+                    if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
+                        loras
+                    ):
                         split_refine.clear()
-                        # A quantized single file bakes its adapters before the compile; a new adapter set reloads.
+                        # Quantized weights take their adapters before the compile; a new adapter set reloads.
                         baked = self._resolve_lora_set(
                             [(i, w) for (i, w) in loras if w != 0],
                             family = getattr(fam, "name", None),
@@ -15156,9 +15170,9 @@ class DiffusionBackend:
                         )
                         if not quant_merged:
                             logger.info(
-                                "diffusion.lora_bake: %d adapter(s) attached to the ComfyUI-quantized transformer "
-                                "before the compile",
+                                "diffusion.lora_bake: %d adapter(s) attached to the %s transformer before the compile",
                                 len(baked),
+                                "ComfyUI-quantized" if comfy_compile else "hosted int8",
                             )
                     quant_forces_compile = (
                         transformer_quant_engaged is not None or comfy_compile

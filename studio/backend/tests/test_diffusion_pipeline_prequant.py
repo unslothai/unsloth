@@ -20,6 +20,7 @@ except ImportError:
     from _torchao_installed import needs_torchao
 
 from core.inference import diffusion as dmod
+from core.inference import diffusion_denoiser_prequant as denoiser_mod
 from core.inference import diffusion_prequant as pqmod
 from core.inference import diffusion_transformer_quant as tqmod
 from core.inference.diffusion import DiffusionBackend
@@ -397,6 +398,38 @@ def test_a_baked_lora_keeps_the_dense_path(monkeypatch):
     backend = _settle_backend(monkeypatch)
     assert _settle(backend, loras = [("adapter", 0.8)]) is None
     assert _settle(backend, loras = [("adapter", 0.0)]) == "fp8"
+
+
+LORA = [("adapter", 0.8)]
+
+
+def test_a_lora_load_reads_the_hosted_int8_denoiser(monkeypatch):
+    """The plain load of this pick already fetched it; the released bf16 denoiser is a second, larger download."""
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    assert _settle(backend, loras = LORA) == "int8"
+    assert _settle(backend, loras = LORA, transformer_quant = "int8") == "int8"
+
+
+def test_a_lora_load_on_an_offloaded_plan_reads_the_hosted_int8_denoiser(monkeypatch):
+    backend = _settle_backend(monkeypatch, scheme = "int8", offload = "group")
+    monkeypatch.setattr(dmod, "torchao_survives_plan", lambda *_a, **_k: True)
+    monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
+    assert _settle(backend, loras = LORA) == "int8"
+
+
+@pytest.mark.parametrize("why", ["switch", "family", "rocm", "native"])
+def test_a_lora_load_keeps_the_dense_path_where_adapters_cannot_attach(monkeypatch, why):
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
+    elif why == "family":
+        monkeypatch.setattr(denoiser_mod, "_HOSTED_INT8_LORA_FAMILIES", frozenset(), raising = False)
+    elif why == "rocm":
+        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    else:
+        monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: "int8")
+    assert _settle(backend, loras = LORA) is None
 
 
 def test_balanced_keeps_the_released_weights(monkeypatch):
@@ -950,6 +983,44 @@ def test_a_seeded_denoiser_engages_the_quant_without_a_second_conversion(fake_ru
     assert seed["scheme"] == "fp8"
     assert seed["min_features"] == dmod.DEFAULT_MIN_LINEAR_FEATURES
     assert seed["cache_dir"] == dmod.hub_cache_dir()
+
+
+@pytest.mark.parametrize("policy", ["none", "group"])
+def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
+    fake_runtime, monkeypatch, policy
+):
+    """No second quantize: a resident denoiser merges the adapters into its codes, a streamed one keeps them as layers."""
+    backend, spy = _load_backend(monkeypatch, offload = policy)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme: plan)
+    events: list = []
+    baked = (("styleA", "/a.safetensors", 0.8),)
+    monkeypatch.setattr(DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: baked)
+    monkeypatch.setattr(
+        dmod.lora_files,
+        "load_adapter",
+        lambda pipe, path, name, family: events.append(("attach", path, name, family)),
+    )
+    monkeypatch.setattr(
+        dmod.lora_files, "set_adapter_weights", lambda _p, names, w: events.append((names, w))
+    )
+    monkeypatch.setattr(
+        dmod.lora_quant_merge, "merge", lambda *_a, **_k: events.append("merged") or True
+    )
+    monkeypatch.setattr(
+        dmod, "apply_speed_optims", lambda *_a, **_k: events.append("speed layer") or {}
+    )
+    status = _load(backend, _pipeline_prequant_planned = "int8", loras = [("styleA", 0.8)])
+
+    assert events[: 4 if policy == "none" else 3] == [
+        ("attach", "/a.safetensors", "styleA", "z-image"),
+        (["styleA"], [0.8]),
+        *(["merged"] if policy == "none" else []),
+        "speed layer",
+    ]
+    assert spy.quantised == [] and spy.restored == []
+    assert status["transformer_quant"] == "int8"
+    pipe = backend._state.pipe
+    assert pipe._unsloth_loras == baked and pipe._unsloth_loras_baked is True
 
 
 def test_the_resolved_record_names_the_hosted_file(fake_runtime, monkeypatch):

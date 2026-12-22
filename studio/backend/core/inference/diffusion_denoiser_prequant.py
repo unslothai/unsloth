@@ -6,6 +6,7 @@ torch-free at import"""
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
 
 from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
@@ -22,6 +23,21 @@ _UNSEEDABLE_PIPELINE_FAMILIES = (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
 def pipeline_seed_supported(fam: Any) -> bool:
     name = str(getattr(fam, "name", "") or "")
     return bool(name) and name not in _UNSEEDABLE_PIPELINE_FAMILIES
+
+
+HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
+# Not every hosted family: MiniMax-H3-Image merges adapters into its dense weights, the rest are not checked.
+_HOSTED_INT8_LORA_FAMILIES = frozenset(
+    {"flux.3-klein", "flux.3-klein-base", "krea-2", "qwen-image-2.1", "z-image"}
+)
+
+
+def hosted_int8_takes_loras(fam: Any) -> bool:
+    """Whether a load that names LoRAs may put them on the hosted int8 denoiser instead of fetching the released bf16
+    one to quantize it again. ``UNSLOTH_DIFFUSION_HOSTED_INT8_LORA=0``: always the released one."""
+    if (os.environ.get(HOSTED_INT8_LORA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return getattr(fam, "name", None) in _HOSTED_INT8_LORA_FAMILIES
 
 
 def denoiser_prequant_source(
