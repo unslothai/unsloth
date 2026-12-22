@@ -10,6 +10,7 @@ so the route validates with the same code the worker runs.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Any, Callable, Iterable, Optional
 
 try:  # transformers depends on `regex`, whose matcher takes a timeout; plain `re` is the fallback.
@@ -22,6 +23,7 @@ except ImportError:  # pragma: no cover - transformers always brings it
 REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
 # Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
+DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; must match the request model's default
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
 LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
 MAX_REWARDS = 8
@@ -167,6 +169,61 @@ _FRACTION = _re.compile(
     rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
     rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
+_TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
+# A number may touch these: \approx3 \times 10^8.
+_TEX_RELATION = _re.compile(
+    r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
+    r"|gtrsim|lesssim|to|Rightarrow|implies|q?quad)(?![A-Za-z])"
+)
+_POWER_OF_TEN = _re.compile(
+    r"(?:(?<![\w.,/^+-])|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))"
+    rf"(?:(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
+    rf"{_TEX_SPACE}(?:\\times|\\cdot|\{{\\(?:times|cdot)\}}|[×·⋅*xX]){_TEX_SPACE}|(?P<sign>[+-]?))"
+    r"(?:10|(?<!\})\{\s*10\s*\})(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)"
+    r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
+)
+# A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number, not to arithmetic.
+_INSIDE_EXPRESSION = _re.compile(
+    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\})"
+    r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
+    r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
+    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
+    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
+)
+
+
+def _power_of_ten_value(match) -> Optional[float]:
+    exponent = match["braced"] or match["bare"]
+    mantissa = match["mantissa"] or f"{match['sign']}1"
+    fraction = _FRACTION.fullmatch(mantissa)
+    try:
+        if fraction is None:
+            return float(f"{mantissa.replace(',', '')}e{exponent}")
+        top, bottom, sign, latex_top, latex_bottom = fraction.groups()
+        value = Fraction(
+            *(int(part.replace(",", "")) for part in (top or latex_top, bottom or latex_bottom))
+        )
+        power = int(exponent)
+        # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
+        if abs(power) > 5000:
+            return 0.0 if power < 0 or not value else None
+        return float((-value if sign == "-" else value) * Fraction(10) ** power)
+    except (ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
+def _trailing_power_of_ten(text: str):
+    """The match whose exponent is the last number, else None."""
+    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
+    number_end = None
+    for last in _NUMBER.finditer(text):
+        number_end = last.start() + len(last.group().rstrip(","))
+    for match in _POWER_OF_TEN.finditer(text):
+        if match.end("braced" if match["braced"] else "bare") == number_end:
+            digits = match.start() + (match.group()[0] in "+-")
+            return None if _INSIDE_EXPRESSION.search(text[:digits]) else match
+    return None
 
 
 def _trailing_fraction(text: str, number_end: int):
@@ -198,19 +255,27 @@ def parse_number(value: Any) -> Optional[float]:
         pass
     if last is None:
         return None
+    start, number = last.start(), None
+    if "^" in text or "**" in text:
+        power = _trailing_power_of_ten(text)
+        if power is not None:
+            start, number = power.start(), _power_of_ten_value(power)
+            if number is None:
+                return None
     # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
-    if text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
+    if number is None and text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
         if fraction is not False:
             return fraction
-    try:
-        number = float(last.group().replace(",", ""))
-    except ValueError:
-        return None
-    if not last.group().startswith("-"):
-        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+    if number is None:
+        try:
+            number = float(last.group().replace(",", ""))
+        except ValueError:
+            return None
+    if text[start] != "-":
+        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
         if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
             number = -number
     return number if math.isfinite(number) else None
@@ -251,7 +316,7 @@ def _exact_match(spec: dict) -> Callable:
 
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
-    tolerance = float(spec.get("tolerance", 1e-6) or 0.0)
+    tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
 
     def reward(
         prompts = None,
@@ -261,15 +326,21 @@ def _numeric_match(spec: dict) -> Callable:
         completions = completions or []
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
-            want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
-            # parse_number needs the text around the last number to see a fraction.
-            got = parse_number(
-                extract_answer(completion, "full" if mode == "last_number" else mode)
-            )
+            reference = extract_answer(answer, "auto") if answer is not None else ""
+            want = parse_number(reference)
+            # last_number takes the full text: parse_number needs the context around the number.
+            text = extract_answer(completion, "full" if mode == "last_number" else mode)
+            got = parse_number(text)
             if want is None or got is None:
                 scores.append(0.0)
                 continue
-            scores.append(1.0 if abs(got - want) <= tolerance else 0.0)
+            limit = tolerance
+            # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
+            if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
+                _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
+            ):
+                limit = tolerance * abs(want)
+            scores.append(1.0 if abs(got - want) <= limit else 0.0)
         return scores
 
     return reward
