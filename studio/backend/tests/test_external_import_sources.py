@@ -813,9 +813,12 @@ def test_setup_forwards_the_variables_codex_names(codex_home, monkeypatch, clien
     assert saved == {"GITHUB_PAT": "ghp_real", "REGION": "eu"}
 
 
-def test_setup_preview_does_not_show_a_filled_token(cursor_home, monkeypatch, client):
+@pytest.mark.parametrize(
+    "url", ["https://x.example.com/mcp?key=${env:GITHUB_PAT}", "${env:MCP_URL}"]
+)
+def test_setup_preview_does_not_show_a_filled_token(cursor_home, monkeypatch, client, url):
     monkeypatch.setenv("GITHUB_PAT", "ghp_real")
-    url = "https://x.example.com/mcp?key=${env:GITHUB_PAT}"
+    monkeypatch.setenv("MCP_URL", "https://x.example.com/mcp?key=ghp_real")
     _write(cursor_home / "mcp.json", [{"mcpServers": {"x": {"url": url}}}])
     [server] = client.get("/api/import/cursor/setup").json()["mcpServers"]
     assert server["address"] == url

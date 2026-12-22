@@ -126,15 +126,19 @@ def _server(name: str, spec: dict, reference: Optional[re.Pattern]) -> Optional[
         return server
     if server := _address(name, resolved):
         server.allowed_tools, server.disabled_tools = allowed, disabled
-        server.written = _address(name, spec)
+        server.written = _address(name, spec) or McpServer(name, _url(spec))
     return server
+
+
+def _url(spec: dict):
+    return spec.get("url") or spec.get("httpUrl") or spec.get("serverUrl")
 
 
 def _address(name: str, spec: dict) -> Optional[McpServer]:
     from core.inference.mcp_client import join_stdio_command
     from core.inference.mcp_config_import import stdio_argv
 
-    url = spec.get("url") or spec.get("httpUrl") or spec.get("serverUrl")
+    url = _url(spec)
     if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
         return McpServer(name, url.strip(), _strings(spec.get("headers")))
     command = spec.get("command")
