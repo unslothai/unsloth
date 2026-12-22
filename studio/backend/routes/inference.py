@@ -23,6 +23,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -3927,6 +3928,8 @@ from models.inference import (
     PromptUpsamplerPreviewResponse,
     DiffusionGenerateProgressResponse,
     DiffusionStatusResponse,
+    ChatImageModelRow,
+    ChatImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
@@ -7159,6 +7162,10 @@ async def _select_request_tools(
             # The tools run on a worker thread and hand the render back to this loop.
             remember_server_loop(asyncio.get_running_loop())
             tools += media_tools
+    if tools_on and ui_events and payload.enabled_tools is not None:
+        from core.inference.task_list import TOOL as TASK_LIST_TOOL, TOOL_NAME as TASK_LIST_NAME
+        if TASK_LIST_NAME in payload.enabled_tools:
+            tools.append(TASK_LIST_TOOL)
     tools = [
         tool
         for tool in tools
@@ -30956,6 +30963,9 @@ def _parse_stt_context_length_query(value: Any) -> int:
     return validate_stt_context_length(value)
 
 
+STT_VOCABULARY_HEADER = "X-Unsloth-Vocabulary"
+
+
 @studio_router.post("/audio/transcribe/raw")
 async def transcribe_audio_raw(
     request: Request,
@@ -30970,6 +30980,9 @@ async def transcribe_audio_raw(
     title: str = Query("Recording", max_length = 255),
     context_length: Annotated[int, BeforeValidator(_parse_stt_context_length_query)] = 0,
     timestamps: bool = False,
+    vocabulary: Annotated[
+        Optional[str], Header(alias = STT_VOCABULARY_HEADER, max_length = 4096)
+    ] = None,
 ):
     """Transcribe a raw audio body without base64 or JSON conversion overhead; ``timestamps``
     adds whisper.cpp's segments (audio.cpp models that always time their text return them anyway)."""
@@ -30980,6 +30993,9 @@ async def transcribe_audio_raw(
         if size > _MAX_AUDIO_RAW_BYTES:
             raise HTTPException(status_code = 413, detail = "Audio is too large.")
         chunks.append(chunk)
+    from core.inference.stt_capabilities import vocabulary_prompt
+
+    prompt = vocabulary_prompt(vocabulary)
     if stream:
         from core.inference.transcript_stream import stream_transcript
         raw = b"".join(chunks)
@@ -30995,6 +31011,7 @@ async def transcribe_audio_raw(
                     device,
                     on_progress,
                     context_length = context_length,
+                    prompt = prompt,
                 ),
                 title,
             ),
@@ -31018,6 +31035,7 @@ async def transcribe_audio_raw(
             device,
             context_length = context_length,
             timestamps = timestamps,
+            prompt = prompt,
         )
         _served_model = str(result.get("model") or "")
         api_monitor.relabel(monitor_id, public_model_id(_served_model) or _served_model)
@@ -58862,7 +58880,11 @@ async def load_diffusion_model_gated(
             needs_gpu = False
 
         owner = current_account_id()
-        generator_pick = request.display_repo_id or request.model_path
+        from core.inference.chat_image_models import generator_name
+
+        generator_pick = generator_name(
+            request.display_repo_id or request.model_path, request.gguf_filename
+        )
 
         def _remember_loaded_generator(family):
             from core.inference.chat_media_swap import remember_image_model
@@ -61204,6 +61226,42 @@ async def unload_diffusion_model(
     return answer
 
 
+def _may_name_image_generator(via_api_key: bool) -> bool:
+    return not via_api_key and account_access.account_scope() is None
+
+
+@studio_router.get("/images/chat-models", response_model = ChatImageModelsResponse)
+async def chat_image_model_list(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    if not _may_name_image_generator(via_api_key):
+        return ChatImageModelsResponse()
+
+    def read() -> list[ChatImageModelRow]:
+        from core.inference.chat_image_models import chat_image_models
+        from core.inference.media_model_index import resident_is_pick
+        from hub.utils.gguf import extract_quant_token
+
+        status = _resident_media_status("text-to-image") or {}
+        return [
+            ChatImageModelRow(
+                name = model.name,
+                repo_id = model.repo_id,
+                model_path = model.pick.model_path,
+                model_kind = model.pick.model_kind or "pipeline",
+                gguf_filename = model.pick.gguf_filename,
+                quant = extract_quant_token(model.pick.gguf_filename)
+                if model.pick.model_kind == "gguf"
+                else None,
+                loaded = resident_is_pick(status, model.pick.model_id, model.pick),
+            )
+            for model in chat_image_models()
+        ]
+
+    return ChatImageModelsResponse(models = await asyncio.to_thread(read))
+
+
 @studio_router.get("/images/status", response_model = DiffusionStatusResponse)
 async def diffusion_status(
     current_subject: str = Depends(get_current_subject),
@@ -61240,17 +61298,24 @@ async def diffusion_status(
     if status_dict.get("loaded") and status_dict.get("resident_mib") is None:
         from core.inference.gpu_residency import media_owner_held_mib
         status_dict = {**status_dict, "resident_mib": media_owner_held_mib("diffusion")}
-    from core.inference.chat_media_swap import chat_can_swap
+    from core.inference.chat_media_swap import chat_can_swap, default_image_model
 
+    can_swap = (
+        not raw_status.get("loaded")
+        and not load_id
+        and _loads_anything()
+        and not account_access.resident_hidden("chat")
+        and chat_can_swap(explicit_image = explicit_image)
+    )
+    swap_model = None
+    if can_swap and explicit_image and _may_name_image_generator(via_api_key):
+        swap_model = await asyncio.to_thread(default_image_model)
     status_dict = {
         **status_dict,
         "load_id": load_id,
         "resident_load_id": resident_load_id,
-        "chat_swap_available": not raw_status.get("loaded")
-        and not load_id
-        and _loads_anything()
-        and not account_access.resident_hidden("chat")
-        and chat_can_swap(explicit_image = explicit_image),
+        "chat_swap_available": can_swap,
+        "chat_swap_model": swap_model,
     }
     # Answered long after the resolving request ended, so no handle is in context.
     return redact_host_paths(DiffusionStatusResponse(**status_dict), via_api_key = via_api_key)

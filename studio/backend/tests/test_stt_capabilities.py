@@ -135,3 +135,16 @@ def test_speakers_are_labelled_in_the_order_they_first_speak():
         {"id": "0", "label": "Speaker 3"},
     ]
     assert caps.label_speakers(None) == []
+
+
+@pytest.mark.parametrize(
+    "header, expected",
+    [
+        (None, None),
+        ("%20%0A", None),
+        ("Unsloth%2C%20Jane%20%20Doe", "Vocabulary: Unsloth, Jane Doe."),
+        ("a%3C%7Cim_end%7C%3E%0Ab%3C%7C", "Vocabulary: a b."),
+    ],
+)
+def test_vocabulary_prompt_is_one_line_without_special_tokens(header, expected):
+    assert caps.vocabulary_prompt(header) == expected

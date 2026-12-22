@@ -239,12 +239,9 @@ def test_composer_only_queues_behind_the_current_chat():
     terminal_failure = append_failure.split(
         "if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES)", 1
     )[1]
-    assert terminal_failure.index("item.target.cancel();") < terminal_failure.index(
-        "deletePromptQueueRun(run);"
-    )
-    assert terminal_failure.index("deletePromptQueueRun(run);") < terminal_failure.index(
-        "item.target.complete();"
-    )
+    assert "holdPromptQueueRun(run);" in terminal_failure
+    assert "deletePromptQueueRun(" not in append_failure
+    assert "item.target.cancel();" not in append_failure
     assert "releaseCurrentPreStreamRun();" in CHAT_ADAPTER
     assert "releasePreStreamRunReservation(reservationToken)" in CHAT_ADAPTER
     assert "class PreStreamAwareAttachmentAdapter" in RUNTIME_PROVIDER
@@ -542,14 +539,14 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert retained_failure.index("activeItem.target.complete();") < retained_failure.index(
         "run.items.splice(activeIndex, 1);"
     )
-    assert "waitForPromptQueueTargetIdle(run);" in retained_failure
+    assert "holdPromptQueueRun(run);" in retained_failure
     local_queue_stop = _between(
         THREAD,
         "function stopLocalPromptQueueRun(run: PromptQueueRun)",
         "function stopLocalPromptQueueRunsForThreadIds(threadIds: string[])",
     )
     # #10428: a model change holds unsent local prompts for Resume instead of dropping them.
-    assert "item.blockedByModelFailure = true;" in local_queue_stop
+    assert "item.held = true;" in local_queue_stop
     assert "item.target.releaseModel();" in local_queue_stop
     assert "refreshPromptQueueTargetIdleWait(run);" in local_queue_stop
     assert "claimPreStreamRunReservation(reservationToken);" in RUNTIME_PROVIDER
@@ -717,9 +714,8 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "const trackedRunStartThreadIds = runStartThreadIdsForMessages(" in persisted_adapter
     assert "isPreStreamRunReservationCancelled(reservationToken)" in persisted_adapter
     assert persisted_adapter.count("throwIfReservationCancelled();") == 2
-    assert persisted_adapter.index(
-        "requestPromptQueueStop(persistedRunThreadIds)"
-    ) < persisted_adapter.index("notifyPromptQueueRunFailed(")
+    assert "notifyPromptQueueRunFailed(" in persisted_adapter
+    assert "requestPromptQueueStop(" not in persisted_adapter
     assert "pendingRunStartThreadIdsByMessageId" in RUNTIME_PROVIDER
     assert "localThreadId," in RUNTIME_PROVIDER
     successful_persisted_preflight = _between(
