@@ -227,7 +227,12 @@ def _check_pairs_render_apart(dataset, render) -> None:
 
     def only_call_turns_differ(chosen, rejected):
         return len(chosen) == len(rejected) and all(
-            left == right or left.get("tool_calls") or right.get("tool_calls")
+            left == right
+            or (left.get("tool_calls") and right.get("tool_calls"))
+            or (
+                (left.get("tool_calls") or right.get("tool_calls"))
+                and left["content"] == right["content"]
+            )
             for left, right in zip(chosen, rejected)
         )
 
