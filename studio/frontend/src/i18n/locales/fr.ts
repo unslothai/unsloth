@@ -4572,6 +4572,11 @@ export const fr = {
         label: "Signaler l’utilisation des jetons",
         description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
       },
+      remoteToolsOnly: {
+        label: "Ne jamais exécuter d’outils sur cet ordinateur",
+        description:
+          "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
+      },
       firstTokenWait: {
         useSettings: "Limite des paramètres",
         description: "Durée pendant laquelle cette connexion peut attendre son premier jeton. La limite des paramètres utilise la limite d’attente globale définie dans les Paramètres.",

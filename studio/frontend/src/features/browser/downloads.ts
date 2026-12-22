@@ -205,6 +205,16 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
+/** The page as fetched, when it is too big to copy as shown: its scripts would run again from the file. */
+export function withoutScripts(html: string): string {
+  const page = new DOMParser().parseFromString(html, "text/html");
+  for (const node of page.querySelectorAll("script")) node.remove();
+  for (const node of page.querySelectorAll("*")) {
+    for (const name of node.getAttributeNames()) if (/^on/i.test(name)) node.removeAttribute(name);
+  }
+  return `<!doctype html>${page.documentElement.outerHTML}`;
+}
+
 export async function savePage(html: string, url: string, title: string, temporary?: boolean): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
   const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, url);

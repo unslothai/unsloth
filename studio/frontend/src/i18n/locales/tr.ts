@@ -4708,6 +4708,11 @@ export const tr = {
         label: "Token kullanımını bildir",
         description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
       },
+      remoteToolsOnly: {
+        label: "Araçları bu bilgisayarda asla çalıştırma",
+        description:
+          "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
+      },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
         description: "Bu bağlantının ilk token için ne kadar bekleyebileceği. Ayarlar sınırı, Ayarlar'daki uygulama geneli bekleme sınırını kullanır.",

@@ -4708,6 +4708,11 @@ export const vi = {
         label: "Báo cáo mức dùng token",
         description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
       },
+      remoteToolsOnly: {
+        label: "Không bao giờ chạy công cụ trên máy tính này",
+        description:
+          "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
+      },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",
         description: "Thời gian kết nối này được chờ token đầu tiên. Giới hạn trong Cài đặt dùng giới hạn chờ chung của ứng dụng trong Cài đặt.",

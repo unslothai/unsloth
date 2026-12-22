@@ -4708,6 +4708,11 @@ export const id = {
         label: "Laporkan penggunaan token",
         description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
       },
+      remoteToolsOnly: {
+        label: "Jangan pernah jalankan alat di komputer ini",
+        description:
+          "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
+      },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",
         description: "Berapa lama koneksi ini boleh menunggu token pertamanya. Batas Pengaturan memakai batas waktu tunggu seluruh aplikasi dari Pengaturan.",

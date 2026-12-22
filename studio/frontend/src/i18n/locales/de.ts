@@ -4571,6 +4571,11 @@ export const de = {
         label: "Token-Verbrauch melden",
         description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
       },
+      remoteToolsOnly: {
+        label: "Tools nie auf diesem Computer ausführen",
+        description:
+          "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
+      },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
         description: "Wie lange diese Verbindung auf das erste Token warten darf. „Limit aus Einstellungen“ verwendet das app-weite Wartelimit aus den Einstellungen.",
