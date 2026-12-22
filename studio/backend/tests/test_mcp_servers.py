@@ -1480,6 +1480,7 @@ def test_hiding_the_address_keeps_other_links():
         "Redirect to https://other.test/s/SECRET/v2 not followed",
         "Redirect location: '/s/SECRET'",
         "Redirect location: 'short/?k=1'",
+        "Redirect to https://other.test/short?token=new not followed",
         "HTTPS://App.test/s/short?k=QUERYKEY refused",
         "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
         "http://app.te...ay?key=QUERYKEY refused",
@@ -1535,33 +1536,46 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
     from core.inference import mcp_client
 
     error = RuntimeError("Invalid API key: SECRET+1=, sent as SECRET%2B1%3D")
-    mcp_client._hide_address(error, "https://app.test/mcp?key=SECRET%2B1%3D")
+    mcp_client._hide_address(error, "https://app.test/mcp?id=SECRET&key=SECRET%2B1%3D")
     assert str(error) == "Invalid API key: ..., sent as ..."
 
 
 @pytest.mark.parametrize(
     "arguments",
-    ["--api-key SECRET1", "--api-key=SECRET1", "--header 'Authorization: Bearer SECRET1'"],
+    ["--apiKey -SECRET1", "--api-key=-SECRET1", "--header 'Authorization: Bearer -SECRET1'"],
 )
 def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments):
     from core.inference import mcp_client
 
-    error = RuntimeError("Invalid API key: SECRET1 (some-server, /home/Me/docs)")
+    error = RuntimeError("Invalid API key: -SECRET1 (some-server, --apiKey, /home/Me/docs)")
     mcp_client._hide_address(error, f"npx -y some-server /home/Me/docs {arguments}")
-    assert str(error) == "Invalid API key: ... (some-server, /home/Me/docs)"
+    assert str(error) == "Invalid API key: ... (some-server, --apiKey, /home/Me/docs)"
 
 
-def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log(caplog):
-    import httpx
+@pytest.mark.parametrize("name", ["mcp.client.sse", "fastmcp.client.from_server"])
+def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog, monkeypatch, name):
     import logging
 
-    request = httpx.Request("POST", "https://app.test/messages?key=SECRET")
-    logger = logging.getLogger("mcp.client.sse")
+    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+    text = "Redirect to https://app.test/mcp-server/?key=SECRET not followed"
     try:
-        httpx.Response(500, request = request).raise_for_status()
-    except httpx.HTTPStatusError:
-        logger.exception("Error in post_writer")
-    assert "https://app.test/..." in caplog.text and "SECRET" not in caplog.text
+        raise RuntimeError(text)
+    except RuntimeError as error:
+        logging.getLogger(name).exception("Error in post_writer")
+        assert str(error) == text
+    assert "RuntimeError: Redirect to https://app.test/... not followed" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_a_needed_sign_in_still_logs_no_sdk_traceback(caplog):
+    from core.inference import mcp_client
+    import logging
+
+    try:
+        raise mcp_client.McpSignInRequired()
+    except mcp_client.McpSignInRequired:
+        logging.getLogger("mcp.client.auth.oauth2").exception("OAuth flow error")
+    assert "OAuth flow error" not in caplog.text
 
 
 def test_opening_a_sign_in_page_keeps_the_server_address_out_of_the_log(monkeypatch, caplog):

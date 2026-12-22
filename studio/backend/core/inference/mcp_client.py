@@ -564,15 +564,15 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
             data.message = rewrite(data.message)
 
 
-# Words such as "mcp-server", flags, files and packages.
-_NOT_A_KEY = re.compile(r"[a-z._-]+|-.*|.*[/\\@].*")
+# Words such as "mcp-server", then a command's flags, files and packages.
+_NOT_A_KEY = re.compile(r"[a-z._-]+|--.*|.*[/\\@].*")
 
 
 def _hide_address(error: BaseException, url: str) -> None:
-    """Hides what could be a key: a URL sharing a key-like piece with the app's address (a redirect can move
-    one), or on the app's host with a query, keeps its host only. The piece on its own is dropped.
-    Other URLs stay: a docs link, or the address a redirect says to use instead."""
-    exe = host = ""
+    """Hides what could be a key. A URL with a query, or sharing a key-like piece with the app's address (a
+    redirect can move one), keeps its host only, and the piece on its own is dropped. Other URLs stay: a
+    docs link, or the address a redirect says to use instead."""
+    exe = ""
     if is_stdio(url):
         try:
             exe, *args = parse_stdio_command(url)
@@ -581,7 +581,7 @@ def _hide_address(error: BaseException, url: str) -> None:
         words, values = [word for arg in args for word in re.split(r"[=:\s]", arg)], []
     else:
         parts = urlsplit(url)
-        userinfo, _, host = parts.netloc.rpartition("@")
+        userinfo = parts.netloc.rpartition("@")[0]
         words = parts.path.split("/")
         values = [p.partition("=")[2] or p for p in parts.query.split("&")] + userinfo.split(":")
     values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
@@ -589,15 +589,14 @@ def _hide_address(error: BaseException, url: str) -> None:
     private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
 
     def hide(match):
-        ours = match[2] is None or match[2].lower() == host.lower()
-        named = (ours and "?" in match[0]) or any(piece in match[0] for piece in private)
+        named = "?" in match[0] or any(piece in match[0] for piece in private)
         return _host_only(match) if named else match[0]
 
     def rewrite(text):
         if exe:
             text = text.replace(exe, _without_value(exe))
         text = _URL_IN_TEXT.sub(hide, text)
-        for piece in private:
+        for piece in sorted(private, key = len, reverse = True):
             text = text.replace(piece, "...")
         return text
 
@@ -608,19 +607,13 @@ class _HideAddresses(logging.Filter):
     """The libraries' own lines name the address: one refused, redirected, or opened for sign-in."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg, record.args = _URL_IN_TEXT.sub(_host_only, record.getMessage()), None
+        text = record.getMessage()
         if record.exc_info and record.exc_info[1]:
-            _rewrite_error(record.exc_info[1], lambda text: _URL_IN_TEXT.sub(_host_only, text))
+            # Only the log: the error itself still goes to the user, who may need a redirect's target.
+            text += "\n" + logging.Formatter().formatException(record.exc_info)
+            record.exc_info = None
+        record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
         return True
-
-
-for _name in (
-    "mcp.client.streamable_http",
-    "mcp.client.sse",
-    "mcp.client.auth.oauth2",
-    "fastmcp.client.auth.oauth",
-):
-    logging.getLogger(_name).addFilter(_HideAddresses())
 
 
 def _remote_pauses_local_mcp() -> bool:
@@ -1195,6 +1188,16 @@ class _QuietSignInRequired(logging.Filter):
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietSignInRequired())
+# After the filter above, which needs the error itself.
+for _name in (
+    "mcp.client.streamable_http",
+    "mcp.client.sse",
+    "mcp.client.auth.oauth2",
+    "fastmcp.client.auth.oauth",
+    # What a server sends as log messages.
+    "fastmcp.client.from_server",
+):
+    logging.getLogger(_name).addFilter(_HideAddresses())
 
 
 def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optional[str]) -> None:
