@@ -319,8 +319,8 @@ jobs:
           BASE_URL: http://127.0.0.1:18895
         run: python tests/studio/studio_api_smoke.py
 
-      # The update phase reuses this install, and uninstall.ps1 must delete every file, so leftover
-      # llama-server.exe or studio processes after a bash kill are stopped here or fail.
+      # The update phase reuses this install, and uninstall.ps1 must delete every file, so studio
+      # and llama-server.exe are stopped here, or the step fails.
       - name: Stop API-phase Unsloth
         id: api_stop
         if: always()
@@ -334,7 +334,7 @@ jobs:
               Where-Object { $_.Path -and ($_.Path -ieq $root -or $_.Path -ilike "$root\*") }
           }
           Get-UnslothProcess | ForEach-Object {
-            Write-Host "stopping leftover $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
+            Write-Host "stopping $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
           }
           Start-Sleep -Seconds 2
