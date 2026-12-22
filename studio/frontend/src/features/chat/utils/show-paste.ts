@@ -29,6 +29,12 @@ export function stepShownPaste(
   return paste.undone ? paste.before : paste.after;
 }
 
+/** A new paste ends any redo, as typing does. */
+export function recordShownPaste(pastes: ShownPaste[], paste: ShownPaste): void {
+  const shown = pastes.filter(({ undone }) => !undone);
+  pastes.splice(0, pastes.length, ...shown.slice(1 - MAX_UNDONE_PASTES), paste);
+}
+
 export function showPasteInBox(
   input: HTMLTextAreaElement,
   text: string,
@@ -53,8 +59,7 @@ export function showPasteInBox(
   const paste = { before, after, undone: false, card };
   const known = watched.get(input);
   if (known) {
-    known.push(paste);
-    if (known.length > MAX_UNDONE_PASTES) known.shift();
+    recordShownPaste(known, paste);
     return;
   }
   const pastes: ShownPaste[] = [paste];
