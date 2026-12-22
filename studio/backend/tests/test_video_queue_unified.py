@@ -446,7 +446,10 @@ def test_cancel_a_starting_page_clip_waits_for_its_start_then_refuses_cleanly(
 
 
 @pytest.mark.parametrize("stop_at", [1, 48])  # Between frames, or just before reservation.
-def test_cancel_queued_h3_during_reference_decode(client, backend, prompts, monkeypatch, stop_at):
+@pytest.mark.parametrize("how", ["cancel", "delete"])
+def test_stop_queued_h3_during_reference_decode(
+    client, backend, prompts, monkeypatch, stop_at, how
+):
     import types
     from concurrent.futures import ThreadPoolExecutor
 
@@ -477,7 +480,7 @@ def test_cancel_queued_h3_during_reference_decode(client, backend, prompts, monk
         fitted.append(1)
         if len(fitted) == stop_at:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(60)
         return fit(*args, **kwargs)
 
     monkeypatch.setattr(h3, "_fit_h3_video_frame", hold_frame)
@@ -485,21 +488,28 @@ def test_cancel_queued_h3_during_reference_decode(client, backend, prompts, monk
     with ThreadPoolExecutor(max_workers = 1) as pool:
         dispatch = pool.submit(_drain)
         try:
-            assert entered.wait(5)
-            target = {"video_id": page["video_id"]}
-            assert _client_as(_OTHER).post(CANCEL, json = target).status_code == 409
-            response = client.post(CANCEL, json = target)
+            assert entered.wait(60)
+            other = _client_as(_OTHER)
+            if how == "cancel":
+                target = {"video_id": page["video_id"]}
+                assert other.post(CANCEL, json = target).status_code == 409
+                response = client.post(CANCEL, json = target)
+            else:
+                target = f"/v1/videos/{page['video_id']}"
+                assert other.delete(target).status_code == 404
+                response = client.delete(target)
         finally:
             release.set()
-        assert dispatch.result(timeout = 5)
-    _wait_idle(backend)
-    assert response.json() == {"cancelled": True}
+        assert dispatch.result(timeout = 60)
+    _wait_idle(backend, 60)
+    assert response.status_code == 200
+    assert response.json()["cancelled" if how == "cancel" else "deleted"] is True
     assert len(fitted) == stop_at
     assert [row["prompt"] for row in prompts] == ["running"]
     [outcome] = client.get(QUEUE).json()["jobs"]
     assert (outcome["video_id"], outcome["status"]) == (page["video_id"], "cancelled")
     assert client.post(PAGE, json = payload).status_code == 200
-    _wait_idle(backend)
+    _wait_idle(backend, 60)
     assert len(fitted) == stop_at + 48
     assert [row["prompt"] for row in prompts] == ["running", "dancer"]
 

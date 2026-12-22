@@ -2647,8 +2647,7 @@ class _QueuedAccountDisabled(Exception):
 
 
 async def _reserve_page_video(backend, queued_account: Optional[AccountContext], kwargs: dict):
-    """Prepare and reserve a Video page clip. While a queued clip with reference videos is still being
-    prepared, Cancel can end the attempt (``entry.reference_start``) instead of waiting for it."""
+    """Start a Video page clip; ``entry.reference_start`` lets Cancel end a queued one's reference decode."""
     entry = None
     if (
         queued_account is not None
@@ -2673,7 +2672,7 @@ async def _reserve_page_video(backend, queued_account: Optional[AccountContext],
 
 
 class _ReferenceStartCancelled(Exception):
-    """Cancel ended a queued clip's start while its reference videos were being prepared."""
+    pass
 
 
 def _begin_video_generate(
@@ -2701,7 +2700,7 @@ def _begin_video_generate(
 
     def commit() -> None:
         _still_active()
-        # Under the backend lock: either Cancel already won, or it now waits for the reservation.
+        # Under the backend lock, so Cancel either already won or waits for the reservation.
         if not reference_start.set_running_or_notify_cancel():
             raise _ReferenceStartCancelled()
 
@@ -3422,7 +3421,7 @@ async def _cancel_queued_or_running(video_id: Optional[str]) -> bool:
 
     queued = _own_queued_video(video_id) if video_id is not None else None
     if queued is not None and queued.starting:
-        if not await _await_queued_start(queued, stop_references = True):
+        if not await _await_queued_start(queued):
             raise HTTPException(status_code = 409, detail = "The video is starting; retry shortly.")
         queued = _own_queued_video(video_id)
     if queued is not None:
@@ -3717,10 +3716,11 @@ async def _settle_failed_queued_video(entry: _QueuedVideo, exc: BaseException) -
         entry.starting = False
 
 
-async def _await_queued_start(entry: _QueuedVideo, *, stop_references: bool = False) -> bool:
+async def _await_queued_start(entry: _QueuedVideo) -> bool:
+    """True once the entry can be dropped: its start settled, or was stopped before the reservation."""
     deadline = _time.monotonic() + _DELETE_SETTLE_TIMEOUT_S
     while entry.starting and _time.monotonic() < deadline:
-        if stop_references and entry.reference_start is not None and entry.reference_start.cancel():
+        if entry.reference_start is not None and entry.reference_start.cancel():
             return True
         await asyncio.sleep(0.05)
     return not entry.starting
@@ -3798,7 +3798,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
             await arun_as(entry.account, start)
             started = True
         except _ReferenceStartCancelled:
-            # The owner already removed the entry and recorded its cancelled outcome.
+            # Cancel / DELETE already dropped the entry and recorded its outcome.
             return _QUEUE_MOVED
         except _QueuedAccountDisabled:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
