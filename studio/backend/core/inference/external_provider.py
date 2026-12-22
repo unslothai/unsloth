@@ -8212,7 +8212,9 @@ class ExternalProviderClient:
                     models = _slim_openrouter_models({"data": listed})
             except (httpx.HTTPError, ValueError) as exc:
                 if cached:
-                    logger.warning("%s catalog refresh failed, serving cache: %s", self.provider_type, exc)
+                    logger.warning(
+                        "%s catalog refresh failed, serving cache: %s", self.provider_type, exc
+                    )
                     # Back off, or every waiter queued behind a timed-out refresh retries in turn.
                     _openrouter_catalog[cache_key] = (
                         time.monotonic() + _OPENROUTER_CATALOG_RETRY_S,

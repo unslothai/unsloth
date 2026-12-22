@@ -38,7 +38,11 @@ class _DeepSeekLikeServer(BaseHTTPRequestHandler):
         self.wfile.write(_SSE)
 
 
-async def _chat(base_url: str, model: str, provider_type: str = "deepseek") -> str:
+async def _chat(
+    base_url: str,
+    model: str,
+    provider_type: str = "deepseek",
+) -> str:
     import routes.inference as ri
     from starlette.requests import Request
 
@@ -169,7 +173,11 @@ def _sent_gateway_user_content(model: str):
         httpd.server_close()
         thread.join(timeout = 10)
     assert "a cat" in streamed
-    posts = [(path, body) for path, body in _CustomGatewayServer.seen if path.endswith("/chat/completions")]
+    posts = [
+        (path, body)
+        for path, body in _CustomGatewayServer.seen
+        if path.endswith("/chat/completions")
+    ]
     assert len(posts) == 1
     [user] = [m for m in posts[0][1]["messages"] if m["role"] == "user"]
     return user["content"]
@@ -217,15 +225,24 @@ def test_deepseek_v4_pro_gets_a_visible_placeholder_for_the_image():
 def test_caller_image_gate_honors_the_live_model_capabilities():
     from routes.inference import _external_reads_caller_images
 
-    assert _external_reads_caller_images(
-        True, "acme/text", None, live_inputs = ["text"], provider_type = "custom"
-    ) is False
-    assert _external_reads_caller_images(
-        True, "acme/vision", None, live_inputs = ["text", "image"], provider_type = "custom"
-    ) is True
-    assert _external_reads_caller_images(
-        True, "acme/unknown", None, live_inputs = None, provider_type = "custom"
-    ) is True
+    assert (
+        _external_reads_caller_images(
+            True, "acme/text", None, live_inputs = ["text"], provider_type = "custom"
+        )
+        is False
+    )
+    assert (
+        _external_reads_caller_images(
+            True, "acme/vision", None, live_inputs = ["text", "image"], provider_type = "custom"
+        )
+        is True
+    )
+    assert (
+        _external_reads_caller_images(
+            True, "acme/unknown", None, live_inputs = None, provider_type = "custom"
+        )
+        is True
+    )
 
 
 @pytest.mark.parametrize(
@@ -234,7 +251,6 @@ def test_caller_image_gate_honors_the_live_model_capabilities():
 )
 def test_custom_gateway_mcp_images_follow_live_modalities(live_inputs, expected):
     from routes.inference import _external_takes_mcp_images
-
     assert (
         _external_takes_mcp_images(
             "custom", True, "acme/model:free", get_provider_info("custom"), live_inputs = live_inputs

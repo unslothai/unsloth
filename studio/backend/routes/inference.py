@@ -33096,7 +33096,9 @@ def _live_tool_call_ids(messages: list[dict]) -> list[dict]:
 def _unsupported_media_text(kind: str, name: str | None = None) -> str:
     """OpenCode-style visible placeholder replacing media a model cannot read."""
     label = f'"{name.strip()}"' if isinstance(name, str) and name.strip() else kind
-    return f"ERROR: Cannot read {label} (this model does not support {kind} input). Inform the user."
+    return (
+        f"ERROR: Cannot read {label} (this model does not support {kind} input). Inform the user."
+    )
 
 
 def _document_media_kind(part) -> str:
