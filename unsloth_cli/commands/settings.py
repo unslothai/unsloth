@@ -121,10 +121,15 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Portable when they name a Hub model, machine-specific when they name something only this one has.
-_MODEL_REFERENCE_KEYS: frozenset[str] = frozenset(
-    {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model"}
+# One choice stored in four rows (two of them legacy), so they are exported and replaced together.
+_RAG_MODEL_KEYS = (
+    "rag_embedding_model",
+    "rag_embedding_resolution",
+    "rag_embedding_gguf_repo",
+    "rag_embedding_backend",
 )
+# Portable when they name a Hub model, machine-specific when they name something only this one has.
+_MODEL_REFERENCE_KEYS: frozenset[str] = frozenset({"chat_image_swap_model", *_RAG_MODEL_KEYS})
 # The same, one entry at a time: a list or mapping keeps its Hub entries portable, and is exported
 # whole as machine-specific when it also has local ones.
 _MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
@@ -143,7 +148,8 @@ _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
     "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS
     | _MODEL_REFERENCE_KEYS
-    | _MODEL_COLLECTION_KEYS,
+    | _MODEL_COLLECTION_KEYS
+    | {"client_preferences"},
 }
 
 # Token formats that must never end up in a shared settings file, even inside an allowlisted value.
@@ -262,8 +268,17 @@ def _is_local_model(entry: Any) -> bool:
     return isinstance(entry, str) and _LOCAL_MODEL.match(entry) is not None
 
 
-def _portable_part(key: str, value: Any) -> Any:
-    """`value` without the models only this machine has, or None when nothing is left."""
+def _portable_part(key: str, settings: dict[str, Any]) -> Any:
+    """The setting without the models only this machine has, or None when nothing is left."""
+    value = settings[key]
+    if key in _RAG_MODEL_KEYS and _is_local_model(settings.get("rag_embedding_model")):
+        return None
+    if key == "client_preferences" and isinstance(value, dict):
+        translate = value.get("translate")
+        custom = translate.get("customModel") if isinstance(translate, dict) else None
+        if isinstance(custom, dict) and _is_local_model(custom.get("id")):
+            return {name: entry for name, entry in value.items() if name != "translate"}
+        return value
     if key in _MODEL_REFERENCE_KEYS:
         return None if _is_local_model(value) else value
     if key in _MODEL_COLLECTION_KEYS:
@@ -288,7 +303,7 @@ def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> d
         values = {}
         for key in sorted(allowed & settings.keys()):
             value = settings[key]
-            portable = _portable_part(key, value)
+            portable = _portable_part(key, settings)
             if section == "portable":
                 if portable is None and value is not None:
                     continue
@@ -375,7 +390,13 @@ def _keep_local_entries(value: Any, current: Any) -> Any:
         if _same_json([entry for entry in current if not _is_local_model(entry)], value):
             return current
         # Studio drops every alias when two share a name, so an imported one replaces a local one.
-        names = {str(entry.get("name")).lower() for entry in value if isinstance(entry, dict)}
+        # The same goes for an alias that points at another alias's name.
+        names = {
+            str(entry.get(field)).lower()
+            for entry in value
+            if isinstance(entry, dict)
+            for field in ("name", "model")
+        }
         return value + [
             entry
             for entry in current
@@ -396,12 +417,20 @@ def plan_import(
         else value
         for key, value in sections.get("portable", {}).items()
     }
+    preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
+    if isinstance(preferences, dict) and isinstance(stored, dict) and "translate" in stored:
+        incoming["client_preferences"] = {"translate": stored["translate"], **preferences}
     if include_machine:
         incoming.update(sections.get("machine_specific", {}))
+    if "rag_embedding_model" in incoming:
+        # A stored resolution wins over the legacy rows, so none may outlive the model it was for.
+        for key in _RAG_MODEL_KEYS:
+            if key not in incoming and current.get(key) is not None:
+                incoming[key] = None
     return {
         key: value
         for key, value in sorted(incoming.items())
-        if key not in current or json.dumps(current[key]) != json.dumps(value)
+        if key not in current or not _same_json(current[key], value)
     }
 
 

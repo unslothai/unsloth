@@ -457,3 +457,52 @@ def test_split_collections_round_trip_and_keep_the_destination_local_models(tmp_
             app, ["import", str(out), "--yes", *extra, "--studio-home", str(source)]
         )
         assert "No changes" in result.output
+
+
+def _transfer(tmp_path, source_rows, dest_rows, *extra):
+    source, dest, out = tmp_path / "a", tmp_path / "b", tmp_path / "s.yaml"
+    _seed(source, source_rows)
+    _seed(dest, dest_rows)
+    assert (
+        runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(source)]).exit_code == 0
+    )
+    result = runner.invoke(app, ["import", str(out), "--yes", *extra, "--studio-home", str(dest)])
+    assert result.exit_code == 0, result.output
+    return _rows(dest)
+
+
+def test_a_translate_model_from_a_saved_connection_stays_on_its_machine(tmp_path):
+    custom = {"modelId": "custom", "customModel": {"id": "external::p1::gpt"}}
+    source = {"client_preferences": {"interfaceScale": 120, "translate": custom}}
+    own = {"modelId": "m1"}
+    dest = {"client_preferences": {"interfaceScale": 100, "translate": own}}
+    assert _transfer(tmp_path, source, dest) == {
+        "client_preferences": {"interfaceScale": 120, "translate": own}
+    }
+    assert _transfer(tmp_path, source, dest, "--include-machine") == source
+
+
+def test_a_kept_local_alias_never_becomes_the_target_of_an_imported_one(tmp_path):
+    chat = {"name": "chat", "model": "gpt2"}
+    kept = {"name": "home", "model": "/dest/custom"}
+    dest = {"openai_api_model_aliases": [{"name": "gpt2", "model": "/models/custom"}, kept]}
+    assert _transfer(tmp_path, {"openai_api_model_aliases": [chat]}, dest) == {
+        "openai_api_model_aliases": [chat, kept]
+    }
+
+
+def test_the_rag_model_rows_travel_and_reset_together(tmp_path):
+    legacy = {
+        "rag_embedding_model": "org/a",
+        "rag_embedding_gguf_repo": "other/a-GGUF",
+        "rag_embedding_backend": "gguf",
+    }
+    dest = {
+        "rag_embedding_model": "org/b",
+        "rag_embedding_resolution": {"model": "org/b", "gguf_repo": "org/b-GGUF"},
+    }
+    assert _transfer(tmp_path, legacy, dest) == {**legacy, "rag_embedding_resolution": None}
+    # A local model takes its companions with it, so the destination's own choice is untouched.
+    local = {**legacy, "rag_embedding_model": "/models/a"}
+    document = settings_cmd.build_export_document(local, portable_only = False)
+    assert document["portable"] == {} and document["machine_specific"] == local
