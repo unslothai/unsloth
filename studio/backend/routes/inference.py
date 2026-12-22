@@ -65,6 +65,7 @@ from utils.account_context import (
     current_account_id,
     is_owner_context,
     run_as,
+    via_api_key_context,
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
 from loggers import get_logger
@@ -7205,7 +7206,9 @@ async def _select_request_tools(
         from core.inference.tools import CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
         skill_tools = (READ_SKILL_TOOL,)
-        if any(skill["name"] == "skill-creator" for skill in enabled_skills):
+        if not via_api_key_context() and any(
+            skill["name"] == "skill-creator" for skill in enabled_skills
+        ):
             skill_tools += (CREATE_SKILL_TOOL,)
         if payload.enabled_tools is not None:
             skill_tools = tuple(
