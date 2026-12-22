@@ -9792,17 +9792,36 @@ def _untie_merged_checkpoint(
         json.dump(config, f, indent = 2)
 
 
+def _vocab_keys_on_disk(names, embed_key, lm_head_key):
+    """The two keys as the checkpoint spells them: Gemma 3, Ministral 3 and Qwen2.5-VL files keep the older
+    `language_model.model.` / `model.` prefixes, the live modules are under `model.language_model.`."""
+    if embed_key in names:
+        return embed_key, lm_head_key
+    leaf = "." + embed_key.rsplit(".", 2)[-2] + ".weight"
+    found = [n for n in names if n.endswith("model" + leaf)]
+    if len(found) != 1:
+        return embed_key, lm_head_key
+    prefix = found[0][: -len("model" + leaf)]
+    # `model.language_model.embed_tokens` sits beside a top level lm_head, `language_model.model.` holds its own.
+    return found[0], (prefix if prefix.endswith("language_model.") else "") + lm_head_key.rsplit(
+        ".", 2
+    )[-2] + ".weight"
+
+
 def _write_untied_head_beside_embedding(
     save_directory, index_path, lm_head_key, weight, embed_key, embed_weight
 ):
     """Store lm_head in the merged embedding's file at its dtype, restoring the embedding if the tied merge wrote the head there. False (nothing written) when the embedding is not found under `embed_key`."""
+    from safetensors import safe_open
     from safetensors.torch import load_file, save_file
 
     index = None
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             index = json.load(f)
-        shard = index.get("weight_map", {}).get(embed_key)
+        weight_map = index.get("weight_map", {})
+        embed_key, lm_head_key = _vocab_keys_on_disk(weight_map, embed_key, lm_head_key)
+        shard = weight_map.get(embed_key)
     else:
         files = [
             f
@@ -9814,6 +9833,9 @@ def _write_untied_head_beside_embedding(
             if "model.safetensors" in files
             else (files[0] if len(files) == 1 else None)
         )
+    if index is None and shard is not None:
+        with safe_open(os.path.join(save_directory, shard), framework = "pt") as f:
+            embed_key, lm_head_key = _vocab_keys_on_disk(f.keys(), embed_key, lm_head_key)
     tensors = load_file(os.path.join(save_directory, shard)) if shard is not None else {}
     if embed_key not in tensors:
         logger.warning_once(
