@@ -97,7 +97,8 @@ import {
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
-import { useChatEdits } from "../stores/chat-edits-store";
+import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
+import { refreshChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -1095,12 +1096,22 @@ function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | 
   return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
 }
 
+export function readEditedFile(
+  projectId: string | null,
+  sessionId: string,
+  path: string,
+): Promise<Blob> {
+  return projectId
+    ? readProjectFile(projectId, path)
+    : loadSandboxFile(sessionId, path);
+}
+
 export async function openEditedFile(
-  projectId: string,
+  projectId: string | null,
   file: EditedFile,
   view: "preview" | "changes",
 ): Promise<boolean> {
-  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
+  const sessionId = useEditsStore.getState().session;
   return openChatFile(
     {
       id: `edit:${file.path}`,
@@ -1111,7 +1122,7 @@ export async function openEditedFile(
       sandbox: { sessionId, name: file.path },
       edits: [unifiedDiff(file)],
     },
-    { view, load: () => readProjectFile(projectId, file.path) },
+    { view, load: () => readEditedFile(projectId, sessionId, file.path) },
   );
 }
 
@@ -1156,6 +1167,11 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
   }, { load: () => readProjectFile(projectId, path) });
 }
 
+function rereadProject(): void {
+  useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
+  refreshChatProjects();
+}
+
 export function FilesProjectBridge() {
   const projectId = useChatProjectScope();
   useEffect(() => {
@@ -1164,9 +1180,15 @@ export function FilesProjectBridge() {
   }, [projectId]);
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
-    if (!running) return;
-    return () => useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
-  }, [running]);
+    if (!projectId) return;
+    // Files and the branch also change outside the app, so coming back to it reads them again.
+    window.addEventListener("focus", rereadProject);
+    return () => window.removeEventListener("focus", rereadProject);
+  }, [projectId]);
+  useEffect(() => {
+    if (!projectId || !running) return;
+    return rereadProject;
+  }, [projectId, running]);
   return null;
 }
 

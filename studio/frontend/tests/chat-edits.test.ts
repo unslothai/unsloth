@@ -52,9 +52,13 @@ test("only edits that succeeded in this folder count", () => {
     call(change("/etc/hosts"), res("Edited /etc/hosts (1 replacement)")),
     call({ path: "../up.txt" }, "ok", "write_file"),
     call(change("/mnt/data/plot.py"), res("Created ./plot.py (1 lines)")),
+    call(edit("src/new.py", "", "a"), { ...res("Created new.py (1 lines)"), files: [{ name: "src/new.py", size: 1 }] }),
+    call(edit("bare.py", "", "a"), "Created bare.py (1 lines)"),
+    call(edit("/tmp/away.py", "", "a"), res("Created away.py (1 lines)")),
+    call(change("/tmp/away.py"), res("Edited away.py (1 replacement)")),
     call(change("legacy.py"), "Edited ./legacy.py (1 replacement)"),
   ]);
-  assert.deepEqual(files.map((file) => file.path), ["legacy.py", "plot.py"]);
+  assert.deepEqual(files.map((file) => file.path), ["legacy.py", "bare.py", "src/new.py", "plot.py"]);
 });
 
 test("diffs count lines, ignore Windows line endings and fold long unchanged runs", () => {

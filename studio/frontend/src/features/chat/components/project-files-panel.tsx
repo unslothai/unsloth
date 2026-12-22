@@ -11,6 +11,8 @@ import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { useBrowserStore } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -49,7 +51,7 @@ import {
 import { attachProjectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
 import {
-  CHANGE_STATUS_LABELS,
+  CHANGE_STATUS_LETTERS,
   type ChangeTone,
   type DirState,
   addToChatText,
@@ -103,17 +105,18 @@ function RowActions({
   onCopy: (path: string) => void;
   onAdd: (path: string) => void;
 }): ReactElement {
+  const t = useT();
   return (
     <div className="absolute inset-y-0 end-1.5 flex items-center rounded-full bg-accent opacity-0 transition-opacity peer-focus-visible:opacity-100 focus-within:opacity-100 group-hover:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:bg-transparent [@media(any-pointer:coarse)]:opacity-100">
       {file && (
         <RowAction
-          label="Add to chat"
+          label={t("chatComposer.quotes.addToChat")}
           icon={PlusSignIcon}
           onClick={() => onAdd(path)}
         />
       )}
       <RowAction
-        label="Copy path"
+        label={t("linkMenu.copyPath")}
         icon={Copy01Icon}
         onClick={() => onCopy(path)}
       />
@@ -146,13 +149,14 @@ function StatusRow({
 }
 
 function RetryButton({ onClick }: { onClick: () => void }): ReactElement {
+  const t = useT();
   return (
     <button
       type="button"
       onClick={onClick}
       className="rounded-full px-2 py-0.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      Retry
+      {t("messageActions.retry")}
     </button>
   );
 }
@@ -213,17 +217,18 @@ function FileBody({
 }
 
 function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
+  const t = useT();
   if (!mark) return null;
   return (
     <span
-      title={mark === "A" ? "Created by this chat" : "Changed by this chat"}
+      title={t(`chatExtras.edits.${mark === "A" ? "added" : "modified"}`)}
       data-changed-by-chat={mark}
       className={cn(
         "shrink-0 rounded-full px-1.5 py-0.5 text-ui-10 font-medium [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden",
         TONE_CLASS[mark === "A" ? "green" : "amber"],
       )}
     >
-      {mark === "A" ? "New" : "Edited"}
+      {t(mark === "A" ? "common.new" : "chatFiles.edited")}
     </span>
   );
 }
@@ -265,7 +270,8 @@ function ChangeStatusLabel({
 }: {
   status: ProjectChangeStatus;
 }): ReactElement {
-  const label = CHANGE_STATUS_LABELS[status] ?? status;
+  const t = useT();
+  const label = t(`chatExtras.projectFiles.${status}`);
   return (
     <span
       title={label}
@@ -274,7 +280,7 @@ function ChangeStatusLabel({
         STATUS_TEXT[changeStatusTone(status)],
       )}
     >
-      <span aria-hidden={true}>{label[0]}</span>
+      <span aria-hidden={true}>{CHANGE_STATUS_LETTERS[status]}</span>
       <span className="sr-only">{label}</span>
     </span>
   );
@@ -295,6 +301,7 @@ export function ProjectFilesPanel({
   onOpenFile?: (path: string) => void;
   onOpenChange?: (path: string, status: ProjectChangeStatus) => void;
 }): ReactElement {
+  const t = useT();
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [mode, setMode] = useState<"all" | "changes">("all");
@@ -446,12 +453,15 @@ export function ProjectFilesPanel({
     );
   }, []);
 
-  const copyPath = useCallback((path: string) => {
-    void copyToClipboard(path).then((copied) => {
-      if (copied) toast.success("Path copied");
-      else toast.error("Could not copy the path");
-    });
-  }, []);
+  const copyPath = useCallback(
+    (path: string) => {
+      void copyToClipboard(path).then((copied) => {
+        if (copied) toast.success(t("linkMenu.pathCopied"));
+        else toast.error(t("linkMenu.copyFailed"));
+      });
+    },
+    [t],
+  );
 
   const addToChat = useCallback(
     async (path: string) => {
@@ -462,12 +472,12 @@ export function ProjectFilesPanel({
           const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
           if (!(await attachProjectFile(projectId, path, attach))) return;
         }
-        toast.success("Added to the message");
+        toast.success(t("chatExtras.projectFiles.addedToMessage"));
       } catch (error) {
         toast.error(errorMessage(error));
       }
     },
-    [projectId],
+    [projectId, t],
   );
 
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
@@ -483,7 +493,7 @@ export function ProjectFilesPanel({
       body = (
         <StatusRow>
           <Spinner className="size-3" />
-          Searching…
+          {t("chatExtras.projectFiles.searching")}
         </StatusRow>
       );
     } else if (search.status === "error") {
@@ -497,7 +507,7 @@ export function ProjectFilesPanel({
       body = (
         <>
           {search.data.results.length === 0 ? (
-            <StatusRow>No files match</StatusRow>
+            <StatusRow>{t("chatExtras.edits.noMatch")}</StatusRow>
           ) : (
             search.data.results.map((result) => (
               <FlatFileRow
@@ -511,9 +521,7 @@ export function ProjectFilesPanel({
             ))
           )}
           {search.data.truncated && (
-            <StatusRow>
-              The folder is large, so only part of it was searched.
-            </StatusRow>
+            <StatusRow>{t("chatExtras.projectFiles.partlySearched")}</StatusRow>
           )}
         </>
       );
@@ -523,7 +531,7 @@ export function ProjectFilesPanel({
     body = (
       <>
         {list.length === 0 ? (
-          <StatusRow>No changes</StatusRow>
+          <StatusRow>{t("chatExtras.edits.noChanges")}</StatusRow>
         ) : (
           list.map((change) => (
             <FlatFileRow
@@ -544,7 +552,9 @@ export function ProjectFilesPanel({
           ))
         )}
         {changes.data.truncated && (
-          <StatusRow>Showing the first {list.length} changes</StatusRow>
+          <StatusRow>
+            {t("chatExtras.projectFiles.firstChanges", { count: list.length })}
+          </StatusRow>
         )}
       </>
     );
@@ -555,21 +565,21 @@ export function ProjectFilesPanel({
         return row.depth === 0 ? (
           <StatusRow key={key}>
             <Spinner className="size-3" />
-            Loading…
+            {t("shell.search.loading")}
           </StatusRow>
         ) : null;
       }
       if (row.type === "empty") {
         return (
           <StatusRow key={key} depth={row.depth}>
-            Empty
+            {t("chatExtras.projectFiles.empty")}
           </StatusRow>
         );
       }
       if (row.type === "truncated") {
         return (
           <StatusRow key={key} depth={row.depth}>
-            Showing the first {row.count} items
+            {t("chatExtras.projectFiles.firstItems", { count: row.count })}
           </StatusRow>
         );
       }
@@ -665,8 +675,8 @@ export function ProjectFilesPanel({
           />
           <input
             type="text"
-            aria-label="Search files"
-            placeholder="Search files"
+            aria-label={t("chatExtras.projectFiles.search")}
+            placeholder={t("chatExtras.projectFiles.search")}
             autoComplete="off"
             autoCapitalize="off"
             autoCorrect="off"
@@ -686,12 +696,12 @@ export function ProjectFilesPanel({
           <SegmentedControl
             value={view}
             options={[
-              { value: "all", label: "All files" },
+              { value: "all", label: t("chatExtras.projectFiles.all") },
               {
                 value: "changes",
                 label: (
                   <span className="flex items-center gap-1.5">
-                    Changes
+                    {t("browser.file.changes")}
                     {changeCount > 0 && (
                       <span className="rounded-full bg-wash-10 px-1.5 text-ui-11 tabular-nums">
                         {changes.status === "ready" && changes.data.truncated
@@ -704,7 +714,7 @@ export function ProjectFilesPanel({
               },
             ]}
             onValueChange={setMode}
-            ariaLabel="Files shown"
+            ariaLabel={t("chatExtras.projectFiles.shown")}
             size="compact"
             className="w-auto shrink-0 [&>label]:flex-auto"
           />
@@ -713,7 +723,7 @@ export function ProjectFilesPanel({
           <DropdownMenuTrigger asChild={true}>
             <button
               type="button"
-              aria-label="More"
+              aria-label={t("browser.more")}
               className={CHAT_FILE_ICON_BUTTON}
             >
               <HugeiconsIcon
@@ -734,7 +744,7 @@ export function ProjectFilesPanel({
                 strokeWidth={1.75}
                 className="size-icon"
               />
-              Refresh
+              {t("messageActions.refresh")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setShowHidden(!showHidden)}>
               <HugeiconsIcon
@@ -742,7 +752,11 @@ export function ProjectFilesPanel({
                 strokeWidth={1.75}
                 className="size-icon"
               />
-              {showHidden ? "Hide hidden files" : "Show hidden files"}
+              {t(
+                showHidden
+                  ? "chatExtras.projectFiles.hideHidden"
+                  : "chatExtras.projectFiles.showHidden",
+              )}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={open.size === 0}
@@ -753,7 +767,7 @@ export function ProjectFilesPanel({
                 strokeWidth={1.75}
                 className="size-icon"
               />
-              Collapse all
+              {t("chatExtras.edits.collapseAll")}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -766,7 +780,10 @@ export function ProjectFilesPanel({
           {rootListing.root.split(/[\\/]/).filter(Boolean).pop() ??
             rootListing.root}
           {!rootListing.chosen && (
-            <span className="text-muted-foreground/70"> · Managed folder</span>
+            <span className="text-muted-foreground/70">
+              {" "}
+              · {t("projectDialog.workingFolder.managedFolder")}
+            </span>
           )}
           {repo && changes.data.branch ? (
             <span> · {changes.data.branch}</span>

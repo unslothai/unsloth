@@ -9,6 +9,9 @@ import {
   chatToolActivity,
   describeActivity,
   describeGroup,
+  groupActivity,
+  researchState,
+  withoutResearchCall,
 } from "../src/features/chat/lib/activity.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
@@ -42,6 +45,11 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
     ["mcp__files__read", {}, "ok", "Used files · read"],
     ["web_search", { url: "https://api-docs.deepseek.com/pricing" }, "Failed to fetch URL: timed out.", "Couldn't open api-docs.deepseek.com"],
     ["python", { code: "1/0" }, { text: "Error: ZeroDivisionError", sessionId: "s", images: [] }, "Python stopped with an error"],
+    ["python", { code: "1/0" }, "Exit code 1:\nTraceback", "Python stopped with an error"],
+    ["terminal", { command: "sleep 99" }, "tick\nExecution timed out after 60 seconds.", "sleep 99 stopped with an error"],
+    ["python", { code: "x" }, "Error rate by month\nJan 0.02", "Ran Python"],
+    ["terminal", { command: "cat codes.txt" }, "Exit code legend", "Ran cat codes.txt"],
+    ["web_search", { url: "https://go.dev/blog" }, "Error handling in Go", "Read go.dev"],
     ["browser_navigate", { url: "localhost:3000" }, "r", "Couldn't open localhost", true],
   ];
   for (const [name, args, result, line, isError] of cases)
@@ -66,4 +74,20 @@ test("edits group by path, not name, and add up their lines", () => {
     );
   assert.equal(group(["src/app.py", [2, 1]], ["src/app.py", [3, 0]]), "Edited app.py (+5 −1)");
   assert.equal(group(["a/index.ts", [1, 0]], ["b/index.ts", [0, 2]]), "Edited 2 files (+1 −2) · index.ts");
+});
+
+test("a group keeps its id as newer steps join it", () => {
+  const steps = ["c1", "c2", "c3"].map((id) => ({ id, kind: "terminal", subject: "ls", state: "done" }) as const);
+  const ids = [1, 2, 3].map((count) => groupActivity(steps.slice(0, count).reverse()).map((group) => group.id));
+  assert.deepEqual(ids, [["c1"], ["c1"], ["c1"]]);
+});
+
+test("a cancelled research run reads as stopped, and the approved call that started a run is not listed twice", () => {
+  assert.deepEqual(["running", "completed", "failed", "cancelled"].map(researchState), ["running", "done", "failed", "stopped"]);
+  const calls = chatToolActivity([
+    turn("m1", tool("deep_research", { question: "llamas" }, "ok")),
+    turn("m2", tool("deep_research", { question: "alpacas" }, "ok"), tool("python", {}, "ok")),
+  ]);
+  assert.deepEqual(withoutResearchCall(calls, "m2").map((item) => item.messageId + item.kind), ["m1research", "m2python"]);
+  assert.equal(withoutResearchCall(calls, null).length, 3);
 });

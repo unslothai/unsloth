@@ -66,18 +66,21 @@ export function isHiddenTool(tool: string): boolean {
   return HIDDEN_TOOLS.has(tool) || MEMORY_READ.test(tool);
 }
 
-// Keep in step with TOOL_ERROR_PREFIXES in studio/backend/core/inference/tool_call_parser.py.
+// TOOL_ERROR_PREFIXES in studio/backend/core/inference/tool_call_parser.py, less "Error " and
+// "Exit code": a page or a program's own output can start with those.
 const ERROR_PREFIXES = [
   "Error:",
-  "Error ",
   "Search failed",
-  "Execution error",
+  "Execution error:",
   "Blocked:",
-  "Exit code",
   "Failed to fetch",
   "Failed to resolve",
   "No query provided",
 ];
+
+// How the run tools in studio/backend/core/inference/tools.py report a bad exit and a timeout.
+const RUN_FAILED = /^Exit code -?\d+:|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
+const RUN_TOOLS = new Set(["python", "code_execution", "terminal"]);
 
 function resultText(result: unknown): string {
   if (typeof result === "string") return result;
@@ -91,6 +94,7 @@ function resultText(result: unknown): string {
 function failed(part: PartLike): boolean {
   if (part.isError === true) return true;
   const text = resultText(part.result).trimStart();
+  if (RUN_TOOLS.has(part.toolName as string) && RUN_FAILED.test(text)) return true;
   return ERROR_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
 
@@ -414,6 +418,24 @@ export function describeActivity(item: Line, tr: ActivityTranslate): string {
   return text;
 }
 
+export function researchState(status: string): ActivityState {
+  if (status === "completed") return "done";
+  if (status === "cancelled") return "stopped";
+  return status === "failed" ? "failed" : "running";
+}
+
+/** An approved deep_research call stays in its reply beside the run it started: the run's row covers it. */
+export function withoutResearchCall<
+  T extends Pick<ToolActivity, "kind" | "state" | "messageId">,
+>(items: readonly T[], runMessageId: string | null | undefined): T[] {
+  return items.filter(
+    (item) =>
+      item.kind !== "research" ||
+      item.state !== "done" ||
+      item.messageId !== runMessageId,
+  );
+}
+
 export type ActivityGroup<T> = { id: string; items: T[] };
 
 function groupKey(item: Line): string | null {
@@ -425,12 +447,14 @@ export function groupActivity<T extends Line & { id: string }>(
   items: readonly T[],
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [];
+  // Newest first, so the last item is the one that stays as the group grows: it names the group.
   for (const item of items) {
     const key = groupKey(item);
     const last = groups.at(-1);
-    if (key && last && groupKey(last.items[0] as T) === key)
+    if (key && last && groupKey(last.items[0] as T) === key) {
       last.items.push(item);
-    else groups.push({ id: item.id, items: [item] });
+      last.id = item.id;
+    } else groups.push({ id: item.id, items: [item] });
   }
   return groups;
 }
