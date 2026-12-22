@@ -158,14 +158,22 @@ _FRACTION = _re.compile(
     r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
-_POWER_OF_TEN = _re.compile(
-    r"(?<![\w.,/^+-])"
-    rf"(?:(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
-    rf"{_TEX_SPACE}(?:\\times|\\cdot|[×·⋅*xX]){_TEX_SPACE}|(?P<sign>[+-]?))"
-    r"10\s*\^\s*(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
+# A number may touch these: \approx3 \times 10^8.
+_TEX_RELATION = _re.compile(
+    r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
+    r"|gtrsim|lesssim|to|Rightarrow|implies|q?quad)(?![A-Za-z])"
 )
+_POWER_OF_TEN = _re.compile(
+    r"(?:(?<![\w.,/^+-])|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))"
+    rf"(?:(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
+    rf"{_TEX_SPACE}(?:\\times|\\cdot|\{{\\(?:times|cdot)\}}|[×·⋅*xX]){_TEX_SPACE}|(?P<sign>[+-]?))"
+    r"(?:10|(?<!\})\{\s*10\s*\})(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)"
+    r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
+)
+# A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number, not to arithmetic.
 _INSIDE_EXPRESSION = _re.compile(
-    r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div|[cdt]?frac)|\}\s*\{|\{,\}"
+    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<!\s)(?<!(?<!\w)\([A-Z]\))\})[^\S\n]*(?:\*\*|[-+*xX])"
+    r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
     r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
     rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
 )
@@ -192,6 +200,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
     text = text.replace("\N{MINUS SIGN}", "-")
+    text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
@@ -231,7 +240,7 @@ def parse_number(value: Any) -> Optional[float]:
     if last is None:
         return None
     start, number = last.start(), None
-    if "^" in text:
+    if "^" in text or "**" in text:
         power = _trailing_power_of_ten(text)
         if power is not None:
             start, number = power.start(), _power_of_ten_value(power)

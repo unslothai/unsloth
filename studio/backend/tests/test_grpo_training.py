@@ -271,6 +271,17 @@ def test_numeric_match_scientific_notation_spellings_agree(notation):
         (r"\lg\left(10^3\right)", 3.0),
         (r"\sqrt{10^6}", 6.0),
         (r"\sqrt[3]{10^6}", 6.0),
+        (r"\sqrt[3]{10}^{6}", 6.0),
+        (r"\frac{1}{10}^{3}", 3.0),
+        (r"\sqrt{2}{\times}10^{3}", 3.0),
+        (r"2\pi\,10^{3}", 3.0),
+        (r"10^{6} -10^{3}", 3.0),
+        ("(a + b) - 10^3", 3.0),
+        ("5 - 10**3", 3.0),
+        ("2**10**3", 3.0),
+        ("**10** 3", 3.0),
+        ("10 **3**", 3.0),
+        ("f(x) -10^3", 3.0),
         (r"\sqrt{\left(10^6\right)}", 6.0),
         ("1/(10^3)", 3.0),
         ("110^2", 2.0),
@@ -283,6 +294,33 @@ def test_numeric_match_scientific_notation_spellings_agree(notation):
 )
 def test_parse_number_reads_powers_of_ten(text, value):
     assert _grpo_module().parse_number(text) == value
+
+
+@pytest.mark.parametrize(
+    "completion, answer",
+    [
+        (r"$v\approx3\times10^{8}$", r"3 \times 10^{8}"),
+        (r"\boxed{\approx-3\times10^{8}}", r"-3 \times 10^{8}"),
+        (r"\boxed{\sim10^{6}}", "10^{6}"),
+        (r"\boxed{\,3\times10^{8}}", r"3 \times 10^{8}"),
+        (r"$v=\,3\times10^{8}$", r"3 \times 10^{8}"),
+        ("The answer is (C) -3 × 10^8", r"-3 \times 10^{8}"),
+        (r"\boxed{\text{(C)} -3\times10^{8}}", r"-3 \times 10^{8}"),
+        (r"\boxed{\text{about }-3\times10^{8}}", r"-3 \times 10^{8}"),
+        ("Speed (m/s)\n- 3 × 10^8", r"3 \times 10^{8}"),
+        ("Speed v1\n* 10^8", "10^{8}"),
+        (r"\boxed{3\times{10}^{8}}", r"3 \times 10^{8}"),
+        (r"\boxed{3{\times}10^{8}}", r"3 \times 10^{8}"),
+        ("The answer is 3 * 10**8.", r"3 \times 10^{8}"),
+        ("The answer is 3 * 10 ** 8.", r"3 \times 10^{8}"),
+        ("**10**8**", "10^{8}"),
+        (r"$E\propto3\times10^{8}$", r"3 \times 10^{8}"),
+        ("(f) -3 × 10^8", r"-3 \times 10^{8}"),
+    ],
+)
+def test_numeric_match_reads_powers_of_ten_next_to_latex_and_labels(completion, answer):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [completion, "8"], [answer, answer]) == [1, 0]
 
 
 def test_numeric_match_tells_tiny_scientific_answers_apart():
