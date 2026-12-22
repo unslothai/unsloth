@@ -146,12 +146,11 @@ export function browserFile(fileId: string): Blob | undefined {
   return files.get(fileId);
 }
 
-// Per openKey, how to re-read a file tab's bytes; Reload uses it so a chat file never re-shows a stale snapshot.
 const refetchers = new Map<string, () => Promise<Blob>>();
 
-/** Whether a Reload of `openKey` would re-read from disk; tests pin the close-tab prune with it. */
-export function hasRefetcher(openKey: string): boolean {
-  return refetchers.has(openKey);
+/** Reload and tool refreshes use the same reader, including for project files. */
+export function fileRefetcher(openKey: string): (() => Promise<Blob>) | undefined {
+  return refetchers.get(openKey);
 }
 
 // Per scope, the newest refresh token. Two refreshes for one file can have fetches in flight at
@@ -1079,7 +1078,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
 
       // A chat file tab re-reads from disk; re-showing its snapshot would be the same stale bytes.
       const refetchKey = shown.kind === "file" ? shown.openKey : undefined;
-      const refetch = refetchKey ? refetchers.get(refetchKey) : undefined;
+      const refetch = refetchKey ? fileRefetcher(refetchKey) : undefined;
       if (refetchKey && refetch) {
         const sourceKey = refetchKey;
         // One scope per file, shared with tool-result refreshes, so the newest edit wins either way.

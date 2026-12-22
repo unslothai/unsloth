@@ -5,6 +5,7 @@
 // neither the @/ alias nor a component barrel.
 import { fileReadId } from "../../features/browser/file-read-order.ts";
 import {
+  fileRefetcher,
   isLatestRefreshToken,
   nextRefreshToken,
   useBrowserStore,
@@ -32,12 +33,16 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
       `file:html:sandbox:${sessionId}:${file}`,
     ];
     // Check both views again when the read lands. An earlier open may still be in flight.
-    if (!keys.some(isOpen)) return;
+    const openKeys = keys.filter(isOpen);
+    if (!openKeys.length) return;
 
     // Same scope a manual Reload derives from the tab's openKey, so the two order together.
     const scope = `sandbox:${sessionId}:${file}`;
     const token = nextRefreshToken(scope);
-    const request = loadSandboxFile(sessionId, file);
+    // Project readers can reach files deeper than the sandbox endpoint allows.
+    // Read once for both views, ignoring readers retained only for Back history.
+    const refetch = openKeys.map(fileRefetcher).find(Boolean);
+    const request = refetch ? refetch() : loadSandboxFile(sessionId, file);
     const readId = fileReadId(request) ?? token;
     request
       .then((blob) => {

@@ -12,8 +12,8 @@ register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const {
   browserFile,
   currentEntry,
+  fileRefetcher,
   fileTokenScope,
-  hasRefetcher,
   isLatestRefreshToken,
   nextRefreshToken,
   siblingFileOpenKey,
@@ -311,14 +311,14 @@ test("a refetcher survives while a keyed file is still in Back history", () => {
   const fileKey = "file:sandbox:s16:log.md";
   const tabId = openChatFile("sandbox:s16:log.md", "v1", refetch);
   useBrowserStore.getState().navigate(tabId, { url: "https://example.com", method: "GET" });
-  assert.ok(hasRefetcher(fileKey));
+  assert.ok(fileRefetcher(fileKey));
   // Closing an unrelated tab must not drop the navigated tab's file refetcher.
   const other = openChatFile("sandbox:s16:other.md", "x", refetch);
   useBrowserStore.getState().closeTab(other);
-  assert.ok(hasRefetcher(fileKey));
+  assert.ok(fileRefetcher(fileKey));
   // Closing the tab that held the file in history drops the key for good.
   useBrowserStore.getState().closeTab(tabId);
-  assert.ok(!hasRefetcher(fileKey));
+  assert.ok(!fileRefetcher(fileKey));
 });
 
 test("refreshSandboxFileTabs re-reads the file when a tab shows it", async () => {
@@ -359,7 +359,7 @@ test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
   sandboxHtmlOrigins.set(blob, origin);
   useBrowserStore.getState().openFile({
     blob,
-    refetch: async () => new Blob(["<p>reloaded</p>"], { type: "text/html" }),
+    refetch: () => loadSandboxFile(origin.sessionId, origin.file),
     name: "page.html",
     contentType: "text/html",
     key: `html:${sandboxHtmlOpenKey("s9", "page.html")}`,
@@ -372,6 +372,7 @@ test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
   assert.equal(await shownText(tab.id), "<p>new</p>");
   const shownOrigin = () => sandboxHtmlOrigins.get(browserFile(fileEntry(tab.id).fileId)!);
   assert.deepEqual(shownOrigin(), origin);
+  globals.__authFetch = async () => new Response("<p>reloaded</p>");
   useBrowserStore.getState().reload(tab.id);
   await flush();
   assert.equal(await shownText(tab.id), "<p>reloaded</p>");
@@ -380,9 +381,9 @@ test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
 
 test("a closed tab's refetcher does not outlive it", () => {
   const tabId = openChatFile("sandbox:s10:log.md", "v1", async () => new Blob(["v2"]));
-  assert.ok(hasRefetcher("file:sandbox:s10:log.md"));
+  assert.ok(fileRefetcher("file:sandbox:s10:log.md"));
   useBrowserStore.getState().closeTab(tabId);
-  assert.ok(!hasRefetcher("file:sandbox:s10:log.md"));
+  assert.ok(!fileRefetcher("file:sandbox:s10:log.md"));
 });
 
 test("Reload on a reopened tab reads the file again without fetching while it is closed", async () => {
@@ -402,8 +403,36 @@ test("Reload on a reopened tab reads the file again without fetching while it is
   assert.equal(reads, 1);
   assert.equal(await shownText(reopened.id), "v2");
   state().closeTab(reopened.id, true);
-  assert.equal(hasRefetcher("file:sandbox:restore:log.md"), false);
+  assert.equal(fileRefetcher("file:sandbox:restore:log.md"), undefined);
 });
+
+for (const view of ["source", "preview", "both"]) {
+  test("a tool edit rereads a nested project file once with " + view + " open", async () => {
+    const session = "project-nested-" + view;
+    const file = "src/features/forms/components/index.html";
+    const key = `sandbox:${session}:${file}`;
+    let projectReads = 0;
+    let sandboxReads = 0;
+    globals.__authFetch = async () => {
+      sandboxReads++;
+      return new Response(null, { status: 404 });
+    };
+    const read = () => loadSandboxFile(session, file, async () => {
+      projectReads++;
+      return new Blob(["v2"], { type: "text/html" });
+    });
+    const tabs: string[] = [];
+    if (view !== "preview") tabs.push(openChatFile(key, "v1", view === "source" ? read : undefined));
+    if (view !== "source") tabs.push(openChatFile("html:" + key, "v1", read));
+
+    refreshSandboxFileTabs(session, file);
+    await flush();
+
+    for (const id of tabs) assert.equal(await shownText(id), "v2");
+    assert.equal(projectReads, 1);
+    assert.equal(sandboxReads, 0);
+  });
+}
 
 test("a project open shares read order with a sandbox refresh of the same file", async () => {
   const session = "project-42";
@@ -441,15 +470,15 @@ test("the refetcher prune scans every chat, not just the closing tab's", () => {
   });
   const second = useBrowserStore.getState().tabs.find((tab) => tab.openKey === openKey && tab.id !== first)?.id;
   assert.ok(second, "the second open should make a new tab");
-  assert.ok(hasRefetcher(openKey));
+  assert.ok(fileRefetcher(openKey));
 
   // Closing the other chat's tab keeps the key: this chat's tab still shows it.
   useBrowserStore.getState().closeTab(first);
-  assert.ok(hasRefetcher(openKey));
+  assert.ok(fileRefetcher(openKey));
 
   // Closing the last tab drops the key.
   useBrowserStore.getState().closeTab(second);
-  assert.ok(!hasRefetcher(openKey));
+  assert.ok(!fileRefetcher(openKey));
 });
 
 test("the chat adapter dispatches sandbox changes with the tool session", () => {
@@ -601,28 +630,23 @@ test("a Reload in one chat updates the file's tab in another chat too", async ()
   useBrowserStore.setState((state) => ({
     tabs: state.tabs.map((tab) => (tab.id === tabOther ? { ...tab, chat: "single:other" } : tab)),
   }));
-  const heldReload: ((text: string) => void)[] = [];
-  openChatFile(key, "v1", () =>
-    new Promise<Blob>((resolve) => {
-      heldReload.push((text) => resolve(new Blob([text], { type: "text/plain" })));
-    }),
-  );
+  openChatFile(key, "v1", () => loadSandboxFile("s19", "log.md"));
   const tabHere = useBrowserStore
     .getState()
     .tabs.find((tab) => tab.openKey === `file:${key}` && tab.id !== tabOther)?.id;
   assert.ok(tabHere, "the second open should make a new tab");
 
-  const heldRefresh: ((text: string) => void)[] = [];
+  const held: ((text: string) => void)[] = [];
   globals.__authFetch = () =>
     new Promise<Response>((resolve) => {
-      heldRefresh.push((text) => resolve(new Response(text)));
+      held.push((text) => resolve(new Response(text)));
     });
 
   refreshSandboxFileTabs("s19", "log.md"); // claims a token, fetch parked
   useBrowserStore.getState().reload(tabHere); // claims a newer token, fetch parked
-  heldReload[0]("reload-v2"); // the Reload's fetch lands first
+  held[1]("reload-v2"); // the Reload's fetch lands first
   await flush();
-  heldRefresh[0]("stale-refresh"); // the superseded tool refresh lands last
+  held[0]("stale-refresh"); // the superseded tool refresh lands last
   await flush();
 
   assert.equal(await shownText(tabOther), "reload-v2");
