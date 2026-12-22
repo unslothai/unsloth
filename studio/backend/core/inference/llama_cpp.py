@@ -14580,7 +14580,7 @@ class _PinOptIn:
     cpu_types: frozenset = frozenset()
     # ggml types at least one MoE expert tensor must have; =on never lifts it
     expert_cpu_types: frozenset = frozenset()
-    # (role, ggml types) that the experts of one layer must all match; =on never lifts it
+    # each role needs an expert tensor of these types within one layer; =on never lifts it
     expert_layer_types: tuple = ()
     # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
@@ -14617,7 +14617,7 @@ def _gguf_file_weight_types(
 
     experts: set = set()
     other: set = set()
-    layers: set = set()  # (block, role, type)
+    layers: set = set()
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
             raise ValueError(f"not a GGUF v2+ file: {path}")
@@ -14638,7 +14638,7 @@ def _gguf_file_weight_types(
 
 
 def _gguf_shard_weight_types(model_path: str) -> list:
-    """Of every shard of a split; a missing shard raises, so the row stays closed."""
+    """Per shard of a split; a missing shard raises, which keeps the row closed."""
     from core.inference.offload_layout import split_shard_paths
 
     parts = []
@@ -15087,7 +15087,7 @@ _PIN_OPT_INS = (
             ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
         ),
     ),
-    # MTP decode: gfx1201 4 to 6% faster with both switches; gfx1200 2% on Qwen4 with the unroll alone, MULTI nothing; no gain on gfx1151.
+    # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
         "UNSLOTH_HIP_MMVQ_MULTI",
@@ -15120,7 +15120,6 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # gfx1151: 3 to 4% faster 8K and 16K prompts, decode unchanged; only Qwen4 was measured.
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
         "UNSLOTH_MOE_REDUCE_COL_GRID",

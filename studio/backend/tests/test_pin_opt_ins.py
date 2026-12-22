@@ -868,12 +868,10 @@ def test_hip_prompt_down_dma_needs_a_layer_of_supported_expert_types(tmp_path, m
         assert _set(f"{i}.gguf", (*_experts(*types), *dense)) is want, types
     iq3 = _experts(IQ3_XXS, IQ3_XXS, IQ3_XXS)
     assert _set("one_layer.gguf", (*iq3, *_experts(Q4_K, Q4_K, Q6_K, block = 1)))
-    # The three types spread over two layers never meet in one copy.
     assert not _set(
         "apart.gguf",
         (*_experts(Q4_K, Q4_K, IQ3_XXS), *_experts(IQ3_XXS, IQ3_XXS, Q6_K, block = 1)),
     )
-    # One layer split over two shards.
     q4 = _experts(Q4_K, Q4_K, Q6_K)
     _gguf(tmp_path / "S-00002-of-00002.gguf", q4[2:], arch = "")
     assert _set("S-00001-of-00002.gguf", q4[:2])
