@@ -26,7 +26,6 @@ MAX_SUPPORTED_MAJOR = 2
 # What flock reports when another holder has the lock, and nothing else: EACCES belongs to fcntl, and ENOLCK / EOPNOTSUPP mean this filesystem cannot lock at all.
 _CONTENDED = frozenset({errno.EWOULDBLOCK, errno.EAGAIN})
 
-# psutil on Windows calls GetVolumeInformation for every mapped drive when all=True, which blocks until an unreachable network share times out.
 _ON_WINDOWS = os.name == "nt"
 
 # An allowlist rather than a list of network types: a FUSE mount reports whatever name its daemon chose and, unless it negotiates FUSE_FLOCK_LOCKS, the kernel answers flock locally, so fuse.rclone or fuse.s3fs over shared object storage would pass a network-name test. An unrecognised or blank type keeps the stock writer.
@@ -120,7 +119,7 @@ def _mounts() -> list[tuple[str, str]]:
     """``(mountpoint, fstype)`` for every mount, via psutil so macOS and Windows answer too."""
     import psutil
 
-    # Windows all=False skips remote drives before querying volume information, and a missing mount already counts as not local.
+    # Windows all=True runs GetVolumeInformation on mapped drives, which blocks on an unreachable share; all=False skips them, and an unlisted mount counts as not local.
     return [
         (part.mountpoint, part.fstype or "") for part in psutil.disk_partitions(all = not _ON_WINDOWS)
     ]

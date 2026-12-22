@@ -164,7 +164,6 @@ def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path
 
 @pytest.mark.parametrize("on_windows, expected_all", [(True, False), (False, True)])
 def test_mount_table_only_queries_every_volume_off_windows(monkeypatch, on_windows, expected_all):
-    """all=True queries volume information for mapped drives, which blocks on an unreachable Windows share."""
     calls: list[bool] = []
     psutil = types.ModuleType("psutil")
 
