@@ -1419,6 +1419,12 @@ class TextEncoderWorkerError(RuntimeError):
         self.cache_miss = cache_miss
 
 
+# ``0``: a Stop during an encode sends the worker nothing (it runs to its end, or is killed when it holds lent memory).
+TE_STOP_ENV = "UNSLOTH_LTX25_TE_STOP"
+# A worker inside one long call (pinning its weights) may not see the Stop; it is then killed, as it was before.
+_TE_STOP_WAIT_S = 10.0
+
+
 class Ltx25TextEncoderClient:
     """One spawned encoder worker for one loaded LTX-2.5 pipeline.
 
@@ -1479,6 +1485,8 @@ class Ltx25TextEncoderClient:
         self._seq = 0
         # Request the worker is still computing (a cancel abandons it).
         self._inflight: Optional[int] = None
+        # Shared with the worker: it drops requests up to this id. Ids only grow, so it is never reset between requests.
+        self._stop_upto: Any = None
         self._lock = threading.Lock()
         self._prompt_cache = None
         self._row_namespace = uuid.uuid4().hex
@@ -1494,6 +1502,7 @@ class Ltx25TextEncoderClient:
 
     def start(self) -> None:
         import multiprocessing as mp
+        from multiprocessing.sharedctypes import RawValue
 
         from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
         from utils.native_path_leases import (
@@ -1513,10 +1522,22 @@ class Ltx25TextEncoderClient:
         with child_environment_for_spawn(cache_env), native_path_secret_removed_for_child_start():
             self._cmd = ctx.Queue()
             self._resp = ctx.Queue()
+            self._stop_upto = None
+            if (os.environ.get(TE_STOP_ENV) or "").strip().lower() not in (
+                "0",
+                "off",
+                "false",
+                "no",
+            ):
+                self._stop_upto = RawValue("q", 0)
             proc = ctx.Process(
                 target = run_without_native_path_secret,
                 args = ("core.inference.video_ltx25_te_worker", "run_text_encoder_worker", cache_env),
-                kwargs = {"cmd_queue": self._cmd, "resp_queue": self._resp, "config": self.config},
+                kwargs = {
+                    "cmd_queue": self._cmd,
+                    "resp_queue": self._resp,
+                    "config": {**self.config, "_stop_upto": self._stop_upto},
+                },
                 daemon = True,
             )
             from utils.process_lifetime import spawn_on_lifetime_thread
@@ -1622,6 +1643,51 @@ class Ltx25TextEncoderClient:
                 )
             return msg
 
+    def _reply(self, seq: int, cancel: Optional[threading.Event], what: str) -> dict:
+        self._inflight = seq
+        try:
+            while True:
+                msg = self._get(cancel, what, request_id = seq)
+                # A reply to a request a cancel abandoned arrives first; skip it.
+                if msg.get("type") == "embeds" and msg.get("id") == seq:
+                    self._inflight = None
+                    return msg
+        except TextEncoderWorkerError:
+            self._inflight = None
+            raise
+        except RuntimeError:
+            self._interrupt(seq)
+            raise
+
+    def _interrupt(self, seq: int) -> None:
+        """Stop the encode a cancel abandoned and wait until the worker is idle with its card memory freed, so the next
+        request finds a warm worker. Runs under ``_lock``, before the cancelled request gives up its lent memory."""
+        if self._stop_upto is None:
+            return
+        began = time.monotonic()
+        self._stop_upto.value = seq
+        while time.monotonic() - began < _TE_STOP_WAIT_S:
+            try:
+                msg = self._resp.get(timeout = 0.25)
+            except _queue.Empty:
+                if not self.alive():
+                    self._inflight = None
+                    return
+                continue
+            # "stopped", or the embeds / error of an encode that ended first.
+            if msg.get("id") == seq and msg.get("type") != "conditioning_bytes":
+                self._inflight = None
+                logger.info(
+                    "video.ltx25_te: stopped the prompt encode in %.2f s, encoder worker kept",
+                    time.monotonic() - began,
+                )
+                return
+        logger.warning(
+            "video.ltx25_te: the encoder worker did not stop within %.0f s; ending it",
+            _TE_STOP_WAIT_S,
+        )
+        self.close(wait = 0)
+
     def wait_ready(self, cancel: Optional[threading.Event] = None) -> dict:
         if self._ready:
             return self.info
@@ -1642,7 +1708,7 @@ class Ltx25TextEncoderClient:
         logger.info("video.ltx25_te: encoder ready %s", self.info)
         return self.info
 
-    def close(self) -> None:
+    def close(self, wait: float = 10) -> None:
         proc, self._proc = self._proc, None
         self._ready = False
         self._ready_error = None
@@ -1654,7 +1720,7 @@ class Ltx25TextEncoderClient:
             return
         try:
             self._cmd.put({"type": "shutdown"})
-            proc.join(timeout = 10)
+            proc.join(timeout = wait)
         except Exception:  # noqa: BLE001 -- fall through to terminate
             pass
         if proc.is_alive():
@@ -1776,17 +1842,7 @@ class Ltx25TextEncoderClient:
                     "compact": compact,
                 }
             )
-            self._inflight = seq
-            while True:
-                try:
-                    msg = self._get(cancel, "encoding the prompt", request_id = seq)
-                except TextEncoderWorkerError:
-                    self._inflight = None
-                    raise
-                # A reply to a request a cancel abandoned arrives first; skip it.
-                if msg.get("type") == "embeds" and msg.get("id") == seq:
-                    break
-            self._inflight = None
+            msg = self._reply(seq, cancel, "encoding the prompt")
             embeds, mask = msg["embeds"], msg["mask"]
             self.last_encode = {
                 k: v for k, v in msg.items() if k not in ("type", "id", "embeds", "mask")
@@ -1840,16 +1896,7 @@ class Ltx25TextEncoderClient:
                     "compact": compact,
                 }
             )
-            self._inflight = seq
-            while True:
-                try:
-                    msg = self._get(cancel, "encoding the prompts", request_id = seq)
-                except TextEncoderWorkerError:
-                    self._inflight = None
-                    raise
-                if msg.get("type") == "embeds" and msg.get("id") == seq:
-                    break
-            self._inflight = None
+            msg = self._reply(seq, cancel, "encoding the prompts")
             rows = msg.get("rows")
             if not isinstance(rows, (list, tuple)) or len(rows) != len(prompts):
                 raise TextEncoderWorkerError(
