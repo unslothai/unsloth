@@ -135,9 +135,9 @@ def test_a_stored_seeded_quality_verdict_admits_a_neighbour_exact_size(monkeypat
     streamed = _engine(offload_policy = "sequential")
     _verdicts(monkeypatch, {2: dict(EXACT, b_exact = False)})
     monkeypatch.setattr(quality, "quality_ok", lambda state, path: True)
-    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path: False)
+    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path, size = None: False)
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset()
-    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path: True)
+    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path, size = None: True)
     # same per-size rule as coalesce_seeded_ok: a G2c verdict with ``seeded`` admits a neighbour-exact win
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset({2})
 

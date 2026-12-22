@@ -5,7 +5,7 @@
 
 torchao dequantizes with `q.to(float32) * s` on a float8 q, so autograd rounds the gradient times s to
 float8_e4m3fn unscaled: training-sized gradients become 0 (large ones NaN) and only the amax term survives.
-Here the forward is torchao's own primitives (bitwise equal) and the gradient passes unchanged with s held
+The forward is bitwise equal to torchao's and the gradient passes straight through with s held
 constant, as torchao's float8 training does (float8_utils.tensor_to_scale under no_grad). UNSLOTH_QAT_FP8_STE=0 opts out.
 The fp8-int4 weight quantizer (Int4WeightFakeQuantizer._fp8_activations_forward) calls the same primitives inline for
 its rowwise fp8 stage, so it gets the same straight-through rowwise stage; its groupwise int4 stage is unchanged.
@@ -45,6 +45,20 @@ def _nonzero_scale(scale):
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
+def _selective_checkpoint_active():
+    """Selective activation checkpointing may cache the FP32 cast; the in place scratch would then mutate a saved tensor."""
+    stack_len = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if stack_len is not None and stack_len() == 0:
+        return False
+    try:
+        from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
+        from torch.utils.checkpoint import _CachedTorchDispatchMode, _CachingTorchDispatchMode
+    except ImportError:
+        return True
+    sac = (_CachingTorchDispatchMode, _CachedTorchDispatchMode)
+    return any(isinstance(mode, sac) for mode in _get_current_dispatch_mode_stack())
+
+
 class _Float8FakeQuantizeSTE(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, float8_dtype, granularity, hp_value_lb, hp_value_ub):
@@ -54,6 +68,20 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
             x, block_size, float8_dtype, hp_value_lb = hp_value_lb, hp_value_ub = hp_value_ub
         )
         scale = _nonzero_scale(scale)
+        if (
+            not torch.compiler.is_compiling()
+            and hp_value_ub is None
+            and type(x) in (torch.Tensor, torch.nn.Parameter)
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and scale.shape == (*x.shape[:-1], 1)
+            and not _selective_checkpoint_active()
+        ):
+            # x is 16-bit, so x.float() copies and the in-place steps never write to x.
+            ctx.clamped = False
+            limit = torch.finfo(float8_dtype).max
+            work = x.float().div_(scale).clamp_(-limit, limit)
+            work.copy_(work.to(float8_dtype))
+            return work.mul_(scale).to(x.dtype)
         dq = dequantize(quantize(x, scale, float8_dtype), scale, x.dtype)
         if hp_value_ub is not None:
             # Only an hp_value_ub bound can clamp; clamped elements get no gradient, like torchao's clamp.

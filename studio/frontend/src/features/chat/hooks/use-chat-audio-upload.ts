@@ -366,6 +366,7 @@ export function useChatAudioUpload({
               ggufVariant: source.ggufVariant,
               language: source.language,
               device: source.device,
+              vocabulary: useVoiceSettingsStore.getState().dictionary,
               signal: controller.signal,
             }),
           commit: (transcript) => {

@@ -16,6 +16,17 @@ LOADER_UTILS = os.path.join(MODELS, "loader_utils.py")
 _SRC = open(LOADER_UTILS, encoding = "utf-8").read()
 
 
+# _build stubs this; a later real import in the same xdist worker would get the stub.
+@pytest.fixture(autouse = True)
+def _restore_stubbed_planner():
+    saved = sys.modules.get("unsloth_zoo.device_map_planner")
+    yield
+    if saved is None:
+        sys.modules.pop("unsloth_zoo.device_map_planner", None)
+    else:
+        sys.modules["unsloth_zoo.device_map_planner"] = saved
+
+
 class _FakeCuda:
     def __init__(
         self,

@@ -104,16 +104,76 @@ def test_passes_through_when_it_cannot_or_need_not_split():
         wrapped(input_ids = left_ids, attention_mask = left_mask)  # left padding
         wrapped(input_ids = ids[:1, :37], attention_mask = mask[:1, :37])  # within the budget
         wrapped(input_ids = ids, attention_mask = mask, output_hidden_states = True)  # unknown argument
-        full = torch.ones_like(mask)
-        wrapped(input_ids = ids, attention_mask = full)  # no padding
     wrapped(
         input_ids = ids, attention_mask = mask
     )  # grad enabled: training a reward model, not scoring
-    assert calls == [left_ids.shape, (1, 37), ids.shape, ids.shape, ids.shape]
+    assert calls == [left_ids.shape, (1, 37), ids.shape, ids.shape]
     with torch.inference_mode():
         off = rmb.length_sorted_forward(forward, 0)
         off(input_ids = ids, attention_mask = mask)
     assert calls[-1] == ids.shape
+
+
+def _full_batch(rows, width):
+    g = torch.Generator().manual_seed(2)
+    return torch.randint(1, 64, (rows, width), generator = g), torch.ones(
+        rows, width, dtype = torch.long
+    )
+
+
+def _recording(model):
+    calls = []
+
+    def forward(*args, **kwargs):
+        calls.append(tuple(kwargs["input_ids"].shape))
+        return model.forward(*args, **kwargs)
+
+    return forward, calls
+
+
+def test_unpadded_batch_keeps_one_forward_under_the_default_budget(monkeypatch):
+    model = _tiny_rm()
+    ids, mask = _full_batch(160, 64)
+    for env in (None, "not-a-number"):
+        if env is None:
+            monkeypatch.delenv("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", env)
+        forward, calls = _recording(model)
+        with torch.inference_mode():
+            rmb.length_sorted_forward(forward)(input_ids = ids, attention_mask = mask)
+        assert calls == [(160, 64)]
+
+
+@pytest.mark.parametrize("source", ["argument", "environment"])
+def test_unpadded_batch_honours_an_explicit_budget(monkeypatch, source):
+    model = _tiny_rm()
+    ids, mask = _full_batch(8, 37)
+    monkeypatch.delenv("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", raising = False)
+    if source == "environment":
+        monkeypatch.setenv("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", "80")
+    budget = 80 if source == "argument" else None
+    forward, calls = _recording(model)
+    with torch.inference_mode():
+        want = model(input_ids = ids, attention_mask = mask).logits
+        got = rmb.length_sorted_forward(forward, budget)(input_ids = ids, attention_mask = mask)
+    assert calls == [(2, 37)] * 4
+    torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
+    calls.clear()
+    with torch.inference_mode():
+        rmb.length_sorted_forward(forward, budget)(input_ids = ids[:2], attention_mask = mask[:2])
+    assert calls == [(2, 37)]
+
+
+def test_unpadded_row_over_an_explicit_budget_runs_alone():
+    model = _tiny_rm()
+    ids, mask = _full_batch(3, 50)
+    forward, calls = _recording(model)
+    with torch.inference_mode():
+        want = model(input_ids = ids, attention_mask = mask).logits
+        got = rmb.length_sorted_forward(forward, 40)(input_ids = ids, attention_mask = mask)
+    assert calls == [(1, 50)] * 3
+    torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
 
 
 def test_bf16_error_no_worse_than_the_padded_batch():

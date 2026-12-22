@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
+from core.inference.api_monitor import ApiMonitor
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
 
@@ -83,6 +84,23 @@ def test_non_streaming_gguf_completion_includes_generated_usage(monkeypatch):
         "accepted_prediction_tokens": 0,
         "rejected_prediction_tokens": 0,
     }
+
+
+def test_non_streaming_gguf_monitor_preserves_cached_tokens(monkeypatch):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    response = _request_completion(
+        monkeypatch,
+        {
+            "prompt_tokens": 20,
+            "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 16},
+        },
+    )
+    assert response.status_code == 200
+    [entry] = monitor.snapshot()
+    assert entry["cached_prompt_tokens"] == 16
+    assert entry["total_tokens"] == 24
 
 
 def test_non_streaming_gguf_completion_defaults_nullable_usage_to_zero(monkeypatch):

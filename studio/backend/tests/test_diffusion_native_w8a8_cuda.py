@@ -1041,3 +1041,190 @@ def test_eager_route_ready_needs_both_kernels_and_the_switch(eager_cr, monkeypat
     monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert not cr.eager_route_ready(0)
+
+
+def _shared_rotq_card(
+    monkeypatch,
+    cap,
+    rocm = False,
+):
+    import torch
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    monkeypatch.setattr(gemm, "_CUDA_SHARED_ROTQ_CAP", {})
+    monkeypatch.setattr(gemm, "is_rocm_torch", lambda _t: rocm)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i = None: cap)
+
+
+def test_eager_shared_rotq_linears_is_bit_identical_with_one_quant(eager_cr, monkeypatch):
+    import torch
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    cr = eager_cr
+    monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, raising = False)
+    _shared_rotq_card(monkeypatch, (8, 9))
+    calls = {"rotq": 0, "gemm": 0}
+
+    def fake_launch(x2, group):
+        calls["rotq"] += 1
+        return cr.reference(x2, group)
+
+    def fake_gemm(xq, wq, xs, ws, bias):
+        calls["gemm"] += 1
+        acc = torch.matmul(xq.to(torch.int32), wq.t().to(torch.int32))
+        out = acc.float() * xs * ws
+        if bias is not None:
+            out = out + bias.float()
+        return out.to(torch.bfloat16)
+
+    monkeypatch.setattr(cr, "_launch", fake_launch)
+    monkeypatch.setattr(cr, "_gemm_launch", fake_gemm)
+    linears = tuple(
+        _linear(512, n, bias = b) for n, b in ((512, True), (512, True), (256, False), (1024, True))
+    )
+    cls = type(linears[0])
+    monkeypatch.setattr(cls, "_cuda_eager_on", lambda self, _x: True)
+    monkeypatch.setattr(cls, "_eager_gemm_on", lambda self, _idx: True)
+    assert all(gemm.cuda_native_rotated(m) for m in linears)
+
+    x = _x(40, 512).reshape(2, 20, 512)
+    with torch.no_grad():
+        ref = [m._forward_cuda_eager(x) for m in linears]
+        assert calls == {"rotq": 4, "gemm": 4}
+        calls.update(rotq = 0, gemm = 0)
+        got = gemm.shared_rotq_linears(x, linears)
+    assert got is not None and calls == {"rotq": 1, "gemm": 4}
+    for a, b in zip(ref, got):
+        assert a.shape == b.shape and a.dtype == b.dtype and torch.equal(a, b)
+
+    calls.update(rotq = 0, gemm = 0)
+    monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
+    assert gemm.shared_rotq_linears(x, linears) is None
+    assert calls["rotq"] == 0
+    monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV)
+
+    monkeypatch.setattr(gemm, "_thread_compiling", lambda: True)
+    assert gemm.shared_rotq_linears(x, linears) is None
+    monkeypatch.setattr(gemm, "_thread_compiling", lambda: False)
+    linears[1].__dict__["_diffusers_hook"] = object()
+    assert gemm.shared_rotq_linears(x, linears) is None
+    linears[1].__dict__.pop("_diffusers_hook")
+    handle = linears[2].register_forward_pre_hook(lambda *_a: None)
+    try:
+        assert gemm.shared_rotq_linears(x, linears) is None
+    finally:
+        handle.remove()
+    assert calls["rotq"] == 0
+
+
+def test_flux_convrot_fused_and_h3_count_eager_cuda_native_linears(eager_cr, monkeypatch):
+    import torch
+
+    from core.inference import (
+        diffusion_flux_convrot_fused as fused,
+        diffusion_int8_fused as i8f,
+        diffusion_int8_gemm as gemm,
+        rocm_bf16,
+        video_minimax_h3_attn as h3_attn,
+    )
+
+    monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.delenv(fused.FLUX_CONVROT_FUSED_ENV, raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _t: False)
+    _shared_rotq_card(monkeypatch, (8, 9))
+    monkeypatch.setattr(
+        fused, "_install_patches", lambda _logger = None: {"f3_mode": True, "f3_single": True}
+    )
+    monkeypatch.setattr(
+        i8f,
+        "run_on_first_call",
+        lambda *_a, **_k: pytest.fail("native CUDA W8A8 needs no rotq_h16x arming"),
+    )
+
+    class Flux3Transformer2DModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.to_q = _linear(512, 512)
+            self.to_k = _linear(512, 512)
+            self.to_v = _linear(512, 512)
+            self.linear_in = _linear(512, 1024)
+
+    model = Flux3Transformer2DModel()
+    out = fused.install_eager_rdna(model)
+    assert out == {"cuda_native": 4, "patches": {"f3_mode": True, "f3_single": True}}
+    monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
+    assert fused.install_eager_rdna(model) == {}
+    monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV)
+    _shared_rotq_card(monkeypatch, (8, 9), rocm = True)
+    assert fused.install_eager_rdna(model) == {}
+    for cap in ((12, 0), (8, 0), (8, 6), (7, 5)):
+        _shared_rotq_card(monkeypatch, cap)
+        assert fused.install_eager_rdna(model) == {}
+    _shared_rotq_card(monkeypatch, (8, 9))
+
+    class _H3Attn(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fused_projections = False
+            self.processor = types.SimpleNamespace(_unsloth_shared_qkv = True)
+            self.to_q = _linear(512, 512)
+            self.to_k = _linear(512, 512)
+            self.to_v = _linear(512, 512)
+
+    attn = _H3Attn()
+    monkeypatch.setattr(h3_attn, "_h3_attention_modules", lambda _t: [attn])
+    assert h3_attn.shared_qkv_count(object()) == 1
+    monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
+    assert h3_attn.shared_qkv_count(object()) == 0
+    _shared_rotq_card(monkeypatch, (12, 0))
+    assert h3_attn.shared_qkv_count(object()) == 0
+
+
+@pytest.mark.parametrize(
+    "cap, rocm, on",
+    [
+        ((8, 9), False, True),
+        ((8, 9), True, False),
+        ((12, 0), False, False),
+        ((8, 0), False, False),
+        ((8, 6), False, False),
+        ((7, 5), False, False),
+    ],
+)
+def test_shared_rotq_runs_only_on_sm89(eager_cr, monkeypatch, cap, rocm, on):
+    import torch
+
+    from core.inference import diffusion_flux_convrot_fused as fused, diffusion_int8_gemm as gemm
+
+    cr = eager_cr
+    monkeypatch.delenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(fused, "_thread_compiling", lambda: False)
+    _shared_rotq_card(monkeypatch, cap, rocm = rocm)
+    calls = {"rotq": 0}
+
+    def fake_launch(x2, group):
+        calls["rotq"] += 1
+        return cr.reference(x2, group)
+
+    monkeypatch.setattr(cr, "_launch", fake_launch)
+    monkeypatch.setattr(
+        cr,
+        "_gemm_launch",
+        lambda xq, wq, xs, ws, bias: (xq.float() @ wq.float().t() * xs * ws).to(torch.bfloat16),
+    )
+    linears = tuple(_linear(512, 256) for _ in range(3))
+    cls = type(linears[0])
+    monkeypatch.setattr(cls, "_cuda_eager_on", lambda self, _x: True)
+    monkeypatch.setattr(cls, "_eager_gemm_on", lambda self, _idx: True)
+    x = _x(8, 512)
+    got = gemm.shared_rotq_linears(x, linears)
+    assert (got is not None) is on
+    assert calls["rotq"] == (1 if on else 0)
+    assert fused._rotated(linears[0]) is on
+    assert gemm.cuda_native_shared_rotq_on() is on
+    monkeypatch.setenv(gemm.CUDA_NATIVE_SHARED_ROTQ_ENV, "0")
+    assert gemm.shared_rotq_linears(x, linears) is None and not fused._rotated(linears[0])

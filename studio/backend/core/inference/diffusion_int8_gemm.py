@@ -1794,6 +1794,74 @@ def _cut_misses(index: int, recs: list) -> tuple:
     return ready, missed
 
 
+# index -> True while this load's shapes wait for a lost card's held race (``_lost_defer``): they take the op meanwhile
+_CUT_LOST: dict = {}
+
+
+def _lost_defer(index: Any) -> bool:
+    """An unlisted card (sm_86: RTX 30) whose fused-dequant Triton tile passed its probe and lost only the latency check
+    to cuBLAS (by 0.3-3.7% on an RTX 3060, 13 of 16 loads): its image load holds the CUTLASS race until the load
+    returns (``defer.hold``) instead of racing inside it. Not inside a render (a merged Q/K/V shape planned by the first
+    forward races there, as before); ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST=0`` races at load."""
+    from . import diffusion_int8_cutlass_defer as defer
+    return bool(
+        defer.lost_enabled()
+        and not defer.rendering()
+        and index in _UNLISTED_CARDS
+        and gemm_lost_latency(index)
+    )
+
+
+def _won_defer(index: Any) -> bool:
+    """sm_86 card whose Triton GEMM won its latency check: CUTLASS races after the load, not after the first image."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if index not in _UNLISTED_CARDS or not defer.won_enabled():
+        return False
+    if not (cut.quick_race_enabled() and defer.race_idle() and defer.per_render()):
+        return False
+    if tuple(torch.cuda.get_device_capability(index)) != (8, 6):
+        return False
+    key = _UNLISTED_KEY.get(index)
+    return bool(
+        key is not None
+        and key[1] != "force"
+        and _UNLISTED_PROBE.get(index)
+        and _UNLISTED_OK.get(key)
+    )
+
+
+def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
+    """The held race's finalizer: drop its keys (``_defer_after``); a shape no large-row tile won goes back to the
+    stock forward it ran on main (cuBLAS with its epilogue fused by the compiler), not the op's eager epilogue."""
+    won = _defer_after(index, owner)
+    back = 0
+    for module, rec, key in missed:
+        if not _cutlass_fused(index, *key) and key in (_CUT_HUGE_UNSEEN.get(index) or {}):
+            # main raced the 16384-row point at load; the stock forward never asks for it (``_huge_later``)
+            try:
+                won += int(_huge_unit_run(index, key, int(key[0]), int(key[1])) or 0)
+            except Exception:  # noqa: BLE001 - the shape keeps cuBLAS
+                pass
+        if _cutlass_fused(index, *key):
+            continue
+        d = getattr(module, "__dict__", {})
+        cur = d.get(_REC)
+        if cur is not None and cur[4] and cur[3] is rec[3]:
+            d[_REC] = (*cur[:4], False)
+            back += 1
+    if back and logger is not None:
+        logger.info(
+            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d keep cuBLAS (no CUTLASS tile won their shape)",
+            back,
+            index,
+        )
+    return won
+
+
 def _plan_or_defer(
     index: int,
     recs: list,
@@ -1812,12 +1880,16 @@ def _plan_or_defer(
 
     ready: list = []
     missed: list = []
+    lost = won = False
     try:
         import torch
 
+        # an RTX 30 card whose Triton GEMM lost its latency check: cuBLAS serves the shapes until the race ran
+        lost = bool(recs and not triton_gemm and not f16_card and _lost_defer(index))
+        won = bool(recs and triton_gemm and not f16_card and _won_defer(index))
         image_load = bool(
             recs
-            and triton_gemm
+            and (triton_gemm or lost)
             and not f16_card
             and defer.allowed()
             and cut.mode() == "auto"
@@ -1826,10 +1898,26 @@ def _plan_or_defer(
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         )
+        from .diffusion_int8_cutlass_preraced import in_video_load
+
+        # a video backend load races at load (it arms no deferred race); same gates as an image load otherwise
+        video_load = bool(
+            recs
+            and not image_load
+            and triton_gemm
+            and not f16_card
+            and in_video_load()
+            and defer.current_owner() is None
+            and cut.mode() == "auto"
+            and cut.family(torch.cuda.get_device_capability(index)) == 80
+            and cutlass_wanted(torch.cuda.get_device_capability(index))
+            and not _thread_compiling()
+            and not torch.cuda.is_current_stream_capturing()
+        )
         if recs:
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
-            # only image loads are seeded, any load honours the kill switch
-            _preraced_seed(index, logger, image_load)
+            # image and video loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load, video_load = video_load)
         if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
@@ -1842,7 +1930,8 @@ def _plan_or_defer(
             "logger": logger,
             "owner": defer.current_owner() or 0,
         }
-        if cut.step_check_enabled():
+        if cut.step_check_enabled() and not lost:
+            # a lost card's race keeps the load-time race's verdicts unchecked, as before (no Triton side to step)
             _CUT_MIX.setdefault(index, {})
     gate = _HUGE_GATE.set(bool(ready or missed))
     try:
@@ -1870,7 +1959,46 @@ def _plan_or_defer(
         if key not in keys:
             keys[key] = owner
             units.append(partial(_defer_unit, index, module, rec, key, logger))
-    if units:
+    if units and lost:
+        _CUT_LOST[index] = True
+        defer.hold(
+            index,
+            units,
+            logger,
+            before = partial(_defer_before, index),
+            after = partial(_lost_after, index, owner, logger, tuple(missed)),
+            owner = owner,
+        )
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d runs right after the load, not "
+                "inside it (the Triton GEMM lost its latency check); until it ends they run cuBLAS, and only a "
+                "render arriving before that waits for it (%s=0 races inside the load)",
+                len(units),
+                index,
+                defer.LOST_ENV,
+            )
+    elif units and won:
+        # no ``defer.verify``: after an idle load the winners land before any render ran on the Triton kernel
+        defer.hold(
+            index,
+            units,
+            logger,
+            before = partial(_defer_before, index),
+            after = partial(_defer_after_then_step, index, owner, logger),
+            owner = owner,
+            give_way = True,
+        )
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d starts right after the load, not "
+                "after the first image (the Triton GEMM won its latency check); until it ends they run the Triton "
+                "kernel, same output, and it gives way to the first image (%s=0 races after the first image)",
+                len(units),
+                index,
+                defer.WON_ENV,
+            )
+    elif units:
         defer.schedule(
             index,
             units,
@@ -2019,6 +2147,7 @@ def _swap_reset(index: int) -> None:
         # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
         # denoiser on the card keeps this load's vetoes)
         _CUT_STEP_SESSION.pop(index, None)
+        _CUT_LOST.pop(index, None)
         vetoed = _CUT_VETOED.pop(index, None) or ()
         plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
         for key in vetoed:
@@ -4132,6 +4261,81 @@ def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
     return result.to(torch_result_dtype)
 
 
+CUDA_NATIVE_SHARED_ROTQ_ENV = "UNSLOTH_NATIVE_INT8_CUDA_SHARED_ROTQ"
+
+
+def cuda_native_shared_rotq_enabled() -> bool:
+    return (os.environ.get(CUDA_NATIVE_SHARED_ROTQ_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+# Measured: L4 (sm89) -3.1% per step; RTX 5090 (sm120) +2.6%.
+CUDA_NATIVE_SHARED_ROTQ_CAPS = frozenset({(8, 9)})
+_CUDA_SHARED_ROTQ_CAP: dict = {}
+
+
+def cuda_native_shared_rotq_on(device: Any = None) -> bool:
+    if not cuda_native_shared_rotq_enabled():
+        return False
+    import torch
+    try:
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        index = getattr(device, "index", None) if getattr(device, "type", None) == "cuda" else None
+        if index is None:
+            index = torch.cuda.current_device()
+        hit = _CUDA_SHARED_ROTQ_CAP.get(index)
+        if hit is None:
+            hit = tuple(torch.cuda.get_device_capability(index)) in CUDA_NATIVE_SHARED_ROTQ_CAPS
+            _CUDA_SHARED_ROTQ_CAP[index] = hit
+        return hit
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def cuda_native_rotated(module: Any) -> bool:
+    """Traced: plain attribute reads only."""
+    return (
+        type(module).__name__ == "NativeWeightOnlyLinear"
+        and bool(getattr(module, "act_int8", False))
+        and getattr(module, "rot_group", 0) == 256
+        and bool(getattr(module, "_cuda_eager_load", True))
+        and bool(getattr(module, "_cuda_rotq_load", True))
+        and not bool(getattr(module, "_rdna", False))
+        and not bool(getattr(module, "_rdna_rocm", False))
+    )
+
+
+def _cuda_native_shared(x: Any, linears: tuple) -> Optional[list]:
+    """``[m(x) for m in linears]`` via one shared rotation + act quant (bit-identical); None to fall back."""
+    if _thread_compiling() or not cuda_native_shared_rotq_on(x.device):
+        return None
+    if not all(cuda_native_rotated(m) and not _hooked(m) for m in linears):
+        return None
+    d0 = linears[0]
+    k = d0.in_features
+    if x.shape[-1] != k or any(m.in_features != k for m in linears):
+        return None
+    for m in linears:
+        d = m.__dict__
+        if "_diffusers_hook" in d or "_hf_hook" in d:
+            return None
+        if m.weight_q.device != x.device:
+            return None
+    if not all(m._cuda_eager_on(x) for m in linears):
+        return None
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+
+    x2 = x.reshape(-1, k)
+    xq, xs = cuda_rotq._launch(x2, d0.rot_group)
+    lead = x.shape[:-1]
+    return [m._forward_cuda_eager_from_q(x2, xq, xs, lead, x.dtype) for m in linears]
+
+
 def rdna_native_rotated(module: Any) -> bool:
     """Native int8 Linear on the RDNA W8A8 kernels with ConvRot group 256. Traced: plain attribute reads only."""
     return (
@@ -4287,6 +4491,8 @@ def shared_rotq_linears(
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
     if linears and rdna_native_rotated(linears[0]):
         return _rdna_shared(x, linears)
+    if linears and cuda_native_rotated(linears[0]):
+        return _cuda_native_shared(x, linears)
     # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
@@ -5280,7 +5486,13 @@ def _swap_on(
     _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
-    if plan:
+    # a lost card's held race (``_lost_defer``): its shapes take the op now (cuBLAS until the race, then the winners)
+    waiting = (
+        set((_CUT_DEFER_KEYS.get(index) or {}).keys())
+        if not triton_gemm and not f16_card and _CUT_LOST.get(index)
+        else set()
+    )
+    if plan or waiting:
         import torch as _torch
 
         dev = _torch.device("cuda", index)
@@ -5291,13 +5503,15 @@ def _swap_on(
             k = int(wq.shape[1])
             if (r[0], k) not in xs_seen:
                 xs_seen[(r[0], k)] = _xs_dtype(r[0], r[3], k, dev, act)
-            cut_fused[id(m)] = _cutlass_fused(
-                index,
+            key = (
                 wq.shape[0],
                 k,
                 xs_seen[(r[0], k)],
                 ws_.dtype,
                 getattr(m, "bias", None) is not None,
+            )
+            cut_fused[id(m)] = _cutlass_fused(index, *key) or (
+                bool(waiting) and _cut_key(*key) in waiting
             )
         gemm = gemm or any(cut_fused.values())
     if not triton_gemm:

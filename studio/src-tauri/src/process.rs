@@ -1554,6 +1554,44 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
+/// Retry `attempt` while the runtime gate is busy, up to `wait`; any other result returns at once.
+pub(crate) async fn retry_while_runtime_gate_busy<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match attempt() {
+            Err(error)
+                if error == STUDIO_RUNTIME_GATE_BUSY && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
+pub(crate) fn join_output_readers(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    grace: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    for handle in threads {
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = handle.join();
+    }
+    true
+}
+
 /// Longest line handed to `tauri.log`; matches the phase log's cap.
 pub(crate) const MAX_BACKEND_LOG_LINE_BYTES: usize = 16 * 1024;
 
@@ -4357,6 +4395,117 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
     Err(format!(
         "The Unsloth server on port {port} did not stop. Stop it from the terminal that started it, then try again."
     ))
+}
+
+#[cfg(test)]
+mod runtime_gate_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_briefly_busy_gate_is_waited_out() {
+        let mut calls = 0;
+        let result = retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_gate_that_stays_busy_still_fails_and_other_errors_are_not_retried() {
+        let started = std::time::Instant::now();
+        let busy: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_millis(600), || {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            })
+            .await;
+        assert_eq!(busy, Err(STUDIO_RUNTIME_GATE_BUSY.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut calls = 0;
+        let other: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+                calls += 1;
+                Err("spawn failed".to_string())
+            })
+            .await;
+        assert_eq!(other, Err("spawn failed".to_string()));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod output_reader_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn drain_in_thread(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink);
+        })
+    }
+
+    fn child_leaving_a_pipe_holder() -> Command {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & exit 0"]);
+            cmd
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -NoNewWindow -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1'",
+            ]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn readers_stop_waiting_when_a_leftover_child_holds_the_pipe() {
+        let mut child = child_leaving_a_pipe_holder()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+
+        let started = std::time::Instant::now();
+        assert!(!join_output_readers(vec![reader], Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn readers_are_joined_once_the_pipe_closes() {
+        #[cfg(unix)]
+        let mut cmd = Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.args(["-c", "echo done"]);
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/C", "echo done"]);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+        assert!(join_output_readers(vec![reader], OUTPUT_DRAIN_GRACE));
+    }
 }
 
 #[cfg(test)]

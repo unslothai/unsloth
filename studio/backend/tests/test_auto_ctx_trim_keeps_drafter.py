@@ -157,3 +157,73 @@ def test_a_sidecar_user_typed_context_is_never_shrunk(tmp_path, kind):
     result = placement._launch_auto_8k(backend, gguf, n_ctx = _AUTO_CTX, n_parallel = 1, **drafter)
     assert not embedded._drafter_kept(backend, result, kind), result["cmd"]
     assert int(placement._launched(result, "-c")) == _AUTO_CTX
+
+
+# DFlash2: on a Qwen4 the Auto pick (spill ratio in the DFlash band, #22765) arrives here as a
+# dflash_draft_path; the trim then applies to that DFlash drafter like any other sidecar.
+def _dflash(tmp_path, drafter_gib):
+    backend, gguf, _ = _sidecar(tmp_path, "mtp_sidecar", drafter_gib)
+    sidecar = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
+    sidecar.write_bytes(b"draft")
+    backend._get_gguf_size_bytes = lambda path: (
+        int(drafter_gib * GIB) if str(path) == str(sidecar) else 10 * GIB
+    )
+    caps = dict(backend.probe_server_capabilities(), supports_dflash = True)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    # The real Auto pick, fed a free reading in the DFlash band (ratio ~1.1); the placement
+    # keeps the card's own reading, so only the drafter kind comes from the band.
+    real_spill = lc.LlamaCppBackend._auto_dflash_spill_expected
+    device = 10 * GIB + lc._AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+    band_free = [(0, int(device / 1.1 / 1024**2))]
+
+    def spill_in_band(*a, **k):
+        free = backend._get_gpu_free_memory
+        backend._get_gpu_free_memory = lambda *_a, **_k: band_free
+        try:
+            return real_spill(backend, *a, **k)
+        finally:
+            backend._get_gpu_free_memory = free
+
+    backend._auto_dflash_spill_expected = spill_in_band
+    return (
+        backend,
+        gguf,
+        {
+            "dflash_draft_path": str(sidecar),
+            "model_identifier": "unsloth/Qwen4-35B-A3B-GGUF",
+        },
+    )
+
+
+def _dflash_kept(result) -> bool:
+    return spilled._last_value(result["cmd"], "--spec-type") == "draft-dflash"
+
+
+def test_a_dflash_small_miss_trims_the_auto_context(tmp_path, monkeypatch):
+    lines = _info_lines(monkeypatch)
+    backend, gguf, drafter = _dflash(tmp_path, 0.1)
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+    ctx = int(placement._launched(result, "-c"))
+    ratio = [line for line in lines if line.startswith("Auto DFlash:")]
+    assert ratio and "mild spill, DFlash sidecar preferred" in ratio[0], lines
+    assert 1.0 < float(ratio[0].split("spill ratio ")[1].split(",")[0]) <= 1.25
+    assert _dflash_kept(result), result["cmd"]
+    assert backend.spec_fallback_reason != "drafter_no_vram"
+    assert _AUTO_CTX * (1 - lc._EMBEDDED_MTP_CTX_LOSS_MAX) <= ctx < _AUTO_CTX
+    want = f"Auto: context reduced from {_AUTO_CTX} to {ctx} so the DFlash drafter fits"
+    assert any(want in line for line in lines), lines
+
+
+def test_a_dflash_big_miss_is_still_dropped(tmp_path):
+    backend, gguf, drafter = _dflash(tmp_path, 3.0)
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+    assert not _dflash_kept(result), result["cmd"]
+    assert int(placement._launched(result, "-c")) == _AUTO_CTX
+    assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+def test_a_dflash_user_typed_context_is_never_shrunk(tmp_path):
+    backend, gguf, drafter = _dflash(tmp_path, 0.1)
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = _AUTO_CTX, n_parallel = 1, **drafter)
+    assert not _dflash_kept(result), result["cmd"]
+    assert int(placement._launched(result, "-c")) == _AUTO_CTX

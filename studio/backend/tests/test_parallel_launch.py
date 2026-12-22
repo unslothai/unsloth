@@ -45,6 +45,7 @@ def _start(
         "MASTER_PORT",
         "UNSLOTH_PARALLEL",
         "UNSLOTH_FSDP2_LAYOUT",
+        parallel_launch.ROW_SHARDED_EMBEDDING_ENV,
         parallel_launch.CHILD_ENV,
     ):
         monkeypatch.delenv(key, raising = False)
@@ -136,6 +137,15 @@ def test_ranks_get_only_the_plan_env_on_the_allowlist(tmp_path, monkeypatch):
     assert {r["UNSLOTH_FSDP2_LAYOUT"] for r in ranks} == {"sharded"}
     assert {r["UNSLOTH_PP_KEEP_REPLICA"] for r in ranks} == {"0"}
     assert {r["UNSLOTH_STUDIO_TEST_NOT_ALLOWED"] for r in ranks} == {None}
+    assert {r["core_row_sharded_embedding"] for r in ranks} == {False}
+
+
+def test_row_sharded_embedding_opt_in_reaches_unsloth_on_every_rank(tmp_path, monkeypatch):
+    env = {"UNSLOTH_FSDP2_LAYOUT": "sharded", parallel_launch.ROW_SHARDED_EMBEDDING_ENV: "1"}
+    ranks = _run_to_completion(
+        tmp_path, monkeypatch, parallel = {"env": env, "mode": "fsdp2", "spec": "fsdp=2"}
+    )
+    assert {r["core_row_sharded_embedding"] for r in ranks} == {True}
 
 
 def test_a_dead_rank_ends_the_run_with_an_error(tmp_path, monkeypatch):

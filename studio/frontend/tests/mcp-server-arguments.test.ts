@@ -8,7 +8,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  argumentsAreBlank,
   createMcpStdioSnapshot,
+  looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "../src/features/chat/mcp-server-form.ts";
 import {
@@ -31,6 +33,9 @@ const CHAT_MCP_SERVERS_DIALOG = readSrc(
 );
 const MCP_COMPOSER_BUTTON = readSrc("features/chat/mcp-composer-button.tsx");
 const SYSTEMONE_API = readSrc("features/settings/api/systemone.ts");
+const TOOL_PROFILE_DIALOG = readSrc(
+  "features/recipe-studio/dialogs/tool-profile/tool-profile-dialog.tsx",
+);
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -112,6 +117,64 @@ test("the helper never parses, splits, joins, trims, or quotes commands", () => 
   const helper = readSrc("features/chat/mcp-server-form.ts");
   assert.doesNotMatch(helper, /\.(?:split|join|trim)\s*\(/);
   assert.doesNotMatch(helper, /JSON\.stringify|replace\s*\(/);
+});
+
+test("a pasted command line is offered a split, a single executable is not", () => {
+  for (const line of [
+    "npx -y @modelcontextprotocol/server-everything",
+    "uvx mcp-server-time",
+    "python\t-m mod",
+    "C:\\Program Files\\nodejs\\node.exe",
+  ]) {
+    assert.equal(looksLikeCommandLine(line), true, line);
+  }
+  for (const executable of ["", "npx", " npx ", "uvx\n", "/usr/local/bin/uvx"]) {
+    assert.equal(looksLikeCommandLine(executable), false, executable);
+  }
+});
+
+test("a command line is only split by the backend after the offer is clicked", () => {
+  const split = sourceBetween(
+    CHAT_MCP_SERVERS_DIALOG,
+    "async function splitCommandLine",
+    "function handleOpenChange",
+  );
+  assert.match(
+    split,
+    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;\s*setCodecError\(null\);[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
+  );
+  assert.equal(
+    CHAT_MCP_SERVERS_DIALOG.match(/splitCommandLine\(\)/g)?.length,
+    2,
+    "only the offer's button may split the executable",
+  );
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /addressIsCommand &&\s*!decodingCommand &&\s*form\.arguments\.length === 0 &&\s*looksLikeCommandLine\(form\.url\) && \([\s\S]*?disabled=\{formPending\}\s*onClick=\{\(\) => void splitCommandLine\(\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /looksLikeCommandLine\(provider\.command \?\? ""\) &&[\s\S]*?onClick=\{\(\) => onSplitProviderCommand\(provider\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /async function splitProviderCommand[\s\S]*await decodeMcpStdioCommand\(command\)/,
+  );
+});
+
+test("a recipe split never overwrites arguments typed while it was pending", () => {
+  assert.equal(argumentsAreBlank(undefined), true);
+  assert.equal(argumentsAreBlank(["", "  "]), true);
+  assert.equal(argumentsAreBlank(["", "--local-timezone=UTC"]), false);
+  const split = sourceBetween(
+    TOOL_PROFILE_DIALOG,
+    "async function splitProviderCommand",
+    "function addProviderArg",
+  );
+  assert.match(
+    split,
+    /await decodeMcpStdioCommand\(command\);[\s\S]*providersRef\.current\.map\(\(provider\) =>\s*provider\.id === target\.id &&\s*provider\.command === command &&\s*argumentsAreBlank\(provider\.args\)\s*\?/,
+  );
 });
 
 test("the dialog wires backend codec calls, stale guards, and a stdio-only editor", () => {
@@ -348,18 +411,19 @@ test("dialog closure is blocked while a CRUD mutation is in flight", () => {
   );
 });
 
-test("composer applies mutation responses before releasing each preset", () => {
+test("composer applies new presets and keeps existing app choices local to the chat", () => {
+  assert.doesNotMatch(MCP_COMPOSER_BUTTON, /updateMcpServer\(/);
   assert.match(
     MCP_COMPOSER_BUTTON,
     /const applyServer = useCallback[\s\S]*setServers\(\(current\)[\s\S]*candidate\.id === server\.id/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /applyServer\(\s*await createMcpServer\([\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
+    /target = await createMcpServer\([\s\S]*applyServer\(target\)[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /applyServer\(\s*await updateMcpServer\([\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
+    /store\.includeMcpServer\(target\.id\)[\s\S]*store\.selectMcpServers\(ids\.filter[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
@@ -367,11 +431,11 @@ test("composer applies mutation responses before releasing each preset", () => {
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setServersLoaded\(true\);/,
+    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setProjectIds\(\[\]\);\s*setCheckingAuth\(false\);\s*setServersLoaded\(true\);/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /disabled=\{!serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
+    /disabled=\{excluded \|\| waiting \|\| !serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
   );
 });
 
@@ -381,7 +445,7 @@ test("MCP configuration remains reachable when the loaded model lacks tools", ()
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*setMenuOpen\(false\);\s*setDialogOpen\(true\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openDialog\(\(\) => setDialogOpen\(true\)\);/,
   );
 });
 
@@ -746,10 +810,11 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     .sort();
 
   assert.deepEqual(listOccurrences, [
+    "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
     "chat-mcp-servers-dialog.tsx",
     "components/edit-project-dialog.tsx",
-    "mcp-composer-button.tsx",
+    "mcp-chat-selection.ts",
     "runtime-provider.tsx",
   ]);
 
@@ -788,7 +853,11 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   );
   assert.match(
     composerRefresh,
-    /await listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,\s*\}\)/,
+    /await listChatMcpServers\(\s*threadId, projectId, waitForPendingMutations, minimumMutationEpoch,/,
+  );
+  assert.match(
+    readSrc("features/chat/mcp-chat-selection.ts"),
+    /listMcpServers\(\{ waitForPendingMutations, minimumMutationEpoch \}\)/,
   );
   // Project edits need a settled list so a just-disabled server is never preselected.
   assert.match(
@@ -863,7 +932,7 @@ test("the Decisions row stays hidden while the Decision API is off", () => {
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /const enabledCount = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"/,
+    /const enabledServers = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"[\s\S]*const enabledCount = enabledServers\.length;/,
   );
 });
 
@@ -887,7 +956,7 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
 
 test("an older Decision API settings response cannot replace a newer one", () => {
   const refresh = MCP_COMPOSER_BUTTON.match(
-    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[\],\n  \);/,
+    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId\],\n  \);/,
   )?.[1];
   assert.ok(refresh);
   const settingsRequest = refresh.match(
@@ -905,4 +974,40 @@ test("an older Decision API settings response cannot replace a newer one", () =>
     SYSTEMONE_API,
     /new CustomEvent\(SYSTEMONE_SETTINGS_EVENT, \{ detail: settings \}\)/,
   );
+});
+
+test("turning MCP back on restores only allowed apps and ignores a late list for another chat", async () => {
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const selections: string[][] = [];
+  const state = {
+    activeThreadId: "chat", activeProjectId: "project", mcpChatEpoch: 1,
+    mcpChatServerIds: [] as string[],
+    selectMcpServers: (ids: string[]) => selections.push(ids),
+  };
+  const { setMcpEnabledForChat } = loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
+    new URL("../src/features/chat/mcp-chat-selection.ts", import.meta.url),
+    {
+      sonner: { toast: { error: assert.fail } },
+      "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ ...state }) } },
+      "./api/chat-api": { getChatProject: async () => ({ mcpServerIds: [
+        ...Array.from({ length: 64 }, (_, i) => "disabled-" + i), "docs", "excluded",
+      ] }) },
+      "./api/chat-adapter": {
+        resolveProjectId: async () => "project",
+        mcpServerScope: (_thread: string, ids?: string[]) => ({
+          mcp_server_ids: ids ? ids.slice(0, 64).filter((id) => id !== "excluded") : ["docs", "elsewhere"],
+        }),
+      },
+      "./api/mcp-servers-api": {
+        listMcpServers: async () => ["docs", "disabled-0", "elsewhere", "excluded"].map(
+          (id) => ({ id, is_enabled: !id.startsWith("disabled") }),
+        ),
+      },
+    },
+  );
+  assert.equal(await setMcpEnabledForChat(true), true);
+  const pending = setMcpEnabledForChat(true);
+  state.mcpChatEpoch++;
+  assert.equal(await pending, false);
+  assert.deepEqual(selections, [["docs"]]);
 });

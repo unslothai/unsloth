@@ -9,7 +9,6 @@ import ast
 import datetime
 import multiprocessing
 import os
-import socket
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +22,7 @@ NAMES = (
     "_unsloth_grpo_sample_weight",
     "_unsloth_trl_masks_unscorable",
     "_unsloth_grpo_zero_constant_objectives",
+    "_unsloth_grpo_completion_limit",
     "_unsloth_grpo_is_truncated",
 )
 
@@ -151,10 +151,35 @@ def test_empty_completion_is_not_truncated(limit):
     assert flags == [False, False, True, limit is None]
 
 
+def test_generation_override_controls_truncation():
+    trainer = _trainer(limit = 16)
+    trainer.args = SimpleNamespace(generation_kwargs = {"max_new_tokens": 5})
+    trainer.generation_config = SimpleNamespace(max_new_tokens = 5)
+    rows = [[], [5] * 4, [5] * 5, [5] * 4 + [EOS], [5] * 4 + [PAD]]
+    flags = _NS["_unsloth_grpo_is_truncated"](trainer, rows, None, [EOS, PAD])
+    assert flags == [False, False, True, False, False]
+
+
+def test_vllm_max_tokens_override_controls_truncation():
+    # vLLM applies generation_kwargs over max_tokens = max_completion_length.
+    trainer = _trainer(limit = 16)
+    trainer.use_vllm = True
+    trainer.args = SimpleNamespace(generation_kwargs = {"max_tokens": 5})
+    rows = [[], [5] * 4, [5] * 5, [5] * 4 + [EOS], [5] * 4 + [PAD]]
+    flags = _NS["_unsloth_grpo_is_truncated"](trainer, rows, None, [EOS, PAD])
+    assert flags == [False, False, True, False, False]
+    assert _NS["_unsloth_grpo_completion_limit"](trainer) == ("generation_kwargs['max_tokens']", 5)
+    # max_new_tokens is not a vLLM SamplingParams field, and tools keep their own budget.
+    trainer.args = SimpleNamespace(generation_kwargs = {"max_new_tokens": 5})
+    assert _NS["_unsloth_grpo_completion_limit"](trainer) == ("max_completion_length", 16)
+    trainer.args = SimpleNamespace(generation_kwargs = {"max_tokens": 5})
+    trainer.tools = [print]
+    assert _NS["_unsloth_grpo_completion_limit"](trainer) == ("max_completion_length", 16)
+
+
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 def _rank(rank, port, queue):

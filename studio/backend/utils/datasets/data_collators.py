@@ -26,6 +26,9 @@ class DataCollatorSpeechSeq2SeqWithPadding:
     processor: Any
     # Not bos_token_id: Whisper's bos is <|endoftext|>, labels open with <|startoftranscript|>.
     decoder_start_token_id: Optional[int] = None
+    # Trainer's label smoother pops labels before the forward, so Whisper can no longer shift them itself.
+    decoder_inputs_from_labels: bool = False
+    pad_token_id: Optional[int] = None
 
     def __call__(self, features: List[dict]) -> dict:
         input_features = [{"input_features": feature["input_features"]} for feature in features]
@@ -43,6 +46,13 @@ class DataCollatorSpeechSeq2SeqWithPadding:
             labels = labels[:, 1:]
 
         batch["labels"] = labels
+        if self.decoder_inputs_from_labels:
+            from transformers.models.whisper.modeling_whisper import shift_tokens_right
+
+            pad_id = self.pad_token_id
+            if pad_id is None:
+                pad_id = self.processor.tokenizer.pad_token_id
+            batch["decoder_input_ids"] = shift_tokens_right(labels, pad_id, start_id)
         return batch
 
 

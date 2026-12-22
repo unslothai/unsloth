@@ -91,6 +91,10 @@ def _worker(rank, world, port, out, case):
             lr = 0.02, weight_decay = 0.1, momentum = 0.95, nesterov = case["nesterov"],
             momentum_8bit = True,
         )  # fmt: skip
+        if case.get("fused"):
+            # A rank boundary cuts through the second projection. Split only after gathering.
+            spec = (0, [slice(0, 16), slice(16, 48)])
+            kwargs["fused_blocks"] = {id(p): spec for p in (whole[0], shards[0])}
         reference = M.UnslothMuon([{"params": whole, "use_muon": True}], **kwargs)
         # The weight that keeps float32 momentum when sharded is compared with a float32 one-process step.
         whole32 = [torch.nn.Parameter(p.clone()) for p in _params()]
@@ -203,6 +207,7 @@ def _launch(world, case):
         (4, dict(nesterov = True)),
         (4, dict(nesterov = True, hsdp = True)),
         (2, dict(nesterov = True, compiled = True)),
+        pytest.param(2, dict(nesterov = True, fused = True), id = "fused-rows"),
     ],
 )
 def test_sharded_8bit_momentum_matches_one_process(world, case):

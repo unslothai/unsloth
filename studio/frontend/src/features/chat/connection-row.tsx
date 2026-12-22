@@ -33,8 +33,10 @@ const STATUS_TEXT_CLASS: Record<ConnectionStatusTone, string> = {
 export function ConnectionStatusLine({
   status,
   className,
+  wrapDetail = false,
 }: {
   status: ConnectionStatus;
+  wrapDetail?: boolean;
   className?: string;
 }) {
   const dot = STATUS_DOT_CLASS[status.tone];
@@ -62,7 +64,9 @@ export function ConnectionStatusLine({
         {status.label}
       </span>
       {status.detail ? (
-        <span className="truncate text-muted-foreground">{status.detail}</span>
+        <span className={cn("text-muted-foreground", wrapDetail ? "line-clamp-4" : "truncate")}>
+          {status.detail}
+        </span>
       ) : null}
     </div>
   );
@@ -104,6 +108,7 @@ export function ConnectionRow({
     <>
       <ApiProviderLogo
         providerType={provider.providerType}
+        providerId={provider.id}
         className="size-5"
         title={provider.name}
       />

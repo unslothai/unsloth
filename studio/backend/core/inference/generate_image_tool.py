@@ -41,6 +41,11 @@ _DESCRIPTION = (
 )
 # Kept while the opt-in swap is off, so the tool prompt every other chat sees is unchanged.
 _NO_SWAP_NOTE = " It never loads or unloads a model."
+# Create image names a generator: offered, never forced.
+_CREATE_IMAGE_NOTE = (
+    " The user turned on Create image: call this whenever their message asks for, describes"
+    " or changes an image, and answer anything else in text."
+)
 
 # Even a no-limit chat gets a ceiling, so a stuck render cannot hold the turn forever.
 _MAX_WAIT_S = 900.0
@@ -322,11 +327,13 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    from core.inference.chat_media_swap import swap_enabled
+    from core.inference.chat_media_swap import request_image_model, swap_enabled
 
     description = _DESCRIPTION.format(width = default_w, height = default_h)
     if not swap_enabled():
         description += _NO_SWAP_NOTE
+    if request_image_model.get():
+        description += _CREATE_IMAGE_NOTE
     hint = status.get("prompt_hint")
     if hint:
         description += " " + str(hint)
@@ -453,6 +460,36 @@ def _save_to_workdir(image, workdir: str, account) -> dict:
     return {"name": name, "size": os.path.getsize(target), "gallery_image_id": image.id}
 
 
+def _names_resident(selected: str, status: dict) -> bool:
+    """Chat names a loaded loose file ``<repo>:<file>``, which the model index never resolves."""
+    from core.inference.media_model_index import same_identity
+
+    # only the leading side: trailing whitespace may belong to the filename
+    selected = selected.lstrip()
+    repo = str(status.get("repo_id") or "")
+    if same_identity(selected, repo):
+        return True
+    filename = str(status.get("gguf_filename") or "")
+    for name in (repo, status.get("display_repo_id")):
+        # not stripped either: "/models " and "/models" are different folders
+        name = str(name or "")
+        if not name.strip():
+            continue
+        if not filename:
+            if same_identity(selected, name):
+                return True
+            continue
+        # filename keeps filesystem case: a repo id comparison would fold it
+        cut = len(name)
+        if (
+            selected[cut : cut + 1] == ":"
+            and same_identity(selected[:cut], name)
+            and os.path.normcase(selected[cut + 1 :]) == os.path.normcase(filename)
+        ):
+            return True
+    return False
+
+
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     import asyncio
 
@@ -482,14 +519,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     pinned_resident = None
     if selected := request_image_model.get():
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick, same_identity
+        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick
         from routes.inference import _resident_load
 
         pick = _resolve_pick(DIFFUSION, selected, IMAGE_TASK)
         if pick is not None:
             matches = resident_is_pick(status, selected, _retired_copy_as_base(pick))
         else:
-            matches = same_identity(selected, status.get("repo_id") or "")
+            matches = _names_resident(selected, status)
         if not matches:
             return "Error: a different image model is loaded. Unload it before using the selected generator."
         pinned_resident = _resident_load(status)

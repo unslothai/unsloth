@@ -547,6 +547,7 @@ def _verified(monkeypatch, *, restricted):
         online = False,
         hf_token = None,
         readable = None,
+        gpu_ordinal = None,
     ):
         calls.append(readable)
         return "unsloth/MiniMax-H3-FP8"

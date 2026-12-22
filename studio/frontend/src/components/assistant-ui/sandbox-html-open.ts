@@ -14,7 +14,7 @@ export type HtmlView = "preview" | "source";
 
 export type SandboxHtmlPorts = {
   load: (sessionId: string, file: string) => Promise<Blob>;
-  openPage: (page: { code: string; name: string; key: string; view: HtmlView }) => void;
+  openPage: (page: { sandbox: SandboxHtmlTarget; code: string; name: string; key: string; view: HtmlView }) => void;
 };
 
 export type SandboxHtmlTarget = { sessionId: string; file: string };
@@ -58,6 +58,7 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
         // The tab would otherwise land in whichever chat is now showing.
         if (target.stillWanted && !target.stillWanted()) return { ok: true };
         ports.openPage({
+          sandbox: { sessionId: target.sessionId, file: target.file },
           code,
           name: sandboxHtmlLabels(target.file).title,
           key: sandboxHtmlOpenKey(target.sessionId, target.file),

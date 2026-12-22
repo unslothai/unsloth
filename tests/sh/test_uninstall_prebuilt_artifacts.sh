@@ -59,6 +59,7 @@ make_home() {
              "$TMPDIR/unsloth-audiocpp-home-not-this-user" \
              "$FIXTURE_HOME/.unsloth/.cache" \
              "$FIXTURE_HOME/.unsloth/.staging" \
+             "$FIXTURE_HOME/.unsloth/.backend-cache/llama.cpp.cpu/build/bin" \
              "$FIXTURE_HOME/.local/share/unsloth" \
              "$FIXTURE_HOME/.local/bin"
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
@@ -95,6 +96,7 @@ assert_gone "whisper.cpp prebuilt"      "$FIXTURE_HOME/.unsloth/whisper.cpp"
 assert_gone "audio.cpp prebuilt"        "$FIXTURE_HOME/.unsloth/audio.cpp"
 assert_gone "prebuilt cache"           "$FIXTURE_HOME/.unsloth/.cache"
 assert_gone "staging dir"               "$FIXTURE_HOME/.unsloth/.staging"
+assert_gone "parked llama.cpp builds"   "$FIXTURE_HOME/.unsloth/.backend-cache"
 assert_gone "llama.cpp install lock"    "$FIXTURE_HOME/.unsloth/.llama.cpp.install.lock"
 assert_gone "node install lock"         "$FIXTURE_HOME/.unsloth/.node.install.lock"
 assert_gone "whisper.cpp install lock"  "$FIXTURE_HOME/.unsloth/.whisper.cpp.install.lock"

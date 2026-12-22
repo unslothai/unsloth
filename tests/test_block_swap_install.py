@@ -578,6 +578,7 @@ def _load_skip():
         "_gc_keep_layers_env",
         "_default_checkpoint_skip_allowed",
         "_pipeline_stand_in",
+        "_stores_shared_kv",
     )
     ns = {"find_decoder_layers": lambda m: m.layers, "os": os}
     for n in mod.body:

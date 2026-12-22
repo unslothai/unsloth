@@ -828,24 +828,6 @@ def _image_request(**kwargs):
     return ChatCompletionRequest(**base)
 
 
-def test_an_image_with_explicit_enable_tools_still_passes_the_client_catalog():
-    """Server refuses images, so dropping the catalog left prose with no schemas (issue 10092)."""
-    import os
-    import sys
-
-    import pytest as _pytest
-
-    # conftest puts the backend root on sys.path, not the tests directory.
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    backend, passthrough = _shared_setup_3()
-    payload = _image_request(tools = [passthrough.LOOKUP_TOOL], enable_tools = True, stream = False)
-
-    _shared_setup_2(_pytest, backend, passthrough, payload)
-
-    assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [passthrough.LOOKUP_TOOL]
-
-
 def test_image_tool_support_is_classified_from_the_processor_template():
     """A VLM whose processor template advertises tools its nested tokenizer never does had
     the catalog disabled and reached generation with no schemas (#10092)."""

@@ -252,7 +252,7 @@ jobs:
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchaudio<2.11'
           # Tracks pyproject.toml's cap.
-          "$UV" pip install --system 'transformers>=4.51,<=5.18.0'
+          "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
           # Install after CPU torch; version from extras-no-deps.txt.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
@@ -329,6 +329,15 @@ jobs:
             tests/test_diffusion_int8_cutlass_quick_race.py \
             tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             tests/test_diffusion_int8_cutlass_priced_race.py
+
+      - name: Studio Hub tests
+        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
+        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
+        # only for packages that cannot be imported, and must not share a session with tests/.
+        if: matrix.scope == 'full' && matrix.shard == 'rest'
+        working-directory: studio/backend
+        run: |
+          python -m pytest hub/tests -q -rs --tb=short --timeout=330
 
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
@@ -414,10 +423,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
           - shard: studio-install
             selection: >-
               tests/studio/install
               tests/studio/studiobench
+              tests/test_ggu*[!o].py
+              tests/test_ggu*[!o]o.py
           # Named `studio`: the spoof and load_freeze steps below select on it.
           - shard: studio
             selection: >-
@@ -461,6 +473,10 @@ jobs:
               --ignore-glob=tests/test_lor*.py
               --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
+              --ignore-glob=tests/test_ggu*.py
+              --ignore-glob=tests/test_aut*.py
+              --ignore-glob=tests/test_fp8*.py
+              --ignore-glob=tests/test_ada*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
           # Split from rest at its 2100 s cap.
@@ -491,12 +507,15 @@ jobs:
               tests/test_d[!p]*.py
               tests/security
               tests/test_s[!h]*.py
+              tests/test_aut*[!o].py
+              tests/test_fp8*[!o].py
+              tests/test_ada*[!o].py
           # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
           # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
           # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
           # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
           # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
+          # test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml's test_lo*gloo* runs.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -506,7 +525,7 @@ jobs:
               tests/test_fle*.py
               tests/test_off*.py
               tests/test_pef*.py
-              tests/test_lor*.py
+              tests/test_lor*[!o].py
               tests/test_pyt*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -559,7 +578,7 @@ jobs:
             'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
           # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
           # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
-          uv pip install --system 'transformers>=4.51,<=5.18.0' sentence-transformers
+          uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
           # zoo from git main (needed by the conftest preload), with deps so triton is installed.

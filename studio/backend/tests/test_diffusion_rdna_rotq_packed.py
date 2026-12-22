@@ -376,7 +376,7 @@ def test_kill_switch_probe_verdict_is_not_read_with_the_packed_kernel_on(monkeyp
     store: dict = {}
     monkeypatch.setenv(rdna.ROTQ_FAST_ENV, "0")
     assert _prepare_card(monkeypatch, store, lambda key: None) is True
-    assert list(store) == [("cuda:0", "parity:gfx1151:rotq_rows")]
+    assert list(store) == [("cuda:0", "parity:gfx1151:rotq_rows:zero_tail")]
     monkeypatch.delenv(rdna.ROTQ_FAST_ENV)
     monkeypatch.setitem(rdna._STATE, "devices", {})
     probed = []

@@ -170,3 +170,32 @@ def test_decoder_itemsize_is_the_compute_dtype_on_the_lowram_route(monkeypatch):
 def test_float32_and_fp16_decoders_unchanged():
     assert U._decoder_itemsize(_tiny_ltx2()) == 4
     assert U._decoder_itemsize(_tiny_ltx2().half()) == 2
+
+
+def test_a_compiled_unhooked_guard_does_not_recompile_on_its_second_call(monkeypatch):
+    """Before: the first traced call filled the wrapper's lazy hook list, failing the guard on it, so every guarded
+    module recompiled the enclosing graph on its second call."""
+    monkeypatch.delenv("UNSLOTH_VAE_FUSED_STORAGE_CAST", raising = False)
+    import torch._dynamo
+
+    torch.manual_seed(0)
+    ref_block = _Block()
+    block = _Block()
+    block.load_state_dict(ref_block.state_dict())
+    fz._guard(block, _fast(block), fz._stock_forward(block), "conv", None)
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    torch._dynamo.reset()
+    compiled = torch.compile(block, backend = backend, fullgraph = True, dynamic = False)
+    x = torch.randn(1, 4, 3, 5, 6)
+    with torch.inference_mode():
+        ref = ref_block(x)
+        outs = [compiled(x) for _ in range(3)]
+    torch._dynamo.reset()
+    assert len(graphs) == 1
+    for out in outs:
+        torch.testing.assert_close(out, ref, rtol = 0, atol = 0)
