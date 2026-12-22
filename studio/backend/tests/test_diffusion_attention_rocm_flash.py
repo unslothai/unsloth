@@ -117,6 +117,32 @@ def test_rocm_unaskable_check_is_native_and_not_cached(monkeypatch):
     assert att._ROCM_FLASH_PROBE_CACHE == {}
 
 
+def test_rocm_check_that_passed_is_not_run_at_the_next_start(monkeypatch):
+    _rocm(monkeypatch)
+    ran, answer = [], [False]
+    monkeypatch.setattr(
+        att, "_run_rocm_flash_probe", lambda device, dtype: ran.append(str(dtype)) or answer[0]
+    )
+
+    def next_start(toolchain = "tc-A", dtype = "torch.bfloat16"):
+        monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_CACHE", {})
+        monkeypatch.setattr(att, "_rocm_flash_toolchain_key", lambda device: toolchain)
+        ran.clear()
+        return att._rocm_flash_attn_runs(_target(dtype = dtype)), len(ran)
+
+    assert next_start() == (False, 1)
+    answer[0] = True
+    assert next_start() == (True, 1)  # a failure was not stored
+    answer[0] = False
+    assert next_start() == (True, 0)
+    assert next_start(dtype = "torch.float16") == (False, 1)
+    assert next_start(toolchain = "tc-B") == (
+        False,
+        1,
+    )  # another driver, torch, card or flash_attn build
+    assert next_start(toolchain = None) == (False, 1)
+
+
 def test_rocm_auto_is_a_timed_candidate_not_flash(monkeypatch):
     calls = _rocm(monkeypatch)
     assert (
