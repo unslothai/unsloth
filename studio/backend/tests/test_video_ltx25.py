@@ -3353,6 +3353,7 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
 
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     owned = []
     real = worker._own_host_copy
     monkeypatch.setattr(worker, "_own_host_copy", lambda m: owned.append(1) or real(m))
