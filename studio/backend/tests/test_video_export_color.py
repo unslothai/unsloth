@@ -13,7 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 av = pytest.importorskip("av")
 pytest.importorskip("diffusers.utils.export_utils")
-pytest.importorskip("PIL.Image")
+Image = pytest.importorskip("PIL.Image")
 
 from core.inference import video as video_mod  # noqa: E402
 from core.inference import video_nvenc as vn  # noqa: E402
@@ -115,3 +115,15 @@ def test_nvenc_export_is_tagged(monkeypatch, tmp_path):
     assert vn.encode_nvenc(_clip(), 24, str(path), 0)
     assert _matrix(path.read_bytes()) == 1
     assert _worst(_as_hd_player(path.read_bytes())) <= 4
+
+
+@pytest.mark.parametrize("switch", ["1", "0"])
+def test_a_generated_clip_attached_in_chat_keeps_its_colours(tmp_path, monkeypatch, switch):
+    # switch 0 writes what is already in every gallery: untagged BT.601
+    from core.rag import media
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_VIDEO_BT709", switch)
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(_ltx_mp4())
+    items = media.items(str(path), "clip")
+    assert items and all(_worst(Image.open(io.BytesIO(item.jpeg))) <= 8 for item in items)
