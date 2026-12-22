@@ -2586,7 +2586,7 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
-        ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
+        ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 
