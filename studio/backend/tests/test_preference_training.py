@@ -23,7 +23,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides  # noqa: E402
+from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -857,9 +857,9 @@ def _preference_trainer_harness(
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "resolve_tensorboard_dir": lambda d: d,
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
         "_optimizer_overrides": _optimizer_overrides,
+        "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),

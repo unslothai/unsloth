@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides  # noqa: E402
+from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -960,9 +961,9 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "resolve_tensorboard_dir": lambda d: d,
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
         "_optimizer_overrides": _optimizer_overrides,
+        "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
@@ -979,6 +980,22 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         [{"prompt": [{"role": "user", "content": f"q{i}"}], "answer": "#### 4"} for i in range(6)]
     )
     return host_cls(), dataset, recorded, finalized
+
+
+def test_train_grpo_writes_tensorboard_logs_to_the_chosen_folder(monkeypatch, tmp_path):
+    from utils.paths import tensorboard_root
+
+    monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "unset")
+    host, dataset, _, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo()).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        max_steps = 3,
+        enable_tensorboard = True,
+        tensorboard_dir = "tb",
+    )
+    assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(tensorboard_root() / "tb")
 
 
 def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
