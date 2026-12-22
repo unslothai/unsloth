@@ -221,37 +221,13 @@ def _without_tool_calls(turns: list[dict]) -> list[dict]:
     return [{k: v for k, v in turn.items() if k != "tool_calls"} for turn in turns]
 
 
-def _rendered_parts(render, form):
-    """Turns cut to what the chat template renders: some drop the text next to a call (Llama 3),
-    others the call next to a text (DeepSeek R1). None when it renders everything."""
-    if form is None:
-        return _without_tool_calls
-    function = {"name": "unslothname", "arguments": "{}"}
-    call = {"id": "call00000", "type": "function", "function": function}
-    probe = [
-        {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "unslothtext", "tool_calls": [call]},
-    ]
-    try:
-        text = render(form(probe), tokenize = False)
-    except Exception:
-        return None
-    dropped = {
-        key
-        for key, mark in (("content", "unslothtext"), ("tool_calls", "unslothname"))
-        if mark not in text
-    }
-    if not dropped:
-        return None
-    return lambda turns: [
-        {k: v for k, v in turn.items() if k not in dropped}
-        if turn.get("tool_calls") and turn["content"].strip()
-        else turn
-        for turn in turns
-    ]
+def _check_pairs_render_apart(dataset, render) -> None:
+    """Refuse a pair whose difference the chat template drops: calls it does not render, or the text
+    next to a call (Llama 3). Renders only pairs that differ in nothing but their call turns."""
 
+    def without_call_turns(turns):
+        return [None if turn.get("tool_calls") else turn for turn in turns]
 
-def _has_pair_that_renders_the_same(dataset, rendered) -> bool:
     previous: dict = {}
     for row in dataset:
         if "chosen" in row:
@@ -261,10 +237,22 @@ def _has_pair_that_renders_the_same(dataset, rendered) -> bool:
             pair = previous["completion"], row["completion"]
         else:
             pair = None
-        if pair and pair[0] != pair[1] and rendered(pair[0]) == rendered(pair[1]):
-            return True
         previous = row
-    return False
+        if not pair or pair[0] == pair[1]:
+            continue
+        if without_call_turns(pair[0]) != without_call_turns(pair[1]):
+            continue
+        try:
+            texts = [render(row["prompt"] + reply, tokenize = False) for reply in pair]
+        except PreferenceConfigError:
+            raise
+        except Exception:
+            continue  # TRL renders the same rows next and reports the error.
+        if texts[0] == texts[1]:
+            raise PreferenceConfigError(
+                "A chosen and rejected response differ only in their tool calls or the text next "
+                "to them, which this model's chat template does not render."
+            )
 
 
 @contextmanager
@@ -279,12 +267,6 @@ def tool_call_rendering(tokenizer, dataset):
     own = vars(tokenizer).get("apply_chat_template")
     render = tokenizer.apply_chat_template
     form = _tool_call_form(render)
-    rendered = _rendered_parts(render, form)
-    if rendered is not None and _has_pair_that_renders_the_same(dataset, rendered):
-        raise PreferenceConfigError(
-            "A chosen and rejected response differ only in their tool calls or the text next to "
-            "them, which this model's chat template does not render."
-        )
 
     def apply_chat_template(conversation, *args, **kwargs):
         turns = _drop_none_values(conversation)
@@ -299,6 +281,7 @@ def tool_call_rendering(tokenizer, dataset):
             )
         return render(_without_tool_calls(turns), *args, **kwargs)
 
+    _check_pairs_render_apart(dataset, apply_chat_template)
     tokenizer.apply_chat_template = apply_chat_template
     try:
         yield

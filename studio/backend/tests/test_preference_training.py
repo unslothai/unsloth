@@ -491,6 +491,33 @@ def test_templates_that_render_either_the_call_or_its_text(
     assert rendered(("a", "f"), ("a", "g")) == same_text
 
 
+def test_text_a_template_drops_once_a_final_answer_follows_is_refused():
+    pref = _pref()
+
+    def render(turns, **kwargs):  # gpt-oss shows the text next to a call only on the last turn
+        return "|".join(
+            ("" if turn.get("tool_calls") and i < len(turns) - 1 else turn["content"])
+            + "".join(call["function"]["name"] for call in turn.get("tool_calls") or [])
+            + str(turn.get("tool_calls") or "")
+            for i, turn in enumerate(turns)
+        )
+
+    def reply(text, answer):
+        call = {"role": "assistant", "content": text, "tool_calls": [_call("f", {"x": 1})]}
+        result = {"role": "tool", "content": "1", "tool_call_id": "c1"}
+        return [call, result, {"role": "assistant", "content": answer}]
+
+    def run(chosen, rejected):
+        row = {"prompt": "q", "chosen": chosen, "rejected": rejected}
+        mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+        with pref.tool_call_rendering(SimpleNamespace(apply_chat_template = render), mapped):
+            pass
+
+    with pytest.raises(pref.PreferenceConfigError, match = "text next to them"):
+        run(reply("a", "same"), reply("b", "same"))
+    run(reply("a", "good"), reply("b", "bad"))
+
+
 def test_a_prompt_that_ends_on_a_call_is_not_continued():
     pref = _pref()
     seen = []
@@ -1246,7 +1273,7 @@ def _preference_trainer_harness(
     class Rows(list):
         features = {"chosen": [{"tool_calls": []}]}
 
-    return host_cls(), Rows(range(10)), recorded, finalized
+    return host_cls(), Rows([{"chosen": [], "rejected": []}] * 10), recorded, finalized
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):
