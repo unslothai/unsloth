@@ -14,7 +14,7 @@ const source = ts.createSourceFile(
   ts.ScriptKind.TSX,
 );
 const js = ts.transpileModule(
-  ["acceptQueuedPrompt", "appendQueuedPrompt", "saveUnsentPromptQueues"]
+  ["appendQueuedPrompt", "saveUnsentPromptQueues"]
     .map((name) => {
       const node = source.statements.find(
         (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
@@ -35,7 +35,11 @@ for (const accepted of [true, false]) {
       finish = resolve;
       fail = reject;
     });
-    const target = { append: () => upload, getDocumentThreadId: () => "chat", temporary: false };
+    const upload_ = async (_prompt: unknown, _automatic: boolean, onAccepted: () => void) => {
+      await upload;
+      onAccepted();
+    };
+    const target = { append: upload_, getDocumentThreadId: () => "chat", temporary: false };
     const items = ["with a file", "next"].map((prompt) => ({ prompt, target, dispatched: false }));
     const run = { id: "run", index: 0, items };
     const deps = {

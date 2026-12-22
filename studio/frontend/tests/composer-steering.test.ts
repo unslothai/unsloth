@@ -62,6 +62,7 @@ const names = [
   "handlePromptQueueRunFailed",
   "retainPendingPromptQueueItemsAfterFailure",
   "holdPromptQueueRun",
+  "reclaimUnacceptedPrompt",
   "unpausePromptQueueRun",
   "restorePromptQueue",
   "promptQueueFollowUpIndex",
@@ -97,6 +98,7 @@ type Item = {
   prompt: string;
   target: Target;
   dispatched: boolean;
+  accepted?: boolean;
   held?: boolean;
   automatic: boolean;
 };
@@ -187,6 +189,7 @@ function world() {
     appendQueuedPrompt: (_run: Run, item: Item) => {
       appended.push(item.prompt);
       item.dispatched = true;
+      item.accepted = true;
     },
   };
   const engine = new Function(
@@ -293,6 +296,32 @@ test("prompts another tab took over are dropped, not sent twice", async () => {
   assert.deepEqual(w.run().items.map((item) => item.prompt), ["active", "typed here"]);
 });
 
+for (const how of ["stop", "failed reply", "steer", "row steer"] as const) {
+  test(`a prompt the chat does not have yet goes back to the queue: ${how}`, () => {
+    const w = world();
+    const target = makeTarget("chat", false);
+    w.startPromptQueue(["preparing", "next"], target);
+    const run = w.run();
+    run.items[0].dispatched = true;
+    if (how === "stop") w.pausePromptQueueRun(["chat"]);
+    if (how === "failed reply") w.handlePromptQueueRunFailed("chat");
+    if (how === "steer") w.startPromptQueue(["urgent"], target, true, "steer");
+    if (how === "row steer") w.steerPromptQueueItem(run.items[1].id);
+    const expected = {
+      stop: ["preparing", "next"],
+      "failed reply": ["preparing", "next"],
+      steer: ["urgent", "preparing", "next"],
+      "row steer": ["next", "preparing"],
+    }[how];
+    assert.deepEqual(run.items.map((item) => item.prompt), expected);
+    assert.equal(run.items.some((item) => item.dispatched), false);
+    assert.equal(run.index, 0);
+    assert.equal(run.paused, how === "stop" || how === "failed reply");
+    assert.ok(target.cancels > 0, "the attempt under way must not send it too");
+    assert.equal(target.permanentCancels, 0);
+  });
+}
+
 test("steer interrupts the dispatched prompt, preserves later prompts and completed history", async () => {
   const w = world();
   const old = makeTarget("chat");
@@ -302,6 +331,7 @@ test("steer interrupts the dispatched prompt, preserves later prompts and comple
   const run = w.run();
   run.items[0].dispatched = true;
   run.items[1].dispatched = true;
+  run.items[1].accepted = true;
   run.index = 1;
   w.startPromptQueue(["sibling prompt"], sibling);
   w.startPromptQueue([" urgent "], fresh, true, "steer");
@@ -422,6 +452,7 @@ test("row steer retains the selected item and history, cancelling its shared tar
   const run = w.run();
   run.items[0].dispatched = true;
   run.items[1].dispatched = true;
+  run.items[1].accepted = true;
   run.index = 1;
   const selected = run.items[3];
   w.startPromptQueue(["untouched"], sibling);
@@ -488,6 +519,7 @@ test("row steer rejects stale, dispatched, unavailable and active research promp
   w.startPromptQueue(["active", "pending"], target);
   const run = w.run();
   run.items[0].dispatched = true;
+  run.items[0].accepted = true;
   const before = [...run.items];
   assert.equal(w.steerPromptQueueItem("missing"), false);
   assert.equal(w.steerPromptQueueItem(run.items[0].id), false);
@@ -1346,6 +1378,7 @@ test("an old cancellation edge preserves the steer ahead of later queued prompts
   w.startPromptQueue(["old response", "later prompt"], target);
   const run = w.run();
   run.items[0].dispatched = true;
+  run.items[0].accepted = true;
   w.startPromptQueue(["urgent steer"], target, true, "steer");
   const steer = run.items[0];
   w.handlePromptQueueRunState(run, { chat: true });

@@ -677,7 +677,11 @@ type PromptQueueTarget = {
   getRunningThreadIds: () => string[];
   awaitingAnswer: () => boolean;
   isRunning: () => boolean;
-  append: (prompt: QueuedPrompt, automatic: boolean) => void | Promise<void>;
+  append: (
+    prompt: QueuedPrompt,
+    automatic: boolean,
+    onAccepted: () => void,
+  ) => void | Promise<void>;
   complete: () => void;
   cancel: () => void;
   cancelActiveRun: () => void;
@@ -866,26 +870,24 @@ function consumePromptQueueDeepResearch(
   }
 }
 
-function acceptQueuedPrompt(item: PromptQueueItem) {
-  item.accepted = true;
-  syncPromptQueueUI();
-}
-
 function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
   item.dispatched = true;
   promptQueueActiveRunIds.add(run.id);
   syncPromptQueueUI();
+  const { generation } = run;
   try {
-    const result = item.target.append(item, item.automatic);
+    const result = item.target.append(item, item.automatic, () => {
+      item.accepted = true;
+      syncPromptQueueUI();
+    });
     if (result && typeof result.catch === "function") {
       void result
-        .then(() => acceptQueuedPrompt(item))
         .then(() => consumePromptQueueDeepResearch(run, item))
         .catch((error) => {
+          if (generation !== run.generation) return;
           handleQueuedPromptAppendFailure(run, item, error);
         });
     } else {
-      acceptQueuedPrompt(item);
       consumePromptQueueDeepResearch(run, item);
     }
   } catch (error) {
@@ -1717,6 +1719,7 @@ function steerPromptQueueItem(itemId: string, recaptured = false) {
       });
     return true;
   }
+  reclaimUnacceptedPrompt(run);
   holdPausedPromptQueueItems(run);
   item.held = false;
   item.automatic = false;
@@ -1768,6 +1771,7 @@ function startPromptQueue(
       target.consumeDeepResearch();
     }
     const newItems = filtered.map((prompt) => createQueuedPrompt(prompt, target));
+    if (steering) reclaimUnacceptedPrompt(existingRun);
     const followUpIndex = promptQueueFollowUpIndex(existingRun);
     if (steering) {
       for (const item of newItems) item.automatic = false;
@@ -1880,8 +1884,23 @@ function holdPromptQueueRun(run: PromptQueueRun) {
   syncPromptQueueUI();
 }
 
+/** Still being prepared, so not in the chat: a stop or a steer must not lose it. */
+function reclaimUnacceptedPrompt(run: PromptQueueRun) {
+  const item = run.index >= 0 ? getActivePromptQueueItem(run) : undefined;
+  if (!item?.dispatched || item.accepted) return;
+  item.dispatched = false;
+  run.generation += 1;
+  promptQueueActiveRunIds.delete(run.id);
+  try {
+    item.target.cancelActiveRun();
+  } catch {
+    // The active run may have already ended.
+  }
+}
+
 function pausePromptQueueRun(threadIds?: string[]) {
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
+    reclaimUnacceptedPrompt(run);
     const activeItem = getActivePromptQueueItem(run);
     const plan = planUserPromptQueueStop(
       run.items.map((item) => ({ dispatched: item.dispatched })),
@@ -2083,6 +2102,7 @@ function retainPendingPromptQueueItemsAfterFailure(run: PromptQueueRun) {
   if (run.paused) {
     return true;
   }
+  reclaimUnacceptedPrompt(run);
   const activeIndex = Math.max(run.index, 0);
   const activeItem = run.items[activeIndex];
   if (run.index < 0 || !activeItem?.dispatched) {
@@ -5259,7 +5279,7 @@ const Composer: FC<{
       isRunning: () =>
         hasPreStreamRunReservation(getQueueThreadIds()) ||
         Boolean(getThreadRuntime()?.getState().isRunning),
-      append: async (prompt, automatic) => {
+      append: async (prompt, automatic, onAccepted) => {
         const epoch = appendEpoch;
         const thread = getThreadRuntime();
         if (!thread) {
@@ -5380,6 +5400,7 @@ const Composer: FC<{
           if (isPromptQueueTakenOver(remoteId)) {
             throw new Error("Another tab took this prompt queue");
           }
+          onAccepted();
           if (automatic) markAutomaticRunStart(state.id);
           const appendResult = thread.append(
             queuedPromptMessage(readyPrompt),
