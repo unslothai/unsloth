@@ -39,8 +39,9 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
-// Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/core/inference/stt_sidecar.py.
+// Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
 const MAX_AUDIO_MINUTES = 30;
+// Speech codecs need about 600 bytes/s, so a smaller file cannot be too long.
 const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
 const AUDIO_PROBE_TIMEOUT_MS = 2000;
 
