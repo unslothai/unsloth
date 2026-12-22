@@ -71,10 +71,12 @@ def _settle(
     state,
     seq_len = 2048,
     dataset = None,
+    steps = 0,
 ):
     trainer = types.SimpleNamespace(
         model = state.model,
         train_dataset = dataset,
+        state = types.SimpleNamespace(max_steps = steps),
         args = types.SimpleNamespace(per_device_train_batch_size = 2, max_length = seq_len),
     )
     f8t.note_longest_int8_batch(trainer)
@@ -147,6 +149,19 @@ def test_no_part_where_flex_kernels_compile_again(
     )
     assert _settle(card) == (f8t.INT8_LORA_NF4_ON if switched else f8t.INT8_LORA_NF4_OFF)
     assert bool(card.enabled) is switched
+
+
+@pytest.mark.parametrize("steps, on", [(33, False), (34, True), (0, True)])
+def test_a_part_needs_enough_steps_to_win_back_its_compile_time(card, steps, on):
+    """12 of 20 bases fit: 20 / 0.6 = 34 steps. 0 is a run of unknown length."""
+    assert _settle(card, steps = steps) == (f8t.INT8_LORA_NF4_ON if on else f8t.INT8_LORA_NF4_OFF)
+    assert card.enabled == (12 if on else 0)
+
+
+def test_the_whole_base_switches_for_any_length(card, monkeypatch):
+    monkeypatch.setattr(f8t, "_nf4_int8_16bit_shrink", lambda model: 0.8 * GIB)
+    assert _settle(card, steps = 5) == f8t.INT8_LORA_NF4_ON
+    assert card.enabled == 20
 
 
 def test_a_larger_card_keeps_a_larger_margin(card):

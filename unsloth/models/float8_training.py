@@ -824,6 +824,9 @@ _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 # Beside the longest batch's own estimate, for its error and other programs; 1/16 of the card above 8 GB.
 _INT8_LORA_NF4_PART_MARGIN = 512 << 20
+# A part switch compiles int8 and 4-bit blocks: 18 s more on empty kernel caches (RTX 3070, Llama 3.2 3B, half the
+# layers in int8), won back at about step 36. Fewer int8 layers take longer in proportion.
+_INT8_LORA_NF4_PART_STEPS = 20
 _LAYER_INDEX = re.compile(r"(?:^|\.)(?:layers|h|blocks)\.(\d+)\.")
 
 
@@ -1399,7 +1402,10 @@ def note_longest_int8_batch(trainer):
     _, rows, seq_len, _ = _trainer_batch(trainer)
     if isinstance(seq_len, int) and seq_len > 0 and isinstance(rows, int) and rows > 0:
         seq_len = _longest_row_tokens(getattr(trainer, "train_dataset", None), seq_len)
-        _fp8_lora_owner(model).__dict__["_unsloth_int8_lora_longest"] = (rows, seq_len)
+        owner = _fp8_lora_owner(model).__dict__
+        owner["_unsloth_int8_lora_longest"] = (rows, seq_len)
+        steps = getattr(getattr(trainer, "state", None), "max_steps", None)
+        owner["_unsloth_int8_lora_steps"] = steps if isinstance(steps, int) and steps > 0 else None
 
 
 def _nf4_int8_part(model, bases, reserve):
@@ -1501,6 +1507,16 @@ def _settle_int8_lora_nf4(model, inputs):
         part = None if reserve is None else _nf4_int8_part(model, bases, reserve)
         if not part:
             return _stay(why)
+        steps = owner.__dict__.get("_unsloth_int8_lora_steps")
+        if (
+            len(part) < len(bases)
+            and steps is not None
+            and steps * len(part) < _INT8_LORA_NF4_PART_STEPS * len(bases)
+        ):
+            return _stay(
+                f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
+                "the extra compile time"
+            )
         owner.__dict__["_unsloth_int8_lora_nf4_part"] = frozenset(id(base) for base in part)
         if len(part) < len(bases):
             print(
