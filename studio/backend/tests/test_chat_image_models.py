@@ -182,6 +182,23 @@ def test_the_quant_that_was_loaded_is_the_one_that_comes_back(library, quant):
     assert image._prepared[1].gguf_filename == f"flux1-merge-{quant}.gguf"
 
 
+def test_a_hub_checkpoint_the_scan_cannot_classify_comes_back(tmp_path, library, monkeypatch):
+    import core.inference.diffusion as diffusion
+
+    snapshot = tmp_path / "models--org--sdxl-merge/snapshots/abc"
+    _write(snapshot / "sdxl-merge.safetensors")
+    (snapshot.parent.parent / "refs").mkdir()
+    (snapshot.parent.parent / "refs/main").write_text("abc")
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    assert _files() == []
+    image = swap.StudioImage("unsloth", render = None)
+    asyncio.run(image.prepare("org/sdxl-merge:sdxl-merge.safetensors"))
+    pick = image._prepared[1]
+    assert (pick.model_path, pick.gguf_filename) == ("org/sdxl-merge", "sdxl-merge.safetensors")
+    with pytest.raises(swap.SwapUnavailable, match = "no downloaded image model matches"):
+        asyncio.run(image.prepare("org/sdxl-merge:gone.safetensors"))
+
+
 def test_the_swap_prepares_a_loose_checkpoint_by_the_name_chat_sends(library):
     folder = library("comfy/sdxl-merge.safetensors").parent
     image = swap.StudioImage("unsloth", render = None)
