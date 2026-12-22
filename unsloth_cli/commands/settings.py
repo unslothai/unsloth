@@ -155,7 +155,7 @@ _TOKEN_PATTERN = re.compile(
     r"|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[A-Z0-9]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|digest|token|apikey)\s+)[^\s\"']*[\d=][^\s\"']*"
+    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|digest|token|apikey)\s+)(?=[^\s\"']*(?:[\d=]|[a-z][A-Z]))"
     r"|(?i:\bbearer\s+[a-z0-9._~+/-]{16,})"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
@@ -361,11 +361,41 @@ def parse_settings_document(text: str, source: str) -> dict[str, dict[str, Any]]
     return sections
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    return json.dumps(left, sort_keys = True) == json.dumps(right, sort_keys = True)
+
+
+def _keep_local_entries(value: Any, current: Any) -> Any:
+    """Add this machine's own local models to an imported collection: the file could not know them."""
+    if isinstance(value, dict) and isinstance(current, dict):
+        local = {name: entry for name, entry in current.items() if _is_local_model(name)}
+        merged: Any = {**value, **local}
+        return current if _same_json(merged, current) else merged
+    if isinstance(value, list) and isinstance(current, list):
+        if _same_json([entry for entry in current if not _is_local_model(entry)], value):
+            return current
+        # Studio drops every alias when two share a name, so an imported one replaces a local one.
+        names = {str(entry.get("name")).lower() for entry in value if isinstance(entry, dict)}
+        return value + [
+            entry
+            for entry in current
+            if _is_local_model(entry)
+            and entry not in value
+            and not (isinstance(entry, dict) and str(entry.get("name")).lower() in names)
+        ]
+    return value
+
+
 def plan_import(
     sections: dict[str, dict[str, Any]], current: dict[str, Any], *, include_machine: bool
 ) -> dict[str, Any]:
     """Return the settings that would change. JSON equality, so `1` and `true` differ."""
-    incoming = dict(sections.get("portable", {}))
+    incoming = {
+        key: _keep_local_entries(value, current.get(key))
+        if key in _MODEL_COLLECTION_KEYS
+        else value
+        for key, value in sections.get("portable", {}).items()
+    }
     if include_machine:
         incoming.update(sections.get("machine_specific", {}))
     return {
@@ -470,7 +500,15 @@ def export_settings_cmd(
         import yaml
 
         # Escaped on stdout: a redirect on Windows is written in the console code page, not UTF-8.
-        text = yaml.safe_dump(document, sort_keys = False, allow_unicode = output is not None)
+        class _Dumper(yaml.SafeDumper):
+            def ignore_aliases(self, data: Any) -> bool:
+                return (
+                    True  # An entry in both sections is written twice; the import refuses aliases.
+                )
+
+        text = yaml.dump(
+            document, Dumper = _Dumper, sort_keys = False, allow_unicode = output is not None
+        )
     if output is None:
         typer.echo(text, nl = False)
         return

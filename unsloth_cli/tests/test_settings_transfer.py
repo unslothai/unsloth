@@ -339,6 +339,7 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "AIza" + "a" * 35,
         "AKIA" + "A" * 16,
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+        "Authorization: Basic dXNlcjpwYXNz",
         '"Authorization": "Token abc123"',
         "bearer " + "a" * 20,
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
@@ -414,3 +415,45 @@ def test_a_stored_null_is_exported_once(tmp_path):
     )
     assert document["portable"] == {"rag_embedding_model": None, "sandbox_memory_limit_gb": None}
     assert document["machine_specific"] == {"vram_budget_fraction": None}
+
+
+@pytest.mark.parametrize("name", ["s.yaml", "s.json"])
+def test_split_collections_round_trip_and_keep_the_destination_local_models(tmp_path, name):
+    hub = {"name": "team", "model": "org/model", "load_settings": {"max_seq_length": 4096}}
+    local = {"name": "mine", "model": "/source/custom"}
+    source, dest, out = tmp_path / "a", tmp_path / "b", tmp_path / name
+    source_rows = {
+        "openai_api_model_aliases": [local, hub],
+        "model_sampling_defaults": {"/source/a": {"top_p": 1}, "org/model": {"top_p": 0.9}},
+        "model_picker_pinned": ["/source/a", "org/model"],
+    }
+    _seed(source, source_rows)
+    clash = {"name": "TEAM", "model": "/dest/clash"}
+    kept = {"name": "home", "model": "/dest/custom"}
+    _seed(
+        dest,
+        {
+            "openai_api_model_aliases": [clash, kept, {"name": "old", "model": "org/old"}],
+            "model_sampling_defaults": {"/dest/b": {"top_p": 0.5}, "org/old": {"top_p": 0.1}},
+            "model_picker_pinned": ["/dest/b"],
+        },
+    )
+    assert (
+        runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(source)]).exit_code == 0
+    )
+    for _ in range(2):
+        result = runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
+        assert result.exit_code == 0, result.output
+        assert _rows(dest) == {
+            "openai_api_model_aliases": [hub, kept],
+            "model_sampling_defaults": {"org/model": {"top_p": 0.9}, "/dest/b": {"top_p": 0.5}},
+            "model_picker_pinned": ["org/model", "/dest/b"],
+        }
+    assert "No changes" in result.output
+
+    # Back on the source: nothing to change with or without its machine-specific section.
+    for extra in ([], ["--include-machine"]):
+        result = runner.invoke(
+            app, ["import", str(out), "--yes", *extra, "--studio-home", str(source)]
+        )
+        assert "No changes" in result.output
