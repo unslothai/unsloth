@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -70,6 +72,8 @@ def _model(
 
 
 def _spawned_worker(_module, _name, _env, **kwargs):
+    if os.environ.get("TE_TEST_SHARING"):
+        torch.multiprocessing.set_sharing_strategy(os.environ["TE_TEST_SHARING"])
     worker._activate_sidecar = lambda _venv: None
     worker._load = lambda _config: (_Tokenizer(), _model(_LAYERS, layer_s = _LAYER_S))
     worker.run_text_encoder_worker(**kwargs)
@@ -187,8 +191,10 @@ def test_a_worker_that_does_not_see_the_stop_is_ended_only_when_it_holds_lent_me
     client._stop_upto = SimpleNamespace(value = 0)
     client.cancel_event = threading.Event()
     client.cancel_event.set()
+    began = time.monotonic()
     with pytest.raises(RuntimeError):
         pipe.encode_prompt(prompt = "stopped", do_classifier_free_guidance = False)
+    assert time.monotonic() - began < 2
     assert proc.is_alive() is not lent
     assert alive_at_restore == ([False] if lent else [])
     client.cancel_event.clear()
@@ -211,15 +217,18 @@ def test_a_worker_that_dies_during_the_stop_is_restarted(client):
     assert client.alive() and client._proc is not proc and client._stop_upto.value == 0
 
 
-def test_close_waits_for_a_killed_worker_to_exit(client):
-    calls = []
+def test_close_waits_for_a_killed_worker_to_exit(client, monkeypatch):
+    calls, now = [], [0.0]
+    monkeypatch.setattr(v25, "time", SimpleNamespace(monotonic = lambda: now[0]))
 
     class Stuck:
         def is_alive(self):
             return calls[-2:] != ["kill", "join"]
 
         def join(self, timeout = None):
-            calls.append("join")
+            now[0] += timeout
+            if calls[-1:] != ["join"]:
+                calls.append("join")
 
         def terminate(self):
             calls.append("terminate")
@@ -229,7 +238,19 @@ def test_close_waits_for_a_killed_worker_to_exit(client):
 
     client._proc, client._cmd = Stuck(), SimpleNamespace(put = lambda _msg: None)
     client.close(wait = 0)
-    assert calls == ["join", "terminate", "join", "kill", "join"]
+    assert calls == ["terminate", "join", "kill", "join"]
+    assert now[0] == pytest.approx(5.05)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "torch has one sharing strategy on Windows")
+def test_close_does_not_wait_for_torchs_shared_memory_helper(client, monkeypatch):
+    # The macOS default: a helper process outlives the worker and holds the pipe Process.join waits on.
+    monkeypatch.setenv("TE_TEST_SHARING", "file_system")
+    client.encode(["kept"], 8)
+    proc = client._proc
+    began = time.monotonic()
+    client.close()
+    assert time.monotonic() - began < 5 and not proc.is_alive()
 
 
 class _StopAtCheck:

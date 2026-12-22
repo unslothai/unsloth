@@ -1424,6 +1424,13 @@ TE_STOP_ENV = "UNSLOTH_LTX25_TE_STOP"
 _TE_STOP_WAIT_S = 10.0
 
 
+def _wait_exit(proc: Any, timeout: float) -> None:
+    """``proc.join`` alone waits on a pipe that torch's macOS shared-memory helper inherits and keeps open after the exit."""
+    deadline = time.monotonic() + timeout
+    while proc.is_alive() and (left := deadline - time.monotonic()) > 0:
+        proc.join(timeout = min(left, 0.05))
+
+
 class Ltx25TextEncoderClient:
     """One spawned encoder worker for one loaded LTX-2.5 pipeline.
 
@@ -1715,16 +1722,16 @@ class Ltx25TextEncoderClient:
             return
         try:
             self._cmd.put({"type": "shutdown"})
-            proc.join(timeout = wait)
+            _wait_exit(proc, wait)
         except Exception:  # noqa: BLE001 -- fall through to terminate
             pass
         if proc.is_alive():
             proc.terminate()
-            proc.join(timeout = 5)
+            _wait_exit(proc, 5)
         if proc.is_alive():
             proc.kill()
             # Its card memory is free only once it has exited.
-            proc.join(timeout = 5)
+            _wait_exit(proc, 5)
         logger.info("video.ltx25_te: encoder worker stopped")
 
     def stop_if_busy(self) -> bool:
