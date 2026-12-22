@@ -24,6 +24,8 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunked_fit")
+
 MIB = 1 << 20
 CTX, SLOTS, UB = 180224, 2, 512
 # Reporter's startup log (bundled b13171-mix-b01aa90, Vulkan0).
