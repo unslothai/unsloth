@@ -1321,7 +1321,9 @@ def log(
     tips = ["HEAD", *(["--branches", "--remotes"] if every else [])]
     fields = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s"
     query = query.strip().casefold()
-    page = [f"--max-count={SEARCH_MAX}"] if query else [f"--skip={skip}", f"--max-count={limit + 1}"]
+    page = (
+        [f"--max-count={SEARCH_MAX}"] if query else [f"--skip={skip}", f"--max-count={limit + 1}"]
+    )
     out = _read(root, "log", "-z", "--topo-order", *page, f"--format={fields}", *tips, "--")
     commits = []
     for record in filter(None, out.decode("utf-8", "replace").split("\0")):
