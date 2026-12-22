@@ -516,12 +516,13 @@ class VisionImageAdapter implements AttachmentAdapter {
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
     // Fail closed: a configured mapping may be what this read missed.
     if (mcpToolOnlyState === null) {
-      toast.error(MCP_LOOKUP_FAILED);
+      // The message is the id, so a refusal that covers the whole drop toasts once.
+      toast.error(MCP_LOOKUP_FAILED, { id: MCP_LOOKUP_FAILED });
       throw new Error(MCP_LOOKUP_FAILED);
     }
     const mcpToolOnly = mcpToolOnlyState;
     if (unavailableReason && !mcpToolOnly) {
-      toast.error(unavailableReason);
+      toast.error(unavailableReason, { id: unavailableReason });
       throw new Error(unavailableReason);
     }
     if (
@@ -532,13 +533,13 @@ class VisionImageAdapter implements AttachmentAdapter {
     ) {
       const reason =
         "Images for MCP tools must be PNG, JPEG or WebP and at most 10 MB.";
-      toast.error(reason);
+      toast.error(reason, { id: reason });
       throw new Error(reason);
     }
 
     if (mcpToolOnly && this.toolOnlyIds.size > 0) {
       const reason = "Only one image per message can go to MCP tools.";
-      toast.error(reason);
+      toast.error(reason, { id: reason });
       throw new Error(reason);
     }
 

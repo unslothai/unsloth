@@ -18,8 +18,9 @@ const adapterCode = ts.transpileModule(
 const photo = new File(["photo"], "image.jpg", { type: "image/jpeg" });
 const dataURL = "data:image/jpeg;base64,cGhvdG8=";
 
-function adapter() {
+function adapter(overrides: Record<string, unknown> = {}) {
   const errors: string[] = [];
+  const toastIds: unknown[] = [];
   const deps = {
     ...images,
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
@@ -27,7 +28,13 @@ function adapter() {
     chatModelLoaded: () => false,
     mcpToolOnlyEnabled: async () => false,
     isMcpToolOnly: () => false,
-    toast: { error: (message: string) => errors.push(message) },
+    toast: {
+      error: (message: string, options?: { id: string }) => {
+        errors.push(message);
+        toastIds.push(options?.id);
+      },
+    },
+    ...overrides,
   };
   const instance: AttachmentAdapter = new Function(
     ...Object.keys(deps),
@@ -35,7 +42,7 @@ function adapter() {
   )(...Object.values(deps));
   const add = instance.add({ file: photo });
   assert.ok(Symbol.asyncIterator in add);
-  return { instance, add, errors };
+  return { instance, add, errors, toastIds };
 }
 
 function installReader(t: TestContext) {
@@ -187,3 +194,27 @@ test("a send after a failed read keeps the message and reports the missing image
   assert.deepEqual(sent.content, []);
   assert.match(errors.at(-1) ?? "", /image\.jpg.*sent without it/);
 });
+
+for (const [label, refusal, overrides] of [
+  [
+    "a model without vision",
+    "No vision",
+    { chatModelLoaded: () => true, getImageInputUnavailableReason: () => "No vision" },
+  ],
+  [
+    "an unreadable MCP server list",
+    "No MCP servers",
+    { mcpToolOnlyEnabled: async () => null, MCP_LOOKUP_FAILED: "No MCP servers" },
+  ],
+] as const) {
+  test(`${label} refuses every image of a batch with one toast`, async () => {
+    const { instance, add, errors, toastIds } = adapter(overrides);
+    const second = instance.add({ file: photo });
+    assert.ok(Symbol.asyncIterator in second);
+    await assert.rejects(add.next(), new Error(refusal));
+    await assert.rejects(second.next(), new Error(refusal));
+    assert.deepEqual(errors, [refusal, refusal]);
+    assert.ok(toastIds[0]);
+    assert.equal(toastIds[0], toastIds[1]);
+  });
+}
