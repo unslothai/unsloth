@@ -420,7 +420,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         assert r.free_mib is not None and r.backends
     idx = [r for r in rows if "qwen4exp" in r.archs]
     assert len(idx) == 1 and idx[0].markers == (lc._KV_LEND_HYBRID_IDX_MARKER,)
-    assert all(r.markers == () for r in lc._PIN_OPT_INS if "qwen4exp" not in (r.archs or ()))
+    assert all(r.markers == () for r in rows if "qwen4exp" not in (r.archs or ()))
 
 
 @pytest.mark.parametrize(
