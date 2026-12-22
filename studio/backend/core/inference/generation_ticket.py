@@ -71,7 +71,6 @@ def generation_ticket(ticket: GenerationTicket) -> Iterator[GenerationTicket]:
 
 @contextmanager
 def generation_lock(lock: threading.Lock) -> Iterator[None]:
-    """Let a stopped ticket leave a serial engine wait without disturbing the holder."""
     ticket = _ticket.get()
     if ticket is None or os.environ.get("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1") == "0":
         with lock:

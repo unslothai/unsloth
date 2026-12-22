@@ -2713,7 +2713,7 @@ def test_a_stopped_waiter_leaves_while_another_render_holds_the_engine(env):
         waiting = workers.submit(stopped_request)
         time.sleep(0.3)
         assert not waiting.done()
-        assert ticket.stop()  # bound to the waiter's own cancel event, not the holder's
+        assert ticket.stop()
         with pytest.raises(RuntimeError) as exc:
             waiting.result(timeout = 3)
         assert str(exc.value) == DIFFUSION_CANCELLED_MSG

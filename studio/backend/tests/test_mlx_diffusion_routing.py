@@ -1485,7 +1485,7 @@ def test_stopped_ticket_cannot_wait_for_or_start_an_mlx_fallback(rig, monkeypatc
 
     monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
     ticket = GenerationTicket()
-    ticket.stop()  # The router has no engine cancel event until after it takes the lock.
+    ticket.stop()
 
     def stopped_request():
         with generation_ticket(ticket):
@@ -1496,7 +1496,6 @@ def test_stopped_ticket_cannot_wait_for_or_start_an_mlx_fallback(rig, monkeypatc
             workers.submit(stopped_request).result(timeout = 3)
         assert str(exc.value) == DIFFUSION_CANCELLED_MSG
         assert rig.engine._route_lock.locked()
-    # Also check the uncontended acquire and release path.
     with pytest.raises(RuntimeError) as exc:
         stopped_request()
     assert str(exc.value) == DIFFUSION_CANCELLED_MSG

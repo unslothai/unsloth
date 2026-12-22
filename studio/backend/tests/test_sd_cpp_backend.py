@@ -4178,7 +4178,6 @@ def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatc
             backend.generate(prompt = "stopped", steps = 8, seed = 123)
 
     with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
-        # The holder renders a batch of three: one progress bar over 24 steps, which the waiter must not touch.
         backend._gen = holder = bk._batch_gen((8,), 3)
         waiting = workers.submit(waiting_request)
         assert bound.wait(5)
