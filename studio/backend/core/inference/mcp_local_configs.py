@@ -217,7 +217,9 @@ CREDENTIAL_HEADERS = frozenset(
 def uses_oauth(entry: ParsedMcpEntry) -> bool:
     if entry.is_stdio:
         return False
-    return entry.use_oauth or not any(k.lower() in CREDENTIAL_HEADERS for k in entry.headers or {})
+    return entry.use_oauth or not any(
+        k.strip().lower() in CREDENTIAL_HEADERS for k in entry.headers or {}
+    )
 
 
 def connector(entry: ParsedMcpEntry):

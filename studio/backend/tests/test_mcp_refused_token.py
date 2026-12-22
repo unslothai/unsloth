@@ -15,7 +15,7 @@ pytest.importorskip("fastmcp")
 pytest.importorskip("uvicorn")
 
 import routes.mcp_servers as routes_mcp
-from core.inference import mcp_client
+from core.inference import mcp_client, mcp_connectors
 from core.inference import tools
 from models.mcp_servers import McpServerImportRequest, McpServerTestRequest
 from storage import mcp_servers_db as db
@@ -320,9 +320,27 @@ def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
 def test_an_imported_server_with_a_token_keeps_token_auth(vault):
     rows = _import({"Good": {"url": vault.url, "headers": GOOD}})
     rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
+    rows |= _import({"Padded": {"url": vault.url, "headers": {" X-API-Key ": "expired"}}})
     for row in rows.values():
         assert row.use_oauth is False and row.oauth_flow is None
     assert rows["Good"].headers == GOOD
+
+
+def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
+    async def list_without_login(**_):
+        return []
+
+    monkeypatch.setattr(routes_mcp, "list_tools_async", list_without_login)
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "studio-client")
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_SECRET", "studio-secret")
+    drive = mcp_connectors.get_connector("google-drive")
+    row = _import({"Drive": {"url": drive.url}})["Drive"]
+    assert (row.connector_id, row.oauth_flow) == (drive.id, "web")
+    oauth = mcp_client.oauth_client_kwargs(db.get_server(row.id))
+    assert (oauth["oauth_client_id"], oauth["oauth_scopes"]) == (
+        "studio-client",
+        list(drive.scopes),
+    )
 
 
 def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):

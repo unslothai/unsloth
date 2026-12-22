@@ -1187,6 +1187,9 @@ async def _asks_for_sign_in(entry) -> bool:
     # A "url" that is really a command must never run here.
     if is_stdio(url) or is_studio_tools(url):
         return False
+    # Google lists its tools without a login, so a probe cannot tell.
+    if mcp_local_configs.connector(entry):
+        return True
     try:
         headers = _normalize_headers(entry.headers)
         await list_tools_async(url = url, headers = headers, timeout = probe_timeout(url, False))
@@ -1271,7 +1274,7 @@ def _import_config(
             continue
         asks_sign_in = web_sign_in or entry in sign_in
         use_oauth = mcp_local_configs.uses_oauth(entry) if asks_sign_in else entry.use_oauth
-        provider = mcp_local_configs.connector(entry) if web_sign_in else None
+        provider = mcp_local_configs.connector(entry) if asks_sign_in else None
         if provider:
             url = provider.url
         credential = _credential(url, headers, use_oauth)
