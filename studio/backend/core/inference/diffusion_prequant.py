@@ -1387,6 +1387,7 @@ _FINGERPRINT_PAYLOAD: dict = {
     "LinearActivationQuantizedTensor": ("original_weight_tensor",),
     "AffineQuantizedTensor": ("tensor_impl",),
     "PlainAQTTensorImpl": ("int_data", "scale", "zero_point"),
+    "HostedInt8Parts": ("qdata", "scale", "zero_point"),
 }
 
 
