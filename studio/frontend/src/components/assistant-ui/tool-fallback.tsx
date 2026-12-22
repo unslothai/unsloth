@@ -60,7 +60,7 @@ import {
   describeComputerCall,
   plainComputerResult,
 } from "@/features/computer-use/summary";
-import { Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
 import { LoaderIcon } from "lucide-react";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -181,9 +181,14 @@ function ToolFallbackRoot({
 
 type ToolStatus = ToolCallMessagePartStatus["type"];
 
+function EditGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} {...props} />;
+}
+
 // Not a tick: "Used tool" already says it finished.
 function completeToolIcon(name: string): ElementType {
   if (name === COMPUTER_USE_TOOL) return ComputerGlyph;
+  if (name === "edit_file") return EditGlyph;
   return name.startsWith("browser_") ? InternetGlyph : WrenchGlyph;
 }
 
@@ -649,7 +654,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
-      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
+      data-chat-tool-call={toolCallId}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
     >

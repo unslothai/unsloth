@@ -112,6 +112,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export {
@@ -329,6 +331,7 @@ export { cloudCompactionTrigger } from "./utils/auto-compaction";
 export { SectionNameDialog } from "./components/section-name-dialog";
 export { removeCustomSectionWithUndo } from "./stores/remove-custom-section";
 export {
+  dropSavedPromptQueueMarks,
   usePromptQueueUI,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
@@ -367,6 +370,14 @@ export {
   promptQueueActiveItemChanged,
   reorderPromptQueueItems,
 } from "./utils/prompt-queue-reorder";
+export {
+  claimPromptQueue,
+  findSavedPromptQueues,
+  forgetPromptQueues,
+  isPromptQueueTakenOver,
+  savePromptQueues,
+  takeClaimedPromptQueue,
+} from "./utils/prompt-queue-storage";
 export {
   PROMPT_QUEUE_DRAG_TYPE,
   hasPendingPromptQueueStart,
@@ -699,7 +710,7 @@ export {
 } from "./adapters/dictation-outcome";
 export {
   StudioDictationAdapter,
-  cancelActiveStudioDictation,
+  activeStudioDictation,
   isStudioDictationAvailable,
   micRecordsForModel,
   notifyStudioDictationUnavailable,
