@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One BOS for RL prompts already rendered with apply_chat_template(tokenize = False)."""
-
 import os
 
 __all__ = ["tokenize_prompts"]
@@ -22,11 +20,7 @@ def tokenize_prompts(
     add_special_tokens = None,
     **kwargs,
 ):
-    """processing_class(text = prompts), where a row whose text starts with BOS gets no second one.
-
-    The rule is per row and the one SFT uses: such a row is tokenized with add_special_tokens = False. Batches
-    without such a row take the plain call. TRL after 1.20 passes add_special_tokens, chosen from the first row for
-    the whole batch; only UNSLOTH_RL_SINGLE_BOS = 0, which turns this off, keeps that."""
+    """Per-row BOS dedup, as SFT does; add_special_tokens is only forwarded when UNSLOTH_RL_SINGLE_BOS = 0."""
     if os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") == "0":
         if add_special_tokens is not None:
             kwargs["add_special_tokens"] = add_special_tokens

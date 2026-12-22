@@ -4518,8 +4518,7 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 
 
 def rl_trainer_single_bos_prompts(function_name, function):
-    """Text prompts rendered with the chat template already carry BOS; TRL 0.26 (RLOO: 0.27) and newer added another.
-    TRL >= 1.0 tokenizes once in _tokenize_prompts, for every backend; before that _generate_single_turn does."""
+    """Rewrite TRL's text-prompt call so rendered prompts keep one BOS; TRL 0.26 (RLOO: 0.27) and newer add another."""
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
     return re.sub(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO text prompts rendered with apply_chat_template(tokenize = False) must keep one BOS, row by row."""
-
 from __future__ import annotations
 
 import inspect
@@ -49,7 +47,6 @@ class _Counting:
         return self.tokenizer(text = text, **kwargs)
 
 
-# prompts, ids with one BOS each; the last row carries two on purpose, so it keeps two.
 CASES = {
     "rendered": (["<s> hi there", "<s> you"], [[0, 4, 5], [0, 6]]),
     "plain": (["hi there", "you"], [[0, 4, 5], [0, 6]]),
@@ -68,7 +65,6 @@ def test_trainer_prompt_ids(name, case):
         pytest.skip("TRL below 1.0 tokenizes in _generate_single_turn")
     trainer = types.SimpleNamespace(processing_class = _tokenizer(), _is_vlm = False)
     prompts, expected = CASES[case]
-    # These ids are what vLLM, generate, the log-probs and the loss all read.
     ids, images, fields = cls._tokenize_prompts(trainer, prompts)
     assert [list(x) for x in ids] == expected
     assert images is None and fields == {}
@@ -113,7 +109,6 @@ def test_plain_and_no_bos_batches_take_the_stock_call_once():
         counting = _Counting(tokenizer)
         tokenize_prompts(counting, prompts, padding = False)
         assert counting.calls == [(prompts, {"padding": False})]
-    # A tokenizer with a bos_token that adds none (Gemma 4): the ids do not change.
     tokenizer = _tokenizer(adds_bos = False)
     prompts = ["<s> hi", "<s><s> you", "there"]
     assert tokenize_prompts(tokenizer, prompts)["input_ids"] == [[0, 4], [0, 0, 6], [5]]
@@ -125,12 +120,13 @@ def test_kill_switch(monkeypatch):
     assert tokenize_prompts(_tokenizer(), ["<s> hi"])["input_ids"] == [[0, 0, 4]]
 
 
+# Spellings of the call in TRL 1.0 to 1.19, in 1.20, and after 1.20.
 @pytest.mark.parametrize(
     "arguments",
     [
-        "text=prompts",  # TRL 1.0 to 1.19
-        "text=prompts, return_tensors=None",  # 1.20
-        "\n    text=prompts, return_tensors=None, padding=False, add_special_tokens=add_special_tokens\n",  # after 1.20
+        "text=prompts",
+        "text=prompts, return_tensors=None",
+        "\n    text=prompts, return_tensors=None, padding=False, add_special_tokens=add_special_tokens\n",
     ],
 )
 def test_every_trl_spelling_is_per_row(arguments):

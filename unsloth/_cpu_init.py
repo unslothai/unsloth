@@ -1339,7 +1339,6 @@ def _install_cpu_repeat_sampler_resume(cls):
 
 
 def _install_cpu_single_bos_prompts(cls):
-    # The generated trainers' _tokenize_prompts edit, for TRL >= 1.0's own class.
     original = getattr(cls, "_tokenize_prompts", None)
     if original is None or getattr(original, "_unsloth_single_bos", False):
         return
