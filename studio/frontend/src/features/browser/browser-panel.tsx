@@ -126,7 +126,7 @@ import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage, withoutScripts } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -1459,7 +1459,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
     const entry = tab && currentEntry(tab);
     if (!tab || !webUrl || entry?.kind !== "web") return;
     const page = cachedPage(entry);
-    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? withoutScripts(page.html) : null);
+    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? page.html : null);
     if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary);
     else toast.error(t("linkMenu.saveFailed"));
   };

@@ -205,18 +205,23 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
-/** The page as fetched, when it is too big to copy as shown: its scripts would run again from the file. */
-export function withoutScripts(html: string): string {
+/** A saved page never runs: scripts and handlers go, and its own policy blocks what is left, such as `javascript:` links. */
+function withoutScripts(html: string): string {
   const page = new DOMParser().parseFromString(html, "text/html");
   for (const node of page.querySelectorAll("script")) node.remove();
   for (const node of page.querySelectorAll("*")) {
     for (const name of node.getAttributeNames()) if (/^on/i.test(name)) node.removeAttribute(name);
   }
+  const policy = page.createElement("meta");
+  policy.httpEquiv = "Content-Security-Policy";
+  policy.content = "script-src 'none'";
+  page.head.prepend(policy);
   return `<!doctype html>${page.documentElement.outerHTML}`;
 }
 
-export async function savePage(html: string, url: string, title: string, temporary?: boolean): Promise<void> {
+export async function savePage(source: string, url: string, title: string, temporary?: boolean): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
+  const html = withoutScripts(source);
   const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, url);
   await saveBrowserDownload({ blob: new Blob([page], { type: "text/html" }), name, contentType: "text/html", url, temporary, chosen: true });
 }
