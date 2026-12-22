@@ -42,6 +42,8 @@ export type ExternalReasoningCapabilities = {
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffortLevel[];
   defaultEffort?: ReasoningEffortLevel | null;
+  /** Replaces a stored level the model does not offer; unset clamps to the nearest lower one. */
+  fallbackEffort?: ReasoningEffortLevel | null;
 };
 
 /** Clamp DOWNWARD to the nearest offered level; only below everything falls up.
@@ -130,7 +132,7 @@ export function resolveExternalReasoningEffort(opts: {
   if (pinned && levels.includes(pinned as ReasoningEffortLevel)) {
     return pinned as ReasoningEffortLevel;
   }
-  if (opts.restore) return clampReasoningEffortToLevels(current, levels);
+  if (opts.restore) return clampReasoningEffortToLevels(current, levels, caps.fallbackEffort);
   if (caps.defaultEffort && levels.includes(caps.defaultEffort)) {
     return caps.defaultEffort;
   }
@@ -1517,9 +1519,9 @@ export function getExternalReasoningCapabilities(
       const named = catalogCapabilities("llama_cpp", normalizedModel, true);
       if (named) return named;
       const served = resolveModelCatalogEntry("llama_cpp", normalizedModel, options);
-      return served
-        ? projectCatalogEntry(served, CATALOG_REASONING_WIRE.llama_cpp)
-        : withEnableThinkingStyle();
+      if (!served) return withEnableThinkingStyle();
+      const caps = projectCatalogEntry(served, CATALOG_REASONING_WIRE.llama_cpp);
+      return { ...caps, fallbackEffort: caps.defaultEffort };
     }
     case REMOTE_UNSLOTH_PROVIDER_TYPE:
       return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
@@ -1564,7 +1566,7 @@ export function reasoningFieldsAfterCatalogRefresh(
     reasoningEffortLevels: levels,
     reasoningEffort:
       levels.length > 0 && !levels.includes(current.reasoningEffort)
-        ? clampReasoningEffortToLevels(current.reasoningEffort, levels)
+        ? clampReasoningEffortToLevels(current.reasoningEffort, levels, caps.fallbackEffort)
         : current.reasoningEffort,
     reasoningEnabled:
       caps.supportsReasoning && !caps.supportsReasoningOff ? true : current.reasoningEnabled,

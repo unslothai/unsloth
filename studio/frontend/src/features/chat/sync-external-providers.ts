@@ -68,6 +68,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { refreshServedModelCatalog } from "./served-model-catalog";
 import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
@@ -717,12 +718,17 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
+  // Not in the loop below, where an unreachable server would hold up the rest until it times out.
+  const served = Promise.all(
+    providers
+      .filter((provider) => provider.providerType === "llama_cpp")
+      .map((provider) => refreshServedModelCatalog(provider, isCurrent)),
+  );
   for (const provider of providers) {
     const providerType = provider.providerType;
-    const selfHosted = providerType === "llama_cpp";
-    if (providerType !== "openrouter" && !selfHosted) continue;
+    if (providerType !== "openrouter") continue;
     const catalogKey = providerLiveCatalogKey(providerType, provider);
-    const fetchedAt = selfHosted ? null : providerModelCatalogFetchedAt(catalogKey);
+    const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
     try {
       const models = await listProviderModelCapabilities({
@@ -731,9 +737,10 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(catalogKey, models, Date.now(), selfHosted);
+      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }
   }
+  await served;
 }

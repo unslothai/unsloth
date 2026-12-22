@@ -965,16 +965,43 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
     return flags
 
 
+def _template_default_effort(served_template: str, efforts: list[str]) -> Optional[str]:
+    """The one level that renders the same prompt as sending none."""
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+    def render(**controls) -> Optional[str]:
+        try:
+            return compile_runtime_chat_template(served_template).render(
+                messages = [{"role": "user", "content": "Hi"}],
+                tools = None,
+                documents = None,
+                add_generation_prompt = True,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = True,
+                **controls,
+            )
+        except Exception:
+            return None
+
+    unset = render()
+    if unset is None:
+        return None
+    same = [effort for effort in efforts if render(reasoning_effort = effort) == unset]
+    return same[0] if len(same) == 1 else None
+
+
 def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, Any]]:
     flags = _served_reasoning_flags(served_template, model)
     if not flags["supports_reasoning"]:
         return None
     effort_only = flags["reasoning_style"] == "reasoning_effort"
-    efforts = flags["reasoning_effort_levels"]
+    efforts = flags["reasoning_effort_levels"] or (["low", "medium", "high"] if effort_only else [])
     return {
-        "supported_efforts": efforts or (["low", "medium", "high"] if effort_only else None),
+        "supported_efforts": efforts or None,
         "mandatory": flags["reasoning_always_on"] or effort_only,
-        "default_effort": flags["reasoning_effort_default"],
+        "default_effort": _template_default_effort(served_template, efforts)
+        or flags["reasoning_effort_default"],
     }
 
 

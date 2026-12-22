@@ -184,7 +184,7 @@ export function useComposerReasoning(
       ? clampReasoningEffortToLevels(
           chosenEffort,
           ladder,
-          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+          caps ? caps.fallbackEffort : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
         )
       : chosenEffort;
   const isEffort =

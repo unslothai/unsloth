@@ -117,9 +117,11 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
   const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",
   );
-  const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
-    "/src/features/chat/provider-capabilities.ts",
-  );
+  const {
+    getExternalReasoningCapabilities,
+    reasoningFieldsAfterCatalogRefresh,
+    resolveExternalReasoningEffort,
+  } = await vite.ssrLoadModule("/src/features/chat/provider-capabilities.ts");
   const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
   catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
   const connection = { id: "local", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8080/v1" };
@@ -138,6 +140,18 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
     await refreshProviderModelCatalogs([connection]);
     assert.deepEqual([...caps(model).reasoningEffortLevels], ["none", "low", "high", "xhigh"]);
     assert.equal(caps(model).defaultEffort, "high");
+    const stored = (reasoningEffort: string) => [
+      reasoningFieldsAfterCatalogRefresh({ reasoningEffort, reasoningEnabled: true }, caps(model))
+        .reasoningEffort,
+      resolveExternalReasoningEffort({
+        caps: caps(model),
+        providerType: "llama_cpp",
+        current: reasoningEffort,
+        restore: true,
+      }),
+    ];
+    assert.deepEqual(stored("medium"), ["high", "high"], "a level it lacks keeps the server's own");
+    assert.deepEqual(stored("low"), ["low", "low"], "a level it offers is kept");
     assert.deepEqual(caps("Qwen3-0.6B-Q4_K_M.gguf"), named);
     assert.equal(caps(model, "http://127.0.0.1:9090/v1").supportsReasoning, false);
 
@@ -153,5 +167,41 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
   } finally {
     globalThis.fetch = realFetch;
     catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
+  }
+});
+
+test("an unreachable llama.cpp server does not hold up the other connections", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
+  catalog.clearProviderModelCatalog("openrouter");
+  let giveUp = () => {};
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (JSON.parse(String(init?.body)).provider_type === "openrouter") {
+      return Response.json([{ id: "acme/fresh", reasoning: { supported_efforts: ["high"] } }]);
+    }
+    await new Promise<void>((resolve) => {
+      giveUp = resolve;
+    });
+    return new Response("{}", { status: 502 });
+  }) as typeof fetch;
+  try {
+    const refreshed = refreshProviderModelCatalogs([
+      { id: "down", providerType: "llama_cpp", baseUrl: "http://10.255.255.1:8080/v1" },
+      { id: "or", providerType: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+    ]);
+    for (let i = 0; i < 50 && catalog.providerModelCatalogFetchedAt("openrouter") == null; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.notEqual(catalog.providerModelCatalogFetchedAt("openrouter"), null);
+    giveUp();
+    await refreshed;
+  } finally {
+    giveUp();
+    globalThis.fetch = realFetch;
+    catalog.clearProviderModelCatalog("openrouter");
   }
 });

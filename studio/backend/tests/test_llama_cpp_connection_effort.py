@@ -184,6 +184,32 @@ def test_a_renamed_model_reports_the_thinking_controls_of_its_template(
     assert entry["reasoning"]["mandatory"] is mandatory
 
 
+GLM_TEMPLATE = (
+    "{%- set effort = 'high' if reasoning_effort is defined and reasoning_effort == 'high' else 'max' -%}"
+    "{%- if enable_thinking is not defined or enable_thinking -%}Reasoning Effort: {{ effort }}{%- endif -%}"
+)
+
+
+@pytest.mark.parametrize(
+    "template,default",
+    [
+        (
+            QWEN4_TEMPLATE
+            + "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}"
+            "{{ effort }}",
+            "high",
+        ),
+        (GLM_TEMPLATE, "max"),
+        (EFFORT_ONLY_TEMPLATE, "medium"),
+        # Every level renders alike, so none of them is the default.
+        (QWEN4_TEMPLATE, None),
+    ],
+)
+def test_a_renamed_model_reports_the_level_its_template_uses_when_none_is_sent(template, default):
+    [entry], _ = _capabilities([{"id": "my-finetune"}], {"my-finetune": template})
+    assert entry["reasoning"]["default_effort"] == default
+
+
 def test_a_template_without_thinking_reports_none_and_a_missing_one_reports_nothing():
     assert _capabilities([{"id": "m"}], {"m": "{{ messages[0].content }}"})[0] == [
         {"id": "m", "reasoning": None}
