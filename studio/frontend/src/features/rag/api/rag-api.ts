@@ -96,7 +96,6 @@ export async function extractDocumentText(
   text: string;
   truncated: boolean;
   warning?: string;
-  /** Scanned pages whose text is missing from `text`. */
   unread_pages?: number[];
   blocks?: unknown[];
 }> {

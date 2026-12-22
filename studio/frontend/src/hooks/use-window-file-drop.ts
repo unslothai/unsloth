@@ -4,13 +4,8 @@
 import { isTauri } from "@/lib/api-base";
 import { useEffect, useRef, useState } from "react";
 
-/** Set on the root element meanwhile, so a page in a frame does not take the drag for itself (index.css). */
 const DRAGGING = "data-file-drag";
 
-/**
- * Takes files dropped anywhere in the window, where the browser would open them in a tab instead. A drop zone that
- * handles the event first keeps it. True while files that `accepts` would take are dragged over the window.
- */
 export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFiles: (files: File[]) => void): boolean {
   const [dragging, setDragging] = useState(false);
   const latest = useRef({ accepts, onFiles });
@@ -19,7 +14,7 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
     // The desktop app reads dropped files itself.
     if (!enabled || isTauri) return;
     let depth = 0;
-    // An image or link picked up in Unsloth also carries files.
+    // An image or link dragged from the app also carries files.
     let own = false;
     const incoming = (event: DragEvent) => !own && Boolean(event.dataTransfer?.types.includes("Files"));
     const end = () => {
@@ -66,7 +61,7 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
       drop: onDrop,
     };
     for (const [type, listener] of Object.entries(listeners)) window.addEventListener(type, listener as EventListener);
-    // A drag dropped back outside, or cancelled over a frame, ends without a word; the next move says it is over.
+    // A drag cancelled over a frame ends without an event.
     window.addEventListener("pointermove", onEnd);
     return () => {
       end();

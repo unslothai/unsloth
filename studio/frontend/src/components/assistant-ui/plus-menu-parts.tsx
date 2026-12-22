@@ -406,7 +406,6 @@ export function usePlusMenuSearch(
     row.scrollIntoView({ block: "nearest" });
   }, []);
   const moved = useRef(false);
-  /** Rows that arrive after the query did can become the first; a row picked with the arrows stays. */
   const highlightFirst = useCallback(() => {
     if (query && !moved.current) setActive(rows()[0] ?? null);
   }, [query, rows, setActive]);

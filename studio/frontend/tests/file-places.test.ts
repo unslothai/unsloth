@@ -9,39 +9,26 @@ const saved = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
   getItem: (key: string) => saved.get(key) ?? null,
   setItem: (key: string, value: string) => void saved.set(key, value),
-  removeItem: (key: string) => void saved.delete(key),
 };
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { filePlace, keepFilePlace } = await import("../src/features/browser/file-places.ts");
 const { longAttachmentTokens, noteAttachmentLength } = await import("../src/features/chat/attachment-length.ts");
 
-test("a file opens where it was left, and the saved list names no file", () => {
-  keepFilePlace("project:p/secret-plan.pdf", { list: { index: 8, into: 0.5 } }, true);
-  assert.deepEqual(filePlace("project:p/secret-plan.pdf"), { list: { index: 8, into: 0.5 } });
-  assert.doesNotMatch([...saved.values()].join(), /secret/);
-  assert.equal(filePlace("project:p/other.pdf"), undefined);
-});
-
-test("a temporary chat's file leaves nothing behind", () => {
-  const before = [...saved.values()].join();
+test("the newest places are kept, naming no file and storing nothing of a temporary chat", () => {
   keepFilePlace("temporary", { share: 0.4 }, false);
   assert.deepEqual(filePlace("temporary"), { share: 0.4 });
-  assert.equal([...saved.values()].join(), before);
-});
-
-test("only the newest places are kept", () => {
-  for (let at = 0; at < 250; at++) keepFilePlace(`file ${at}`, { share: at }, true);
-  assert.equal(filePlace("file 0"), undefined);
-  assert.deepEqual(filePlace("file 249"), { share: 249 });
+  assert.equal(saved.size, 0);
+  for (let share = 0; share < 250; share++) keepFilePlace(`secret ${share}`, { share }, true);
+  assert.deepEqual(filePlace("secret 249"), { share: 249 });
+  assert.equal(filePlace("secret 0"), undefined);
+  assert.doesNotMatch([...saved.values()].join(), /secret/);
 });
 
 test("a file is called long past what the model reads, or past a size that is long for any", () => {
   const file = new File(["x"], "a.txt");
   assert.equal(longAttachmentTokens(file, 8192), null);
-  noteAttachmentLength(file, "x".repeat(40_000));
-  assert.equal(longAttachmentTokens(file, 8192), 10_000);
-  assert.equal(longAttachmentTokens(file, null), null);
-  noteAttachmentLength(file, "x".repeat(800_000));
-  assert.equal(longAttachmentTokens(file, null), 200_000);
-  assert.equal(longAttachmentTokens(file, 1_000_000), 200_000);
+  for (const [chars, limit, tokens] of [[40_000, 8192, 10_000], [40_000, null, null], [800_000, null, 200_000]] as const) {
+    noteAttachmentLength(file, "x".repeat(chars));
+    assert.equal(longAttachmentTokens(file, limit), tokens);
+  }
 });

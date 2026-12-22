@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Find in an open file. Text and .docx files are searched as drawn; PDFs, slides and sheets draw
-// only a part, so their own text is searched (file-text.ts) and each match is found again once drawn.
+// PDFs, slides and sheets draw only a part, so their own text is searched (file-text.ts).
 
 import { type FileText, fileTextIn, onFileText } from "@/components/file-viewer/file-text";
 import type { FindTargetResult } from "@/features/find-in-page";
@@ -29,12 +28,10 @@ import {
 
 const REDRAW_MS = 120;
 
-/** A match in a file drawn in part: which of its item's matches it is. */
 type Place = { item: string; nth: number };
 
 const indexOf = (element: Element) => buildTextIndex(element as unknown as FindElementLike);
 
-/** Highlighted code without its language label, or plain text, which is one long node. */
 function indexOfCode(root: Element): FindTextIndex {
   const shown = (selector: string) => [...root.querySelectorAll(selector)].find((element) => element.getClientRects().length > 0);
   const body = shown('[data-streamdown="code-block-body"]');
@@ -44,13 +41,11 @@ function indexOfCode(root: Element): FindTextIndex {
 
 export type FileFind = { step: (delta: -1 | 1) => void; stop: () => void };
 
-/** Searches the file shown in `root` until stopped; `report` gets the count as it grows. */
 export function findInFile(root: Element, query: string, isCode: boolean, report: (result: FindTargetResult) => void): FileFind {
   let text: FileText | undefined;
   let places: Place[] = [];
   let index: FindTextIndex | null = null;
   let active = -1;
-  /** Go to the active match as soon as it is drawn. */
   let reveal = true;
   let reading: AbortController | null = null;
   let timer = 0;
@@ -130,7 +125,6 @@ export function findInFile(root: Element, query: string, isCode: boolean, report
       const found = findMatches(indexPieces([{ node: null, data: content }]), query, MAX_MATCHES - places.length).length;
       for (let nth = 0; nth < found; nth++) places.push({ item, nth });
       if (found === 0) return;
-      // The first match from where the reader is, once the search gets there.
       if (active < 0 && source.ahead(item)) go(places.length - found);
       redraw();
     }, run.signal);
@@ -148,7 +142,6 @@ export function findInFile(root: Element, query: string, isCode: boolean, report
 
   const observer = new MutationObserver(redraw);
   observer.observe(root, { childList: true, subtree: true, characterData: true });
-  // Other text is all there; a file drawn in part shows more as it scrolls.
   const onScroll = () => {
     if (text) redraw();
   };

@@ -1241,7 +1241,6 @@ _ANNOTATE_JS = r"""
           const MAX_SHARE = 0.6;
           const MAX_PARTS = 50, MAX_KEY = 120, RETRY_MS = 500, MAX_RETRIES = 20;
           const FIELD = /^(input|textarea|select)$/i;
-          // `gone`: marks the panel took out, which its Undo numbers again.
           const marks = new Map(), gone = new Map();
           let retry = 0, retries = 0;
           let on = false, press = null, hover = null, nextId = 1, color = "#3b82f6";
@@ -1314,7 +1313,6 @@ _ANNOTATE_JS = r"""
             }
             return document.documentElement;
           };
-          // An element by its place, kept by the panel to find the mark again in a reloaded page.
           const partOf = (element) => {
             const path = [];
             for (let node = element; node.parentElement; node = node.parentElement) path.unshift([...node.parentElement.children].indexOf(node));
@@ -1329,7 +1327,6 @@ _ANNOTATE_JS = r"""
             let element = document.documentElement;
             for (const step of path) element = element?.children[step];
             if (matches(element)) return element;
-            // The page changed around it: the only one of its kind that says the same.
             let found = null;
             if (text) for (const candidate of [...document.getElementsByTagName(tag)].slice(0, 5000)) {
               if (!matches(candidate)) continue;
@@ -1338,15 +1335,12 @@ _ANNOTATE_JS = r"""
             }
             return found;
           };
-          // The mark's elements, looked for again when the page replaced them.
           const elementsOf = (mark) => {
             if (mark.elements?.every((element) => element.isConnected)) return mark.elements;
             mark.unfound = true;
-            // Not on every frame of a scroll.
             if (performance.now() - (mark.soughtAt ?? -RETRY_MS) < RETRY_MS / 2) return null;
             mark.soughtAt = performance.now();
             const found = mark.saved.parts.map(findPart).filter(Boolean);
-            // Most of a drag is enough: one of its blocks may tell the time.
             mark.elements = found.length * 2 >= mark.saved.parts.length ? found : null;
             mark.unfound = !mark.elements;
             return mark.elements;
@@ -1358,7 +1352,6 @@ _ANNOTATE_JS = r"""
             const { area, drag } = mark.saved;
             const rect = area ? elements[0].getBoundingClientRect() : boxOf(elements.map(rangeOf));
             if (!rect || !drag) return rect;
-            // Scale by the zoom change since the drag, as the content did.
             const k = zoomOf() / drag.zoom, pad = area ? 0 : PAD;
             return { left: rect.left + pad + drag.dx * k, top: rect.top + pad + drag.dy * k, width: drag.width * k, height: drag.height * k };
           };
@@ -1374,7 +1367,7 @@ _ANNOTATE_JS = r"""
             if (!Number.isFinite(left)) return null;
             return { left: left - PAD, top: top - PAD, width: right - left + PAD * 2, height: bottom - top + PAD * 2 };
           };
-          // A field says what it is for, never what it holds: the chat would keep a password or a key.
+          // Never a field's value: the chat would keep a password or a key.
           const fieldName = (field) =>
             (/^(button|submit|reset)$/i.test(field.type) && field.value) || field.getAttribute("aria-label") || field.labels?.[0]?.textContent ||
             field.getAttribute("placeholder") || field.getAttribute("title") || field.getAttribute("name") || field.type || "";
@@ -1391,7 +1384,6 @@ _ANNOTATE_JS = r"""
             const text = textOf(elements);
             return text.length > MAX_QUOTE ? text.slice(0, MAX_QUOTE - 1) + "…" : text;
           };
-          // What the marks have in common, by tags, ids and classes: never an attribute's value.
           const elementOf = (elements) => {
             let element = elements[0];
             while (!elements.every((other) => element.contains(other)) && element.parentElement) element = element.parentElement;
@@ -1480,7 +1472,6 @@ _ANNOTATE_JS = r"""
               rects.push(box || mark.seen ? [id, box] : [id, box, true]);
             }
             send("rects", { rects });
-            // Its part of the page may still be loading.
             if (!unfound) retries = 0;
             else if (!retry && retries < MAX_RETRIES) retry = setTimeout(() => { retry = 0; retries++; redraw(); }, RETRY_MS);
           };
@@ -1535,8 +1526,7 @@ _ANNOTATE_JS = r"""
             const box = { left: share(drag.dx, rect.width), top: share(drag.dy, rect.height), width: share(drag.width, rect.width), height: share(drag.height, rect.height) };
             createMark([element], { parts: [{ ...partOf(element), text: "" }], area: true, drag }, { quote: "", image: false, alt: "", area: true, box });
           };
-          // The panel's marks as [id, number, saved]: numbered as they go in the chat, and drawn again in
-          // a page that lost them. 1000 more scrolls there, as the desktop app passes only id and number.
+          // 1000 added to a number scrolls there: the desktop app passes only id and number.
           const number = (numbers) => {
             if (!Array.isArray(numbers)) return;
             for (const entry of numbers) {
@@ -1660,7 +1650,6 @@ _ANNOTATE_JS = r"""
             retries = 0;
             redraw();
           };
-          // The marks stay, undrawn, for the next start.
           const stop = () => {
             if (!on) return;
             on = false;

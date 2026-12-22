@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Copies of the pictures and pages areas are marked on, sent with the numbered marks drawn on them.
 
 import type { PercentBox } from "@/features/chat/utils/document-annotations";
 
 const MAX_SIDE = 1600;
-/** Pages of one message that go as pictures; marks on more keep their position only. */
 export const MAX_PICTURES = 5;
 
 export type PictureMark = { number: number; box: PercentBox };
 
-/** The picture inside an element an area was marked on: an image, or a drawn PDF page. */
 function sourceOf(surface: Element): { source: CanvasImageSource; width: number; height: number } | null {
   if (surface instanceof HTMLCanvasElement) return { source: surface, width: surface.width, height: surface.height };
   if (!(surface instanceof HTMLImageElement) || !surface.complete) return null;
@@ -30,7 +27,6 @@ const toBlob = (canvas: HTMLCanvasElement) =>
     }
   });
 
-/** A copy no larger than a model needs; null when there is no picture to read. */
 export async function copyPicture(surface: Element): Promise<Blob | null> {
   const picture = sourceOf(surface);
   if (!picture || picture.width < 1 || picture.height < 1) return null;
@@ -47,7 +43,6 @@ export async function copyPicture(surface: Element): Promise<Blob | null> {
   return toBlob(canvas);
 }
 
-// Copied as they are marked: a page scrolled away is gone by the time its marks are sent.
 const MAX_KEPT = 16;
 const kept = new Map<string, Promise<Blob | null>>();
 
@@ -63,7 +58,6 @@ export function keepPicture(key: string, place: string, copy: Promise<Blob | nul
 
 export const keptPicture = (key: string, place: string): Promise<Blob | null> => kept.get(`${key} ${place}`) ?? Promise.resolve(null);
 
-/** The copy with each mark's box and number drawn on it. */
 export async function drawMarks(copy: Blob, marks: readonly PictureMark[], color: string): Promise<Blob | null> {
   const picture = await createImageBitmap(copy);
   const canvas = document.createElement("canvas");
@@ -88,7 +82,6 @@ export async function drawMarks(copy: Blob, marks: readonly PictureMark[], color
       context.strokeRect(...sides);
     }
   }
-  // Above every box, so none crosses a number.
   for (const { number, box } of marks) {
     const x = Math.min(canvas.width - radius, Math.max(radius, ((box.left + box.width) / 100) * canvas.width));
     const y = Math.min(canvas.height - radius, Math.max(radius, (box.top / 100) * canvas.height));
@@ -108,7 +101,6 @@ export async function drawMarks(copy: Blob, marks: readonly PictureMark[], color
   return toBlob(canvas);
 }
 
-/** "scan page 3 marked.png". */
 export function pictureName(file: string, page?: number): string {
   const base = file.replace(/\.[^./\\]{1,8}$/, "").replace(/[/\\:*?"<>|\r\n]+/g, " ").trim().slice(0, 80) || "picture";
   return `${base}${page ? ` page ${page}` : ""} marked.png`;

@@ -395,7 +395,6 @@ export function scrollViewportTop(range: Range): number {
   return 0;
 }
 
-/** First match at or below the viewport top; binary search since rects follow doc order. */
 export function firstMatchFromViewport(
   index: FindTextIndex,
   matches: FindMatch[],

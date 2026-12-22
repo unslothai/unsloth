@@ -1250,7 +1250,6 @@ export function readDelimited(
 const CSV_DELIMITERS = [",", ";", "\t", "|"];
 const CSV_SAMPLE_CHARS = 64 * 1024;
 
-/** What separates a .csv file's cells: `;` where a comma is the decimal mark, tabs or bars from some tools. */
 export function withDelimiter(text: string): { delimiter: string; text: string } {
   const declared = /^sep=([^\r\n])\r?\n/i.exec(text);
   if (declared) return { delimiter: declared[1]!, text: text.slice(declared[0].length) };
@@ -1258,7 +1257,6 @@ export function withDelimiter(text: string): { delimiter: string; text: string }
   let best = { delimiter: ",", rows: 0, columns: 1 };
   for (const delimiter of CSV_DELIMITERS) {
     const { rows } = readDelimited(sample, delimiter, "", { sheets: 1, rows: 20, columns: 200 });
-    // The columns most rows have; a comma inside a `;` file's numbers splits fewer rows, or into fewer.
     const counts = new Map<number, number>();
     for (const { length } of rows) if (length > 1) counts.set(length, (counts.get(length) ?? 0) + 1);
     for (const [columns, count] of counts) {

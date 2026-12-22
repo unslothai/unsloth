@@ -1825,10 +1825,9 @@ export function getPdfAttachmentTextError(
 }
 
 const PDF_HIDDEN = 2;
-// Popup repeats its parent's text, and a link's or a field's is a tooltip.
+// Popup repeats its parent's text; a link's or a field's is a tooltip.
 const PDF_NOTE_SKIP = new Set(["Popup", "Link", "Widget"]);
 
-/** What readers wrote on a page: sticky notes, text boxes, and remarks on marked text. Not in the page's own text. */
 function pdfNoteLines(
   annotations: {
     subtype?: string;
@@ -2167,10 +2166,8 @@ async function pdfPageText(
   return text.join("");
 }
 
-/** Text a scan was meant to add, named so the model does not take the rest for the whole file. */
 const UNREAD_SCANS_NOTE = "[Some scanned pages could not be read, so their text is missing here.]";
 
-/** Rejects with PDF.js's PasswordException for a locked file. `onUnread` says why scanned pages were left out. */
 export async function extractPdfAttachmentText(
   file: File,
   { password, onUnread }: { password?: string; onUnread?: (reason: string) => void } = {},
@@ -2386,7 +2383,6 @@ export async function extractOfficeAttachmentText(
 const DOCX_COMMENT_EDGE_RE = /<(?:[\w.-]+:)?commentRange(Start|End)\b[^>]*?\bid\s*=\s*["'](\d+)["'][^>]*>/g;
 const DOCX_TEXT_RE = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([^<]*)<|<\/(?:[\w.-]+:)?p>/g;
 
-/** Reviewers' comments, each with the words it is on. The text reader leaves them out. */
 function docxCommentLines(entries: Record<string, Uint8Array>): string[] {
   const comments = entries["word/comments.xml"];
   if (!comments) return [];

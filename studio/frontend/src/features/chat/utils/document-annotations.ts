@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A rectangle in percent of what it is on, from its top left. */
 export type PercentBox = { left: number; top: number; width: number; height: number };
 
-/** Where a selection is. Line, page and slide numbers start at 1. */
+/** Line, page and slide numbers start at 1. */
 export type AnnotationLocation = {
   lines?: [first: number, last: number];
-  /** The lines are the old file's: a diff's removed ones. */
+  /** Line numbers of a diff's old file. */
   removed?: true;
   page?: number;
   slide?: number;
   sheet?: string;
-  /** Spreadsheet style: B7, B7:C9, 7:7 or B:B. */
   cells?: string;
-  /** The heading above it. */
   section?: string;
   element?: { tag: string; selector: string };
   box?: PercentBox;
@@ -24,7 +21,6 @@ export type DocumentAnnotation = {
   quote: string;
   request: string;
   location?: AnnotationLocation;
-  /** Its number on the attached copy of the picture, `picture`. */
   number?: number;
   picture?: string;
 };
@@ -61,25 +57,23 @@ export function annotationsOfFile(
 // One line with no quotes or tags, so a page title cannot end the block early.
 const quoteAttr = (value: string) => value.replace(/[\r\n"<>]/g, " ");
 
-// A selection quoting this block's own tags must not close it; JSON reads the escape back.
+// A selection quoting this block's tags must not close it.
 const escapeTags = (json: string) =>
   json.replace(new RegExp(`<(?=[\\s/]*${TAG})`, "gi"), "\\u003c");
 
 const SECRET_NAME =
   /(^|[^a-z])(access|api|auth|authorization|code|cred|credentials?|jwt|key|nonce|otp|pass|passwd|password|pwd|secret|session|sid|sig|signature|state|ticket|token)([^a-z]|$)/i;
 const NAME_WORDS = /([a-z\d])([A-Z])/g;
-// Long and mixed: an id or token rather than a word, a date or a number.
 const SECRET_VALUE = /^(?=.*\d)(?=.*[a-z])[\w.~+/=-]{32,}$/i;
 const SIGNED_TOKEN = /eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
 const HIDDEN = "hidden";
 
 function publicValue(name: string, value: string): string {
   if (SECRET_NAME.test(name.replace(NAME_WORDS, "$1 $2")) || SECRET_VALUE.test(value)) return HIDDEN;
-  // An address to return to carries its own.
   return /^https?:\/\//i.test(value) ? publicUrl(value) : value;
 }
 
-/** The address without sign-in details or values that look like secrets, which the chat would keep. */
+/** Without sign-in details or values that look like secrets. */
 export function publicUrl(address: string): string {
   let url: URL;
   try {

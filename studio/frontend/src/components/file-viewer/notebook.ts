@@ -5,13 +5,11 @@ export type NotebookOutput =
   | { kind: "text"; text: string; error?: boolean }
   | { kind: "markdown"; text: string }
   | { kind: "image"; src: string }
-  /** `text` is the same result as plain text, when the notebook saved one. */
   | { kind: "html"; html: string; text: string };
 
 export type NotebookCell = {
   kind: "code" | "markdown" | "raw";
   source: string;
-  /** The number the cell ran as. */
   count?: number;
   outputs: NotebookOutput[];
 };
@@ -28,7 +26,6 @@ const object = (value: unknown): Json =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-/** Notebooks save text as one string or as a list of its lines. */
 function joined(value: unknown): string {
   if (typeof value === "string") return value;
   return list(value).filter((line) => typeof line === "string").join("");
@@ -39,7 +36,6 @@ const cut = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEX
 // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal colour and cursor codes
 const TERMINAL_CODES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
-/** Text as the terminal left it: no colour codes, and only the last state of a line redrawn in place. */
 export function terminalText(value: string): string {
   return value
     .replace(TERMINAL_CODES, "")
@@ -55,13 +51,11 @@ function picture(type: string, value: unknown): NotebookOutput | null {
   return /^[A-Za-z0-9+/]+=*$/.test(base64) ? { kind: "image", src: `data:${type};base64,${base64}` } : null;
 }
 
-/** Whether markup shows anything on its own, without the scripts that a notebook would run. */
 function showsWithoutScripts(html: string): boolean {
   const still = html.replace(/<(script|style|noscript)\b[\s\S]*?(<\/\1\s*>|$)|<!--[\s\S]*?-->/gi, "");
   return /<(img|svg|video|audio|table|hr)\b/i.test(still) || still.replace(/<[^>]*>|&nbsp;|\s+/g, "") !== "";
 }
 
-/** The best of the forms a result was saved in that can be shown without running it. */
 function result(data: Json): NotebookOutput | null {
   for (const type of [...IMAGE_TYPES, "image/svg+xml"]) {
     const shown = picture(type, data[type]);
@@ -77,7 +71,7 @@ function result(data: Json): NotebookOutput | null {
   return json === undefined ? null : { kind: "text", text: cut(JSON.stringify(json, null, 2)) };
 }
 
-// Version 3 names a result's forms by short keys beside the output itself.
+// Version 3 names forms by short keys beside the output itself.
 const OLD_FORMS: Record<string, string> = {
   png: "image/png",
   jpeg: "image/jpeg",
@@ -97,7 +91,6 @@ function readOutputs(value: unknown): NotebookOutput[] {
       const name = String(output.name ?? output.stream ?? "stdout");
       const last = outputs[outputs.length - 1];
       const text = joined(output.text);
-      // A loop's prints are saved in pieces, and a progress bar redraws across them.
       if (stream === name && last?.kind === "text") last.text += text;
       else outputs.push({ kind: "text", text });
       stream = name;
@@ -123,7 +116,6 @@ function readOutputs(value: unknown): NotebookOutput[] {
   });
 }
 
-/** Pictures pasted into a markdown cell are saved beside it. */
 function withAttachments(source: string, attachments: Json): string {
   return source.replace(/\]\(attachment:([^)\s]+)([^)]*)\)/g, (whole, name: string, rest: string) => {
     let key = name;
@@ -141,7 +133,6 @@ function withAttachments(source: string, attachments: Json): string {
   });
 }
 
-/** Reads a saved notebook, versions 3 and 4. Throws when the text is not one. */
 export function readNotebook(text: string): Notebook {
   const root = object(JSON.parse(text));
   const metadata = object(root.metadata);
@@ -181,7 +172,6 @@ export function readNotebook(text: string): Notebook {
 
 const OUTPUT_TEXT = 20_000;
 
-/** The notebook as a model should read it: what was written and what it printed, not the file's markup. */
 export function notebookText(text: string): string {
   const { cells, language, truncated } = readNotebook(text);
   const blocks = cells.flatMap(({ kind, source, count, outputs }) => {
@@ -200,7 +190,7 @@ export function notebookText(text: string): string {
   return blocks.join("\n\n");
 }
 
-// Kept in this order: a policy added later can only narrow the first. Nothing is fetched, and the frame runs no scripts.
+// First on purpose: a policy added later can only narrow it.
 const FRAME_POLICY =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; font-src data:; style-src \'unsafe-inline\'">';
 

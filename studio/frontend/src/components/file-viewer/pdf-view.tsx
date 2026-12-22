@@ -57,7 +57,6 @@ type PdfDocument = {
 
 const pageTexts = new WeakMap<object, Map<number, Promise<string>>>();
 
-/** A page's text with its line breaks, as its text layer has them (`indexTextLayer`). */
 function pageText(pdf: PdfDocument, index: number): Promise<string> {
   const known = pageTexts.get(pdf) ?? new Map<number, Promise<string>>();
   pageTexts.set(pdf, known);
@@ -89,7 +88,6 @@ function indexTextLayer(page: Element): FindTextIndex {
 
 const overflowed = new WeakMap<object, Set<number>>();
 
-/** Pages' own shapes, once drawn, so a remount places the pages above the reader exactly. */
 const shapes = new WeakMap<object, Map<number, number>>();
 function shapesOf(pdf: object): Map<number, number> {
   const known = shapes.get(pdf) ?? new Map<number, number>();
@@ -251,10 +249,8 @@ function PdfPages({
   place: RefObject<ListPlace | null>;
   target?: PageTarget;
   onApplied?: (target: PageTarget) => void;
-  /** The page being read, from 1; absent for a thumbnail, which has nothing to press or search. */
   onPage?: (page: number) => void;
 }) {
-  // As drawn below: no page is shorter than the first one's shape.
   const sizeOf = (index: number) => width * Math.max(aspect, shapesOf(pdf).get(index) ?? 0) + PAGE_GAP;
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
@@ -372,7 +368,6 @@ export default function PdfView({
   pageTarget?: PageTarget;
   /** The reader moved on from the target: its owner can drop it so a remount doesn't replay it. */
   onPageTargetDone?: () => void;
-  /** Where it was left, and word of where it is now. */
   startAt?: FilePlace;
   onPlace?: (place: FilePlace) => void;
 }) {
@@ -433,7 +428,6 @@ export default function PdfView({
           const wrong = reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD;
           void pdfPassword(file).then((password) => {
             if (password && !wrong) answer(password);
-            // A thumbnail keeps its file's icon; it has no room to ask.
             else if (firstPageOnly) {
               slot.release();
               setFailed(file);

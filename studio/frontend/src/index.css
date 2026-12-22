@@ -118,7 +118,7 @@
 		}
 	}
 
-	/* A frame would take a file dragged over it for its own page (use-window-file-drop.ts). */
+	/* Or a frame takes the dropped file for its own page. */
 	:root[data-file-drag] iframe {
 		pointer-events: none;
 	}

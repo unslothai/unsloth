@@ -5,9 +5,8 @@ import Dexie, { type EntityTable } from "dexie";
 import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
 
-/** An unsent message's files, by the key of its text. Files are too big for the storage the text is in. */
 type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
-/** `bytes` where the browser refuses to store a File, as some do in a private window. */
+/** `bytes` where the browser refuses to store a File, as in some private windows. */
 type SavedFile = { file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
 
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -24,7 +23,6 @@ function drafts(): Database["drafts"] {
   return database.drafts;
 }
 
-// This tab's own, as with the text: another window's draft shows here only after a reload.
 const kept = new Map<string, readonly File[]>();
 let writes: Promise<unknown> = Promise.resolve();
 
@@ -39,7 +37,7 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
       return file ?? new File([bytes ?? ""], name, { type, lastModified });
     });
   } catch {
-    // Storage blocked, or a browser that keeps no files: the draft is its text, as before.
+    // Storage blocked: the draft is only its text.
   }
   if (!kept.has(key)) kept.set(key, files);
   return kept.get(key)!;
@@ -52,7 +50,6 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   let bytes = 0;
   const fitting = files.filter((file) => (bytes += file.size) <= MAX_BYTES);
   const write = writes.then(async () => {
-    // Typed over meanwhile: the newer write is queued behind this one.
     if (kept.get(key) !== files) return;
     const table = drafts();
     if (fitting.length === 0) return table.delete(key);
@@ -75,7 +72,6 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   return writes as Promise<void>;
 }
 
-/** The same picked file. Reading one back from storage makes a new object of it. */
 export function sameFile(a: File, b: File): boolean {
   if (a === b) return true;
   const marks = annotationsOfFile(a);

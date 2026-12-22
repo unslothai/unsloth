@@ -88,9 +88,7 @@ test("skill names match with their hyphens left out", () => {
 });
 
 test("a project file is found by any part of its path, and asked for by the start of its name", () => {
-  assert.ok(pathMatches("src/App/Main.tsx", "app main"));
-  assert.ok(!pathMatches("src/App/Main.tsx", "app test"));
-  assert.ok(pathStartsWith("src/App/Main.tsx", "ma"));
-  assert.ok(pathStartsWith("src/App/Main.tsx", "src/a"));
-  assert.ok(!pathStartsWith("src/App/Main.tsx", "app"));
+  const path = "src/App/Main.tsx";
+  assert.deepEqual(["app main", "app test"].map((query) => pathMatches(path, query)), [true, false]);
+  assert.deepEqual(["ma", "src/a", "app"].map((query) => pathStartsWith(path, query)), [true, true, false]);
 });

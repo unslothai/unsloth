@@ -35,9 +35,7 @@ export function Mark({
   outline?: boolean;
   /** A smaller bubble, for marks over chat text. */
   compact?: boolean;
-  /** Width of the view: a box running past it keeps its number in sight. */
   edge?: number;
-  /** On a page or picture that stays light in the dark theme. */
   onPaper?: boolean;
 }) {
   const pinLeft = box.left < edge ? Math.min(box.left + box.width - 14, Math.max(box.left, edge - 44)) : box.left + box.width - 14;

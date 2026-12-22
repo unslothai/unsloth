@@ -17,7 +17,6 @@ export interface LocalPreStreamRunReservation {
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
   cancel?: (threadIds: string[]) => void;
-  /** An attachment could not be prepared, so the message never left: give it back to the composer. */
   failed?: () => void;
 }
 
@@ -217,7 +216,6 @@ export function releasePreStreamRunReservation(token: symbol): boolean {
   return true;
 }
 
-/** Release a run whose message could not be built. */
 export function failPreStreamRunReservation(token: symbol): boolean {
   const failed = reservations.get(token)?.failed;
   if (!releasePreStreamRunReservation(token)) return false;

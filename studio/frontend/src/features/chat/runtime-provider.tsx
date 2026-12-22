@@ -695,7 +695,6 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     // Removed or sent while reading: yielding again would put the chip back.
     if (this.texts.get(attachment.id) !== reading) return;
     if (failure) {
-      // The card asks for the password itself.
       if (!failure.password) toast.error(failure.message);
       yield failedAttachment(attachment, failure);
       return;
@@ -711,7 +710,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
     const { text } = await reading;
-    // Rechecked: settings can change after the attach check passed. Thrown, so the message comes back.
+    // Settings can change after the attach check.
     const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
     if (error) throw new Error(error);
     return {
@@ -843,7 +842,6 @@ class HtmlAttachmentAdapter implements AttachmentAdapter {
   }
 }
 
-/** A locked file fails like a damaged one, so say which it is. */
 async function officeFileError(file: File, reason: string): Promise<string> {
   const locked = await isLockedOfficeFile(file).catch(() => false);
   return locked ? translate("chatComposer.attachment.locked", { name: file.name }) : reason;
@@ -1084,7 +1082,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const pending = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    // A failed read throws: PreStreamAwareAttachmentAdapter then cancels the run and gives the message back.
+    // A failed read throws, which gives the message back.
     const text = await pending;
     // Rechecked: without the python tool no original is kept, leaving the model only the placeholder.
     if (text === null && !pythonToolOpensAttachments()) {

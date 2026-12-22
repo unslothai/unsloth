@@ -76,10 +76,8 @@ export type AnnotateRect = { left: number; top: number; width: number; height: n
 
 type WebDrag = { dx: number; dy: number; width: number; height: number; zoom: number };
 
-/** How the page finds a mark's elements again after a reload: child steps from <html>, tag and opening text. */
 export type WebAnchor = {
   parts: Array<{ path: number[]; tag: string; text: string }>;
-  /** A blank area, pinned to its one element. */
   area?: true;
   drag?: WebDrag;
 };
@@ -99,11 +97,10 @@ export type AnnotateEvent =
       alt: string;
       area: boolean;
       element?: { tag: string; selector: string };
-      /** A blank area, in percent of `element`. */
       box?: PercentBox;
       anchor?: WebAnchor;
     }
-  /** `true` for a mark not found since the page loaded; one only out of the page for now has just no rect. */
+  /** `true`: not found since the page loaded. */
   | { kind: "rects"; rects: Array<[id: number, rect: AnnotateRect | null, lost?: true]> };
 
 // Same limits as the fetch endpoint.
@@ -147,7 +144,7 @@ function rect(value: unknown): AnnotateRect | null {
 }
 
 const TAG_NAME = /^[a-z][\w-]{0,40}$/;
-// Tags, ids and classes only: the model reads it, and a page can post anything.
+// Tags, ids and classes only: the page can post anything, and the model reads it.
 const SELECTOR = /^(?=.{1,160}$)[\w#.:()-]+( > [\w#.:()-]+)*$/;
 const MAX_ANCHOR_PARTS = 50;
 const MAX_ANCHOR_DEPTH = 100;

@@ -20,10 +20,9 @@ type NativeCommand =
 
 type Answer = { installed: boolean; events: unknown[] };
 
-// Under the app's own cap on the code (MAX_ANNOTATE_CODE in browser_webview.rs).
+// Under MAX_ANNOTATE_CODE in browser_webview.rs.
 const MAX_MARKS_CHARS = 150_000;
 
-/** The annotate code, set up with the marks a reloaded page lost. */
 function withMarks(code: string, numbers: MarkNumber[]): string {
   const lost: MarkNumber[] = [];
   let left = MAX_MARKS_CHARS;

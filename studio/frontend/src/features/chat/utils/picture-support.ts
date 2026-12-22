@@ -12,7 +12,6 @@ import { chatModelLoaded } from "../lib/chat-model-loaded";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { getImageInputUnavailableReason } from "./image-input-support";
 
-/** Whether the picked model reads pictures, for ones Unsloth adds by itself: no is silent, and so is not knowing yet. */
 export function pickedModelTakesPictures(): boolean {
   const state = useChatRuntimeStore.getState();
   const { checkpoint } = state.params;
@@ -29,7 +28,6 @@ export function pickedModelTakesPictures(): boolean {
     isExternalModel: external !== null,
     residentCheckpoint: state.residentCheckpoint,
   });
-  // Sending loads it, and a text-only one would then refuse the whole message.
   if (!modelLoaded) return activeModel?.isVision === true;
   return (
     getImageInputUnavailableReason({

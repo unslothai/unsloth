@@ -164,7 +164,6 @@ function TextFile({
       {preview.text}
     </pre>
   );
-  // The preview holds only the start of a long file: say so, or it reads as all of it.
   const shown = (content: ReactNode) =>
     preview.truncated ? (
       <div className="flex size-full flex-col">
@@ -272,7 +271,6 @@ export function FileView({
   reloadNonce?: number;
   saved?: boolean;
   diff?: string;
-  /** Names the file, so it opens where it was left; `lasting` when it can be opened again by that name. */
   place?: { key: string; lasting: boolean };
 }) {
   const t = useT();

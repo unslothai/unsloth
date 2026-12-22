@@ -398,8 +398,6 @@ export function buildTextIndex(
   };
 }
 
-/** An index over text that runs on from piece to piece, as a PDF's does; one without a node is a line break.
- *  Unlike a page's, it takes a node of any length whole. */
 export function indexPieces(
   pieces: readonly { node: FindTextNodeLike | null; data: string }[],
   preserved = false,

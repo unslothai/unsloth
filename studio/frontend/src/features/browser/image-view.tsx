@@ -6,18 +6,15 @@ import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, use
 
 const PADDING = 16;
 const DRAG_START_PX = 4;
-/** One wheel notch is about 100 pixels: a fifth larger. A pinch sends many small steps. */
 const WHEEL_ZOOM = 0.002;
 
 type Size = { width: number; height: number };
-/** A point of the picture (0 to 1 across it) and where on screen it must stay. */
 type Anchor = { x: number; y: number; clientX: number; clientY: number };
 
 function clampRatio(value: number): number {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.5;
 }
 
-/** A picture that opens fitted. Past that it scrolls, and drags, with the zoomed spot held still. */
 export function ImageView({
   src,
   name,
@@ -28,11 +25,9 @@ export function ImageView({
 }: {
   src: string;
   name: string;
-  /** Size relative to the fitted picture. */
   scale: number;
   onScale?: (scale: number) => void;
   onError: () => void;
-  /** Off while the pointer marks areas instead. */
   draggable: boolean;
 }) {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -45,7 +40,7 @@ export function ImageView({
 
   useLayoutEffect(() => {
     if (!scroller) return;
-    // The border box: scrollbars that come and go must not change the fit, which would bring them back.
+    // The border box: scrollbars that come and go must not change the fit.
     const measure = () =>
       setRoom({
         width: Math.max(1, scroller.offsetWidth - 2 * PADDING),
@@ -75,7 +70,6 @@ export function ImageView({
     [],
   );
 
-  // The menu and the shortcuts zoom around the middle of what shows, noted as the reader moves.
   const noteMiddle = useCallback(() => {
     const box = scroller?.getBoundingClientRect();
     if (box) anchor.current = anchorAt(box.left + box.width / 2, box.top + box.height / 2);
@@ -102,7 +96,7 @@ export function ImageView({
 
   useEffect(() => {
     if (!scroller || !onScale) return;
-    // A pinch arrives as a wheel with Ctrl held. Not React's onWheel: it is passive, so the app would zoom too.
+    // React's onWheel is passive, so the app would zoom too.
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
@@ -114,9 +108,7 @@ export function ImageView({
   }, [scroller, scale, onScale, zoomAt]);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    // Touch scrolls by itself.
     if (!draggable || !pannable || event.button !== 0 || event.pointerType === "touch") return;
-    // A press on a scrollbar is not on the content box.
     const box = event.currentTarget.getBoundingClientRect();
     if (event.clientX - box.left > event.currentTarget.clientWidth || event.clientY - box.top > event.currentTarget.clientHeight) return;
     const { scrollLeft, scrollTop } = event.currentTarget;
@@ -150,7 +142,6 @@ export function ImageView({
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       onDoubleClick={(event) => {
-        // Between fitted and the picture's own pixels, at the spot clicked.
         if (draggable && fit) zoomAt(Math.abs(scale - 1) > 0.001 ? 1 : 1 / fit, event.clientX, event.clientY);
       }}
       className={cn(
@@ -169,7 +160,7 @@ export function ImageView({
           if (naturalWidth && naturalHeight) setNatural({ width: naturalWidth, height: naturalHeight });
         }}
         onDragStart={(event) => event.preventDefault()}
-        // Auto margins centre it and, unlike centred flex content, leave every edge reachable by scrolling.
+        // Auto margins, unlike centred flex content, leave every edge reachable by scrolling.
         className={cn("m-auto shrink-0", size ? "max-w-none" : "max-h-full max-w-full object-contain")}
         style={size ?? undefined}
       />

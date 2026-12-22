@@ -168,7 +168,6 @@ test("tapState updates require flushResourcesSync before a synchronous skillMent
 });
 
 test("a picked project file reads as the next word of the draft", () => {
+  for (const draft of ["Compare", "Compare "]) assert.equal(withWord(draft, "a.py"), "Compare a.py ");
   assert.equal(withWord("", "a.py"), "a.py ");
-  assert.equal(withWord("Compare", "src/a.py"), "Compare src/a.py ");
-  assert.equal(withWord("Compare ", "src/a.py"), "Compare src/a.py ");
 });

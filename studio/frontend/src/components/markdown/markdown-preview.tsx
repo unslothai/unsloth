@@ -62,7 +62,6 @@ type MarkdownPreviewProps = {
   inert?: boolean;
   /** Parse on the next idle callback so the UI stays interactive for large documents. */
   defer?: boolean;
-  /** Read `$x$` as maths, as notebooks do. */
   inlineMath?: boolean;
 };
 

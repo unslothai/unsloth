@@ -59,9 +59,8 @@ import { type BrowserTab, currentEntry, useBrowserStore } from "./store";
 const PAD = 5;
 const DRAG_THRESHOLD = 4;
 const BUBBLE = 28;
-// Added to a mark's number to scroll to it (`number` in _ANNOTATE_JS).
+// Added to a mark's number to scroll to it (_ANNOTATE_JS).
 const SCROLL_TO = 1000;
-// A page still loading finds its marks late: only after this is one reported lost.
 const SETTLE_MS = 1200;
 
 /** A screenshot of the marked page when Settings asks for one; failures just skip it. */
@@ -80,7 +79,6 @@ type Pictures = { files: File[]; marks: Map<number, { number: number; picture: s
 
 const placeKey = (anchor: MarkAnchor) => (anchor.kind === "area" ? JSON.stringify(anchor.on) : "");
 
-/** The pictures and pages areas were marked on, with those marks drawn on. */
 async function markedPictures(
   key: string,
   file: string,
@@ -110,7 +108,6 @@ async function markedPictures(
 
 type Listed = { mark: SavedMark; number: number; lost: boolean };
 
-/** The marks on what `tab` shows, and what the bar and the list do with them. */
 function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: string; url?: string }) {
   const t = useT();
   const key = marksKey(tab) ?? "";
@@ -123,13 +120,12 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
       action: { label: t("browser.annotate.undo"), onClick: undo },
     });
   };
-  /** Sends what the page still has; the rest stays, listed as lost. */
   const send = async (lost: (mark: SavedMark) => boolean, scene: Scene | null): Promise<SavedMark[]> => {
     const { sendAnnotations } = useBrowserStore.getState();
     const outgoing = marksOf(key)
       .map((mark, index) => ({ mark, number: index + 1 }))
       .filter(({ mark }) => !lost(mark));
-    // One at a time: a second click while staging would add the annotations twice.
+    // A second click while staging would add the annotations twice.
     if (outgoing.length === 0 || !sendAnnotations || sending) return [];
     setSending(true);
     try {
@@ -153,7 +149,6 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
   return { key, marks, remove, send, sending, canPost };
 }
 
-/** Escape while focus is in the panel, but not in one of its own text boxes or mid-composition. */
 function useEscape(page: HTMLElement | null, onEscape: () => void) {
   const latest = useRef(onEscape);
   latest.current = onEscape;
@@ -173,21 +168,19 @@ function useEscape(page: HTMLElement | null, onEscape: () => void) {
   }, [page]);
 }
 
-/** Focus for the layer: in the open comment, else on the layer itself, so Escape and Tab carry on from there. */
 function useLayerFocus(layerRef: RefObject<HTMLDivElement | null>, inputRef: RefObject<HTMLInputElement | null>, commenting: object | null) {
   useLayoutEffect(() => {
     if (commenting) {
       inputRef.current?.focus();
       return;
     }
-    // Never out of the chat box: marks can come back on screen while someone types there.
+    // Never out of the chat box: marks can return while someone types there.
     const { activeElement } = document;
     const panel = layerRef.current?.closest('[data-slot="browser-panel"]');
     if (activeElement === document.body || panel?.contains(activeElement)) layerRef.current?.focus({ preventScroll: true });
   }, [commenting, inputRef, layerRef]);
 }
 
-/** True once marks have had time to be found. */
 function useSettled(restart: unknown): boolean {
   const [settled, setSettled] = useState<unknown>(null);
   useEffect(() => {
@@ -213,7 +206,6 @@ function unionOf(rects: readonly DOMRect[]): DOMRect | null {
   return Number.isFinite(left) ? new DOMRect(left, top, right - left, bottom - top) : null;
 }
 
-/** An area is drawn as it was dragged; text and cells get room around them. */
 const padOf = (hit: Hit) => (hit.kind === "area" ? 0 : hit.kind === "text" ? PAD : 2);
 
 function boxOf(hit: Hit, origin: DOMRect): Box | null {
@@ -223,7 +215,6 @@ function boxOf(hit: Hit, origin: DOMRect): Box | null {
   return {
     left: content.left - origin.left - pad,
     top: content.top - origin.top - pad,
-    // Past the end of a line, so its number covers no code.
     width: content.width + pad * 2 + (hit.kind === "lines" ? 16 : 0),
     height: content.height + pad * 2,
   };
@@ -274,7 +265,6 @@ function markBoxOf(hit: Hit, frame: DragFrame | undefined, origin: DOMRect): Box
   };
 }
 
-/** Keeps a drag's box as drawn, not shrunk to its text. */
 function dragFrame(hit: Hit, area: DOMRect): DragFrame | undefined {
   const content = hit.kind === "text" ? unionOf(rectsOf(hit)) : null;
   if (hit.kind !== "text" || !content) return undefined;
@@ -289,13 +279,11 @@ function dragFrame(hit: Hit, area: DOMRect): DragFrame | undefined {
 }
 
 type Draft = {
-  /** Null for a mark not saved yet. */
   id: number | null;
   tab: BrowserTab;
   mark: Omit<SavedMark, "id" | "request">;
 };
 
-/** Request edits on a file or an Unsloth page: click marks a line, cell or block, drag marks a range or an area; Send posts all as one message. */
 export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; page: HTMLElement; fileName: string; url?: string }) {
   const t = useT();
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -333,7 +321,6 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
   };
   const saveRef = useRef(save);
   saveRef.current = save;
-  // Leaving the tab or the view keeps a comment being written.
   useEffect(() => () => saveRef.current(), []);
 
   const sendAll = async () => {
@@ -599,7 +586,6 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
   );
 }
 
-/** A spot above the bar for the comment of a mark that isn't on screen. */
 const offscreenBox = (layer: { width: number; height: number }): Box => ({
   left: Math.max(12, layer.width / 2 - 224),
   top: layer.height - 144,
@@ -610,10 +596,8 @@ const offscreenBox = (layer: { width: number; height: number }): Box => ({
 const markLabel = ({ location, request }: SavedMark, number: number, t: ReturnType<typeof useT>) =>
   [number, annotationPlace(location, t), request].filter(Boolean).join(", ");
 
-// Enough for a virtualized list to settle on the page it was sent to.
 const MAX_NUDGES = 4;
 
-/** Scrolls to a mark, first bringing back the page, slide or row it is on. */
 function bringIntoView(scene: Scene, anchor: MarkAnchor, read: () => Scene, cache: PlaceCache, tab: BrowserTab, tries = 0): void {
   const hit = locate(scene, anchor, cache);
   const content = typeof hit === "string" ? null : unionOf(rectsOf(hit));
@@ -639,7 +623,6 @@ function scrollerOf(hit: Hit): Element | null {
   return null;
 }
 
-/** Scrolls a virtualized document towards a mark by what it shows now: its pages and rows are much alike. */
 function nudge({ root, kind }: Scene, anchor: MarkAnchor, tab: BrowserTab): boolean {
   const row = anchor.kind === "cells" ? anchor.rows?.[0] : undefined;
   if (row !== undefined) {
@@ -671,7 +654,6 @@ function markNumber(marks: readonly SavedMark[], id: number | null): number {
   return index === -1 ? marks.length + 1 : index + 1;
 }
 
-/** Every mark by number, for the ones off screen, lost, or drawn in a page the keyboard can't reach. */
 function MarkList({ listed, onOpen, onRemove }: { listed: readonly Listed[]; onOpen: (mark: SavedMark) => void; onRemove: (ids: number[]) => void }) {
   const t = useT();
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -725,7 +707,6 @@ function AnnotateBar({
   onSend,
   besidePage = false,
 }: {
-  /** With a comment still being typed. */
   count: number;
   listed: readonly Listed[];
   listOpen: boolean;
@@ -769,7 +750,6 @@ function AnnotateBar({
   const lost = listed.filter((entry) => entry.lost).length;
   const shown = listOpen && listed.length > 0;
   const layer = barRef.current?.parentElement?.getBoundingClientRect();
-  // The list opens where there is room for it, and stays centred as the bar is moved.
   const above = !layer || offset.y > -layer.height / 2;
   const wasShown = useRef(shown);
   useEffect(() => {
@@ -865,9 +845,7 @@ function accentColor(): string {
 }
 
 type WebDraft = {
-  /** Null for a mark not saved yet. */
   id: number | null;
-  /** The mark's id on the page. */
   webId: number;
   tab: BrowserTab;
   mark: Omit<SavedMark, "id" | "request">;
@@ -941,7 +919,6 @@ export function WebAnnotateLayer({
   saveRef.current = save;
   useEffect(() => () => saveRef.current(), []);
 
-  // Not found since the page loaded, or not even known to it.
   const isLost = (mark: SavedMark) => {
     const id = webIdOf(mark);
     return id !== null && (lostIds.has(id) || (reported && settled && !rects.has(id)));
@@ -979,7 +956,7 @@ export function WebAnnotateLayer({
         : event.area
           ? t("browser.annotate.areaQuote")
           : "");
-    // The page can post marks itself: cap both counts, as it can also empty its rects report.
+    // The page can post marks itself, so cap both counts.
     const full = !rects.has(event.id) && (rects.size >= MAX_MARKS || marks.length >= MAX_MARKS);
     if (!quote || full || marks.some((known) => webIdOf(known) === event.id)) {
       forget(event.id);
@@ -1002,7 +979,6 @@ export function WebAnnotateLayer({
   const handle = (event: AnnotateEvent) => {
     switch (event.kind) {
       case "ready":
-        // New document (a native view navigated in place): what is marked on it is found again there.
         save();
         setRects(new Map());
         setLostIds(new Set());
@@ -1080,7 +1056,6 @@ export function WebAnnotateLayer({
   useEscape(page, stepBack);
   useLayerFocus(layerRef, inputRef, pending);
 
-  // The page draws what the panel holds: marks taken out go, ones put back return.
   const drawnIds = useRef<readonly number[]>([]);
   useEffect(() => {
     const numbers = numberedRef.current();

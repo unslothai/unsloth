@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// PDF.js reads two things from a URL at run time: the character maps of Chinese, Japanese and Korean
-// fonts a PDF names without embedding, and its JPEG 2000 decoder. Without them that text and those
-// scans are missing. The folder is versioned because /assets is cached for good.
+// Without PDF.js's character maps and JPEG 2000 decoder, some Asian text and scans are missing.
+// Versioned because /assets is cached for good.
 
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -13,13 +12,12 @@ import { PDF_DATA_DIR } from "./src/lib/pdf-data-dir.ts";
 
 const SOURCE = fileURLToPath(new URL("./node_modules/pdfjs-dist", import.meta.url));
 
-/** Path in the data folder -> file on disk. The licences ship with the files they cover. */
 export function pdfDataFiles(): Map<string, string> {
   const files = new Map<string, string>();
   for (const name of readdirSync(path.join(SOURCE, "cmaps"))) {
     files.set(`cmaps/${name}`, path.join(SOURCE, "cmaps", name));
   }
-  // The JavaScript decoder: Unsloth's content policy allows no WebAssembly.
+  // Unsloth's content policy allows no WebAssembly.
   for (const name of ["openjpeg_nowasm_fallback.js", "LICENSE_OPENJPEG", "LICENSE_PDFJS_OPENJPEG"]) {
     files.set(`wasm/${name}`, path.join(SOURCE, "wasm", name));
   }

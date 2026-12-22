@@ -304,7 +304,6 @@ def test_a_clicked_link_is_followed_after_an_unfollowed_script_navigation():
 def test_annotate_code_is_sent_only_when_annotating():
     shell, code = browser_mod._FRAME_HTML, browser_mod._ANNOTATE_JS
     assert "const BLOCK =" in code and "const BLOCK =" not in shell
-    # A field is quoted by its name: only a button's value, its label, is read.
     assert (
         len(re.findall(r"\.value\b", code)) == 1
         and "(/^(button|submit|reset)$/i.test(field.type) && field.value)" in code

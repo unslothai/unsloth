@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Where a mark on Unsloth's own markup (a file, a document, an Unsloth page) is: what the pointer is
-// on, how to say it to the model, and how to find it again once the view is gone and back.
 
 import type { AnnotationLocation, PercentBox } from "@/features/chat/utils/document-annotations";
 import type { ElementPlace, MarkAnchor, Place, TextPlace } from "./annotate-marks";
 
 export type ShownKind = "pdf" | "slides" | "sheet" | "code" | "other";
 
-/** What is on screen, read once per pointer event or redraw. */
 export type Scene = {
   root: Element;
   kind: ShownKind;
@@ -18,7 +15,6 @@ export type Scene = {
   indexes: Map<Element, TextIndex>;
 };
 
-/** What the pointer is on, or a drag took in. */
 export type Hit =
   | { kind: "text"; ranges: Range[] }
   | { kind: "lines"; view: LineView; first: number; last: number }
@@ -36,7 +32,6 @@ export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** The shown tab's content; hidden tabs keep theirs in the same page element. */
 export function contentRoot(page: Element): Element {
   return page.querySelector('[data-browser-page] > [aria-hidden="false"]') ?? page;
 }
@@ -46,14 +41,11 @@ export function readScene(page: Element, kind: ShownKind, view: string): Scene {
   return { root, kind, view, lines: kind === "code" ? lineView(root) : null, indexes: new Map() };
 }
 
-// ---- Lines of code and text
 
 export type LineView = {
   count: number;
-  /** One line, from 0. */
   text: (line: number) => string;
   range: (first: number, last: number) => Range;
-  /** Line numbers in the file, and whether it is the old one; null when they aren't known. */
   place: (first: number, last: number) => Pick<AnnotationLocation, "lines" | "removed"> | null;
 };
 
@@ -75,7 +67,6 @@ function elementLines(
   };
 }
 
-/** Where each line starts; a trailing newline starts none. */
 export function lineStarts(text: string): number[] {
   const starts = [0];
   for (let at = text.indexOf("\n"); at !== -1 && at + 1 < text.length; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
@@ -92,7 +83,7 @@ function textLines(node: Text): LineView {
   return {
     count: node.length === 0 ? 0 : starts.length,
     text: (line) => node.data.slice(starts[line], end(line)).replace(/\r?\n$/, ""),
-    // The newline too: alone, it is all a blank line has to measure.
+    // A blank line is only its newline.
     range: (first, last) => {
       const range = document.createRange();
       range.setStart(node, starts[first] ?? 0);
@@ -111,7 +102,6 @@ const SIGNS: Record<string, string> = { add: "+", remove: "-" };
 
 function diffLines(rows: Element[]): LineView {
   const entries = rows.map((row) => {
-    // The edge, the old and new numbers when there are any, then the code.
     const [, before, after] = row.children.length === 4 ? row.children : [];
     return { kind: row.getAttribute("data-diff-row") ?? "", before: rowNumber(before), after: rowNumber(after) };
   });
@@ -130,7 +120,6 @@ function diffLines(rows: Element[]): LineView {
   );
 }
 
-/** The file's lines as shown: a diff's rows, highlighted code, or one block of plain text. */
 function lineView(root: Element): LineView | null {
   const diffView = [...root.querySelectorAll("[data-diff-view]")].find(shown);
   if (diffView) return diffLines([...diffView.querySelectorAll("[data-diff-row]")]);
@@ -143,7 +132,6 @@ function lineView(root: Element): LineView | null {
   return plain?.firstChild instanceof Text ? textLines(plain.firstChild) : null;
 }
 
-/** The line at a height; `clamp` takes the first or last when it is past them. */
 export function lineAt(view: Pick<LineView, "count" | "range">, y: number, clamp = false): number | null {
   if (view.count === 0) return null;
   const rect = (line: number) => view.range(line, line).getBoundingClientRect();
@@ -156,7 +144,6 @@ export function lineAt(view: Pick<LineView, "count" | "range">, y: number, clamp
   }
   const line = Math.max(0, low - 1);
   if (clamp || (low > 0 && low < view.count)) return line;
-  // Just outside the text still means its first or last line.
   const { top, bottom, height } = rect(line);
   return y >= top - height / 2 && y <= bottom + height / 2 ? line : null;
 }
@@ -164,7 +151,6 @@ export function lineAt(view: Pick<LineView, "count" | "range">, y: number, clamp
 const joinLines = (view: Pick<LineView, "text">, first: number, last: number) =>
   Array.from({ length: last - first + 1 }, (_, step) => view.text(first + step)).join("\n");
 
-/** Where `text`'s lines are now: in place, else the nearest run of the same lines. */
 export function findLines(view: Pick<LineView, "count" | "text">, first: number, last: number, text: string): number | null {
   const span = last - first;
   const opening = text.split("\n", 1)[0];
@@ -178,13 +164,11 @@ export function findLines(view: Pick<LineView, "count" | "text">, first: number,
   return null;
 }
 
-// ---- Spreadsheet cells, by the row numbers and column letters shown
 
 const gridOf = (root: Element) => [...root.querySelectorAll<HTMLTableElement>("table")].find(shown) ?? null;
 const sheetName = (root: Element) =>
   [...root.querySelectorAll<HTMLElement>("[data-sheet]")].find(shown)?.dataset.sheet ?? "";
 
-/** A before B, Z before AA. */
 export const byColumn = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 
 function shownColumns(grid: HTMLTableElement): string[] {
@@ -205,7 +189,6 @@ function cellsIn(root: Element, rows: [number, number] | null, columns: [string,
   });
 }
 
-/** "B7", "B7:C9", "7:7" or "B:B". */
 export function cellsName(rows: [number, number] | null, columns: [string, string] | null): string {
   if (!rows) return columns ? columns.join(":") : "";
   if (!columns) return rows.join(":");
@@ -241,7 +224,6 @@ function cellsUnder(root: Element, area: DOMRect): Hit | null {
   return { kind: "cells", rows, columns, cells: found };
 }
 
-/** Rows on lines and cells between tabs. */
 function cellsText(cells: readonly HTMLElement[]): string {
   const rows = new Map<Element, string[]>();
   for (const cell of cells) {
@@ -251,7 +233,6 @@ function cellsText(cells: readonly HTMLElement[]): string {
   return [...rows.values()].map((row) => row.join("\t").trimEnd()).join("\n").replace(/\n+$/, "");
 }
 
-// ---- Areas, in percent of the picture, page or document they are on
 
 export const overlaps = (a: DOMRect, b: DOMRect) =>
   a.width > 0 && a.height > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -271,13 +252,11 @@ export function percentBox(area: DOMRect, surface: DOMRect): PercentBox {
 
 const WHOLE: PercentBox = { left: 0, top: 0, width: 100, height: 100 };
 
-// PDF pages and slides: virtualized, and remounted at a new width on zoom.
 const ITEM = "[data-index]";
 
 export const itemOf = (node: Node): HTMLElement | null =>
   (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(ITEM) ?? null;
 
-/** A page without the gap and number under it. */
 function pageSurface(item: Element, kind: ShownKind): Element {
   if (kind === "pdf") return item.querySelector("canvas") ?? item.firstElementChild ?? item;
   return (kind === "slides" && item.firstElementChild?.firstElementChild) || item;
@@ -293,7 +272,6 @@ function areaOn(root: Element, kind: ShownKind, area: DOMRect): Hit | null {
   return { kind: "area", surface, box: percentBox(area, rect) };
 }
 
-/** The content that scrolls under the pointer, so an area keeps its place in it. */
 function blankSurface(target: Element, root: Element): Element {
   for (let element: Element | null = target; element && element !== root.parentElement; element = element.parentElement) {
     const { overflowY } = getComputedStyle(element);
@@ -302,9 +280,7 @@ function blankSurface(target: Element, root: Element): Element {
   return root;
 }
 
-// ---- What the pointer is on
 
-// The blocks a click marks whole. Anything else marks the nearest element that holds text itself.
 const BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, img";
 const NESTED_BLOCK = "ul, ol, table, pre, blockquote, div";
 
@@ -345,11 +321,9 @@ function blockRange(block: Element): Range {
   return range;
 }
 
-/** The text of a saved page shown in a frame, as a notebook's output is; null for a page kept apart from Unsloth. */
 const frameText = (element: Element): string | null =>
   element instanceof HTMLIFrameElement ? (element.contentDocument?.body?.innerText ?? null) : null;
 
-/** What a click would mark. */
 export function hitAt(scene: Scene, target: Element, y: number): Hit | null {
   const { root, kind, lines } = scene;
   if (lines) {
@@ -361,7 +335,6 @@ export function hitAt(scene: Scene, target: Element, y: number): Hit | null {
     const line = pdfLine(target);
     return line.length > 0 ? { kind: "text", ranges: line } : null;
   }
-  // Its frame lets the pointer through while annotating.
   const saved = target.firstElementChild;
   if (saved && frameText(saved) !== null) return { kind: "area", surface: saved, box: WHOLE };
   let block = target.closest(BLOCK);
@@ -387,7 +360,6 @@ function blocksIn(root: Element, area: DOMRect): Range[] {
     const range = blockRange(element);
     return [...range.getClientRects()].some((rect) => overlaps(rect, area)) ? [{ element, range }] : [];
   });
-  // Drop blocks containing another hit (list items already stop before nested lists).
   return found
     .filter(
       ({ element, range }) =>
@@ -398,7 +370,6 @@ function blocksIn(root: Element, area: DOMRect): Range[] {
     .map(({ range }) => range);
 }
 
-/** What a drag marks: text, lines or cells it touches, else that part of the page. */
 export function hitIn(scene: Scene, area: DOMRect): Hit | null {
   const { root, kind, lines } = scene;
   if (lines) {
@@ -454,9 +425,7 @@ function boxOn(surface: Element, box: PercentBox): DOMRect {
   );
 }
 
-// ---- What is sent
 
-/** A whole code block, whose lines are elements with nothing between them. */
 function codeOf([range, ...others]: Range[]): string | null {
   const block = range?.commonAncestorContainer;
   const code = others.length === 0 && block instanceof Element && block.matches("pre") ? block.firstElementChild : null;
@@ -471,7 +440,6 @@ function quoteOf(ranges: Range[]): string {
   return clip(text, MAX_QUOTE_CHARS);
 }
 
-/** The nearest heading before `node`. */
 function sectionOf(root: Element, node: Node): string | undefined {
   let found: Element | null = null;
   for (const heading of root.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
@@ -494,7 +462,6 @@ function pagePlace({ root, kind }: Scene, node: Node): AnnotationLocation {
 
 export type Described = { anchor: MarkAnchor; quote: string; location?: AnnotationLocation; surface?: Element };
 
-/** A hit as it is kept and sent; `surface` is the picture an area is on. */
 export function describe(scene: Scene, hit: Hit): Described {
   const { root, view } = scene;
   switch (hit.kind) {
@@ -537,9 +504,7 @@ export function describe(scene: Scene, hit: Hit): Described {
   }
 }
 
-// ---- Places that outlive the view
 
-/** A page's text nodes and where each starts, built once and shared by all its ranges. */
 export type TextIndex = { nodes: Text[]; starts: number[]; at: Map<Node, number>; length: number };
 
 function textIndex(item: Element): TextIndex {
@@ -563,7 +528,6 @@ function indexOf({ indexes }: Scene, item: Element): TextIndex {
   return index;
 }
 
-/** Index of the last item `test` holds for, when it holds for a prefix; else -1. */
 function lastWhere<T>(items: readonly T[], test: (item: T) => boolean): number {
   let low = 0;
   let high = items.length;
@@ -575,18 +539,15 @@ function lastWhere<T>(items: readonly T[], test: (item: T) => boolean): number {
   return low - 1;
 }
 
-/** Characters of the page before a boundary point. */
 function offsetIn(index: TextIndex, node: Node, offset: number): number {
   const start = index.at.get(node);
   if (start !== undefined) return start + offset;
-  // A point beside a text node, as around a span's own text.
   const next = node.childNodes[offset];
   const after = next && index.at.get(next);
   if (after !== undefined) return after;
   const prior = node.childNodes[offset - 1];
   const before = prior && index.at.get(prior);
   if (before !== undefined) return before + (prior.textContent?.length ?? 0);
-  // Elsewhere between nodes: count the text nodes that start before it.
   const point = document.createRange();
   point.setStart(node, offset);
   const last = lastWhere(index.nodes, (text) => point.comparePoint(text, 0) < 0);
@@ -594,7 +555,6 @@ function offsetIn(index: TextIndex, node: Node, offset: number): number {
   return text ? (index.starts[last] ?? 0) + text.length : 0;
 }
 
-/** The text node and offset `offset` characters in; a start between nodes takes the next. */
 function pointIn(index: TextIndex, offset: number, start: boolean): [Node, number] | null {
   const found = lastWhere(index.starts, (at) => (start ? at <= offset : at < offset));
   const node = index.nodes[Math.max(found, 0)];
@@ -602,7 +562,6 @@ function pointIn(index: TextIndex, offset: number, start: boolean): [Node, numbe
   return node && local >= 0 && local <= node.length ? [node, local] : null;
 }
 
-/** The element a range selects whole, as an image's does. */
 function selectedElement(range: Range): Element | null {
   const node = range.startContainer.childNodes[range.startOffset];
   return node instanceof Element &&
@@ -615,7 +574,6 @@ function selectedElement(range: Range): Element | null {
 function elementPlace({ root, kind }: Scene, element: Element): ElementPlace {
   const item = itemOf(element);
   const page = item && root.contains(item) ? item : null;
-  // A page is its own place, however its canvas and text are laid out inside.
   if (page && pageSurface(page, kind) === element) return { item: page.dataset.index ?? "", path: [], tag: "" };
   const from: Element = page ?? root;
   const path: number[] = [];
@@ -640,7 +598,7 @@ function placeOf(scene: Scene, range: Range): Place {
   };
 }
 
-/** `away`: not on screen now, as a page scrolled off or another view of the file. `missing`: what it marked is gone. */
+/** `away`: not on screen now. `missing`: what it marked is gone. */
 export type Found = Hit | "away" | "missing";
 
 const pageAt = ({ root }: Scene, item: string) =>
@@ -677,13 +635,11 @@ function findRange(scene: Scene, place: Place): Range | "away" | "missing" {
     return startsAs(range, place);
   };
   if (at(place.start)) return range;
-  // Its text is not drawn yet.
   if (index.length === 0) return "away";
   const start = nearest(index.nodes.map((node) => node.data).join(""), place.text, place.start);
   return start !== null && at(start) ? range : "missing";
 }
 
-/** Where `text` is in `whole`, closest to `from`. */
 export function nearest(whole: string, text: string, from: number): number | null {
   if (!text.trim()) return null;
   const after = whole.indexOf(text, from);
@@ -697,19 +653,17 @@ const startsAs = (range: Range, place: TextPlace) => {
   return text.length === place.end - place.start && text.startsWith(place.text);
 };
 
-/** Whether a range still holds what was marked; removed nodes collapse it onto what is left. */
+/** Removed nodes collapse a range onto what is left. */
 function holds(range: Range, place: Place): boolean {
   if (!("path" in place)) return startsAs(range, place);
   return selectedElement(range)?.tagName === place.tag && range.startContainer.isConnected;
 }
 
-/** Remembers where marks were found, and what was looked for in vain since the page last changed. */
 export class PlaceCache {
   private readonly found = new WeakMap<MarkAnchor, Range[]>();
   private readonly missed = new WeakMap<MarkAnchor, { epoch: number; found: "away" | "missing" }>();
   private epoch = 0;
 
-  /** The page's content changed: look again. */
   changed(): void {
     this.epoch++;
   }
@@ -729,7 +683,6 @@ export class PlaceCache {
     });
   }
 
-  /** Runs a search, unless it already failed on this content. */
   once<T extends number | Range[]>(anchor: MarkAnchor, search: () => T | "away" | "missing"): T | "away" | "missing" {
     const missed = this.missed.get(anchor);
     if (missed?.epoch === this.epoch) return missed.found;
@@ -743,7 +696,6 @@ export class PlaceCache {
   }
 }
 
-/** Finds a mark in what is on screen. */
 export function locate(scene: Scene, anchor: MarkAnchor, cache: PlaceCache): Found {
   if (anchor.kind === "web" || anchor.view !== scene.view) return "away";
   switch (anchor.kind) {

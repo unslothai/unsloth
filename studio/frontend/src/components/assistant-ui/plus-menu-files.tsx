@@ -18,7 +18,6 @@ const SEARCH_DELAY_MS = 120;
 
 type Found = { key: string; paths: string[] };
 
-/** Files of the project's folder for the open panel: the search's, or after a bare @ those of its top folder. */
 export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType<typeof usePlusMenuSearch>): {
   files: string[];
   first: boolean;
@@ -57,7 +56,7 @@ export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType
   }, [key, projectId, query]);
   const files = useMemo(() => {
     if (!key || !found || !found.key.startsWith(`${projectId}\n`)) return [];
-    // Until the new results arrive, keep those of the last ones that still fit, so Enter never picks a wrong file.
+    // Keep old rows until new ones arrive, so Enter never picks a wrong file.
     return found.key === key ? found.paths : found.paths.filter((path) => pathMatches(path, query));
   }, [key, found, projectId, query]);
   useLayoutEffect(highlightFirst, [files, highlightFirst]);
@@ -68,7 +67,6 @@ export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType
   };
 }
 
-/** Names a picked file in the draft, where the search was typed, and hands the file over to attach. */
 export async function pickProjectFile(
   path: string,
   inputRef: RefObject<HTMLTextAreaElement | null>,

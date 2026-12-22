@@ -41,7 +41,6 @@ async function extract(file: File): Promise<string> {
   }
   if (result.warning) toast.warning(result.warning);
   const notes = [result.text];
-  // The user saw the warning; the model must also know the text is not the whole file.
   if (result.unread_pages?.length) {
     notes.push(`[Scanned pages that could not be read, so their text is missing here: ${result.unread_pages.join(", ")}.]`);
   }

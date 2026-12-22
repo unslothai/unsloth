@@ -1200,7 +1200,6 @@ export async function readTextAttachmentOnce(
   file: File,
   // A paste is already a string: decoding its bytes would honour a pasted XML charset.
   pasted?: string,
-  /** What the model reads in place of the file's own text. */
   readable: (name: string, text: string) => string = (_name, text) => text,
 ): Promise<string> {
   const cached = decodedOnce.get(file);

@@ -30,7 +30,7 @@ export function useFrameAvailable(tabId: string | null): boolean {
   return useSyncExternalStore(subscribeFrames, () => !!tabId && frames.has(tabId), () => false);
 }
 
-/** A mark's id on the page, its number (1000 more scrolls to it) and how a reloaded page finds it. */
+/** Adding 1000 to the number scrolls to the mark. */
 export type MarkNumber = [id: number, number: number, saved?: WebAnchor | null];
 
 export type FrameCommand =
@@ -51,7 +51,6 @@ export type FrameCommand =
       seq: number | null;
       refused: boolean;
     }
-  /** `numbers`: marks to draw at once, for the desktop app, whose later `annotateNumbers` can't carry `saved`. */
   | { command: "annotateInstall"; code: string; numbers?: MarkNumber[] }
   | { command: "annotate"; on: boolean; color?: string }
   | { command: "annotateForget"; id: number }

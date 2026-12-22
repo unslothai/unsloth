@@ -5,13 +5,11 @@ import { useEffect } from "react";
 import { filePlace, keepFilePlace } from "./file-places";
 
 const REST_MS = 250;
-// Long Markdown is drawn a part at a time, so its height is not known at once.
 const SETTLE_MS = 1500;
 
 const scrollerIn = (root: Element) =>
   [...root.querySelectorAll<HTMLElement>(".overflow-auto")].find((element) => element.scrollHeight > element.clientHeight + 1);
 
-/** Opens text where it was left, by share of its height: zoom and wrapping change the pixels. */
 export function useTextPlace(root: HTMLElement | null, key: string | undefined, lasting: boolean): void {
   useEffect(() => {
     if (!root || !key) return;

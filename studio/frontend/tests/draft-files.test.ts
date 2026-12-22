@@ -10,25 +10,20 @@ import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-tran
 
 const file = (name: string, text = "x", lastModified = 1) => new File([text], name, { lastModified });
 
-test("a draft's files last while the tab does, even where a browser stores none", async () => {
+test("a draft's files are kept per chat, and cleared on an account switch", async () => {
   const kept = [file("a.txt"), file("b.pdf")];
-  await keepDraftFiles("chat-draft:one", kept);
-  assert.deepEqual(await draftFiles("chat-draft:one"), kept);
-  assert.deepEqual(await draftFiles("chat-draft:two"), []);
-  await keepDraftFiles("chat-draft:one", []);
-  assert.deepEqual(await draftFiles("chat-draft:one"), []);
+  await keepDraftFiles("one", kept);
+  assert.deepEqual(await draftFiles("one"), kept);
+  assert.deepEqual(await draftFiles("two"), []);
+  await keepDraftFiles("one", []);
+  assert.deepEqual(await draftFiles("one"), []);
+  assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(DRAFT_FILES_DATABASE));
 });
 
 test("a file read back from storage is known to be the one on screen", () => {
-  assert.ok(sameFile(file("a.txt"), file("a.txt")));
-  assert.ok(!sameFile(file("a.txt"), file("b.txt")));
-  assert.ok(!sameFile(file("a.txt"), file("a.txt", "xy")));
-  assert.ok(!sameFile(file("a.txt"), file("a.txt", "x", 2)));
-  const marks = (request: string) => createAnnotationsFile({ file: "a.pdf", items: [{ quote: "q", request }] });
+  assert.ok(sameFile(file("a"), file("a")));
+  for (const other of [file("b"), file("a", "xy"), file("a", "x", 2)]) assert.ok(!sameFile(file("a"), other));
+  const marks = (request: string) => createAnnotationsFile({ file: "a", items: [{ quote: "q", request }] });
   assert.ok(sameFile(marks("one"), marks("one")));
   assert.ok(!sameFile(marks("one"), marks("two")));
-});
-
-test("another account never gets them", () => {
-  assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(DRAFT_FILES_DATABASE));
 });

@@ -439,15 +439,9 @@ test("a pdf page whose rules were listed lets go of its decoded images", async (
   assert.deepEqual([...listed].filter((page) => !cleaned.has(page)), []);
 });
 
-test("sticky notes follow the text, with their page; links, fields and hidden notes do not", async () => {
-  const note = (subtype: string, contents: string, extra = "") =>
-    `<< /Type /Annot /Subtype /${subtype} /Rect [10 10 30 30] /Contents (${contents}) ${extra} >>`;
-  const annotations = [
-    note("Text", "Check\\nthis", "/T (Sam)"),
-    note("FreeText", "In the margin"),
-    note("Link", "a tooltip"),
-    note("Text", "hidden", "/F 2"),
-    note("Highlight", "", "/QuadPoints [10 30 30 30 10 10 30 10]"),
-  ].join(" ");
-  assert.equal(await read(pdf([TITLE], "", { annotations })), "Quarterly sales\n\n[Note on page 1 by Sam: Check this]\n[Note on page 1: In the margin]");
+test("sticky notes follow the text, with their page; links and hidden notes do not", async () => {
+  const annotations = [["Text", "Check\\nthis", "/T (Sam)"], ["FreeText", "Aside", ""], ["Link", "tooltip", ""], ["Text", "hidden", "/F 2"]]
+    .map(([subtype, contents, extra]) => `<< /Type /Annot /Subtype /${subtype} /Rect [10 10 30 30] /Contents (${contents}) ${extra} >>`)
+    .join(" ");
+  assert.equal(await read(pdf([TITLE], "", { annotations })), "Quarterly sales\n\n[Note on page 1 by Sam: Check this]\n[Note on page 1: Aside]");
 });

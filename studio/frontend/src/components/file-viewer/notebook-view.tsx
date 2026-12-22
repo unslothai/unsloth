@@ -21,7 +21,7 @@ const THUMBNAIL_CELLS = 6;
 const MAX_FRAME_HEIGHT = 512;
 const TEXT_OUTPUT = "max-h-[calc(32rem*var(--ui-space-scale,1))] overflow-auto whitespace-pre px-4 font-mono text-xs leading-relaxed select-text";
 
-/** Saved HTML, in a frame that runs no scripts and fetches nothing. Same-origin only so its height can be read. */
+/** Same-origin only so its height can be read; it runs no scripts. */
 function HtmlOutput({ html }: { html: string }) {
   const t = useT();
   const { resolved } = useTheme();
@@ -49,7 +49,6 @@ function HtmlOutput({ html }: { html: string }) {
       event.preventDefault();
       if (/^(https?|mailto):/i.test(href)) openLink(href);
     });
-    // Unsloth's shortcuts keep working after a click in the output.
     page.addEventListener("keydown", (event) => {
       if (!loaded.dispatchEvent(new KeyboardEvent("keydown", event))) event.preventDefault();
     });
@@ -70,7 +69,6 @@ function HtmlOutput({ html }: { html: string }) {
   );
 }
 
-// The cell says its language once for the notebook, and its lines are few enough to need no numbers.
 const CODE =
   "h-auto px-4 py-3 [&_[data-streamdown=code-block-header]]:hidden [&_[data-streamdown=code-block-body]_code>span]:before:hidden";
 const MARKDOWN = "max-h-none select-text overflow-visible rounded-none border-0 bg-transparent p-0 text-ui-15p5";
@@ -121,7 +119,6 @@ function placeOf(scroller: HTMLElement, flow: HTMLElement): ListPlace | null {
   return cell && box?.height ? { index: [...flow.children].indexOf(cell), into: (edge - box.top) / box.height } : null;
 }
 
-/** Puts the reader back at `place`, and holds it there while pictures and frames above it get their height. */
 function useStartPlace(scroller: HTMLElement | null, flow: HTMLElement | null, place: ListPlace | undefined): void {
   const [start] = useState(place);
   useLayoutEffect(() => {
@@ -179,7 +176,6 @@ export default function NotebookView({
   const current = state?.file === file ? state : null;
   const notebook = current?.notebook;
   const total = notebook?.cells.length ?? 0;
-  // The rest of a long notebook is drawn while nothing else wants the page.
   useEffect(() => {
     if (thumbnail || shown >= total) return;
     return scheduleIdleTask(() => setShown((count) => count + MORE_CELLS));

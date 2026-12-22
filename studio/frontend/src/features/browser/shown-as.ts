@@ -8,15 +8,11 @@ import { type BrowserTab, DEFAULT_FILE_VIEW, type FileViewMode, currentEntry } f
 
 export type Shown = {
   kind: ShownKind;
-  /** The view of the file: marks and places in one mean nothing in another. */
   view: FileViewMode;
-  /** Stays light in the dark theme. */
   paper?: boolean;
-  /** Has text in Unsloth's own markup, for find. */
   searchable?: boolean;
 };
 
-/** Which of the viewers shows the tab, and how. */
 export function shownAs(tab: BrowserTab, mode: FileViewMode = DEFAULT_FILE_VIEW.mode): Shown {
   const entry = currentEntry(tab);
   if (entry.kind !== "file" && !tab.documentType) return { kind: "other", view: "preview" };
@@ -31,6 +27,5 @@ export function shownAs(tab: BrowserTab, mode: FileViewMode = DEFAULT_FILE_VIEW.
   if (text === "code" || text === "text" || (text !== null && mode === "source")) {
     return { kind: "code", view: "source", searchable: true };
   }
-  // HTML runs in a frame of its own, and a picture is light whatever the theme.
   return { kind: "other", view: "preview", paper: text === null, searchable: text === "markdown" };
 }

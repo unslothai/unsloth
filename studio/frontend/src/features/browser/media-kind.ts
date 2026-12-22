@@ -6,7 +6,6 @@
 export type Media = "image" | "video" | "audio";
 
 const MAX_ZOOM = 5;
-/** Pictures open fitted, so a large one needs far more than a page to reach its own pixels. */
 const MAX_IMAGE_ZOOM = 32;
 
 export function maxZoomFor(name: string, contentType: string): number {

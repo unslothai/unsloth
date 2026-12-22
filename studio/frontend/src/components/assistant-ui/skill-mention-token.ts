@@ -28,7 +28,6 @@ export function skillMentionText(current: string, name: string): string {
   return withWord(current, `@${name}`);
 }
 
-/** The draft with `word` as its next word. */
 export function withWord(current: string, word: string): string {
   const gap = current && !/\s$/.test(current) ? " " : "";
   return `${current}${gap}${word} `;

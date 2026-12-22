@@ -574,12 +574,8 @@ test("thumbnails render no nested controls: sheet tabs as labels, Word links wit
 });
 
 test("a .csv is split by what its own rows use", () => {
-  const by = (text: string) => withDelimiter(text).delimiter;
-  assert.equal(by("a,b\n1;2,3\n"), ",");
-  assert.equal(by("Name;Betrag;Stadt\nA;1.234,50;K\nB;99,00;Z\n"), ";");
-  assert.equal(by("a\tb\n1\t2\n"), "\t");
-  assert.equal(by("a|b|c\n1|2|3\n"), "|");
-  assert.equal(by('"x;y",1\n"p;q",2\n'), ",");
-  assert.equal(by("one column\nno separator\n"), ",");
+  for (const [text, delimiter] of [["a,b\n1;2,3\n", ","], ["N;B;S\nA;1.234,50;K\nB;99,00;Z\n", ";"], ["a\tb\n1\t2\n", "\t"], ["a|b\n1|2\n", "|"], ['"x;y",1\n"p;q",2\n', ","], ["one\n", ","]]) {
+    assert.equal(withDelimiter(text!).delimiter, delimiter);
+  }
   assert.deepEqual(withDelimiter("sep=;\r\na;b\n"), { delimiter: ";", text: "a;b\n" });
 });

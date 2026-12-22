@@ -519,7 +519,6 @@ const AttachmentCardRemove: FC = () => {
   );
 };
 
-// A quick read never shows a spinner.
 const READING_DELAY_MS = 250;
 
 function useReadingFile(): boolean {
@@ -536,7 +535,6 @@ function useReadingFile(): boolean {
   return reading && shown;
 }
 
-/** Covers the card of a file that could not be read: why, and the way out. */
 const FailedFile: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -547,7 +545,6 @@ const FailedFile: FC = () => {
     if (!file) return;
     const composer = aui.composer();
     await aui.attachment().remove();
-    // Its own toast says why, should it fail again.
     await composer.addAttachment(file).catch(() => undefined);
   };
   return (
@@ -578,7 +575,6 @@ const FailedFile: FC = () => {
   );
 };
 
-/** Says before sending that a file is more than the model can read, or very long. */
 const LongFile: FC = () => {
   const t = useT();
   const locale = useLocale();
@@ -586,7 +582,6 @@ const LongFile: FC = () => {
   const limit = useChatRuntimeStore((s) =>
     s.params.checkpoint && !isExternalModelId(s.params.checkpoint) ? s.loadedContextLength : null,
   );
-  // Read anew when the file has been: its length is noted then.
   const waiting = useAuiState(({ attachment }) => attachment.status.type === "requires-action");
   const tokens = waiting ? longAttachmentTokens(file, limit) : null;
   if (tokens === null) return null;

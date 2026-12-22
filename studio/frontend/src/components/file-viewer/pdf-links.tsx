@@ -47,7 +47,6 @@ async function linksOf(pdf: LinkedPdf, index: number): Promise<PageLink[]> {
     });
 }
 
-/** The page a destination names, from 1. */
 async function pageOf(pdf: LinkedPdf, dest: Destination): Promise<number | null> {
   const explicit = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
   const target = explicit?.[0];
@@ -55,7 +54,6 @@ async function pageOf(pdf: LinkedPdf, dest: Destination): Promise<number | null>
   return target && typeof target === "object" ? (await pdf.getPageIndex(target as { num: number; gen: number })) + 1 : null;
 }
 
-/** Links over a page: an address opens as Unsloth's other links do, a place in the file scrolls there. */
 export function PdfLinks({ pdf, index, height, onGoTo }: { pdf: LinkedPdf; index: number; height: number; onGoTo: (page: number) => void }) {
   const [found, setFound] = useState<{ index: number; links: PageLink[] } | null>(null);
   useEffect(() => {

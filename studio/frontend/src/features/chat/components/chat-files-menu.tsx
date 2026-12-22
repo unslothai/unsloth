@@ -301,7 +301,6 @@ export async function openChatFile(
     return true;
   }
   const opaque = !blob.type || blob.type === "application/octet-stream";
-  // A Makefile or a LICENSE is known by its bytes only.
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff });

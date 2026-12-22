@@ -8,7 +8,6 @@ import { rememberPdfPassword } from "@/lib/pdf-passwords";
 import { cn } from "@/lib/utils";
 import { type FormEvent, useId, useState } from "react";
 
-/** Asks for a locked PDF's password and remembers it for every view of that file. */
 export function PdfPasswordForm({
   file,
   wrong,
@@ -19,7 +18,6 @@ export function PdfPasswordForm({
   file: Blob;
   wrong: boolean;
   onSubmit: () => void;
-  /** Just the field, for an attachment card. */
   compact?: boolean;
   className?: string;
 }) {
@@ -28,7 +26,6 @@ export function PdfPasswordForm({
   const [password, setPassword] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    // The composer around an attachment card is a form too.
     event.stopPropagation();
     if (password) void rememberPdfPassword(file, password).then(onSubmit);
   };
@@ -41,7 +38,7 @@ export function PdfPasswordForm({
       value={password}
       onChange={(event) => setPassword(event.target.value)}
       onKeyDown={(event) => {
-        // A card's field sits inside the composer's form, where Enter would send the message.
+        // Inside the composer's form, Enter would send the message.
         if (compact && event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
       }}
       placeholder={t("library.preview.password")}

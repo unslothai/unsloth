@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Where each file was left, so it opens there again. Stored under a hash: the list names no file.
+// Keyed by hash, so the stored list names no file.
 
 import type { FilePlace } from "@/components/file-viewer";
 import { accountDatabaseName } from "@/lib/account-transition";
@@ -17,7 +17,6 @@ function store(): Storage | null {
   }
 }
 
-/** FNV-1a, twice over for 64 bits: short, and no way back to the name. */
 export function placeHash(key: string): string {
   const half = (seed: number) => {
     let hash = seed;
@@ -41,20 +40,18 @@ function stored(): Map<string, FilePlace> {
   }
 }
 
-// A temporary chat's, and those of files with no name to find them by again.
 const passing = new Map<string, FilePlace>();
 
 export function filePlace(key: string): FilePlace | undefined {
   return passing.get(key) ?? stored().get(placeHash(key));
 }
 
-/** `lasting` places outlive this window. */
 export function keepFilePlace(key: string, place: FilePlace, lasting: boolean): void {
   if (!lasting) {
     passing.set(key, place);
     return;
   }
-  // Read again each time: another window may have written since.
+  // Another window may have written since.
   const places = stored();
   const id = placeHash(key);
   places.delete(id);

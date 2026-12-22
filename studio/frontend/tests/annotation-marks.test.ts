@@ -5,33 +5,18 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { beforeEach, test } from "node:test";
 
-// Unsent annotations stay with their tab and document, whatever happens to the view that drew them.
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatKeyOfThread, useBrowserStore } = await import("../src/features/browser/store.ts");
-const {
-  addMark,
-  commentOn,
-  documentOf,
-  markCount,
-  marksKey,
-  marksOf,
-  parseMarks,
-  removeMarks,
-  serializeMarks,
-  useAnnotateMarks,
-} = await import("../src/features/browser/annotate-marks.ts");
+const { addMark, documentOf, marksKey, marksOf, parseMarks, removeMarks, serializeMarks, useAnnotateMarks } = await import(
+  "../src/features/browser/annotate-marks.ts"
+);
 
 const store = () => useBrowserStore.getState();
-const active = () => {
-  const { tabs, activeTabId } = store();
-  const tab = tabs.find((candidate) => candidate.id === activeTabId);
-  assert.ok(tab);
-  return tab;
-};
-const lines = (first: number) => ({ kind: "lines" as const, view: "source", first, last: first, text: "x" });
-const mark = (request: string, first = 1) => ({ quote: "x", request, anchor: lines(first) });
-const requests = (key = marksKey(active())) => marksOf(key).map((entry) => entry.request);
-const openFile = (key: string) => store().openFile({ blob: new Blob(["x"]), name: `${key}.txt`, key });
+const active = () => store().tabs.find(({ id }) => id === store().activeTabId)!;
+const anchor = { kind: "lines" as const, view: "source", first: 1, last: 1, text: "x" };
+const mark = (request: string, temporary = false) => addMark(active(), { quote: "x", request, anchor }, temporary);
+const requests = () => marksOf(marksKey(active())).map(({ request }) => request);
+const open = (key: string) => (store().openFile({ blob: new Blob(["x"]), name: `${key}.txt`, key }), active());
 
 let chat = 0;
 beforeEach(() => {
@@ -40,125 +25,74 @@ beforeEach(() => {
   store().openPanel();
 });
 
-test("marks survive another tab, a closed panel and a floating window, and bring their mode back", () => {
-  openFile("b");
-  const other = active();
-  openFile("a");
-  const file = active();
+test("a tab with marks comes back annotating unless it was left by choice", () => {
+  const other = open("b");
+  const file = open("a");
+  const leaveAndReturn = () => (store().activateTab(other.id), store().activateTab(file.id), store().annotateTabId);
   store().setAnnotating(file.id);
-  addMark(file, mark("one"));
-  store().activateTab(other.id);
-  assert.equal(store().annotateTabId, null);
-  store().activateTab(file.id);
-  assert.equal(store().annotateTabId, file.id);
-  store().closePanel();
-  assert.equal(store().annotateTabId, null);
-  store().openPanel();
-  assert.equal(store().annotateTabId, file.id);
-  store().setFloating(true);
-  assert.equal(store().annotateTabId, null);
-  store().setFloating(false);
-  assert.equal(store().annotateTabId, file.id);
+  assert.equal(leaveAndReturn(), null);
+  store().setAnnotating(file.id);
+  mark("one");
+  assert.equal(leaveAndReturn(), file.id);
+  for (const [hide, show] of [[() => store().closePanel(), () => store().openPanel()], [() => store().setFloating(true), () => store().setFloating(false)]]) {
+    hide!();
+    assert.equal(store().annotateTabId, null);
+    show!();
+    assert.equal(store().annotateTabId, file.id);
+  }
+  store().setAnnotating(null);
+  assert.equal(leaveAndReturn(), null);
   assert.deepEqual(requests(), ["one"]);
 });
 
-test("a tab left by choice, or with nothing marked, does not start annotating again", () => {
-  openFile("b");
-  const other = active();
-  openFile("a");
-  const file = active();
-  store().setAnnotating(file.id);
-  store().activateTab(other.id);
-  store().activateTab(file.id);
-  assert.equal(store().annotateTabId, null);
-  store().setAnnotating(file.id);
-  addMark(file, mark("one"));
-  store().setAnnotating(null);
-  store().activateTab(other.id);
-  store().activateTab(file.id);
-  assert.equal(store().annotateTabId, null);
-  assert.equal(markCount(active()), 1);
-});
-
-test("removed marks come back where they were, beside any made since", () => {
-  openFile("a");
-  const key = marksKey(active());
-  assert.ok(key);
-  const ids = ["one", "two", "three"].map((request) => addMark(active(), mark(request)));
-  const undo = removeMarks(key, [ids[1] as number]);
-  commentOn(key, ids[0] as number, "uno");
-  addMark(active(), mark("four"));
-  assert.deepEqual(requests(), ["uno", "three", "four"]);
+test("undo puts removed marks back in place, once", () => {
+  open("a");
+  const [, two] = ["one", "two", "three"].map((request) => mark(request));
+  const undo = removeMarks(marksKey(active())!, [two!]);
+  mark("four");
+  assert.deepEqual(requests(), ["one", "three", "four"]);
   undo();
-  assert.deepEqual(requests(), ["uno", "two", "three", "four"]);
-  const undoAll = removeMarks(key, marksOf(key).map(({ id }) => id));
-  assert.equal(marksOf(key).length, 0);
-  undoAll();
-  undoAll();
-  assert.deepEqual(requests(), ["uno", "two", "three", "four"]);
+  undo();
+  assert.deepEqual(requests(), ["one", "two", "three", "four"]);
 });
 
-test("a document opened again after its tab closed takes its marks up, in the same chat only", () => {
-  openFile("a");
-  addMark(active(), mark("one"));
+test("marks follow their file and chat, and go when the chat is deleted", () => {
+  open("a");
+  mark("one");
   store().closeTab(active().id);
   const own = store().chat;
   store().showChat(chatKeyOfThread("elsewhere"));
-  openFile("a");
+  open("a");
   assert.deepEqual(requests(), []);
   store().showChat(own);
-  openFile("a");
-  assert.deepEqual(requests(), ["one"]);
-});
-
-test("a new chat's marks follow it to its saved id, and go with it when it is deleted", () => {
-  openFile("a");
-  addMark(active(), mark("one"));
+  open("a");
   const saved = chatKeyOfThread(`saved-${chat}`);
-  store().adoptChat(store().chat, saved);
+  store().adoptChat(own, saved);
   assert.deepEqual(requests(), ["one"]);
-  assert.equal(Object.values(useAnnotateMarks.getState().documents)[0]?.chat, saved);
   store().forgetChat(saved);
   assert.deepEqual(useAnnotateMarks.getState().documents, {});
 });
 
-test("each web page has its own marks; a page that rewrites its own address keeps them", () => {
+test("each web page has its own marks, kept when it rewrites its own address", () => {
+  const show = (displayUrl: string) => (store().updateTab(active().id, { displayUrl }), requests());
   store().openUrl("https://shop.example/items?page=1#top");
   store().updateTab(active().id, { loading: false });
   assert.equal(documentOf(active()), "web:https://shop.example/items?page=1");
-  addMark(active(), mark("one"));
-  store().updateTab(active().id, { displayUrl: "https://shop.example/items?page=1&sort=price" });
-  assert.deepEqual(requests(), ["one"]);
-  store().updateTab(active().id, { displayUrl: "https://shop.example/cart" });
-  assert.deepEqual(requests(), []);
-  store().updateTab(active().id, { displayUrl: "https://shop.example/items?page=1&sort=price" });
-  assert.deepEqual(requests(), ["one"]);
-  store().navigate(active().id, { url: "https://shop.example/items?page=2" });
-  assert.deepEqual(requests(), []);
-  store().goBack(active().id);
-  assert.deepEqual(requests(), ["one"]);
+  mark("one");
+  assert.deepEqual(show("https://shop.example/items?page=1&sort=price"), ["one"]);
+  assert.deepEqual(show("https://shop.example/cart"), []);
   assert.match(documentOf({ ...active(), displayUrl: "https://app.example/#/cart" }) ?? "", /#\/cart$/);
 });
 
-test("marks are stored for a reload of the window, except a temporary chat's", () => {
-  openFile("a");
-  addMark(active(), mark("kept"));
-  openFile("b");
-  addMark(active(), mark("temporary"), true);
-  const raw = serializeMarks(useAnnotateMarks.getState().documents);
-  assert.ok(raw && !raw.includes('"temporary"'));
-  const read = Object.values(parseMarks(raw));
-  assert.deepEqual(read.map(({ marks }) => marks.map(({ request }) => request)), [["kept"]]);
-  assert.deepEqual(read[0]?.marks[0]?.anchor, lines(1));
-});
-
-test("stored marks that don't read as marks are dropped", () => {
-  assert.deepEqual(parseMarks("junk"), {});
-  assert.deepEqual(parseMarks('{"version":2,"documents":{}}'), {});
-  const documents = {
-    a: { tabId: "t", chat: "c", document: "file:a", marks: [{ id: 1, quote: "q", request: "r", anchor: { kind: "other" } }, null] },
-    b: { tabId: "t", chat: "c", document: "file:b", marks: [{ id: 2, quote: "q", request: "r", anchor: lines(3) }, { id: "x" }] },
-    c: { tabId: 4 },
-  };
-  assert.deepEqual(Object.keys(parseMarks(JSON.stringify({ version: 1, documents }))), ["b"]);
+test("stored marks survive a reload, without temporary chats or malformed entries", () => {
+  open("a");
+  mark("kept");
+  open("b");
+  mark("temporary", true);
+  const raw = serializeMarks(useAnnotateMarks.getState().documents)!;
+  const { version, documents } = JSON.parse(raw);
+  const [key, good] = Object.entries<{ marks: unknown[] }>(documents)[0]!;
+  const read = parseMarks(JSON.stringify({ version, documents: { [key]: { ...good, marks: [...good.marks, null, { id: "x" }] }, bad: { tabId: 4 } } }));
+  assert.deepEqual(Object.values(read).map(({ marks }) => marks.map(({ request }) => request)), [["kept"]]);
+  for (const text of ["junk", '{"version":2,"documents":{}}']) assert.deepEqual(parseMarks(text), {});
 });

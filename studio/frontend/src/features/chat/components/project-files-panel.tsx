@@ -457,7 +457,6 @@ export function ProjectFilesPanel({
     async (path: string) => {
       const { attachToChat } = useBrowserStore.getState();
       try {
-        // No message box here to hold a file: its path goes into the next one.
         if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
         else if (!(await attachToChat(await projectFile(projectId, path)))) return;
         toast.success("Added to the message");

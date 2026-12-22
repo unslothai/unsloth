@@ -367,7 +367,6 @@ type BrowserState = {
   sendAnnotations: SendAnnotations | null;
   attachToChat: AttachToChat | null;
   annotateTabId: string | null;
-  /** Tabs left while annotating: with marks to come back to, they come back annotating. */
   annotatingTabs: readonly string[];
   setAnnotating: (tabId: string | null) => void;
   fileViews: Record<string, FileViewState>;
@@ -458,7 +457,6 @@ const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) =
 function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): number {
   const from = tab.history[tab.index];
   if (!from) return tab.zoom;
-  // A picture zooms further than a page may.
   const carried = Math.min(tab.zoom, maxZoom(entry));
   const preferred = defaultZoom();
   const at = (zoom: number) => Math.abs(tab.zoom - zoom) < 0.001;

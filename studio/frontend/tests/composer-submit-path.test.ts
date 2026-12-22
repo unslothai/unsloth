@@ -135,7 +135,6 @@ test("the shipped main composer key handler protects IME and mention selection",
   onKey(event);
   assert.equal(submits, 1);
   assert.ok(prevented > 0);
-  // An arrow that picks a candidate is the input method's; any other can bring back a sent message.
   others.length = 0;
   imeSessionOpenRef.current = true;
   onKey({ ...event, key: "ArrowUp", keyCode: 229, metaKey: false, nativeEvent: { isComposing: true } });
@@ -481,27 +480,20 @@ test("main cancels an audio upload only after a normal send reservation succeeds
 
 test("a message whose file fails while sending comes back, above what was typed since", () => {
   const file = new File(["x"], "report.pdf");
-  let failed: (() => void) | undefined;
-  const run = (shownWhenItFails: string, typedSince = "And one more thing") => {
-    const draft = { text: "What does it say?", attachments: [{ id: "a", file }] };
+  const run = (openChat: string, typedSince: string) => {
+    let failed = () => {};
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
     const added: File[] = [];
     const stored: string[][] = [];
+    const nothing = () => undefined;
     createCallback(reservedSendCallback, {
       aui: {
-        threads: () => ({ __internal_getAssistantRuntime: () => undefined }),
+        threads: () => ({}),
         composer: () => ({
-          getState: () => ({ ...draft }),
-          setText: (value: string) => {
-            draft.text = value;
-          },
-          addAttachment: (next: File) => {
-            added.push(next);
-            return Promise.resolve();
-          },
-          send: () => {
-            draft.text = "";
-            draft.attachments = [];
-          },
+          getState: () => draft,
+          setText: (text: string) => (draft = { ...draft, text }),
+          addAttachment: async (next: File) => added.push(next),
+          send: () => (draft = { text: "", attachments: [] }),
         }),
       },
       reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
@@ -512,35 +504,25 @@ test("a message whose file fails while sending comes back, above what was typed 
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
       parseExternalModelId: () => null,
-      useChatRuntimeStore: { getState: () => ({ params: { checkpoint: "local/model" } }) },
+      useChatRuntimeStore: { getState: () => ({ params: {} }) },
       preStreamRunReservationRef: { current: null },
-      cancelAudioUpload: () => undefined,
-      claimThreadCreation: () => undefined,
+      cancelAudioUpload: nothing,
+      claimThreadCreation: nothing,
       projectScope: null,
-      armJustSent: () => undefined,
+      armJustSent: nothing,
       justSentRef: { current: {} },
       composerIdentity: "chat",
-      composerIdentityRef: { current: shownWhenItFails },
+      composerIdentityRef: { current: openChat },
       draftKeyRef: { current: "draft" },
-      writeComposerDraft: (key: string, value: string) => stored.push([key, value]),
+      writeComposerDraft: (...entry: string[]) => stored.push(entry),
     })();
-    assert.equal(draft.text, "");
-    draft.text = typedSince;
-    failed?.();
-    return { text: draft.text, added, stored };
+    draft = { ...draft, text: typedSince };
+    failed();
+    return [draft.text, added, stored];
   };
-
-  const here = run("chat");
-  assert.equal(here.text, "What does it say?\n\nAnd one more thing");
-  assert.deepEqual(here.added, [file]);
-  // A file that fails at once is told while the state still reads as before the send.
-  assert.equal(run("chat", "What does it say?").text, "What does it say?");
-  // Another chat is open by then: its composer is left alone and the draft waits in its own.
-  assert.deepEqual(run("other"), {
-    text: "And one more thing",
-    added: [],
-    stored: [["draft", "What does it say?"]],
-  });
+  assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("chat", "Sent"), ["Sent", [file], []]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent"]]]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

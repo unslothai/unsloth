@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 
 const REST_MS = 1200;
 
-/** "3 / 12" in the corner while the reader moves or points at the PDF; type a page to go there. */
 export function PageBox({
   page,
   pages,

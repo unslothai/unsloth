@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The active tab as a find-bar target: a page is matched by the frame script or the native view's own
-// find, an open file by find-file.ts.
 
 import {
   EMPTY_FIND_RESULT,
@@ -32,7 +30,6 @@ const isPage = (tab: BrowserTab): boolean => currentEntry(tab).kind === "web" &&
 
 const modeOf = (tab: BrowserTab) => useBrowserStore.getState().fileViews[tab.id]?.mode;
 
-/** What a search of the tab covers; a new one starts over. Null when there is nothing to search. */
 function searched(tab: BrowserTab | undefined): string | null {
   if (!tab) return null;
   if (isPage(tab)) return `${tab.id} page`;
@@ -92,8 +89,7 @@ export function pageLoadedForFind(tabId: string): void {
 }
 
 export function registerBrowserFind(panel: () => HTMLElement | null): () => void {
-  // Text takes no focus, so a press on it leaves the keys with <body>: the last press says where the
-  // reader is, and so does a file just opened.
+  // Text takes no focus, so the last press says where the reader is.
   let here = false;
   const onPress = (event: PointerEvent) => {
     here = event.target instanceof Node && panel()?.contains(event.target) === true;
@@ -139,7 +135,6 @@ export function registerBrowserFind(panel: () => HTMLElement | null): () => void
     if (now === shown) return;
     shown = now;
     notifyFindTargets();
-    // Once the new view is drawn.
     if (query) requestAnimationFrame(run);
   });
   return () => {

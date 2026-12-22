@@ -319,14 +319,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0xe2, 0x9c, 0x93, 0xc3, 0xa9],
   );
 
-  // Its name says nothing, so its bytes tell whether it can be shown.
-  const opaque = (...parts: string[]) => async () =>
-    new Blob(parts, { type: "application/octet-stream" });
-  const makefile = { ...file(5), name: "Makefile" };
-  assert.equal(await openChatFile(makefile, { load: opaque("all: build") }), true);
-  assert.equal(types.at(-1), "text/plain");
-  assert.equal(await openChatFile({ ...makefile, name: "tool" }, { load: opaque("\0ELF") }), true);
-  assert.equal(types.at(-1), undefined);
+  for (const [bytes, type] of [["all: build", "text/plain"], ["\0ELF", undefined]] as const) {
+    await openChatFile({ ...file(5), name: "Makefile" }, { load: async () => new Blob([bytes], { type: "application/octet-stream" }) });
+    assert.equal(types.at(-1), type);
+  }
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

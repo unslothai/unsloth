@@ -40,7 +40,6 @@ const MAX_SANDBOX_ATTACHMENTS = 64;
 
 type Attachment = { name?: string; content?: readonly unknown[] };
 
-/** What stands in for the text of a file only the python tool can open. */
 export function toolOnlyPlaceholder(name: string): string {
   return `[${name}: only the python tool can read this file]`;
 }

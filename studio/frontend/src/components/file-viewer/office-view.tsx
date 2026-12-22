@@ -164,13 +164,12 @@ function DocxView({ html, truncated, scale, startAt, onPlace }: { html: string; 
   usePlaceReport(container, () => container && { share: container.scrollTop / container.scrollHeight }, onPlace);
   const share = useRef(startAt?.share);
   useLayoutEffect(() => {
-    // Once, when the text wraps as it will.
     if (!container || !available || !share.current) return;
     container.scrollTop = share.current * container.scrollHeight;
     share.current = undefined;
   }, [container, available]);
   const [page, setPage] = useState<HTMLElement | null>(null);
-  // React writes innerHTML again whenever this object is new, dropping the reader's selection and place.
+  // A new object makes React rewrite innerHTML, dropping selection and place.
   const markup = useMemo(() => ({ __html: html }), [html]);
   useFlowPlace(container, page, `${pageWidth}:${scale}`);
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -250,7 +249,6 @@ const SheetRow = memo(function SheetRow({
 
 type SheetPlace = { rows: RefObject<ListPlace | null>; columns: RefObject<ListPlace | null> };
 type SheetSpot = { sheet: number; row: number; column: number };
-/** What the grid shows now, for a search over every sheet. */
 type DrawnGrid = { scroller: HTMLElement; firstRow: number; cells: () => [row: number, column: number, cell: Element][] };
 
 function SheetGrid({
@@ -264,12 +262,10 @@ function SheetGrid({
   onRest,
 }: {
   sheet: Sheet;
-  /** One of several: its name tells its cells from the others'. */
   named: boolean;
   scale: number;
   uiScale: number;
   place: SheetPlace;
-  /** A cell to scroll to; a new object asks again. */
   target?: SheetSpot;
   drawn: RefObject<DrawnGrid | null>;
   onRest: () => void;
@@ -340,7 +336,6 @@ function SheetGrid({
         [...scroller.querySelectorAll<HTMLTableRowElement>("tbody > tr")].flatMap((element) => {
           const row = Number.parseInt(element.cells[0]?.textContent ?? "", 10) - 1;
           if (!(row >= 0)) return [];
-          // After the row's number, and the filler for the columns scrolled past.
           const cells = [...element.cells].slice(left > 0 ? 2 : 1, (left > 0 ? 2 : 1) + end - start);
           return cells.map((cell, index): [number, number, Element] => [row, visibleColumns[start + index]!, cell]);
         }),
@@ -404,7 +399,6 @@ function SheetGrid({
 
 const CELLS_PER_PAUSE = 20_000;
 
-/** Every cell a reader could see, as "sheet:row:column". */
 async function readCells(sheets: Sheet[], visit: (item: string, text: string) => void, signal: AbortSignal): Promise<void> {
   let cells = 0;
   for (const [at, { rows, hidden }] of sheets.entries()) {
@@ -467,7 +461,6 @@ function SheetView({
     [sheets, thumbnail],
   );
   useFileText(text);
-  // One per sheet, so going back to a sheet returns to where it was too.
   const places = useMemo(
     () =>
       sheets.map((_, index): SheetPlace => {
@@ -683,7 +676,6 @@ const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide
 const SLIDE_GAP = 24;
 const SLIDE_LABEL = 26;
 
-/** A slide's text in the order SlideFace draws it. */
 function slideText({ boxes }: Slide): string {
   const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `• ${p.text}` : p.text));
   const flow = boxes.filter((box) => !box.frame && box.paragraphs);

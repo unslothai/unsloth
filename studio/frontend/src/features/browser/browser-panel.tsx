@@ -1764,7 +1764,6 @@ function nativePage(tab: BrowserTab | undefined): boolean {
   return Boolean(tab && currentEntry(tab).kind === "web" && hasNativeView(tab.id));
 }
 
-/** Marks left unsent behind an Escape: the annotate button still says so. */
 function UnsentDot({ tab, annotating }: { tab: BrowserTab; annotating: boolean }) {
   const t = useT();
   const count = useAnnotateMarks((state) => (annotating ? 0 : markCount(tab, state.documents)));
@@ -3076,7 +3075,6 @@ export const BrowserPanel = memo(function BrowserPanel({
           activeEntry?.kind === "file" &&
           annotateTabId === activeTab.id &&
           pageElement ? (
-            // Refreshed bytes are a new document, which finds its marks again.
             htmlAnnotating ? (
               <WebAnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}:${activeTab.reloadKey}`}
@@ -3094,7 +3092,6 @@ export const BrowserPanel = memo(function BrowserPanel({
             )
           ) : null}
           {activeTab && activeEntry && (pageAnnotating === "frame" || pageAnnotating === "native") ? (
-            // A new page or a reload is another document: each finds its own marks.
             <WebAnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}:${pageAnnotating}`}
               tab={activeTab}

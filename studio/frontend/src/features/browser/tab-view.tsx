@@ -519,7 +519,6 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
   );
 }
 
-/** What its place is kept under. A file opened by no lasting name keeps it only while the window is open. */
 function placeOf(tab: BrowserTab, temporary: boolean): { key: string; lasting: boolean } | undefined {
   const key = documentOf(tab);
   const entry = currentEntry(tab);

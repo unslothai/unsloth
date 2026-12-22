@@ -6,7 +6,6 @@ import { useAui } from "@assistant-ui/react";
 import { flushResourcesSync } from "@assistant-ui/tap";
 import { type KeyboardEvent, useCallback, useRef } from "react";
 
-/** Up in an empty message box brings back the chat's earlier messages, Down goes forward again. */
 export function useMessageRecall(enabled: boolean): (event: KeyboardEvent<HTMLTextAreaElement>) => void {
   const aui = useAui();
   const shown = useRef<RecalledMessage | null>(null);
@@ -16,7 +15,6 @@ export function useMessageRecall(enabled: boolean): (event: KeyboardEvent<HTMLTe
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       const input = event.currentTarget;
       const { value, selectionStart, selectionEnd } = input;
-      // Moved inside a recalled message, the caret keeps the arrows for itself.
       if (selectionStart !== selectionEnd || (selectionEnd !== value.length && selectionEnd !== 0)) return;
       const next = recallMessage(event.key, value, shown.current, sentMessageTexts(aui.thread().getState().messages));
       if (!next) return;

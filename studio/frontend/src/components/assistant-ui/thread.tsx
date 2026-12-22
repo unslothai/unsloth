@@ -2567,7 +2567,6 @@ export const Thread: FC<{
         });
     }
   };
-  // The panel, the sidebar and the header have no use for a file, so the message box takes it.
   const detached = useInDetachedChat();
   const chatActive = useChatActive();
   const windowDragging = useWindowFileDrop(
@@ -3701,7 +3700,6 @@ const Composer: FC<{
   const hasAttachments = useAuiState(
     ({ composer }) => composer.attachments.length > 0,
   );
-  // Kept in the composer, marked, until the user removes or retries it; nothing is sent meanwhile.
   const failedFile = useAuiState(({ composer }) => firstFailedFile(composer.attachments));
   const failedImageId = useAuiState(({ composer }) =>
     composer.attachments.find(
@@ -4747,7 +4745,6 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  // A `?q=` link's chat lives in this tab alone, and its files with it.
   useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature);
   useEffect(() => {
     const choice = submittedChoice.current;
@@ -5657,7 +5654,6 @@ const Composer: FC<{
     void composer.attachment({ id: failedImageId }).remove();
   }, [aui, cancelQueuedSend, failedImageId]);
 
-  // A send held for a file that then fails is dropped; the file's card says why.
   useEffect(() => {
     if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
   }, [cancelQueuedSend, failedFile]);
@@ -5719,16 +5715,13 @@ const Composer: FC<{
     [aui, preStreamThreadIds],
   );
 
-  /** Take the files nothing could read out of the message, and send the rest. */
   const sendWithoutFailedFiles = useCallback(async () => {
     const composer = aui.composer();
     const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
     await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
-    // After the render that sees them gone.
     setTimeout(() => formRef.current?.requestSubmit());
   }, [aui]);
 
-  // A file still being read, or a materializing image or clip, parks the send; both gates share this to agree.
   const parkIfWaitingOnAttachments = useCallback(() => {
     if (disabled || overlay || !hasSendableContent || isComposingRef.current) return;
     if (failedFile) {
@@ -5812,12 +5805,11 @@ const Composer: FC<{
           return;
         }
         const composer = aui.composer();
-        // Whatever was typed since goes under it. A file that fails at once is told before the emptied text shows.
+        // A file that fails at once is told before the emptied text shows.
         const text = composer.getState().text;
         const typed = text === unsentText ? "" : text;
         composer.setText([unsentText, typed].filter((part) => part.trim()).join("\n\n"));
         for (const { file } of unsentFiles) {
-          // Its own toast says why, should a file fail again.
           if (file) void composer.addAttachment(file).catch(() => undefined);
         }
       },
@@ -7057,7 +7049,6 @@ function useImeComposerInputHandlers({
     event: KeyboardEvent<HTMLTextAreaElement>,
     intent: ComposerSubmitIntent,
   ) => void;
-  /** A key no composition takes and that does not send. */
   onOtherKey?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   sendShortcut?: ComposerSendShortcut;
   // Guard armed by the last send or queue. See setComposerText below.
