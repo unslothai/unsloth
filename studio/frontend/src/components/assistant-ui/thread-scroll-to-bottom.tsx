@@ -31,7 +31,6 @@ import {
   useScrollThreadToBottom,
 } from "./use-intent-aware-autoscroll";
 
-// Keeps the dots through the gap between queued replies.
 const QUEUE_GAP_MS = 400;
 // Rides out collapsing thinking, and a cut reply that restarts empty.
 const SETTLE_MS = 200;

@@ -76,7 +76,6 @@ export function newReplies(
     const message = messages[i];
     // By index too: continuing a cut reply replaces it under a new id.
     const marked = message.id === mark.lastId || i === mark.lastIndex;
-    // Older than the mark: a branch switch, not a new reply.
     if (!marked && (message.createdAt?.getTime() ?? 0) < mark.at) break;
     if (
       message.role === "assistant" &&
