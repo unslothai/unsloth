@@ -6,6 +6,7 @@ render."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -197,3 +198,90 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
         _staged(tmp_path, {**_pair(good), f"{good}.dora_scale": np.ones((H, 1))}, family)
     # other families keep linking whatever they are given
     assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
+
+
+UNSUPPORTED = [
+    ("unsloth/MiniMax-H3-Image-GGUF", "MiniMax-H3-Image-Q4_K_M.gguf", "minimax-h3-image"),
+    ("unsloth/Qwen-Image-GGUF", "qwen-image-Q4_K_M.gguf", "qwen-image"),
+    ("unsloth/Krea-2-Turbo-GGUF", "krea-2-turbo-Q4_K_M.gguf", "krea-2"),
+]
+
+
+class _Reached(Exception):
+    """The request passed every refusal and went on to evict or plan."""
+
+
+@pytest.fixture
+def native_routes(monkeypatch):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.diffusion_hub_evidence as evidence
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.diffusion_families import detect_family_for_pick
+    from core.inference.sd_cpp_backend import SdCppDiffusionBackend
+    from core.inference.sd_cpp_engine import ENGINE_SD_CPP
+
+    def reached(*_a, **_k):
+        raise _Reached
+
+    async def no_ordinal(_gpu_ids, **_k):
+        return None
+
+    monkeypatch.setattr(router, "predict_engine", lambda *a, **k: ENGINE_SD_CPP)
+    monkeypatch.setattr(router, "select_and_activate_engine", reached)
+    monkeypatch.setattr("core.inference.gpu_arbiter.acquire_for_request", reached)
+    monkeypatch.setattr(SdCppDiffusionBackend, "download_plan", reached)
+    monkeypatch.setattr(evidence, "prefetch_for_pick", lambda *a, **k: None)
+    monkeypatch.setattr("routes.inference._guard_diffusion_load_against_training", lambda: None)
+    monkeypatch.setattr("routes.inference._training_is_active", lambda: False)
+    monkeypatch.setattr("routes.inference._selected_gpu_ordinal", no_ordinal)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "validate_load_request",
+        lambda self, repo, gguf_filename = None, **k: detect_family_for_pick(
+            repo, gguf_filename, None
+        ),
+    )
+
+
+def _load_and_plan(repo, gguf, weight):
+    from models.inference import DiffusionLoadRequest
+    from routes import inference as routes
+
+    def request():
+        return DiffusionLoadRequest(
+            model_path = repo, gguf_filename = gguf, loras = [{"id": "a/b", "weight": weight}]
+        )
+
+    return [
+        lambda: asyncio.run(
+            routes.load_diffusion_model_gated(request(), "u", user_initiated = False)
+        ),
+        lambda: asyncio.run(routes.diffusion_download_plan(request(), current_subject = "u")),
+    ]
+
+
+@pytest.mark.parametrize("repo, gguf, family", UNSUPPORTED)
+def test_an_adapter_the_engine_cannot_apply_is_refused_before_download_and_eviction(
+    native_routes, repo, gguf, family
+):
+    from fastapi import HTTPException
+    for call in _load_and_plan(repo, gguf, 0.8):
+        with pytest.raises(HTTPException, match = family) as err:
+            call()
+        assert err.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "repo, gguf, weight",
+    [(repo, gguf, 0.0) for repo, gguf, _family in UNSUPPORTED]
+    + [
+        ("unsloth/MOSS-Image-SFT-GGUF", "MOSS-Image-SFT-Q4_K_M.gguf", 0.8),
+        ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 0.8),
+    ],
+)
+def test_a_disabled_adapter_or_a_supported_family_still_loads(native_routes, repo, gguf, weight):
+    for call in _load_and_plan(repo, gguf, weight):
+        with pytest.raises(Exception) as err:
+            call()
+        assert "sd.cpp engine cannot apply" not in str(getattr(err.value, "detail", err.value))
+        assert isinstance(err.value, _Reached) or getattr(err.value, "status_code", 0) == 500
