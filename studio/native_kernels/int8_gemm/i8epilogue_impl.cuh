@@ -34,7 +34,7 @@ constexpr int kShared = int(sizeof(typename Mma::SharedStorage));
 static_assert(kShared >= 2 * kTM * int(sizeof(float)), "the norm's exchange fits the tile");
 
 CUTLASS_DEVICE float rb(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
-CUTLASS_DEVICE uint32_t pack(float a, float b) {  // both already bf16 values
+CUTLASS_DEVICE uint32_t pack(float a, float b) {
   return (__float_as_uint(a) >> 16) | (__float_as_uint(b) & 0xffff0000u);
 }
 CUTLASS_DEVICE float exp2_approx(float x) {
@@ -45,7 +45,7 @@ CUTLASS_DEVICE float exp2_approx(float x) {
   return y;
 }
 
-// Epilogues need 16 consecutive columns per lane, but a lane's are 2 apart: W's rows are loaded permuted (no copy).
+// W's rows are loaded permuted (no copy) so each lane's 16 epilogue columns are consecutive.
 template <bool Swiglu>
 CUTLASS_DEVICE int stored_row(int s, int tn, int half) {
   const int w = s / (kNF * 8), f = (s >> 3) % kNF, t = (s >> 1) & 3, r = s & 1;
@@ -61,7 +61,7 @@ CUTLASS_DEVICE void mainloop(int (&acc)[kMF][kNF][4], const int8_t* A, const int
   using Map = typename Mma::IteratorB::ThreadMap;
   static_assert(kNF == 8 && Map::Delta::kStrided == 8 && Map::Iterations::kStrided == 4, "thread map");
   typename Mma::IteratorA::Params pa(int64_t{K});
-  // Steps of 8 are 2 stored rows apart: ldm = K / 4 (a quarter stride), with w0 rebasing it to this thread's first row.
+  // Steps of 8 are 2 stored rows apart, so ldm = K / 4; w0 rebases to this thread's first row.
   const int s0 = Map::initial_offset(tid).strided();
   const int64_t step = K / 4;
   typename Mma::IteratorB::Params pb(step);
@@ -166,7 +166,6 @@ __global__ void qkv_kernel(Args p) {
       s += __shfl_xor_sync(0xffffffffu, s, 2);
       ss[i][h] = s;
     }
-  // half a head per warp: the other half's sum comes from the neighbour along N
   float* sums = reinterpret_cast<float*>(shared);
   __syncthreads();
   if (t == 0) {

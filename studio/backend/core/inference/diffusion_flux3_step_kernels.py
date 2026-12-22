@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 int8 ConvRot blocks with the passes around their GEMMs fused into kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off; ``..._PRE`` / ``..._QKV`` / ``..._GATE`` one lever."""
-
 from __future__ import annotations
 
 import os
@@ -21,7 +19,6 @@ _OFF = ("0", "off", "false", "no")
 _EPS = 1e-6
 
 ARCH: dict = {(8, 9): LEVERS}
-# levers whose kernels are exports of the int8 GEMM wheel (``pre`` compiles at load instead)
 _EXPORT = {"qkv": "ui8_qkv_rope", "gate": "ui8_swiglu"}
 
 CALLS = {name: [0] for name in LEVERS}
@@ -125,12 +122,11 @@ def _rotate(x: Any) -> Any:
 
 
 def _sums(codes: Any, weight: Any) -> Any:
-    """Integer products summed in float64 (exact at these sizes), then cast to fp32."""
     return (codes.double() @ weight.double().T).float()
 
 
 def _row_quant(z: Any) -> tuple:
-    """torchao Int8Tensor's symmetric per-row act quant of a bf16-valued ``z``, as ``rotq_h16`` computes it."""
+    """Per-row act quant as torchao's Int8Tensor and ``rotq_h16`` compute it."""
     import torch
 
     scale = _bf(_bf(z.abs().amax(1) / 127.5).clamp_min(torch.finfo(torch.float32).eps))
@@ -143,7 +139,6 @@ def pre_reference(ctx: Any, x: Any, cmod: Any, mod: Any) -> tuple:
 
     def stream(h, m):
         shift, scale, _ = m.float().chunk(3, dim = -1)
-        # fp32 throughout: no worse than the compiled block, which rounds the result to bf16 before the rotation
         return (1 + scale) * F.layer_norm(h.float(), (h.shape[-1],), eps = _EPS) + shift
 
     rows = torch.cat([stream(h, m) for h, m in ((ctx, cmod), (x, mod)) if h is not None])
@@ -226,7 +221,6 @@ def _gate(codes: Any, xs: Any, w: Any, ws: Any) -> Any:
 
 @lru_cache(maxsize = 1)
 def ops() -> Any:
-    """The three ops, registered once: opaque to torch.compile, launched into a capturing CUDA graph like any kernel."""
     import torch
 
     op = torch.library.custom_op
@@ -268,7 +262,6 @@ def ops() -> Any:
 
 
 def bind_ops() -> None:
-    """Resolve the ops before any trace: ``run`` reads plain globals (Dynamo cannot inline the registration)."""
     global _PRE_OP, _QKV_OP, _GATE_OP
     ns = ops()
     _PRE_OP, _QKV_OP, _GATE_OP = ns.flux3_pre, ns.flux3_qkv, ns.flux3_gate
@@ -308,7 +301,6 @@ def _card(x: Any) -> bool:
 
 
 def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optional[tuple]:
-    """(text rows or None, image rows) after ``block``, or None for today's path. Traced: attribute reads only."""
     import torch
 
     from . import diffusion_int8_attention as i8
@@ -395,7 +387,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
 
 
 def install(transformer: Any, logger: Any = None) -> int:
-    """Mark the blocks whose Linears qualify; after the int8 swap and the Q / K / V merge, before compile. Idempotent."""
+    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards
