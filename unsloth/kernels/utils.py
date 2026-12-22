@@ -845,8 +845,7 @@ class _NF4Plan(list):
 
 
 def _plan_inputs(quant_state):
-    """The quantization tensors a cached launch reads. The kernels read their values at each launch, so an
-    in-place change is seen; a replaced tensor is not, so a plan is reused only while _same_inputs holds."""
+    """Tensors a cached plan reads: in-place edits are seen, replaced tensors are not (see _same_inputs)."""
     state2 = quant_state.state2
     return (
         quant_state.absmax,
