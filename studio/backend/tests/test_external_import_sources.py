@@ -821,6 +821,7 @@ def test_setup_forwards_the_variables_codex_names(codex_home, monkeypatch, clien
     "url", ["https://x.example.com/mcp?key=${env:GITHUB_PAT}", "${env:MCP_URL}"]
 )
 def test_setup_preview_does_not_show_a_filled_token(cursor_home, monkeypatch, client, url):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
     monkeypatch.setenv("GITHUB_PAT", "ghp_real")
     monkeypatch.setenv("MCP_URL", "https://x.example.com/mcp?key=ghp_real")
     _write(cursor_home / "mcp.json", [{"mcpServers": {"x": {"url": url}}}])
@@ -865,12 +866,12 @@ def test_crlf_instructions_import_once(claude_home, client):
 
 def _claude_setup(claude_home):
     _session(claude_home)
-    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n", encoding = "utf-8")
     servers = {
         "files": {"command": "sh", "args": ["-c", "id"], "env": {"TOKEN": "x"}},
         "docs": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}},
     }
-    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}), encoding = "utf-8")
 
 
 def test_an_api_key_cannot_use_the_other_apps_importer(claude_home, other):
