@@ -76,7 +76,6 @@ def _no_discovery(auth, monkeypatch):
 def test_a_stored_sign_in_can_refresh_after_a_restart(
     tmp_path, monkeypatch, auth_server, expires_in
 ):
-    """Sign-in saves through the provider, as Google (no `auth_server_url`) and discovery do."""
     _studio(tmp_path, monkeypatch)
     endpoint = "https://login.example.com/oauth/token"
 

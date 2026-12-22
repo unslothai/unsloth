@@ -930,11 +930,9 @@ def _remember_server_metadata(auth, store) -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("MCP OAuth: could not load the saved server metadata: %s", exc)
             return
-        # Saved with the tokens just loaded, so it names the server that issued them.
         context.oauth_metadata = metadata
         if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
-            # fastmcp>=4.2.11 refreshes a stored token only at a known issuer, and would ask the MCP
-            # server for it, whose answer disagrees with the endpoints Studio pins for Google.
+            # fastmcp>=4.2.11 refreshes only at a known issuer, else asks the MCP server, which disagrees with the Google endpoints Studio pins.
             if context.token_issuer is None:
                 context.token_issuer = context.current_issuer()
             else:
