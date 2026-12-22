@@ -25,6 +25,7 @@ const {
   placementPool,
   placementResident,
   samePlacement,
+  selectionRecovering,
 } = await import(
   "../src/features/chat/lib/partial-offload.ts"
 );
@@ -237,11 +238,13 @@ test("one memory figure only when every GPU holding the model shares host memory
 
 test("a reload onto another GPU with the same figures refreshes the pool", () => {
   const model = "unsloth/Qwen3-GGUF";
-  const read = (gpu_ids: number[] | null) =>
-    placementForSelection({
+  const read = (gpu_ids: number[] | null, requested_gpu_ids = gpu_ids) => {
+    const status = {
       active_model: model, is_gguf: true, offloaded_layers: 20, offload_total_layers: 31,
-      gpu_weights_mib: 13312, host_weights_mib: 4096, gpu_ids: [0, 1], requested_gpu_ids: gpu_ids,
-    }, model, null);
+      gpu_weights_mib: 13312, host_weights_mib: 4096, gpu_ids, requested_gpu_ids,
+    };
+    return placementForSelection(status, model, null);
+  };
   const memory = (placement: ReturnType<typeof read>) => {
     assert.ok(placement);
     const devices = [device(0, { unifiedMemory: true, memoryTotalGb: 4 }), device(1)];
@@ -254,6 +257,22 @@ test("a reload onto another GPU with the same figures refreshes the pool", () =>
   assert.equal(samePlacement(read([0]), read(null)), false);
   assert.equal(memory(read([0])), "17 GiB in shared memory");
   assert.equal(memory(read([1])), "13 GiB in VRAM · 4.0 GiB in RAM");
+  // --fit narrowed a [0, 1] pin to the APU: the idle card must not split the figure.
+  assert.equal(memory(read([0], [0, 1])), "17 GiB in shared memory");
+});
+
+test("only the selected model's own reload keeps the placement on an empty slot", () => {
+  const model = "unsloth/Qwen3-GGUF";
+  const recovering = (loading: string[], active_model: string | null = null) =>
+    selectionRecovering({ active_model, loading }, model, "Q4_K_M");
+  assert.equal(recovering([model]), true);
+  assert.equal(recovering([`${model}:Q4_K_M`]), true);
+  assert.equal(selectionRecovering({ active_model: null, loading: [model] }, `${model}:Q4_K_M`, "Q4_K_M"), true);
+  // Someone else's load freed these weights: so did another quant of the same repo.
+  assert.equal(recovering(["unsloth/gemma-3-270m-it-GGUF"]), false);
+  assert.equal(recovering([`${model}:Q8_0`]), false);
+  assert.equal(recovering([]), false);
+  assert.equal(recovering([model], "other/model"), false);
 });
 
 const gpuHooks = loadWithStubs<typeof GpuHooks>(

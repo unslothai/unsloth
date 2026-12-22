@@ -38,6 +38,7 @@ import {
   placementPool,
   placementResident,
   samePlacement,
+  selectionRecovering,
 } from "../lib/partial-offload";
 import {
   type LoadedPlacement,
@@ -74,7 +75,7 @@ export function LoadedPlacementChip() {
       )
         return null;
       // A recovering slot can briefly have no buffers.
-      if (!status.active_model && status.loading?.length) return null;
+      if (selectionRecovering(status, served, variant)) return null;
       const next = placementForSelection(status, served, variant);
       // The inventory also reports other slots. Only a targeted request can
       // treat a missing match as evidence that this selection is gone.

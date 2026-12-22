@@ -10,10 +10,9 @@ import { sharesHostMemory } from "../../../hooks/gpu-vram";
 import {
   type GpuIndexKind,
   type SystemGpuDevice,
-  requestedGpuIdsFromResponse,
   sameGpuSelection,
 } from "../../../hooks/gpu-selection";
-import { ggufVariantsMatch, modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "../../hub/lib/model-identity";
+import { ggufVariantsMatch, loadingModelId, modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "../../hub/lib/model-identity";
 
 // React-free so node:test can import it.
 
@@ -189,7 +188,6 @@ export function loadedPlacementFrom(response: {
   cpu_fallback_reason?: string | null;
   n_cpu_moe?: number | null;
   gpu_ids?: number[] | null;
-  requested_gpu_ids?: number[] | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
   const manualExperts =
@@ -205,7 +203,7 @@ export function loadedPlacementFrom(response: {
     expertCacheMib: count(response.expert_cache_mib) || null,
     // The toast's own verdict, so the chip warns exactly when the load toast did.
     shortfall: shortfallCause(offloadCountsFrom(response)) !== null,
-    gpuIds: requestedGpuIdsFromResponse(response),
+    gpuIds: response.gpu_ids ?? null,
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&
@@ -363,6 +361,17 @@ export function placementPool({
     : devices;
   if (resident.length === 0 || (pinned !== null && resident.length !== pinned.length)) return null;
   return resident.every(sharesHostMemory) ? "shared" : null;
+}
+
+/** The server is bringing the selected model back, so its empty slot is not an unload. Another model's load is. */
+export function selectionRecovering(
+  status: { active_model: string | null; loading?: readonly string[] | null },
+  checkpoint: string,
+  variant: string | null | undefined,
+): boolean {
+  if (status.active_model) return false;
+  const selected = loadingModelId(withoutNamedQuant(checkpoint, variant));
+  return (status.loading ?? []).some((id) => modelIdsMatch(withoutNamedQuant(id, variant), selected));
 }
 
 /** A missing slot can return the primary model instead. Never adopt its placement. */
