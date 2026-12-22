@@ -335,3 +335,17 @@ def test_rewritten_base_without_its_initial_factors_is_refused(tmp_path):
     with pytest.raises(RuntimeError, match = "merged_16bit"):
         model.save_pretrained_merged(str(tmp_path / "x"), None, save_method = "lora_server")
     assert not (tmp_path / "x").exists()
+
+
+def test_lfm2_down_projection_alone_gets_the_server_name(tmp_path):
+    model, stacked = _model("lfm2_moe")
+    if not stacked:
+        pytest.skip("this transformers does not stack the experts of LFM2-MoE")
+    model = get_peft_model(
+        model.unload(), LoraConfig(target_modules = [], target_parameters = ["experts.down_proj"])
+    )
+    patch_saving_functions(model)
+    model.save_pretrained_merged(str(tmp_path), None, save_method = "lora_server")
+    config = json.loads((tmp_path / "adapter_config.json").read_text())
+    assert config["target_modules"] == ["down_proj"]
+    assert any(".experts.3.w2." in k for k in load_file(tmp_path / "adapter_model.safetensors"))

@@ -222,10 +222,9 @@ def _convert(
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_A.weight"] = a[i]
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_B.weight"] = b[i]
     main.update(tensors)
-    if (
-        "w1" in leaves
-    ):  # SGLang renames w1 / w3 / w2 first and refuses them in target_modules; vLLM does not read it
-        leaves = (leaves - {"w1", "w2", "w3"}) | set(_GATE_UP_DOWN)
+    # SGLang renames w1 / w3 / w2 first and refuses them in target_modules; vLLM does not read it
+    renamed = {"w1": "gate_proj", "w3": "up_proj", "w2": "down_proj"}
+    leaves = {renamed.get(leaf, leaf) for leaf in leaves}
 
     config = dict(config)
     if not same:
