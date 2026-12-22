@@ -390,11 +390,13 @@ def _persist_marker_violations(source: str) -> list[str]:
                 return body[0]
         return None
 
-    tree = ast.parse(source)
+    tree, lines = ast.parse(source), source.split("\n")
     problems: list[str] = []
     mutators: set[str] = set()
     for func in tree.body:
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not any(_PERSIST_COUNTER in line for line in lines[func.lineno - 1 : func.end_lineno]):
             continue
         name = func.name
         parents = {}
