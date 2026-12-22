@@ -470,7 +470,7 @@ export function ProjectFilesPanel({
         if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
         else {
           const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
-          if (!(await attachProjectFile(projectId, path, attach))) return;
+          if (!(await attachProjectFile(chat, projectId, path, attach))) return;
         }
         toast.success(t("chatExtras.projectFiles.addedToMessage"));
       } catch (error) {

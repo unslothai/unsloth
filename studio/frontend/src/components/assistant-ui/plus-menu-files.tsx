@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useBrowserStore } from "@/features/browser";
 import { listProjectFiles, searchProjectFiles } from "@/features/chat/api/chat-api";
 import { attachProjectFile } from "@/features/chat/api/project-file";
 import { ChatFileIcon } from "@/features/chat/components/chat-file-icon";
@@ -82,7 +83,7 @@ export async function pickProjectFile(
     input?.setSelectionRange(next.length, next.length);
   });
   try {
-    await attachProjectFile(projectId, path, async (file) => (sameChat() ? attach(file) : undefined));
+    await attachProjectFile(useBrowserStore.getState().chat, projectId, path, async (file) => (sameChat() ? attach(file) : undefined));
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
   }

@@ -12,19 +12,32 @@ async function projectFile(projectId: string, path: string): Promise<File> {
   return new File([blob], name, { type: libraryFileType(name, blob.type) });
 }
 
-export const useProjectFilesLoading = create(() => ({ loading: 0, failed: 0 }));
+type Loading = { loading: number; failed: number };
+const NONE: Loading = { loading: 0, failed: 0 };
 
+/** By the chat that asked, so one chat's file never holds or cancels another's message. */
+export const useProjectFilesLoading = create(() => ({}) as Record<string, Loading>);
+
+export const projectFilesOf = (state: Record<string, Loading>, chat: string): Loading => state[chat] ?? NONE;
+
+/** `attach` resolves false when the message could not take the file. */
 export async function attachProjectFile(
+  chat: string,
   projectId: string,
   path: string,
   attach: (file: File) => Promise<boolean | undefined>,
 ): Promise<boolean | undefined> {
-  useProjectFilesLoading.setState(({ loading }) => ({ loading: loading + 1 }));
+  const count = (loading: number, failed: number) =>
+    useProjectFilesLoading.setState((state) => {
+      const now = projectFilesOf(state, chat);
+      return { [chat]: { loading: now.loading + loading, failed: now.failed + failed } };
+    });
+  count(1, 0);
   let attached: boolean | undefined = false;
   try {
     attached = await attach(await projectFile(projectId, path));
     return attached;
   } finally {
-    useProjectFilesLoading.setState(({ loading, failed }) => ({ loading: loading - 1, failed: attached === false ? failed + 1 : failed }));
+    count(-1, attached === false ? 1 : 0);
   }
 }

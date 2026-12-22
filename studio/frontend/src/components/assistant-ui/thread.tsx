@@ -501,6 +501,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
+import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -601,7 +602,7 @@ import {
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
 import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
-import { useProjectFilesLoading } from "@/features/chat/api/project-file";
+import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf } from "@/features/chat/utils/pasted-text";
@@ -3724,8 +3725,9 @@ const Composer: FC<{
     )?.id,
   );
   const [draftFilesRestoring, setDraftFilesRestoring] = useState(false);
-  const projectFilesLoading = useProjectFilesLoading((state) => state.loading > 0);
-  const projectFilesFailed = useProjectFilesLoading((state) => state.failed);
+  const browserChat = useBrowserStore((state) => state.chat);
+  const projectFilesLoading = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).loading > 0);
+  const projectFilesFailed = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).failed);
   const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
@@ -5681,12 +5683,13 @@ const Composer: FC<{
   useEffect(() => {
     if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
   }, [cancelQueuedSend, failedFile]);
-  const failuresSeenRef = useRef(projectFilesFailed);
+  const failuresSeenRef = useRef({ chat: browserChat, failed: projectFilesFailed });
   useEffect(() => {
-    if (failuresSeenRef.current === projectFilesFailed) return;
-    failuresSeenRef.current = projectFilesFailed;
+    const seen = failuresSeenRef.current;
+    failuresSeenRef.current = { chat: browserChat, failed: projectFilesFailed };
+    if (seen.chat !== browserChat || seen.failed === projectFilesFailed) return;
     if (pendingSendRef.current || sendAfterDictationRef.current) cancelQueuedSend();
-  }, [cancelQueuedSend, projectFilesFailed]);
+  }, [cancelQueuedSend, browserChat, projectFilesFailed]);
 
   const enqueueSend = useCallback(
     (

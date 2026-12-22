@@ -9,21 +9,23 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("a project file holds Send until it is attached, and a failure is counted", async () => {
   const read = { fails: false };
-  const { attachProjectFile, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
+  const { attachProjectFile, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
     zustand: { create },
     "./chat-api": { readProjectFile: async () => (read.fails ? Promise.reject(new Error("gone")) : new Blob(["x"])) },
     "@/features/library/file-name": { libraryFileType: () => "" },
     "../utils/project-files": { splitProjectPath: (path: string) => ({ name: path }) },
   });
+  const of = (chat: string) => projectFilesOf(useProjectFilesLoading.getState(), chat);
   const failed = async (result: boolean | undefined) => {
-    await attachProjectFile("p", "a.txt", async () => {
-      assert.equal(useProjectFilesLoading.getState().loading, 1);
+    await attachProjectFile("a", "p", "a.txt", async () => {
+      assert.deepEqual([of("a").loading, of("b").loading], [1, 0]);
       return result;
     }).catch(() => undefined);
-    assert.equal(useProjectFilesLoading.getState().loading, 0);
-    return useProjectFilesLoading.getState().failed;
+    assert.equal(of("a").loading, 0);
+    return of("a").failed;
   };
   assert.deepEqual([await failed(true), await failed(undefined), await failed(false)], [0, 0, 1]);
   read.fails = true;
   assert.equal(await failed(true), 2);
+  assert.equal(of("b").failed, 0);
 });
