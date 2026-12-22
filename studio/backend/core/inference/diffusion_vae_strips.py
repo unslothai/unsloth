@@ -285,7 +285,12 @@ def decoder_ok(decoder: Any, kernels: bool = True) -> bool:
 
 
 def _steps(rows: int, elems: int) -> int:
-    strip = STRIP_ELEMS or getattr(_LOCAL, "strip", None) or 1 << 24
+    strip = (
+        getattr(_LOCAL, "check_strip", None)
+        or STRIP_ELEMS
+        or getattr(_LOCAL, "strip", None)
+        or 1 << 24
+    )
     pieces = max(1, -(-int(elems) // strip))
     return max(1, -(-int(rows) // pieces))
 
@@ -316,9 +321,28 @@ def _stats(
     return fused.group_norm_stats(x.unsqueeze(2), norm, in_bias)
 
 
+# MPS converts the dtype of a row band that does not start at row 0 of a channels-last map wrongly (unsloth#23730):
+# the read (``.float()``) on torch 2.10 / 2.11, the write (a converting ``copy_``) on 2.14. On MPS a band is made
+# dense before it is widened and a result is narrowed before it is written; elsewhere both are the plain view / copy.
+def _dense(t: Any) -> Any:
+    return t.contiguous() if t.device.type == "mps" else t
+
+
+def _rows(x: Any, a: int, n: int) -> Any:
+    """Rows [a, a + n) of ``x``: the view (a dense copy on MPS)."""
+    return _dense(x.narrow(2, a, n))
+
+
+def _put(dst: Any, v: Any) -> None:
+    """``dst.copy_(v)``, with ``v`` cast to ``dst``'s dtype first on MPS."""
+    if dst.device.type == "mps" and v.dtype != dst.dtype:
+        v = v.to(dst.dtype)
+    dst.copy_(v)
+
+
 def _group_rows(x: Any, a: int, b: int, g: int, in_bias: Any) -> Any:
     """fp32 rows [a, b) of ``x + in_bias`` as (G, C/G, rows, W)."""
-    seg = x.narrow(2, a, b - a).float()
+    seg = _rows(x, a, b - a).float()
     if in_bias is not None:
         seg = seg + in_bias.float().view(1, -1, 1, 1)
     _, c, n, w = seg.shape
@@ -438,7 +462,7 @@ def _conv_to(padded: Any, conv: Any, dst: Any) -> None:
             return
         except (RuntimeError, AttributeError, TypeError, NotImplementedError):
             pass
-    dst.copy_(_conv_rows(padded, conv, False))
+    _put(dst, _conv_rows(padded, conv, False))
 
 
 _CUDNN_OUT = True
@@ -453,12 +477,12 @@ def _add_rows(
 ) -> None:
     """dst = (res + y + bias) / scale (``res`` defaults to ``dst``), fp32 sum, one rounding; row strips."""
     if _portable():
-        v = (dst if res is None else res).float() + y.float()
+        v = _dense(dst if res is None else res).float() + y.float()
         if bias is not None:
             v = v + bias.float().view(1, -1, 1, 1)
         if float(scale) != 1.0:
             v = v * (1.0 / float(scale))
-        dst.copy_(v)
+        _put(dst, v)
         return
     k = _residual_kernel()
     res = dst if res is None else res
@@ -740,7 +764,7 @@ def _fold_upsample(
         # padding 0 on rows: strip output row o' is full output row 2 lo + o' - 1
         ys = F.conv_transpose2d(x.narrow(2, lo, hi - lo), wt, bias, stride = 2, padding = (0, 1))
         first = 2 * (a - lo) + 1
-        out.narrow(2, 2 * a, 2 * (b - a)).copy_(ys.narrow(2, first, 2 * (b - a)))
+        _put(out.narrow(2, 2 * a, 2 * (b - a)), ys.narrow(2, first, 2 * (b - a)))
     return out
 
 
@@ -783,7 +807,7 @@ def _upsample(
         if defer_bias:
             _conv_to(padded, conv, dst)
         else:
-            dst.copy_(_conv_rows(padded, conv, True))
+            _put(dst, _conv_rows(padded, conv, True))
     return out, (conv.bias if defer_bias else None)
 
 
@@ -829,8 +853,9 @@ def _decode_one(decoder: Any, z: Any) -> Any:
     out = _empty_cl(conv.out_channels, hh, ww, h)
     stats = _stats(h, decoder.conv_norm_out, pending)
     for a, b in _strips(hh, h.numel()):
-        out.narrow(2, a, b - a).copy_(
-            _conv_rows(_norm_rows(h, a, b, decoder.conv_norm_out, stats, pending), conv, True)
+        _put(
+            out.narrow(2, a, b - a),
+            _conv_rows(_norm_rows(h, a, b, decoder.conv_norm_out, stats, pending), conv, True),
         )
     return out
 
@@ -966,6 +991,73 @@ def full_map_decode(vae: Any, z: Any) -> Any:
         out = _full_map_run(decoder, z, portable = True, fold = False)
     vae._unsloth_vae_full_map_calls = vae.__dict__.get("_unsloth_vae_full_map_calls", 0) + 1
     return out
+
+
+# One-time self-check of the torch strip decode off CUDA (unsloth#23730: on MPS every strip past row 0 came out wrong
+# and no hosted CI runner has MPS to catch it): the first whole-map strip decode on a (device, dtype) first decodes a
+# 4 x 4 random latent through the strips (a reduced budget: several strips at non-zero row offsets) and through the
+# decoder's stock forward. A mismatch turns the strips off for that device and dtype in this process. ``0`` skips it.
+SELF_CHECK_ENV = "UNSLOTH_VAE_STRIP_SELF_CHECK"
+SELF_CHECK_LATENT = 4
+_SELF_CHECK: dict = {}
+
+
+def self_check_disabled() -> bool:
+    return os.environ.get(SELF_CHECK_ENV, "").strip().lower() in fused._FALSE
+
+
+def _self_check_run(decoder: Any, z: Any) -> tuple:
+    """(max |strips - stock|, max |stock|) over a 4 x 4 random latent."""
+    torch = fused._torch()
+    dtype = decoder.conv_in.weight.dtype
+    n = SELF_CHECK_LATENT
+    g = torch.Generator().manual_seed(0)
+    z0 = torch.randn(1, decoder.conv_in.in_channels, n, n, generator = g).to(z.device, dtype)
+    with torch.no_grad():
+        # the class forward: the stock decode, past any per-instance strip routing
+        ref = type(decoder).forward(decoder, z0).float()
+        prev = getattr(_LOCAL, "check_strip", None)
+        _LOCAL.check_strip = max(1, largest_pass_elems(decoder, n, n) // 8)
+        try:
+            fold = not decoder.__dict__.get("_unsloth_vae_fold_failed", False)
+            out = _full_map_run(decoder, z0, portable = True, fold = fold).float()
+        finally:
+            _LOCAL.check_strip = prev
+    return float((out - ref).abs().nan_to_num(float("inf")).max()), float(ref.abs().max())
+
+
+def strips_verified(
+    vae: Any,
+    z: Any,
+    logger: Any = None,
+) -> bool:
+    """Whether the torch strip decode matches the stock forward on ``z``'s device and the decoder's dtype (checked once
+    per process; CUDA, where the Triton path and its own tests run, is not checked)."""
+    if z.device.type == "cuda" or self_check_disabled():
+        return True
+    decoder = vae.decoder
+    key = (z.device.type, z.device.index, str(decoder.conv_in.weight.dtype))
+    hit = _SELF_CHECK.get(key)
+    if hit is not None:
+        return hit
+    try:
+        err, scale = _self_check_run(decoder, z)
+        ok = err <= 0.05 * scale + 1e-3
+        detail = f"max error {err:.3g} vs output scale {scale:.3g}"
+    except Exception as exc:  # noqa: BLE001
+        if fused._is_oom(exc):
+            return True  # no verdict under memory pressure: decode as before, check next time
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    _SELF_CHECK[key] = ok
+    if not ok and logger is not None:
+        logger.warning(
+            "diffusion.vae_strips: the strip decode does not match the stock decode on %s %s (%s): whole-map strip "
+            "decode off for this device and dtype (unsloth#23730)",
+            z.device,
+            key[2],
+            detail,
+        )
+    return ok
 
 
 def _attention_bound() -> Any:

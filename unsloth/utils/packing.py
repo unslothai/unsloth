@@ -363,6 +363,7 @@ def enable_sample_packing(
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -407,6 +408,7 @@ def enable_padding_free_metadata(model, trainer):
     _scope_flash_attention_impl(model, trainer)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -1678,6 +1680,62 @@ def _install_packed_mask_position_ids(model) -> None:
         install_packed_mask_position_ids(model)
     except Exception as exc:
         logging.getLogger(__name__).info(f"Unsloth: packed mask position_ids not installed ({exc})")
+
+
+def _packed_forward_no_cache(module, args, kwargs):
+    # A packed forward that builds a DynamicCache makes transformers drop the per-document mask, so documents
+    # attend across boundaries. Trainers pass use_cache=False; direct calls (custom loops, eval) often do not.
+    if kwargs.get("packed_seq_lengths") is None:
+        return None
+    use_cache = kwargs.get("use_cache")
+    if use_cache is False or (use_cache is True and not module.training):
+        return None
+    kwargs["use_cache"] = False
+    return args, kwargs
+
+
+def _forward_takes_use_cache(module) -> bool:
+    try:
+        params = inspect.signature(module.forward).parameters
+    except (TypeError, ValueError):
+        return False
+    return "use_cache" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def install_packed_forward_no_cache(model) -> int:
+    """Packed forwards (packed_seq_lengths given) run without a cache unless use_cache=True is asked for in eval.
+    Hooks the model and, for a PEFT wrapper, its base model; idempotent, returns the hooked count."""
+    if not isinstance(model, torch.nn.Module):
+        return 0
+    modules = [model]
+    get_base_model = getattr(model, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            base = None
+        if isinstance(base, torch.nn.Module) and base is not model:
+            modules.append(base)
+    hooked = 0
+    for module in modules:
+        if not getattr(module, "_unsloth_packed_no_cache_hooked", False):
+            if not _forward_takes_use_cache(module):
+                continue
+            module.register_forward_pre_hook(_packed_forward_no_cache, with_kwargs = True)
+            module._unsloth_packed_no_cache_hooked = True
+        hooked += 1
+    return hooked
+
+
+def _install_packed_forward_no_cache(model) -> None:
+    try:
+        install_packed_forward_no_cache(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(
+            f"Unsloth: packed forward cache guard not installed ({exc})"
+        )
 
 
 def _wrap_qkv_conv_forward(conv, owner) -> None:

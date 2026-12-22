@@ -172,6 +172,8 @@ test("every extra setting the form changes reaches the example, and nothing host
     use_rslora: true,
     use_loftq: true,
     use_dora: true,
+    use_pissa: true,
+    loraplus_lr_ratio: 16,
     train_on_completions: false,
     finetune_vision_layers: true,
     finetune_language_layers: false,
@@ -182,6 +184,28 @@ test("every extra setting the form changes reaches the example, and nothing host
     is_embedding: true,
     is_decision: true,
     model_subfolder: "multilingual",
+    grpo: {
+      prompt_column: "question",
+      answer_column: "answer",
+      system_prompt: null,
+      num_generations: 4,
+      max_completion_length: 256,
+      temperature: 1,
+      beta: null,
+      loss_type: null,
+      importance_sampling_correction: null,
+      use_vllm: false,
+      vllm_gpu_memory_utilization: null,
+      rewards: [{ type: "numeric_match", weight: 2 }],
+    },
+    preference: {
+      prompt_column: "prompt",
+      chosen_column: "chosen",
+      rejected_column: "rejected",
+      system_prompt: null,
+      beta: 0.1,
+      loss_type: "sigmoid",
+    },
   };
   const full = payload({
     ...changed,
@@ -388,7 +412,7 @@ test("the Train header leads its page links with the API button, which opens the
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
   // Training is always one of the example chips, not only while the Train page's button has it open.
-  assert.match(tabs, /id: "training",\s*label: "Training"/);
+  assert.match(tabs, /id: "training",\s*label: "Train"/);
   assert.doesNotMatch(tabs, /current === "training"/);
   assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");

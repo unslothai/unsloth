@@ -3,6 +3,8 @@
 
 import { translate } from "@/i18n";
 import type { TrainingConfigState } from "../types/config";
+import { grpoConfigFrom } from "./grpo-config";
+import { preferenceConfigFrom, preferenceMethodFrom } from "./preference-config";
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
@@ -89,13 +91,23 @@ export function runConfigDraftSelections(
     isEmbeddingModel: modelType === "embeddings",
     projectName: stringValue(config.project_name) ?? "",
     trainingMethod:
-      config.training_type === "Continued Pretraining"
-        ? "cpt"
-        : config.training_type === "Full Finetuning"
-          ? "full"
-          : config.load_in_4bit === false
-            ? "lora"
-            : "qlora",
+      config.rl_method === "grpo"
+        ? "grpo"
+        : preferenceMethodFrom(config.rl_method)
+          ? "preference"
+          : config.training_type === "Continued Pretraining"
+          ? "cpt"
+          : config.training_type === "Full Finetuning"
+            ? "full"
+            : config.load_in_4bit === false
+              ? "lora"
+              : "qlora",
+    ...(config.rl_method === "grpo"
+      ? { grpo: grpoConfigFrom(config.grpo) }
+      : {}),
+    ...(preferenceMethodFrom(config.rl_method)
+      ? { preference: preferenceConfigFrom(config.preference, config.rl_method) }
+      : {}),
     datasetSource,
     dataset,
     uploadedFile,

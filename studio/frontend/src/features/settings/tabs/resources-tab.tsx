@@ -8,9 +8,10 @@ import {
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
+import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -59,6 +60,7 @@ import {
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
 import {
@@ -113,12 +115,6 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 function clampPercent(value: number | null | undefined): number {
   if (!isFiniteNumber(value)) return 0;
   return Math.max(0, Math.min(100, value));
-}
-
-function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
 }
 
 function usagePillClass(percent: number | null): string {
@@ -233,11 +229,10 @@ function MetricTile({
         ) : null}
       </div>
       {showUsage && (
-        <Progress
+        <UsageProgress
           value={percentKnown ? safePercent : 0}
           aria-label={label}
-          className="mt-auto h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]"
-          indicatorClassName={usageIndicatorClass(safePercent)}
+          className="mt-auto"
         />
       )}
       {children ? <div className="mt-auto">{children}</div> : null}
@@ -308,6 +303,7 @@ type GpuPhysicalInventory = SystemGpuInfo & {
 
 export function ResourcesTab() {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const liveUpdates = useSettingsPanelPrefsStore((s) => s.resourcesLiveUpdates);
@@ -1020,6 +1016,7 @@ export function ResourcesTab() {
             </Button>
           </div>
         ) : null}
+        <IgpuCarveoutTipRow />
         {/* Physically present, torch-unusable cards. Their own block, above the
             device rows and visually separate from them, because nothing here is
             selectable: the rows below are what a model can be loaded onto. */}
@@ -1193,7 +1190,7 @@ export function ResourcesTab() {
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
                 : null,
               telemetry?.temperatureC != null
-                ? formatTemperature(telemetry.temperatureC)
+                ? formatTemperature(telemetry.temperatureC, temperatureUnit)
                 : null,
               telemetry?.powerDrawW != null
                 ? formatPower(telemetry.powerDrawW, telemetry.powerLimitW)

@@ -787,16 +787,24 @@ def test_an_adapter_over_a_gguf_folder_without_config_reads_the_base_config_from
     assert seen == ["llama"]
 
 
-def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path):
+@pytest.mark.parametrize("pinned", [False, True])
+def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path, pinned):
     # `from_pretrained(<adapter folder>, gguf_file = ...)`: the GGUF is in the adapter's base, not in that folder.
     _new_gguf_path()
     import types
 
     base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
     factors = gp._llama3_rope_factors(base, 8.0)
-    (tmp_path / "base").mkdir()
+    folder = tmp_path / "base"
+    adapter = types.SimpleNamespace(base_model_name_or_path = str(folder))
+    if pinned:
+        # Only the base revision in adapter_config.json has the file in the offline cache.
+        adapter.base_model_name_or_path = "test-org/llama"
+        adapter.revision = "a" * 40
+        folder = tmp_path / "models--test-org--llama" / "snapshots" / adapter.revision
+    folder.mkdir(parents = True)
     (tmp_path / "lora").mkdir()
-    _write_llama_gguf(tmp_path / "base" / "tiny.gguf", rope_freqs = factors.numpy())
+    _write_llama_gguf(folder / "tiny.gguf", rope_freqs = factors.numpy())
     rotary = nn.Module()
     rotary.register_buffer("inv_freq", base.clone())
     model = nn.Module()
@@ -804,10 +812,15 @@ def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path)
     model.config = types.SimpleNamespace(
         model_type = "llama", rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
     )
-    model.peft_config = {
-        "default": types.SimpleNamespace(base_model_name_or_path = str(tmp_path / "base"))
-    }
-    assert gp.restore_gguf_rope_freqs(model, str(tmp_path / "lora"), "tiny.gguf", revision = "v1")
+    model.peft_config = {"default": adapter}
+    assert gp.restore_gguf_rope_freqs(
+        model,
+        str(tmp_path / "lora"),
+        "tiny.gguf",
+        revision = "v1",
+        cache_dir = str(tmp_path),
+        local_files_only = True,
+    )
     torch.testing.assert_close(rotary.inv_freq, base / factors)
     assert model.config.rope_parameters["rope_type"] == "llama3"
 
@@ -1533,3 +1546,30 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_when_kernels_
         assert packed.config._attn_implementation == "sdpa"
         with torch.no_grad():
             packed(torch.tensor([[1, 2, 3, 4]]))
+
+
+def test_rope_freqs_read_once_per_file_version(tmp_path, monkeypatch):
+    _new_gguf_path()
+    import gguf
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path, rope_freqs = gp._llama3_rope_factors(base, 8.0).numpy())
+    opened = []
+    original = gguf.GGUFReader.__init__
+
+    def counting(self, *args, **kwargs):
+        opened.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(gguf.GGUFReader, "__init__", counting)
+    first = gp._read_gguf_rope_freqs(str(path))
+    first.mul_(0)  # a caller's in-place edit must not reach the next read
+    second = gp._read_gguf_rope_freqs(str(path))
+    assert len(opened) == 1
+    torch.testing.assert_close(second, gp._llama3_rope_factors(base, 8.0))
+    _write_llama_gguf(path, rope_freqs = gp._llama3_rope_factors(base, 4.0).numpy())
+    os.utime(path, ns = (os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 10**9))
+    third = gp._read_gguf_rope_freqs(str(path))
+    assert len(opened) == 2
+    torch.testing.assert_close(third, gp._llama3_rope_factors(base, 4.0))

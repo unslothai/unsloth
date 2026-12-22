@@ -3,6 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { visibleInterval } from "@/lib/visible-interval";
 import { useAppliedMaterial, useGlassStrength, useMaterialStore } from "./material";
 import { GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR } from "./glass-motion";
 import { LENS_CLEAR_HOSTS, LENS_HOSTS, LENS_SCALE, lensDrawn } from "./model";
@@ -239,7 +240,7 @@ function Lens({
       subtree: true,
       attributes: true,
     });
-    const poll = window.setInterval(place, 300);
+    const stopPoll = visibleInterval(place, 300);
     window.addEventListener("resize", place);
     return () => {
       host.removeAttribute(HOST_FLAG);
@@ -248,7 +249,7 @@ function Lens({
       resize.disconnect();
       motion.disconnect();
       mutations.disconnect();
-      window.clearInterval(poll);
+      stopPoll();
       window.removeEventListener("resize", place);
       cancelAnimationFrame(frame);
     };

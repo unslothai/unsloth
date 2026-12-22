@@ -722,10 +722,11 @@ class JobManager:
                 if upd:
                     apply_update(self._job, upd)
 
+            self._emit(event)
+
         if terminal:
             self._retire_workflow_key(job)
 
-        self._emit(event)
         if et == EVENT_JOB_ERROR:
             log_job_error("data recipe", job.error, job.job_id, stack = event.get("stack"))
 

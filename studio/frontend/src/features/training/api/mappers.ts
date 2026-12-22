@@ -8,6 +8,11 @@ import {
 } from "../lib/training-methods";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
+import { grpoRequestFrom } from "../lib/grpo-config";
+import {
+  PREFERENCE_TRAINING_TYPE,
+  preferenceRequestFrom,
+} from "../lib/preference-config";
 import type { TrainingStartRequest } from "../types/api";
 import type { TrainingConfigState } from "../types/config";
 
@@ -47,12 +52,17 @@ export function trainingLoadsIn4Bit(
   config: Pick<TrainingConfigState, "trainingMethod" | "selectedModel">,
 ): boolean {
   const isCpt = config.trainingMethod === "cpt";
+  const isGrpo =
+    config.trainingMethod === "grpo" || config.trainingMethod === "preference";
   const adapterMethod = config.trainingMethod !== "full";
   const isQloraMethod = config.trainingMethod === "qlora";
   const isFourBitModel = (config.selectedModel ?? "")
     .toLowerCase()
     .includes("4bit");
-  return (adapterMethod && isQloraMethod) || (isCpt && isFourBitModel);
+  // CPT, GRPO and DPO / ORPO / KTO follow the checkpoint: a pre-quantized 4-bit repo trains as QLoRA.
+  return (
+    (adapterMethod && isQloraMethod) || ((isCpt || isGrpo) && isFourBitModel)
+  );
 }
 
 /** Whether a run can offload layers: LoRA on the main trainer (embedding and decision models
@@ -72,6 +82,9 @@ export function offloadSupported(
 ): boolean {
   return (
     config.trainingMethod !== "full" &&
+    // GRPO generation and preference pairs are not planned around swapped layers.
+    config.trainingMethod !== "grpo" &&
+    config.trainingMethod !== "preference" &&
     !config.isEmbeddingModel &&
     (!config.isAudioModel || config.isVisionModel) &&
     config.modelType !== "embeddings" &&
@@ -190,7 +203,11 @@ export function lowPrecisionPayload(
   | "qat_distill"
   | "full_finetuning_precision"
 > {
-  if (!lowPrecisionSupported(config, system, cpuTrainingHost)) {
+  if (
+    config.trainingMethod === "grpo" ||
+    config.trainingMethod === "preference" ||
+    !lowPrecisionSupported(config, system, cpuTrainingHost)
+  ) {
     return {
       lora_base_precision: "default",
       qat_scheme: null,
@@ -344,6 +361,10 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
+  // GRPO: prompt-only data, no packing or completion masking; evaluation scores the rewards on held-out prompts.
+  // DPO / ORPO / KTO: paired rows; no evaluation yet, packing or completion masking.
+  const isPreference = trainingMethod === "preference";
+  const isGrpo = trainingMethod === "grpo" || isPreference;
   const adapterMethod = trainingMethod !== "full";
   const loraVariants = adapterMethod && !isDecision;
   const _selectedModelLower = (config.selectedModel ?? "").toLowerCase();
@@ -386,7 +407,9 @@ export function buildTrainingStartPayload(
   return {
     model_name: config.selectedModel ?? "",
     project_name: (config.projectName || "").trim() || null,
-    training_type: toBackendTrainingType(trainingMethod),
+    training_type: isPreference
+      ? PREFERENCE_TRAINING_TYPE[config.preference.method]
+      : toBackendTrainingType(trainingMethod),
     hf_token: hfToken,
     model_known_cached: config.modelKnownCached,
     model_local_path: config.modelKnownCached ? config.modelLocalPath : null,
@@ -415,14 +438,14 @@ export function buildTrainingStartPayload(
       hfDataset && !config.datasetStreaming ? config.datasetLocalPath : null,
     subset: hfDataset ? config.datasetSubset : null,
     train_split: hfDataset ? config.datasetSplit : null,
-    eval_split: hfDataset ? config.datasetEvalSplit : null,
+    eval_split: hfDataset && !isPreference ? config.datasetEvalSplit : null,
     dataset_streaming:
       hfDataset && !isDecision ? config.datasetStreaming : false,
     dataset_slice_start: parseSliceValue(config.datasetSliceStart),
     dataset_slice_end: parseSliceValue(config.datasetSliceEnd),
     local_datasets: localDatasets,
     local_eval_datasets:
-      config.datasetSource === "upload" && config.uploadedEvalFile
+      config.datasetSource === "upload" && config.uploadedEvalFile && !isPreference
         ? [config.uploadedEvalFile]
         : [],
     s3_config: s3Config,
@@ -441,9 +464,9 @@ export function buildTrainingStartPayload(
     max_steps: config.maxSteps,
     save_steps: config.saveSteps,
     save_total_limit: config.saveTotalLimit,
-    eval_steps: config.evalSteps,
+    eval_steps: isPreference ? 0 : config.evalSteps,
     early_stopping_patience:
-      config.evalSteps > 0 && !isDecision && !isEmbedding
+      config.evalSteps > 0 && !isDecision && !isGrpo
         ? normalizeEarlyStoppingPatience(config.earlyStoppingPatience)
         : 0,
     weight_decay: config.weightDecay,
@@ -451,7 +474,7 @@ export function buildTrainingStartPayload(
     // tests/training-start-payload-grad-norm.test.ts.
     max_grad_value: null,
     random_seed: config.randomSeed,
-    packing: isEmbedding || isDecision ? false : config.packing,
+    packing: isEmbedding || isDecision || isGrpo ? false : config.packing,
     // Laya's recipe needs torch AdamW; Clef keeps its recipe's (8-bit) optimizer.
     optim:
       isDecision && config.decisionLayout !== "clef"
@@ -477,9 +500,12 @@ export function buildTrainingStartPayload(
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",
     use_dora: loraVariants && config.loraVariant === "dora",
+    use_pissa: loraVariants && config.loraVariant === "pissa",
+    loraplus_lr_ratio:
+      loraVariants && !isEmbedding ? config.loraPlusRatio : null,
     // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
-      isEmbedding || isDecision || isCpt || isRawText
+      isEmbedding || isDecision || isCpt || isRawText || isGrpo
         ? false
         : config.trainOnCompletions,
     finetune_vision_layers: config.finetuneVisionLayers,
@@ -504,6 +530,10 @@ export function buildTrainingStartPayload(
     // Spread only when sent: a run without a drafter posts exactly the fields it did before.
     ...(sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }
+      : {}),
+    ...(trainingMethod === "grpo" ? { grpo: grpoRequestFrom(config.grpo) } : {}),
+    ...(isPreference
+      ? { preference: preferenceRequestFrom(config.preference) }
       : {}),
   };
 }

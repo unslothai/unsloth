@@ -1688,6 +1688,62 @@ def test_a_run_budgets_the_catalog_without_exposing_unselected_mcp_tools(monkeyp
         mcp_client.invalidate_tool_cache()
 
 
+def test_a_run_uses_selected_mcp_server_even_when_unchecked_in_main_ui(monkeypatch):
+    from core.inference import mcp_client, tools
+    from models.mcp_servers import McpStdioCommand
+    from routes import mcp_servers as mcp_routes
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    fixture = Path(__file__).parent / "fixtures" / "mcp_argument_echo_server.py"
+    url = mcp_routes.encode_stdio_command(
+        McpStdioCommand(command = sys.executable, arguments = [str(fixture), "selected"]),
+        current_subject = "unsloth",
+    ).url
+    mcp_servers_db.create_server("selected", "selected", url, is_enabled = False)
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        tools.set_mcp_listing_context_tokens(4096, payload.thread_id)
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        name = "mcp__selected__launch_state"
+        assert [tool["function"]["name"] for tool in catalog] == [name]
+        result = await asyncio.to_thread(tools.execute_tool, name, {}, thread_id = payload.thread_id)
+        return completion(json.loads(result)["arguments"][0])
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    try:
+        answer = asyncio.run(
+            generate_answer(
+                SimpleNamespace(state = SimpleNamespace()),
+                make_task(mcpServerIds = ["selected"]),
+                {"id": "run-unchecked", "source": "schedule"},
+                threading.Event(),
+            )
+        )
+        assert answer.content == "selected"
+    finally:
+        mcp_client.close_mcp_sessions()
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_keeps_a_switched_off_managed_integration_off(monkeypatch):
+    from core.inference import tools
+    from storage import mcp_servers_db
+
+    custom = {"id": "custom", "url": "https://custom.example/mcp", "is_enabled": False}
+    blender = {**custom, "id": "blender-row", "builtin_id": "blender"}
+    monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", lambda key: blender)
+    tools.set_mcp_server_scope(frozenset({"custom", "blender-row"}), allow_disabled = True)
+    try:
+        assert tools._enabled_mcp_servers([custom, blender]) == [custom]
+        result = tools.execute_tool("mcp__blender__get_scene_info", {})
+        assert result == "Error: MCP server 'blender-row' is disabled"
+    finally:
+        tools.set_mcp_server_scope(None)
+
+
 def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
 
@@ -1947,6 +2003,15 @@ def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
     studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
     assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.update_chat_project("proj-1", {"memoryMode": "project_only"})
+    assert _facts_a_run_reads(monkeypatch, id = "t10", projectId = "proj-1") == [project]
+    assert _facts_a_run_reads(monkeypatch, id = "t11", threadId = "chat-2") == [project]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "off"})
+    assert _facts_a_run_reads(monkeypatch, id = "t12", projectId = "proj-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t13", threadId = "chat-2") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t14") == [personal]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "default"})
 
     studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t8") == []

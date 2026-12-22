@@ -663,6 +663,17 @@ def record_one_card_note(pipe: Any, note: Optional[OneCardNote]) -> bool:
     return False
 
 
+def _weak_pipe(pipe: Any) -> Callable[[], Any]:
+    """A callable returning ``pipe`` while something else keeps it alive, else None; never a strong reference."""
+    if pipe is None:
+        return lambda: None
+    try:
+        return weakref.ref(pipe)
+    except TypeError:
+        # Not weakly referenceable: keep no reference, so an unchanged pipe reads as a new one (records a note).
+        return lambda: None
+
+
 def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
     """Decorate a backend's ``_run_load(self, **kwargs)``: pop ``_gpu_ordinals`` (every selected card, from
     begin_load, or :data:`AUTOMATIC_ORDINALS`) and run the load inside :func:`selection_scope` with ``gpu_ordinal``
@@ -676,12 +687,14 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
         selection, note = one_card_note(kwargs.get("gpu_ordinal"), ordinals)
         if note is not None:
             _log_info("diffusion.multigpu: %s", note.summary())
-        before = getattr(getattr(self, "_state", None), "pipe", None)
+        # Weakly: a strong local here would keep the replaced pipeline (weights, pinned host copies) alive
+        # through the whole replacement load, past the teardown that frees it.
+        before = _weak_pipe(getattr(getattr(self, "_state", None), "pipe", None))
         with selection_scope(selection):
             result = run_load(self, *args, **kwargs)
         if note is not None:
             pipe = getattr(getattr(self, "_state", None), "pipe", None)
-            if pipe is not None and pipe is not before:
+            if pipe is not None and pipe is not before():
                 record_one_card_note(pipe, note)
         return result
 
@@ -4961,6 +4974,7 @@ class CfgParallelRouter:
         self.sequence_split_off: Optional[str] = None
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
+        self._uneven_logged: Optional[tuple] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
         # inside flux3_rows_pair_render: this call's two rows are two single renders, one per card from the first
@@ -5497,6 +5511,20 @@ class CfgParallelRouter:
         self.stats["replica_calls"] += 1
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
+        uneven = sp.uneven_tail(module, kwargs) if edit else None
+        if uneven is not None:
+            self.stats["uneven_reference_splits"] = self.stats.get("uneven_reference_splits", 0) + 1
+            if uneven != self._uneven_logged and self.logger is not None:
+                self._uneven_logged = uneven
+                self.logger.info(
+                    "diffusion.multigpu: edit steps split by tokens over %s + %s with unequal reference halves "
+                    "(%d + %d of %d reference tokens)",
+                    self.primary,
+                    self.secondary,
+                    uneven[0],
+                    uneven[1],
+                    sum(uneven),
+                )
         return out
 
     def _split_room_refusal(

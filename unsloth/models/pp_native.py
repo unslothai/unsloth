@@ -3670,15 +3670,18 @@ class PipelineParallel:
         import torch.distributed as dist
 
         from . import frozen_table_provenance as provenance
+        from .lora_init import fast_pissa_adapters, write_fast_pissa_markers
 
         provenance.install()
         cast_lora = kwargs.pop("_unsloth_cast_lora", False)
-        # Each stage holds its own frozen tables: the file next to the adapter lists every stage's.
+        # The writer may own neither the frozen tables nor any layer initialized with PiSSA.
         tables = provenance.table_provenance(self.model)
+        fast = fast_pissa_adapters(self.model)
         if self.num_stages > 1:
             parts = [None] * self.num_stages
-            dist.all_gather_object(parts, tables, group = self.group)
-            tables = provenance.merge_provenance(parts)
+            dist.all_gather_object(parts, (tables, fast), group = self.group)
+            tables = provenance.merge_provenance([part[0] for part in parts])
+            fast = set().union(*(part[1] for part in parts))
         merged = self.adapter_state_dict(**kwargs)
 
         def write():
@@ -3712,6 +3715,10 @@ class PipelineParallel:
                 finally:
                     peft_model.get_peft_model_state_dict = selection
                 if kwargs.get("is_main_process", True):
+                    # The class call above bypasses record_fast_pissa's instance save wrapper.
+                    selected = kwargs.get("selected_adapters")
+                    written = merged if selected is None else selected
+                    write_fast_pissa_markers(save_directory, fast.intersection(written))
                     # Every stage's tables, next to each adapter PEFT wrote ("default" here, others in <name>/),
                     # replacing the writer stage's own record that PEFT's save wrote there.
                     provenance.write_adapter_provenance(

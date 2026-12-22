@@ -145,6 +145,7 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={knowledgeBaseToolName({ isRunning, query })}
+        unapprovedName={query ? `Knowledge search · ${query}` : "Knowledge search"}
         status={status}
         icon={LibraryGlyph}
         singleLine={true}

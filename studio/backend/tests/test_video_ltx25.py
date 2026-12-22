@@ -545,6 +545,51 @@ def test_keyframe_canvas_and_fit():
     assert v25.prepare_ltx25_first_frame(same) is same
 
 
+def test_ltx25_start_frame_honors_display_p3(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    cms = pytest.importorskip("PIL.ImageCms")
+    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16), built locally.
+    srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
+    p3 = bytearray(srgb)
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    original = (85, 170, 120)
+
+    def pixel(profile, mode = "RGB"):
+        buf = io.BytesIO()
+        image = Image.new(mode, (320, 180), original)
+        if mode == "RGBA":
+            image.putpixel((0, 0), (0, 0, 0, 0))  # real transparency takes the composite path
+        image.save(buf, "PNG", icc_profile = profile)
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        first, _, w, h, _ = VideoBackend._resolve_keyframes(fam, None, url, None, None, None)
+        assert (w, h) == (1280, 704)
+        return first.getpixel((256, 128))
+
+    monkeypatch.delenv("UNSLOTH_LTX25_START_ICC", raising = False)
+    assert pixel(bytes(p3)) == pytest.approx((40, 172, 115), abs = 1)
+    assert pixel(bytes(p3), "RGBA") == pytest.approx((40, 172, 115), abs = 1)
+    for profile in (None, srgb, b"invalid profile"):
+        assert pixel(profile) == original
+    monkeypatch.setenv("UNSLOTH_LTX25_START_ICC", "0")
+    assert pixel(bytes(p3)) == original
+
+
 def test_status_canvas_rule_per_family():
     from core.inference.video import _keyframe_canvas
 
@@ -844,6 +889,100 @@ def test_pack_download_keeps_only_what_a_load_reads():
         "transformer/config.json",
     ):
         assert kept in names
+
+
+@pytest.mark.parametrize("gate", ["load", "switch", "gguf"])
+def test_local_ltx25_pack_checks_the_stages_it_loads(tmp_path, monkeypatch, gate):
+    from core.inference import media_locality, video
+    from core.inference.diffusion_engine_router import CPU_GGUF_DIFFUSERS_FALLBACK_ENV
+    from core.inference.video import VideoBackend
+
+    monkeypatch.setattr(video, "_ensure_mp4_encoder_available", lambda: None)
+    monkeypatch.setenv(CPU_GGUF_DIFFUSERS_FALLBACK_ENV, "1")
+    monkeypatch.delenv(v25.TWO_STAGE_ENV, raising = False)
+    root = tmp_path / "LTX-2.5-Diffusers"
+    root.mkdir()
+    _write_index(
+        root,
+        "Gemma4UnifiedForConditionalGeneration",
+        tokenizer = ["transformers", "GemmaTokenizer"],
+        scheduler = ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+        vae = ["diffusers", "AutoencoderKLLTX2Video"],
+        audio_vae = ["diffusers", "AutoencoderKLLTX2Audio"],
+        vocoder = ["ltx2", "LTX2VocoderWithBWE"],
+        connectors = ["ltx2", "LTX2TextConnectors"],
+        processor = ["transformers", "Gemma4Processor"],
+        prompt_enhancer = ["transformers", "Gemma4ForConditionalGeneration"],
+        duration_head = ["ltx2", "LTX2DurationHead"],
+        diffusion_decoder = ["diffusers", "LTX2VideoDiffusionDecoderModel"],
+    )
+    files = [
+        "scheduler/scheduler_config.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/tokenizer.json",
+    ]
+    for name in (
+        "transformer",
+        "vae",
+        "connectors",
+        "vocoder",
+        "audio_vae",
+        "latent_upsampler",
+        "text_encoder",
+        "duration_head",
+        "processor",
+        "prompt_enhancer",
+        "diffusion_decoder",
+    ):
+        stem = "model" if name == "text_encoder" else "diffusion_pytorch_model"
+        files.extend([f"{name}/config.json", f"{name}/{stem}.safetensors"])
+    info = SimpleNamespace(siblings = [SimpleNamespace(rfilename = f, size = 2) for f in files])
+    for name, _ in VideoBackend._base_download_files(info, "pipeline"):
+        path = root / name
+        path.parent.mkdir(exist_ok = True)
+        path.write_bytes(b"{}")
+    assert not (root / "duration_head").exists()
+
+    if gate == "gguf":
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+
+    def complete(display = None):
+        opts = {"display_repo_id": display} if display else {}
+        if gate == "switch":
+            return media_locality._pipeline_components_present(root, **opts)
+        try:
+            if gate == "gguf":
+                variant = "dev" if display else "distilled"
+                family = VideoBackend().validate_load_request(
+                    "unsloth/LTX-2.5-GGUF",
+                    model_kind = "gguf",
+                    gguf_filename = f"ltx-2.5-22b-{variant}-transformer-Q4_K_M.gguf",
+                    base_repo = str(root),
+                )
+            else:
+                family = VideoBackend().validate_load_request(str(root), **opts)
+            return family.name == LTX25_FAMILY
+        except ValueError as exc:
+            assert "model_index.json" in str(exc)
+            return False
+
+    assert complete()
+    for folder in (
+        "text_encoder",
+        "tokenizer",
+        "audio_vae",
+        "connectors",
+        "vocoder",
+        "transformer",
+    ):
+        (root / folder).rename(root / "held")
+        assert not complete(), folder
+        (root / "held").rename(root / folder)
+    (root / "latent_upsampler" / "diffusion_pytorch_model.safetensors").unlink()
+    assert not complete()
+    assert complete("org/LTX-2.5-dev")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "0")
+    assert complete()
 
 
 def test_pack_download_follows_the_shard_index():

@@ -688,14 +688,16 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
     return _download_state.cancel(model_id, download_id)
 
 
-_REQUEST_PATH_SUPPORT: dict[tuple[str, int], bool] = {}
+# Keyed on binary_scan.file_identity: a same-mtime replace (cp -p, archive extract) re-probes.
+_REQUEST_PATH_SUPPORT: dict[tuple, bool] = {}
 
 
 def _supports_request_path(binary: str) -> bool:
     """Whether ``binary`` accepts ``--request-path``; an older user-supplied whisper-server exits on it."""
-    try:
-        key = (binary, os.stat(binary).st_mtime_ns)
-    except OSError:
+    from utils import binary_scan
+
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return False
     cached = _REQUEST_PATH_SUPPORT.get(key)
     marker = _whisper_install_marker(binary) if cached is None else None
@@ -711,10 +713,12 @@ def _supports_request_path(binary: str) -> bool:
                 env = _whisper_server_child_env(binary),
                 **windows_hidden_subprocess_kwargs(),
             )
-            cached = b"--request-path" in probe.stdout + probe.stderr
-        except Exception:  # noqa: BLE001 -- a probe failure only means no route
-            cached = False
-        _REQUEST_PATH_SUPPORT[key] = cached
+        except Exception:  # noqa: BLE001 -- a probe failure only means no route, and is retried
+            return False
+        cached = b"--request-path" in (probe.stdout or b"") + (probe.stderr or b"")
+        # A failed run without the flag in its output (loader error, crash) is not kept.
+        if cached or probe.returncode == 0:
+            _REQUEST_PATH_SUPPORT[key] = cached
     return cached
 
 

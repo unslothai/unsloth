@@ -324,6 +324,7 @@ def _loads(value: str | None, fallback: Any) -> Any:
 TIMEZONE_HEADERS_FIELD = "timezone_headers"
 # Server-derived API monitor and usage-receipt attribution; not a credential or part of retry identity.
 API_MONITOR_ORIGIN_FIELD = "api_monitor_via_api_key"
+CHAT_MODEL_FIELD = "use_chat_model"
 
 
 def canonical_request(
@@ -347,7 +348,7 @@ def canonical_request(
         "requestPayload": {
             key: value
             for key, value in request_payload.items()
-            if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD)
+            if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD, CHAT_MODEL_FIELD)
         },
     }
     # Omitted when unset, so requests without it hash as before.
@@ -967,6 +968,19 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             conn.commit()
             return None
         status = row["status"]
+        # A terminal run may still owe a research bind; that bind checks cancel_requested under its lock.
+        if (
+            status in {"completed", "failed"}
+            and not row["cancel_requested"]
+            and _loads(row["request_json"], {}).get("research_handoff")
+        ):
+            conn.execute(
+                "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
+                (now_ms(), run_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)

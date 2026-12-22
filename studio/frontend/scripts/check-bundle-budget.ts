@@ -11,7 +11,7 @@ const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
   // Keep the prior headroom when measured startup imports move out of the entry graph.
-  transferBytes: 1_271_720,
+  transferBytes: 1_278_376,
   rawBytes: 3_971_182,
 };
 

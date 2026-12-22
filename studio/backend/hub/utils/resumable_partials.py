@@ -19,8 +19,9 @@ logger = get_logger(__name__)
 
 # The last line whose partials the stock writer already appends to.
 LAST_STOCK_RESUMABLE_VERSION = (1, 17)
-# The newest major whose internals this has been read against. A 2.x is not assumed to look alike.
-MAX_SUPPORTED_MAJOR = 1
+# The newest major whose internals this has been read against. A 3.x is not assumed to look alike.
+# 2.x (read against 2.7) keeps the 1.18+ caller, lock and _download_to_tmp_and_move unchanged.
+MAX_SUPPORTED_MAJOR = 2
 
 # What flock reports when another holder has the lock, and nothing else: EACCES belongs to fcntl, and ENOLCK / EOPNOTSUPP mean this filesystem cannot lock at all.
 _CONTENDED = frozenset({errno.EWOULDBLOCK, errno.EAGAIN})

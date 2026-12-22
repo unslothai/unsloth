@@ -26,7 +26,7 @@ const blocks = {
   inherit: section(runtime, "const inheritCancelledRunRollback = (", "// A different pick supersedes the load in flight."),
   registration: section(runtime, "const loadRun: ActiveModelLoadRun = {", "activeLoadRunRef.current = loadRun;"),
   external: section(page, "if (isExternalSelection) {", "const selectedExternal = parseExternalModelId(value);"),
-  picker: section(page, "if (store.modelLoading) {", "if (wantManagerStaging) {\n        setPendingHubAutoLoad("),
+  picker: section(page, "if (store.modelLoading) {", "if (wantManagerStaging) {\n        const intent = readModelLoadEpochs().intent;"),
   selection: section(runtime, "const loadIntentId = ++modelSelectionIntentEpoch;", "if (!stopped) {"),
   credentialDecline: section(runtime, "if (!preparedToken.proceed) {", "hfToken = preparedToken.token;"),
   rollbackReads: section(runtime, "// Every rollback read below uses the INHERITED target, never this pick's own", "if (isGguf && isDiffusion === undefined)"),
