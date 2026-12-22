@@ -166,20 +166,21 @@ def _torch_version() -> tuple:
 def _direct(kind: str, q: Any, k: Any, v: Any, mask: Any, is_causal: bool, scale: Any) -> Any:
     import torch
 
+    # dynamo cannot trace torch's own cuDNN and flash functions (some outputs are None), only the ``torch.ops``
+    # overloads; those cost a few microseconds more per eager call.
+    name = _OPERATORS[kind][0]
+    if torch.compiler.is_dynamo_compiling():
+        op = getattr(torch.ops.aten, name).default
+    else:
+        op = getattr(torch, name)
     mask = _additive_mask(kind, mask, q.dtype)
     if kind == CUDNN:
-        return torch._scaled_dot_product_cudnn_attention(
-            q, k, v, mask, False, 0.0, is_causal, False, scale = scale
-        )[0]
+        return op(q, k, v, mask, False, 0.0, is_causal, False, scale = scale)[0]
     if kind == FLASH:
-        return torch._scaled_dot_product_flash_attention(
-            q, k, v, 0.0, is_causal, False, scale = scale
-        )[0]
+        return op(q, k, v, 0.0, is_causal, False, scale = scale)[0]
     if kind == EFFICIENT:
-        return torch._scaled_dot_product_efficient_attention(
-            q, k, v, None, False, 0.0, is_causal, scale = scale
-        )[0]
-    return torch._scaled_dot_product_attention_math(q, k, v, mask, 0.0, is_causal, scale = scale)[0]
+        return op(q, k, v, None, False, 0.0, is_causal, scale = scale)[0]
+    return op(q, k, v, mask, 0.0, is_causal, scale = scale)[0]
 
 
 def _switched(kind: str, q: Any, k: Any, v: Any, kwargs: dict) -> Any:

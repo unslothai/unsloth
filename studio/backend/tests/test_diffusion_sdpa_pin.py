@@ -144,6 +144,21 @@ def test_compiled_block_holds_no_switch():
     assert seen and not [t for t in seen if "_sdpa_kernel" in t]
 
 
+@pytest.mark.parametrize("kind", [pin.CUDNN, pin.FLASH, pin.EFFICIENT, pin.MATH])
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_every_operator_can_be_compiled(kind, dynamic):
+    """dynamo cannot trace torch's own cuDNN and flash functions: some of their outputs are None."""
+    torch._dynamo.reset()
+    q = torch.zeros(1, 4, 64, 16, device = "meta", dtype = torch.bfloat16)
+    fn = torch.compile(
+        lambda x: pin._direct(kind, x, x, x, None, False, None),
+        backend = "eager",
+        fullgraph = True,
+        dynamic = dynamic,
+    )
+    assert fn(q).shape == q.shape
+
+
 def test_switch_kept_when_turned_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     assert pin.install() == 0
@@ -180,8 +195,8 @@ def test_cudnn_and_flash_arguments(monkeypatch):
 
         return op
 
-    monkeypatch.setattr(torch, "_scaled_dot_product_cudnn_attention", record("cudnn"))
-    monkeypatch.setattr(torch, "_scaled_dot_product_flash_attention", record("flash"))
+    for name in ("cudnn", "flash"):
+        monkeypatch.setattr(torch, f"_scaled_dot_product_{name}_attention", record(name))
     q = torch.zeros(1, 2, 8, 16, dtype = torch.bfloat16)
     mask = torch.eye(8, dtype = torch.bool)
     for version, low in (((2, 11), -65504.0), ((2, 12), float("-inf"))):
