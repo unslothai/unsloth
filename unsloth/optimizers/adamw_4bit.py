@@ -1555,7 +1555,11 @@ class AdamW4bit(torch.optim.Optimizer):
                 step = self.state.get(p, {}).get("step")
                 if torch.is_tensor(step):
                     self.state[p]["step"] = step.detach().clone()
-                values = {k: v.clone() for k, v in saved.get(i, {}).items()}
+                # The steps index codes flat, so a strided copy would be read in the wrong order.
+                values = {
+                    k: v.clone(memory_format = torch.contiguous_format)
+                    for k, v in saved.get(i, {}).items()
+                }
                 if _saved_bits(values) == 8:
                     _floor_8bit_v(values)
             for k, v in values.items():
