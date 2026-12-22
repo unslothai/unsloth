@@ -19,3 +19,24 @@ def test_ocr_does_not_drop_typed_text_that_is_only_a_substring():
         rag_routes._page_text(_page("typed unique"), {1: "ocr unique"})
         == "typed unique\n\nocr unique"
     )
+
+
+def test_typed_text_ocr_did_read_is_not_repeated():
+    # Chinese, Japanese and Thai put no space between words, so a letter always follows.
+    for typed, ocr in (
+        ("张三", "申请人张三\n签字确认"),
+        ("田中", "申請者田中"),
+        ("3", "第3页"),
+        ("\U00030000", "姓\U00030000\U00030001"),
+        ("สมชาย", "ชื่อสมชาย"),
+        ("Name:", "Name:Smith"),
+        ("(copy)", "Invoice(copy)"),
+        ("cat", "category of cat"),
+    ):
+        assert rag_routes._page_text(_page(typed), {1: ocr}) == ocr
+
+
+def test_typed_text_inside_a_longer_word_is_kept_beyond_latin():
+    # A combining mark continues the word, and Korean puts spaces between words.
+    for typed, ocr in (("कर", "करीब"), ("사과", "사과나무 아래")):
+        assert rag_routes._page_text(_page(typed), {1: ocr}) == f"{typed}\n\n{ocr}"

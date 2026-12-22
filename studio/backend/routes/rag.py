@@ -1188,21 +1188,31 @@ def _image_text(
     return text, " ".join(notes) or None
 
 
+# Thai, Lao, Myanmar, Khmer, kana and Han run words together, so a letter beside a match does not mean a cut word.
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    "\uff66-\uff9f\U00020000-\U000323af]"
+)
+
+
+def _in_spaced_word(char: str) -> bool:
+    return unicodedata.category(char)[0] in "LMN" and not _UNSPACED.match(char)
+
+
 def _ocr_covers_original(original: str, scanned: str) -> bool:
-    """True when OCR already contains the typed text as a whole phrase, not a substring of a longer word."""
+    """True when OCR has the typed text without cutting a longer word at either end."""
     if not original:
         return True
-    start = 0
-    while True:
-        at = scanned.find(original, start)
-        if at < 0:
-            return False
-        before = scanned[at - 1] if at else ""
-        after_at = at + len(original)
-        after = scanned[after_at] if after_at < len(scanned) else ""
-        if (not before or not before.isalnum()) and (not after or not after.isalnum()):
+    at = scanned.find(original)
+    while at >= 0:
+        end = at + len(original)
+        cut = (at > 0 and _in_spaced_word(scanned[at - 1]) and _in_spaced_word(original[0])) or (
+            end < len(scanned) and _in_spaced_word(original[-1]) and _in_spaced_word(scanned[end])
+        )
+        if not cut:
             return True
-        start = at + 1
+        at = scanned.find(original, at + 1)
+    return False
 
 
 def _page_text(
