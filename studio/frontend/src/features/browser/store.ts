@@ -406,7 +406,8 @@ type BrowserState = {
   /** `forget`: Studio closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
-  reopenTab: () => void;
+  /** The reopened tab; null when none, or its page was already open. */
+  reopenTab: () => BrowserTab | null;
   forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;
   updateTab: (
@@ -942,15 +943,15 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     reopenTab: () => {
       const { closed, chat } = get();
       const last = [...closed].reverse().find((item) => item.tab.chat === chat);
-      if (!last) return;
+      if (!last) return null;
       set({ closed: closed.filter((item) => item !== last) });
       const { tab, at } = last;
-      if (tab.openKey && focusExisting(tab.openKey)) return;
+      if (tab.openKey && focusExisting(tab.openKey)) return null;
       const open = chatTabs(get());
       const pinned = tab.pinnedId ? open.find((other) => other.pinnedId === tab.pinnedId) : undefined;
       if (pinned) {
         set((state) => ({ open: true, activeTabId: pinned.id, openSequence: state.openSequence + 1 }));
-        return;
+        return null;
       }
       const { openKey, muted, pinnedId } = tab;
       const copy = { ...copyTab(tab), openKey, muted, pinnedId };
@@ -962,6 +963,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       });
       openTab(copy);
       get().moveTab(copy.id, at);
+      return copy;
     },
     forgetClosedTabs: () => {
       if (get().closed.length === 0) return;

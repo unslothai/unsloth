@@ -17,6 +17,7 @@ import { InternetIcon, LayoutAlignLeftIcon, LayoutAlignRightIcon, PlusSignIcon }
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
+import { reopenClosedTab } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { SurfaceMenuItems } from "./surface-tab";
 import { usePanelRunning } from "./surfaces";
@@ -91,7 +92,7 @@ export function BrowserToggleButton({
     "reopenBrowserTab",
     (event) => {
       event.preventDefault();
-      useBrowserStore.getState().reopenTab();
+      reopenClosedTab();
     },
     { enabled: active },
   );

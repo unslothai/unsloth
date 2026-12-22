@@ -14,6 +14,7 @@ import { memo, useCallback, useEffect, useState } from "react";
 import { fileNameFromUrl, hostOf } from "./address";
 import { agentDownloadRule, stricterDownloadRule } from "./agent/agent-store";
 import { BrowserFetchError, type BrowserPage, fetchBrowserPage } from "./api";
+import { reopenClosedTab } from "./native-support";
 import { proxiedFavicon } from "./favicon";
 import { saveBrowserDownload, saveBrowserDownloadOnClick, saveLinkedFile } from "./downloads";
 import { formatSize } from "./download-format";
@@ -223,7 +224,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           const run = () => {
             if (key === "l") store.focusAddress();
             else if (key === "f") requestFind(BROWSER_FIND_TARGET);
-            else if (key === "t") message.shift ? store.reopenTab() : store.newTab();
+            else if (key === "t") message.shift ? reopenClosedTab() : store.newTab();
             else if (key === "w") store.closeTab(tabId);
             else if (key === "r") store.reload(tabId);
             else if (key === "d") store.bookmarkPage();

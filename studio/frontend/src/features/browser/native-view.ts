@@ -27,7 +27,7 @@ import {
   floatingNativeZoom,
 } from "./floating-events";
 import { outsideThread } from "./outside-thread";
-import { callNative as call, localOriginGranted, nativeClearing, onNativeViewsClosed, setLocalViewCloser } from "./native-support";
+import { callNative as call, localOriginGranted, nativeClearing, onNativeViewsClosed, reopenedTabReady, setLocalViewCloser } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { type BrowserEntry, type BrowserTab, currentEntry, entryKey, useBrowserStore } from "./store";
 
@@ -1018,8 +1018,9 @@ function syncBackground(): void {
   }
 }
 
-/** The app keeps mute by tab id, which a reopened or restored tab does not have there yet. */
-async function muteFirst(tabId: string): Promise<void> {
+/** Before a tab's first page. The app keeps mute by tab id, which a reopened or restored tab does not have there yet. */
+async function prepareView(tabId: string): Promise<void> {
+  await reopenedTabReady(tabId);
   if (!useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.muted) return;
   await call("browser_view_mute", { tabId, muted: true }).catch(() => undefined);
 }
@@ -1048,7 +1049,7 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
       const bounds = viewBounds.get(tabId) ??
         shownBounds ?? { x: 0, y: 0, width: Math.round(window.innerWidth / 2), height: window.innerHeight, viewportWidth: window.innerWidth };
       openedTabs.add(tabId);
-      await muteFirst(tabId);
+      await prepareView(tabId);
       await call("browser_view_open_background", { tabId, url: resumed?.entry === key ? resumed.url : url, bounds });
       viewBounds.set(tabId, bounds);
       recency = [...recency.filter((id) => id !== tabId), tabId];
@@ -1367,7 +1368,7 @@ async function applyView(desired: Desired): Promise<void> {
       if (stale()) return;
     }
     if (!existed) {
-      await muteFirst(tabId);
+      await prepareView(tabId);
       if (stale()) return;
     }
     await call("browser_view_show", { tabId, url: resumed?.entry === entry ? resumed.url : url, bounds });

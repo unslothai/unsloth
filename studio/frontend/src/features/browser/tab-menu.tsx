@@ -43,7 +43,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ComponentType, Fragment, type ReactNode } from "react";
 import { hostOf } from "./address";
-import { callNative, useNativeBrowser } from "./native-support";
+import { callNative, reopenClosedTab, useNativeBrowser } from "./native-support";
 import { nativeAction, hasNativeView } from "./native-view";
 import { type PinnedPage, usePinnedPagesStore } from "./pinned-pages-store";
 import { type BrowserTab, chatTabs, currentEntry, useBrowserStore } from "./store";
@@ -299,7 +299,7 @@ export function TabMenuItems({
         </Row>
       ) : null,
       strip && canReopen ? (
-        <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={() => store.reopenTab()}>
+        <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={reopenClosedTab}>
           {t("browser.tabMenu.reopenClosed")}
         </Row>
       ) : null,

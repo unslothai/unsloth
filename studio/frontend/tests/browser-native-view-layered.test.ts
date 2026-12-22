@@ -799,3 +799,22 @@ test("a muted tab is muted before its page opens, whatever the app remembers", a
   const order = calls.slice(from).filter(({ args }) => args?.tabId === tabId).map(({ command }) => command);
   assert.deepEqual(order.slice(0, 2), ["browser_view_mute", "browser_view_show"]);
 });
+
+test("a reopened local page waits for its address to be allowed", async () => {
+  let allow!: () => void;
+  const waiting = globalThis as { nativeViewReady?: Promise<void> };
+  waiting.nativeViewReady = new Promise((resolve) => { allow = resolve; });
+  useBrowserStore.getState().openUrl("http://localhost:7860/", { newTab: true });
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  const shows = () => calls.filter(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId).length;
+  const stop = startNativeViews();
+  await frame();
+  await frame();
+  assert.equal(shows(), 0);
+  allow();
+  await frame();
+  await frame();
+  stop();
+  waiting.nativeViewReady = undefined;
+  assert.ok(shows() > 0);
+});
