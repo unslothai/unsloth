@@ -1190,6 +1190,7 @@ export async function readTextAttachment(file: File): Promise<string> {
 
 // the cache entry is collected with its File, so removed attachments retain no data.
 const decodedOnce = new WeakMap<File, string>();
+const nonUtf8Bytes = new WeakMap<File, Uint8Array>();
 
 /** returns adapter-decoded text without starting another read. */
 export function cachedTextAttachment(file: File): string | undefined {
@@ -1206,10 +1207,37 @@ export async function readTextAttachmentOnce(
   if (cached !== undefined) {
     return cached;
   }
-  const text =
-    pasted === undefined ? await readTextAttachment(file) : utf8RoundTrip(pasted);
-  decodedOnce.set(file, text);
+  if (pasted !== undefined) {
+    const text = utf8RoundTrip(pasted);
+    decodedOnce.set(file, text);
+    return text;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const text = decodeTextAttachmentBytes(bytes, file.name);
+  rememberTextAttachment(file, text, isUtf8Of(bytes, text) ? undefined : bytes);
   return text;
+}
+
+/** The file's bytes when its text alone cannot rebuild them. */
+export function nonUtf8AttachmentBytes(file: File): Uint8Array | undefined {
+  return nonUtf8Bytes.get(file);
+}
+
+export function rememberTextAttachment(
+  file: File,
+  text: string,
+  bytes: Uint8Array | undefined,
+): void {
+  decodedOnce.set(file, text);
+  if (bytes) nonUtf8Bytes.set(file, bytes);
+}
+
+function isUtf8Of(bytes: Uint8Array, text: string): boolean {
+  const encoded = new TextEncoder().encode(text);
+  return (
+    encoded.length === bytes.length &&
+    encoded.every((byte, index) => byte === bytes[index])
+  );
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;

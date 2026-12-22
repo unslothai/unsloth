@@ -700,7 +700,8 @@ def test_worker_generate_branches_check_drain_before_clearing_cancel():
     # Each guarded branch checks twice: before and after clearing cancel_event.
     src = inspect.getsource(worker.run_inference_process)
     audio_prepare = inspect.getsource(worker._prepare_generate_audio)
-    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event)") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event, audio = True)") == 1
     assert audio_prepare.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 2
 
 
@@ -1449,7 +1450,7 @@ def test_stale_unload_does_not_hide_an_update_refusal():
     llama._cancel_event.set()
     llama._llama_update_in_progress = True
 
-    with pytest.raises(RuntimeError, match = "llama.cpp is updating"):
+    with pytest.raises(RuntimeError, match = "Unsloth optimized llama.cpp is updating"):
         asyncio.run(
             inference_route._run_gguf_load_attempt(
                 llama,

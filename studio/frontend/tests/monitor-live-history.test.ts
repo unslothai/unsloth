@@ -28,12 +28,8 @@ import {
   throughputAt,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
-
-// The summary's temperature unit follows the locale (US = °F); pin a Celsius one.
-Object.defineProperty(globalThis.navigator, "languages", {
-  configurable: true,
-  value: ["en-GB"],
-});
+import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
 
 function entry(overrides: Partial<ApiMonitorEntry> = {}): ApiMonitorEntry {
   return {
@@ -409,6 +405,8 @@ test("model rows group requests per model, busiest first", () => {
 });
 
 test("the copied summary names the model, the last reply and the hardware", () => {
+  installLocalStorageFake();
+  setTemperatureUnit("C");
   const text = monitorSummary({
     api: response([
       entry({
@@ -444,7 +442,7 @@ test("the copied summary names the model, the last reply and the hardware", () =
       "- Memory: 36.3 GiB / 64.0 GiB",
       "- GPU: Apple M3 Max, 87% load, 64°C",
       "- Platform: macOS-26.1-arm64, mlx",
-      "- Versions: Studio 2026.12.1, llama.cpp b9585",
+      "- Versions: Studio 2026.12.1, Unsloth optimized llama.cpp b9585",
     ].join("\n"),
   );
 });

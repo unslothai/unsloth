@@ -172,6 +172,7 @@ import {
   newRecordProbeBaseline,
   nextSelectedId,
   pinnedOrder,
+  recoveredGalleryItems,
   removeGalleryItem,
   restorePinOrder,
   serializeById,
@@ -392,6 +393,7 @@ import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
+import { createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
 import {
@@ -825,10 +827,10 @@ const SETTLE_MAX_FAILS = 5;
 async function settleLostGeneration(
   isCurrent: () => boolean,
   baseline: NewRecordProbeBaseline,
+  sawActive: boolean,
 ): Promise<void> {
   const start = Date.now();
   let fails = 0;
-  let sawActive = false;
   while (Date.now() - start < SETTLE_MAX_MS) {
     await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
     if (!isCurrent()) return;
@@ -2992,6 +2994,8 @@ export function ImagesPage({
     })();
   }, [selected, ensureSrc]);
 
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
+
   // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
   // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
   const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
@@ -3038,6 +3042,7 @@ export function ImagesPage({
         toast.error(err instanceof Error ? err.message : "Failed to delete image");
         return;
       }
+      pendingGallery.current?.remove(id);
       dropFromStrip(id, true);
       pendingShelfMutations.current -= 1;
     },
@@ -3199,7 +3204,9 @@ export function ImagesPage({
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
       try {
-        await setGalleryImageFlags(id, { archived: true });
+        const archived = await setGalleryImageFlags(id, { archived: true });
+        // A concurrent refresh may already have removed the record from the strip.
+        pendingGallery.current?.remove(id, archived);
       } catch (err) {
         pendingShelfMutations.current -= 1;
         toast.error(err instanceof Error ? err.message : "Failed to archive image");
@@ -6168,7 +6175,11 @@ export function ImagesPage({
       if (pollInFlight) return;
       pollInFlight = true;
       try {
+        const pending = pendingGallery.current;
         const p = await getGenerateProgress();
+        // A slow poll can outlive its POST or land during the next run.
+        if (!isMounted.current || pending !== pendingGallery.current) return;
+        pending?.poll(p.active);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -6202,7 +6213,8 @@ export function ImagesPage({
           })
         )
           break;
-        // Frozen BEFORE the POST so both halves of the probe describe the same moment.
+        // Include pages loaded during earlier runs before freezing this POST's baseline.
+        galleryCache.images.forEach((image) => knownIds.add(image.id));
         const probeBaseline = newRecordProbeBaseline(
           galleryCache.images,
           galleryCache.hasMore,
@@ -6212,20 +6224,20 @@ export function ImagesPage({
         // would regenerate batch-mates.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
+        const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
+        pendingGallery.current = pending;
         try {
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
-          await settleLostGeneration(() => isMounted.current, probeBaseline);
+          await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
-          const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
+          const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
-          // loadGallery refreshes the module cache synchronously, so this run's records are folded in
-          // before the next run.
-          galleryCache.images.forEach((image) => knownIds.add(image.id));
+          gained.forEach((image) => knownIds.add(image.id));
           // No records came back: Reuse last seed takes the sent seed, unless a later queued run already set one.
           const gainedAt = Math.max(0, ...gained.map((image) => image.created_at));
           if (!external && gainedAt >= sessionSeedAt.current) {
@@ -6234,14 +6246,18 @@ export function ImagesPage({
           }
           setGenDone(i + 1);
           continue;
+        } finally {
+          // Archive and delete requests can finish while a lost response is settling.
+          pendingGallery.current = null;
         }
         if (!isMounted.current) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
-        setImages((prev) => mergeGenerated(prev, res.images));
+        const visibleImages = pending.remaining(res.images);
+        setImages((prev) => mergeGenerated(prev, visibleImages));
         res.images.forEach((image) => knownIds.add(image.id));
-        if (res.images[0] && !pickedDuringRunRef.current) setSelectedId(res.images[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -6254,7 +6270,7 @@ export function ImagesPage({
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
-        res.images.forEach((image) => void ensureSrc(image));
+        visibleImages.forEach((image) => void ensureSrc(image));
         const detailFailed = detailerErrors(res.images);
         if (detailFailed.length > 0) {
           toast.warning("The Detailer did not run on this image", {
@@ -6262,7 +6278,7 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        compare?.onImages(i, res.images);
+        compare?.onImages(i, pending.available(res.images));
         setGenDone(i + 1);
       }
     } catch (err) {
@@ -6314,7 +6330,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {

@@ -7715,8 +7715,8 @@ def _unsloth_save_lora_gguf(
             if sibling:
                 print(
                     f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
-                    f"ssm_beta / ssm_alpha). For a base converted by llama.cpp from 2026-11-12 on, which fuses them, "
-                    f"use '{fused_lora_gguf_sibling(out_gguf)}'."
+                    f"ssm_beta / ssm_alpha). Newer llama.cpp converters fuse them (attn_qkv_gate, ssm_beta_alpha): for "
+                    f"such a base use '{fused_lora_gguf_sibling(out_gguf)}'."
                 )
 
         if not push_to_hub:

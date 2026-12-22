@@ -112,6 +112,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export {
@@ -329,6 +331,7 @@ export { cloudCompactionTrigger } from "./utils/auto-compaction";
 export { SectionNameDialog } from "./components/section-name-dialog";
 export { removeCustomSectionWithUndo } from "./stores/remove-custom-section";
 export {
+  dropSavedPromptQueueMarks,
   usePromptQueueUI,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
@@ -367,6 +370,14 @@ export {
   promptQueueActiveItemChanged,
   reorderPromptQueueItems,
 } from "./utils/prompt-queue-reorder";
+export {
+  claimPromptQueue,
+  findSavedPromptQueues,
+  forgetPromptQueues,
+  isPromptQueueTakenOver,
+  savePromptQueues,
+  takeClaimedPromptQueue,
+} from "./utils/prompt-queue-storage";
 export {
   PROMPT_QUEUE_DRAG_TYPE,
   hasPendingPromptQueueStart,
@@ -426,8 +437,10 @@ export {
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
+  servesMediaRequests,
 } from "./external-providers";
 export type { ExternalProviderConfig } from "./external-providers";
+export { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 export {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
@@ -697,7 +710,7 @@ export {
 } from "./adapters/dictation-outcome";
 export {
   StudioDictationAdapter,
-  cancelActiveStudioDictation,
+  activeStudioDictation,
   isStudioDictationAvailable,
   micRecordsForModel,
   notifyStudioDictationUnavailable,
@@ -767,3 +780,12 @@ export { chatLocalModelOptions } from "./local-model-options";
 export { readLastLocalModelLoad } from "./utils/last-local-model-load";
 export { decideAutoRead } from "./utils/auto-read-aloud";
 export { wantsDownloadManagerStaging } from "./utils/model-download-staging";
+export {
+  askUserChosen,
+  askUserDrafts,
+  askUserOptions,
+  askUserShown,
+  awaitsUserAnswer,
+  markAskUserLiteralReply,
+  takeAskUserLiteralReply,
+} from "./utils/ask-user";

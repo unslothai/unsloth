@@ -6,7 +6,7 @@ import { atDefaultUiScale, readSrc } from "./helpers/kit.ts";
 const BUTTON_CLASS = /className="([^"]+)"/;
 const WHITESPACE = /\s+/;
 const RUN_SETTINGS_HEADER =
-  /<div className="([^"]*h-\[var\(--studio-chat-header-height,48px\)\][^"]*)"/;
+  /<div className=(?:\{cn\()?"([^"]*h-\[var\(--studio-chat-header-height,48px\)\][^"]*)"/;
 
 function buttonAtMarker(
   contents: string,
@@ -39,12 +39,13 @@ function buttonClasses(button: string): Set<string> {
   return new Set(classes.split(WHITESPACE));
 }
 
-test("run settings uses one aligned toggle in both states", async () => {
+test("run settings shows one toggle at a time: the header's while shut, the panel's corner while open", async () => {
   const [page, panel] = await Promise.all([
     atDefaultUiScale(readSrc("features/chat/chat-page.tsx")),
     atDefaultUiScale(readSrc("features/chat/chat-settings-sheet.tsx")),
   ]);
 
+  assert.ok(page.includes("{settingsOpen && !isCompactLayout && !settingsDockTaken ? null : ("));
   const toggles = [
     buttonAtMarker(page, 'aria-label={t("chatPage.runSettingsButton")}'),
     buttonAtMarker(panel, 'aria-label={t("runSettings.close")}'),
@@ -52,8 +53,8 @@ test("run settings uses one aligned toggle in both states", async () => {
   for (const toggle of toggles) {
     const classes = buttonClasses(toggle);
     assert.ok(classes.has("size-[30px]"));
-    assert.ok(classes.has("rounded-[10px]"));
-    assert.ok(!classes.has("rounded-full"));
+    assert.ok(classes.has("rounded-full"));
+    assert.ok(!classes.has("rounded-[10px]"));
   }
   const header = RUN_SETTINGS_HEADER.exec(panel);
   assert.ok(header);
@@ -61,7 +62,7 @@ test("run settings uses one aligned toggle in both states", async () => {
   assert.ok(
     headerClasses.has("pt-[var(--studio-chat-header-padding-top,11px)]"),
   );
-  assert.ok(headerClasses.has("pr-[18px]"));
+  assert.ok(headerClasses.has("pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))]"));
 });
 
 test("settings chrome hover shapes: round dialog close, rounded-square cog", async () => {

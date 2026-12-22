@@ -4024,6 +4024,182 @@ def test_resident_repo_reloads_when_companion_finishes_in_existing_snapshot(
     asyncio.run(run())
 
 
+@pytest.fixture
+def chat_snapshot(tmp_path, monkeypatch):
+    repo, weights, companion = _vision_gguf_cache_repo(tmp_path)
+    (weights / "vision-model-Q8_0.gguf").write_bytes(b"GGUF weights")
+    (companion / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
+    (repo / "blobs").mkdir()
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(weights.name)
+    os.utime(weights, (3_000, 3_000))
+    os.utime(companion, (2_000, 2_000))
+    _local_sources(monkeypatch, tmp_path, known_hf_caches = (tmp_path,))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
+
+    assert resolver.resolve_local_gguf(str(weights), include_companion_scope = True) == (
+        str(weights),
+        "Q4_K_M",
+        "org/Vision-GGUF",
+        False,
+    )
+    backend = _FakeBackend(str(weights), "Q8_0")
+    roots = resolver.local_path_gguf_companion_roots(str(weights))
+    assert roots == (str(weights), str(companion))
+    backend._openai_gguf_companion_roots = roots
+    backend._openai_gguf_companion_state = resolver.local_gguf_companion_state(roots)
+    recorder = _LoadRecorder(backend)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    return backend, recorder
+
+
+def _chat_snapshot_request(path = "/v1/chat/completions", *, choice = "1"):
+    from starlette.requests import Request
+
+    headers = (
+        [(b"x-unsloth-events", b"1")]
+        if path.startswith("/v1/")
+        else [(b"x-unsloth-require-text", b"1")]
+    )
+    if choice is not None:
+        headers.append((b"x-unsloth-chat-model", choice.encode()))
+    return Request({"type": "http", "method": "POST", "path": path, "headers": headers})
+
+
+@pytest.mark.parametrize("idle", [False, True])
+@pytest.mark.parametrize("turn", ["image", "qualified", "lowercase", "draft", "legacy"])
+def test_chat_snapshot_keeps_the_projector_from_the_original_load(
+    chat_snapshot, monkeypatch, idle, turn
+):
+    backend, recorder = chat_snapshot
+    checkpoint = inference_route._llama_status_checkpoint_id(backend)
+    if turn in ("qualified", "lowercase"):
+        checkpoint += ":Q8_0" if turn == "qualified" else ":q8_0"
+    roots = backend._openai_gguf_companion_roots
+    if idle:
+        monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend))
+        monkeypatch.setattr(kw, "_last_unloaded_intent", {"kwargs": {"n_batch": 128}})
+        backend.model_identifier = None
+        backend.is_loaded = False
+
+    request = _chat_snapshot_request(choice = None if turn == "legacy" else "1")
+    if turn == "draft":
+        request = _chat_snapshot_request("/api/inference/chat/completions")
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint,
+            request,
+            "tester",
+            require_vision = turn != "draft",
+            modality_label = "image",
+            cancel_id = "chat-turn" if turn == "legacy" else None,
+        )
+    )
+    if idle:
+        (reload,) = recorder.calls
+        assert reload._gguf_companion_roots == roots
+        assert reload.gguf_variant == "Q8_0"
+        assert reload.n_batch == 128
+    else:
+        assert recorder.calls == []
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint, _chat_snapshot_request(), "tester", require_vision = True
+        )
+    )
+    assert len(recorder.calls) == int(idle)
+    assert backend._openai_advertised_id is None
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        "path",
+        "api-key",
+        "revision",
+        "other-quant",
+        "cold",
+        "events-only",
+        "opt-out",
+        "alias",
+        "delegate",
+        "scheduler",
+        "require-text-only",
+        "old-stash",
+        "missing-projector",
+    ],
+)
+def test_chat_snapshot_preserves_exact_revision_pins(chat_snapshot, monkeypatch, pin):
+    from utils.model_aliases import ALIAS_SCOPE_KEY
+
+    backend, recorder = chat_snapshot
+    requested = backend.model_identifier
+    request = _chat_snapshot_request()
+    if pin == "revision":
+        requested = Path(requested).name
+    elif pin == "other-quant":
+        requested += ":Q4_K_M"
+    elif pin in ("cold", "old-stash"):
+        if pin == "old-stash":
+            monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend)[:3])
+        backend.model_identifier = None
+        backend.is_loaded = False
+    elif pin == "missing-projector":
+        companion = Path(backend._openai_gguf_companion_roots[1])
+        (companion / "mmproj-vision-model-F16.gguf").unlink()
+    elif pin == "path":
+        request = SimpleNamespace(headers = {})
+    elif pin == "events-only":
+        request = _chat_snapshot_request(choice = None)
+    elif pin == "require-text-only":
+        request = _chat_snapshot_request("/api/inference/chat/completions", choice = None)
+    elif pin == "opt-out":
+        request = _chat_snapshot_request(choice = "0")
+    elif pin == "alias":
+        request.scope[ALIAS_SCOPE_KEY] = {"name": "pinned", "model": requested}
+    elif pin == "delegate":
+        request.state.ui_stream_events = True
+    elif pin == "scheduler":
+        request = _chat_snapshot_request("/api/scheduled-tasks/runs/task")
+        request.state.ui_stream_events = True
+    account = replace(OWNER, via_api_key = pin == "api-key")
+    with pytest.raises(HTTPException) as exc:
+        run_as(
+            account,
+            asyncio.run,
+            inference_route._maybe_auto_switch_model(
+                requested,
+                request,
+                "tester",
+                require_vision = True,
+                cancel_id = None if pin == "events-only" else "turn",
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error"]["code"] == "invalid_value"
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_chat_snapshot_preserves_a_previously_advertised_id(chat_snapshot, monkeypatch, idle):
+    backend, recorder = chat_snapshot
+    checkpoint = backend.model_identifier
+    backend._openai_advertised_id = "org/My-Alias"
+    if idle:
+        monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend))
+        backend.model_identifier = None
+        backend.is_loaded = False
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint, _chat_snapshot_request(), "tester", require_vision = True
+        )
+    )
+    assert len(recorder.calls) == int(idle)
+    assert backend._openai_advertised_id == "org/My-Alias"
+
+
 def test_auto_switch_exact_revision_does_not_widen_companion_roots(tmp_path, monkeypatch):
     repo, old, newer = _vision_gguf_cache_repo(tmp_path)
     (newer / "mmproj-other-model-F16.gguf").write_bytes(b"GGUF companion")
@@ -13286,6 +13462,19 @@ def test_a_prior_turn_image_does_not_block_a_non_gguf_audio_switch(monkeypatch):
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda _b64: "pcm")
 
+    monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
+    for omni, image, n in (
+        (True, {"b64": "bm90IGFuIGltYWdl", "multiple": False}, 1),
+        (False, None, 2),
+        (False, None, 1),
+    ):
+        monkeypatch.setattr(inference_route, "_target_hears_audio_in_chat", lambda _p: omni)
+        audio = {"clips": ["ok"] * n, "has_image": False, "mlx_chat": True, "replay": n == 1}
+        kw = {"require_audio_input": True, "audio_preflight": audio, "image_preflight": image}
+        switch = inference_route._maybe_auto_switch_model("org/Whisper", object(), "tester", **kw)
+        with pytest.raises(HTTPException):
+            asyncio.run(switch)
+    assert calls == []
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/Whisper",

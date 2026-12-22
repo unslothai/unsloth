@@ -9,6 +9,7 @@ import {
   temperatureValue,
 } from "@/components/monitor-details";
 import type { GpuDevice } from "@/hooks/use-system";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
@@ -502,7 +503,7 @@ export function SystemSection({
           : null,
     },
     { label: "Studio", value: software?.studio },
-    { label: "llama.cpp", value: software?.llama_cpp },
+    { label: UNSLOTH_LLAMA_CPP_NAME, value: software?.llama_cpp },
     { label: "NVIDIA driver", value: software?.nvidia_driver },
     { label: "CUDA", value: software?.cuda },
     { label: "ROCm", value: software?.rocm },
