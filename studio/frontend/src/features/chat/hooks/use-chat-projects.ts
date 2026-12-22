@@ -91,6 +91,7 @@ function loadProjects(
         nextProjects = Array.isArray(next) ? await withChatActivity(next) : [];
       } catch (error) {
         if (!isExpectedBackgroundChatStorageError(error)) throw error;
+        if (!projectsLoaded && !projectsRefreshPending) throw error;
         nextProjects = null;
       }
     } while (projectsRefreshPending);
@@ -105,11 +106,20 @@ function loadProjects(
   return request;
 }
 
+export function refreshChatProjects(): void {
+  void loadProjects(true, true).catch(() => undefined);
+}
+
+function retryProjects(): void {
+  window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));
+}
+
 export function useChatProjects(): {
   projects: ProjectRecord[];
   isLoading: boolean;
   hasLoaded: boolean;
   loadFailed: boolean;
+  retryProjects: () => void;
 } {
   const projects = useSyncExternalStore(
     subscribeToProjects,
@@ -130,8 +140,8 @@ export function useChatProjects(): {
         await loadProjects(force, followUpIfPending);
         if (!cancelled) setLoadFailed(false);
       } catch (error) {
-        console.warn("Could not load projects", error);
         if (!cancelled) setLoadFailed(true);
+        if (!isExpectedBackgroundChatStorageError(error)) console.warn("Could not load projects", error);
       } finally {
         if (!cancelled) {
           setHasLoaded(true);
@@ -145,9 +155,6 @@ export function useChatProjects(): {
       lastProjectsUpdateEvent = event;
       void refresh(true, followUpIfPending);
     };
-    // Cached rows render immediately, then one shared request reconciles changes made by another
-    // browser tab or API client.
-    // one function per consumer: a shared reference is one DOM listener the first unmount would remove
     const onActivity = () => onChatActivity();
     void refresh(
       projectsLoaded && Date.now() - projectsLoadedAt > MOUNT_REVALIDATE_AFTER_MS,
@@ -161,7 +168,7 @@ export function useChatProjects(): {
     };
   }, []);
 
-  return { projects, isLoading, hasLoaded, loadFailed };
+  return { projects, isLoading, hasLoaded, loadFailed: loadFailed && !projectsLoaded, retryProjects };
 }
 
 /** Newest chat or own last edit: `updatedAt` alone moves only on a rename or instructions change. */

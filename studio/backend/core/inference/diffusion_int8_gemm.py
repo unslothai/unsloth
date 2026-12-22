@@ -1812,6 +1812,28 @@ def _lost_defer(index: Any) -> bool:
     )
 
 
+def _won_defer(index: Any) -> bool:
+    """sm_86 card whose Triton GEMM won its latency check: CUTLASS races after the load, not after the first image."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if index not in _UNLISTED_CARDS or not defer.won_enabled():
+        return False
+    if not (cut.quick_race_enabled() and defer.race_idle() and defer.per_render()):
+        return False
+    if tuple(torch.cuda.get_device_capability(index)) != (8, 6):
+        return False
+    key = _UNLISTED_KEY.get(index)
+    return bool(
+        key is not None
+        and key[1] != "force"
+        and _UNLISTED_PROBE.get(index)
+        and _UNLISTED_OK.get(key)
+    )
+
+
 def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
     """The held race's finalizer: drop its keys (``_defer_after``); a shape no large-row tile won goes back to the
     stock forward it ran on main (cuBLAS with its epilogue fused by the compiler), not the op's eager epilogue."""
@@ -1858,12 +1880,13 @@ def _plan_or_defer(
 
     ready: list = []
     missed: list = []
-    lost = False
+    lost = won = False
     try:
         import torch
 
         # an RTX 30 card whose Triton GEMM lost its latency check: cuBLAS serves the shapes until the race ran
         lost = bool(recs and not triton_gemm and not f16_card and _lost_defer(index))
+        won = bool(recs and triton_gemm and not f16_card and _won_defer(index))
         image_load = bool(
             recs
             and (triton_gemm or lost)
@@ -1954,6 +1977,26 @@ def _plan_or_defer(
                 len(units),
                 index,
                 defer.LOST_ENV,
+            )
+    elif units and won:
+        # no ``defer.verify``: after an idle load the winners land before any render ran on the Triton kernel
+        defer.hold(
+            index,
+            units,
+            logger,
+            before = partial(_defer_before, index),
+            after = partial(_defer_after_then_step, index, owner, logger),
+            owner = owner,
+            give_way = True,
+        )
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d starts right after the load, not "
+                "after the first image (the Triton GEMM won its latency check); until it ends they run the Triton "
+                "kernel, same output, and it gives way to the first image (%s=0 races after the first image)",
+                len(units),
+                index,
+                defer.WON_ENV,
             )
     elif units:
         defer.schedule(

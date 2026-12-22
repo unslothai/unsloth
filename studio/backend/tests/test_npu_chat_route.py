@@ -80,15 +80,16 @@ def _script(prompt: str) -> str:
     if "PYCALL" in prompt and prompt.count('"role": "tool"') < (
         2 if "PYBIG" in prompt or "PYTWO" in prompt else 1
     ):
+        # Repeating an identical Python call reuses the first result instead of filling the window.
+        turn = prompt.count('"role": "tool"')
+        code = f"print('word ' * {9000 + turn})" if "PYBIG" in prompt else "print(6*7)"
         call = {
             "index": 0,
-            "id": "call_py",
+            "id": f"call_py_{turn}" if "PYBIG" in prompt else "call_py",
             "type": "function",
             "function": {
                 "name": "python",
-                "arguments": json.dumps(
-                    {"code": "print('word ' * 9000)" if "PYBIG" in prompt else "print(6*7)"}
-                ),
+                "arguments": json.dumps({"code": code}),
             },
         }
         return (

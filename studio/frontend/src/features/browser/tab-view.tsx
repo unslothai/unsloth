@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useChatRuntimeStore } from "@/features/chat";
 import { requestFind } from "@/features/find-in-page";
 import { zoomScopeFromChord } from "@/features/interface-zoom";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
@@ -14,8 +14,10 @@ import { memo, useCallback, useEffect, useState } from "react";
 import { fileNameFromUrl, hostOf } from "./address";
 import { agentDownloadRule, stricterDownloadRule } from "./agent/agent-store";
 import { BrowserFetchError, type BrowserPage, fetchBrowserPage } from "./api";
+import { reopenClosedTab } from "./native-support";
 import { proxiedFavicon } from "./favicon";
 import { saveBrowserDownload, saveBrowserDownloadOnClick, saveLinkedFile } from "./downloads";
+import { formatSize } from "./download-format";
 import { savesFile } from "./file-kind";
 import { FileView } from "./file-view";
 import { BROWSER_FIND_TARGET, pageLoadedForFind, receiveFindResult } from "./find";
@@ -23,6 +25,8 @@ import { useBrowserHistoryStore } from "./history-store";
 import { InternalPageView } from "./internal-pages";
 import { useNativeBrowser } from "./native-view";
 import { NewTabPage } from "./new-tab-page";
+import { SurfaceTabView } from "./surface-tab";
+import { SurfaceTabIdContext } from "./surface-tab-context";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { fitZoomToPage, zoomTab } from "./zoom";
 import { frameNotice } from "./frame-message";
@@ -46,7 +50,7 @@ import { LineBox } from "@/components/ui/line-box";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean }
+  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null }
   | { status: "ready"; page: BrowserPage };
 
 const resubmits = new WeakSet<BrowserEntry>();
@@ -160,11 +164,22 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           receiveFindResult(tabId, message.count, message.active);
           break;
         case "title":
-          if (message.title) store.updateTab(tabId, { title: message.title });
+          if (message.title) {
+            store.updateTab(tabId, { title: message.title });
+            const address = pageAddress(store.tabs.find((candidate) => candidate.id === tabId));
+            if (address) useBrowserHistoryStore.getState().retitleVisit(address, message.title, loadTemporary(tabId, entry));
+          }
           break;
         case "url":
           // Same origin only, or a page could spoof the address bar.
-          if (origin && sameOrigin(message.url, origin)) store.updateTab(tabId, { displayUrl: message.url });
+          if (origin && sameOrigin(message.url, origin)) {
+            const tab = store.tabs.find((candidate) => candidate.id === tabId);
+            const moved = message.url.split("#")[0] !== pageAddress(tab)?.split("#")[0];
+            store.updateTab(tabId, { displayUrl: message.url });
+            if (message.pushed && moved) {
+              useBrowserHistoryStore.getState().recordVisit(message.url, tab?.title ?? "", loadTemporary(tabId, entry));
+            }
+          }
           break;
         case "reload":
           store.reload(tabId);
@@ -209,7 +224,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           const run = () => {
             if (key === "l") store.focusAddress();
             else if (key === "f") requestFind(BROWSER_FIND_TARGET);
-            else if (key === "t") store.newTab();
+            else if (key === "t") message.shift ? reopenClosedTab() : store.newTab();
             else if (key === "w") store.closeTab(tabId);
             else if (key === "r") store.reload(tabId);
             else if (key === "d") store.bookmarkPage();
@@ -239,23 +254,30 @@ function PageError({
   message,
   botCheck = false,
   resubmit = false,
+  sizeLimit = null,
   onRetry,
 }: {
   url: string;
   message: string;
   botCheck?: boolean;
   resubmit?: boolean;
+  sizeLimit?: number | null;
   onRetry: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const tooLarge = sizeLimit !== null;
+  const elsewhere = botCheck || tooLarge;
   return (
     <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
       <p className="text-base font-medium text-foreground">
-        {t(botCheck ? "browser.error.botCheckTitle" : "browser.error.title")}
+        {t(botCheck ? "browser.error.botCheckTitle" : tooLarge ? "browser.error.tooLargeTitle" : "browser.error.title")}
       </p>
       <p className="text-sm text-muted-foreground">
         {resubmit
           ? t("browser.error.resubmit")
+          : tooLarge
+            ? t("browser.error.tooLargeDescription", { host: hostOf(url), limit: formatSize(sizeLimit, locale) })
           : botCheck && !isTauri
             ? // The desktop app's native views pass these checks; point web users there.
               t("browser.error.botCheckDescriptionWeb", { host: hostOf(url), app: APP_MARK })
@@ -280,14 +302,14 @@ function PageError({
                 host: hostOf(url),
               })}
       </p>
-      {message ? (
+      {message && !tooLarge ? (
         <LineBox as="p" className="break-all bg-muted/60 px-3 py-2 font-mono text-xs text-muted-foreground">{message}</LineBox>
       ) : null}
       <div className="mt-1 flex gap-2">
-        <Button type="button" variant={botCheck ? "ghost" : "outline"} size="sm" onClick={onRetry}>
+        <Button type="button" variant={elsewhere ? "ghost" : "outline"} size="sm" onClick={onRetry}>
           {t("browser.error.retry")}
         </Button>
-        <Button type="button" variant={botCheck ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
+        <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
           {t("browser.openExternal")}
         </Button>
       </div>
@@ -389,6 +411,7 @@ function WebPage({
           status: "error",
           message: error instanceof Error ? error.message : String(error),
           botCheck: error instanceof BrowserFetchError && error.botCheck,
+          sizeLimit: error instanceof BrowserFetchError ? error.sizeLimit : null,
         });
         updateTab(tab.id, { loading: false, title: hostOf(url), pageError: true });
       });
@@ -398,6 +421,14 @@ function WebPage({
     };
   }, [entry, url, method, body, reloadKey, blocked, tab.id, updateTab]);
 
+  useEffect(
+    () => () => {
+      const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+    },
+    [tab.id, entry, reloadKey, updateTab],
+  );
+
   if (state.status === "loading") return <div className="size-full bg-background" />;
   if (state.status === "error") {
     return (
@@ -406,6 +437,7 @@ function WebPage({
         message={state.message}
         botCheck={state.botCheck}
         resubmit={state.resubmit}
+        sizeLimit={state.sizeLimit}
         onRetry={() => {
           if (state.resubmit) resubmits.add(entry);
           reload(tab.id);
@@ -475,6 +507,7 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       name={entry.name}
       contentType={entry.contentType}
       plainText={entry.plainText}
+      chatPage={entry.chatPage}
       scale={tab.zoom}
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
@@ -498,6 +531,10 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
         )
       ) : entry.kind === "internal" ? (
         <InternalPageView page={entry.page} tabId={tab.id} />
+      ) : entry.kind === "surface" ? (
+        <SurfaceTabIdContext.Provider value={tab.id}>
+          <SurfaceTabView entry={entry} active={active} />
+        </SurfaceTabIdContext.Provider>
       ) : (
         <LocalFile key={entry.fileId} tab={tab} />
       )}

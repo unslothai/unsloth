@@ -47,6 +47,28 @@ def test_renders_text_in_several_scripts_with_title_metadata():
         assert document.metadata["title"] == "My chat"
 
 
+def test_a_reply_quant_is_grey_and_regular_beside_the_bold_model_name():
+    body = (
+        '<section class="message assistant"><h3 class="role model-name">gemma-4-E2B-it '
+        '<span class="quant">UD-Q4_K_XL</span></h3>'
+        "<div class='content'><p>Hi</p></div></section>"
+    )
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "model": "Qwen3-0.6B"}
+    )
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        spans = {
+            span["text"].strip(): span
+            for block in document[0].get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+        }
+    name, quant, header = spans["gemma-4-E2B-it"], spans["UD-Q4_K_XL"], spans["Model: Qwen3-0.6B"]
+    assert "SemiBold" in name["font"] and "SemiBold" not in quant["font"]
+    assert quant["color"] == header["color"] == 0x595C60 != name["color"]
+
+
 @pytest.mark.parametrize("role", ["user", "system"])
 def test_typed_messages_keep_line_breaks_and_indentation(role):
     body = (

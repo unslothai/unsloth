@@ -5,9 +5,12 @@
 
 import asyncio
 import hashlib
+import importlib.util
+import inspect
 import ipaddress
 import json
 import re
+import sys
 import time
 import uuid
 from contextlib import closing
@@ -42,7 +45,10 @@ from core.inference.openai_realtime_speech import (
     openai_speech_voices,
 )
 from core.inference.providers import (
+    CLAUDE_AGENT_OFF,
     answers_decisions_only,
+    claude_agent_available,
+    claude_agent_enabled,
     get_base_url,
     get_connectable_provider_info,
     get_provider_info,
@@ -60,6 +66,7 @@ from core.inference.external_provider import (
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
+from core.inference.claude_agent import claude_agent_status
 from routes import github_copilot_auth
 from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
 from core.inference.provider_model_capabilities import (
@@ -260,6 +267,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         ),
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
+        remote_tools_only = bool(row.get("remote_tools_only")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -286,6 +294,8 @@ def _validate_share_request(
                 else "A Copilot subscription connection cannot be shared."
             ),
         )
+    if provider_type == "claude_agent":
+        raise HTTPException(status_code = 400, detail = "A Claude Agent connection cannot be shared.")
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
         raise HTTPException(
@@ -416,6 +426,53 @@ async def get_pricing_snapshot(current_subject: str = Depends(get_current_subjec
     return pricing_snapshot()
 
 
+def _require_claude_agent_access(via_api_key: bool) -> None:
+    require_ui_session(via_api_key)
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Claude Agent is available only to the installation owner."
+        )
+    if not claude_agent_enabled():
+        raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
+
+
+async def _claude_agent_status_with_sdk() -> dict:
+    status = await claude_agent_status()
+    return {
+        **status,
+        "sdk_missing": importlib.util.find_spec("claude_agent_sdk") is None,
+        "host_os": "windows" if sys.platform == "win32" else "unix",
+    }
+
+
+async def _owner_claude_agent_status(via_api_key: bool) -> dict:
+    _require_claude_agent_access(via_api_key)
+    return await _claude_agent_status_with_sdk()
+
+
+@router.get("/claude-agent/status")
+async def get_claude_agent_status(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    return await _owner_claude_agent_status(via_api_key)
+
+
+@router.post("/claude-agent/install-sdk")
+async def install_claude_agent_sdk(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    _require_claude_agent_access(via_api_key)
+    from utils import claude_agent_runtime
+
+    try:
+        await asyncio.to_thread(claude_agent_runtime.ensure_claude_agent_sdk)
+    except claude_agent_runtime.ClaudeAgentSdkUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    return await _claude_agent_status_with_sdk()
+
+
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
 @router.get("/", response_model = list[ProviderResponse])
 def list_provider_configs(
@@ -425,10 +482,12 @@ def list_provider_configs(
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
     responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    hide_claude_agent = not claude_agent_available()
     return [
         response
         for response in responses
-        if not (
+        if not (hide_claude_agent and response.provider_type == "claude_agent")
+        and not (
             response.provider_type == "github_copilot"
             and response.auth_status == "disconnected"
             and not response.models
@@ -446,6 +505,11 @@ async def create_provider_config(
     """Create a saved provider configuration and optional encrypted API key."""
 
     require_ui_session(via_api_key)
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        payload = payload.model_copy(
+            update = {"base_url": None, "encrypted_api_key": None, "extra_headers": {}}
+        )
     info = get_connectable_provider_info(payload.provider_type)
     if info is None:
         raise HTTPException(
@@ -505,6 +569,7 @@ async def create_provider_config(
             extra_headers = payload.extra_headers,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
             auto_compact_tokens = payload.auto_compact_tokens,
             first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
@@ -534,6 +599,18 @@ async def update_provider_config(
 
     require_ui_session(via_api_key)
     existing = _own_provider_or_error(provider_id)
+    if existing["provider_type"] == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        ignored = {"base_url", "encrypted_api_key", "clear_api_key", "extra_headers"}
+        payload = payload.model_copy(
+            update = {
+                "base_url": None,
+                "encrypted_api_key": None,
+                "clear_api_key": False,
+                "extra_headers": None,
+            }
+        )
+        payload.model_fields_set.difference_update(ignored)
     _validate_share_request(
         payload.shared if payload.shared is not None else existing.get("shared"),
         existing["provider_type"],
@@ -621,6 +698,7 @@ async def update_provider_config(
         "extra_headers",
         "shared",
         "request_usage",
+        "remote_tools_only",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -663,6 +741,7 @@ async def update_provider_config(
             api_type = payload.api_type,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
@@ -706,11 +785,12 @@ async def update_provider_config(
         extra_headers = existing.get("extra_headers") or {},
         shared = bool(existing.get("shared")),
         request_usage = bool(existing.get("request_usage")),
+        remote_tools_only = bool(existing.get("remote_tools_only")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared", "request_usage"):
+        if field in ("is_enabled", "shared", "request_usage", "remote_tools_only"):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -1243,6 +1323,15 @@ async def test_provider(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
+    if payload.provider_type == "claude_agent":
+        status = await _owner_claude_agent_status(via_api_key)
+        if not status["ready"]:
+            return ProviderTestResult(success = False, message = status["message"])
+        return ProviderTestResult(
+            success = True,
+            message = f"Signed in ({status['account']}), Claude Code {status['version']}.",
+        )
+
     if payload.provider_type == "github_copilot":
         api_key = await github_copilot_auth.resolve_access(
             payload.provider_id,
@@ -1636,6 +1725,37 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     return [name for name in values if isinstance(name, str) and name]
 
 
+def _model_field(model, key: str):
+    return model.get(key) if isinstance(model, dict) else getattr(model, key, None)
+
+
+async def _claude_agent_model_infos() -> list[ProviderModelInfo]:
+    from core.inference import claude_agent
+
+    lister = getattr(claude_agent, "claude_agent_models", None)
+    if lister is None:
+        return []
+    models = lister()
+    if inspect.isawaitable(models):
+        models = await models
+    infos = []
+    for model in models or []:
+        model_id = model if isinstance(model, str) else _model_field(model, "id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        display_name = None if isinstance(model, str) else _model_field(model, "display_name")
+        context_window = None if isinstance(model, str) else _model_field(model, "context_window")
+        infos.append(
+            ProviderModelInfo(
+                id = model_id,
+                display_name = display_name or model_id,
+                context_length = context_window if isinstance(context_window, int) else None,
+                owned_by = "anthropic",
+            )
+        )
+    return infos
+
+
 def _ollama_embedding_only(model: dict) -> bool:
     names = _model_capability_names(model) or []
     return "embedding" in names and "completion" not in names
@@ -1762,6 +1882,12 @@ async def list_provider_models(
             status_code = 400,
             detail = f"Unknown provider type: {payload.provider_type}",
         )
+
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        listed = await _claude_agent_model_infos()
+        if listed:
+            return [m for m in listed if shared_models is None or m.id in shared_models]
 
     if payload.provider_type == "github_copilot":
         api_key = await github_copilot_auth.resolve_access(

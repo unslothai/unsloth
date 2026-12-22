@@ -1235,7 +1235,8 @@ def chunks_by_id(conn: sqlite3.Connection, ids) -> dict:
     placeholders = ",".join("?" * len(ids))
     rows = conn.execute(
         f"SELECT c.id, c.text, c.document_id, c.chunk_index, c.page_number, "
-        f"c.source_page_index, d.filename, d.archive_ordinal, d.created_at, "
+        f"c.source_page_index, c.page_char_start, c.page_char_end, "
+        f"d.filename, d.archive_ordinal, d.created_at, "
         f"d.rowid AS document_rowid "
         f"FROM chunks c JOIN documents d ON d.id=c.document_id "
         f"WHERE c.id IN ({placeholders}) AND NOT EXISTS "

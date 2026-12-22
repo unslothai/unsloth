@@ -8,6 +8,7 @@ fall back to released bf16 encoder."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from functools import lru_cache
 from typing import Any, Optional
@@ -2053,3 +2054,60 @@ def install_h3_te_read_capture(
     if logger is not None:
         logger.info("video.h3_te_read_capture: on (keeps hidden_states[%d] only)", layer)
     return True
+
+
+def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
+    """After a Stop, return encoder parts left on the GPU to host memory and restart the recorded layer order.
+    Later encodes are correct without this; it only frees that memory."""
+    from .diffusion_memory import _offload_groups
+
+    target = getattr(text_encoder, "model", None)
+    if target is None:
+        return
+    try:
+        groups = _offload_groups(target)
+        if not groups:
+            return
+        lazy = target._diffusers_hook.hooks.get("lazy_prefetch_group_offloading")
+        if lazy is not None:
+            lazy.execution_order.clear()
+        for stream in {id(g.stream): g.stream for g in groups if g.stream is not None}.values():
+            stream.synchronize()
+        for group in groups:
+            group.offload_()
+    except Exception as exc:  # noqa: BLE001 -- the Stop itself must still end the request
+        if logger is not None:
+            logger.warning("video.h3_te_stop: conditioner not reset after a Stop: %s", exc)
+
+
+@contextlib.contextmanager
+def h3_te_stop_scope(
+    pipe: Any,
+    check_cancel: Any,
+    *,
+    logger: Any = None,
+):
+    text_encoder = getattr(pipe, "text_encoder", None)
+    model = getattr(text_encoder, "model", None)
+    vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
+    layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
+    stopped = False
+
+    def before_layer(_module: Any, _args: Any) -> None:
+        nonlocal stopped
+        try:
+            check_cancel()
+        except BaseException:
+            stopped = True
+            raise
+
+    handles: list = []
+    try:
+        for layer in (*vision, *layers):
+            handles.append(layer.register_forward_pre_hook(before_layer))
+        yield
+    finally:
+        for handle in handles:
+            handle.remove()
+        if stopped:
+            settle_h3_te_offload(text_encoder, logger = logger)
