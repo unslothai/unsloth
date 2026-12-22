@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A finalizer that logs, collected while its thread holds a lock on the logging path, must not hang Studio.
-
-Each case forces the collection inside the lock, in a subprocess: with a plain Lock the thread waits for itself."""
+"""A finalizer that logs while its thread holds a logging lock must not hang Studio; a plain Lock would."""
 
 from __future__ import annotations
 
@@ -86,7 +84,7 @@ leave(lambda: log.info("finalizer"))
 run(lambda: (log.info("first /secret/model.gguf"), log.info("second")))
 """
 
-# The session log: a write from inside append() (the caller's side) or from inside the writer thread's join.
+# WHERE picks the thread that collects: in append() (caller) or in __iter__ (the writer's join).
 _FILE = """
 import run as studio_run
 
@@ -122,7 +120,7 @@ sys.stdout.write(out.getvalue())
 sys.stdout.flush()
 """
 
-# The collection falls between the writer finding its queue empty and waiting: nobody hears that write's notify.
+# Collect after the writer sees an empty queue, before it waits: that write's notify is lost.
 _WAIT = """
 import run as studio_run
 
@@ -156,7 +154,7 @@ def work():
 run(work)
 """
 
-# The writer thread collects under its own lock while another thread prints and waits for that lock.
+# Writer collects holding its lock while another thread holds _STDOUT_LOCK and waits for the writer's lock.
 _CROSSED = """
 import time
 import run as studio_run
@@ -199,7 +197,6 @@ real.write(out.getvalue())
 real.flush()
 """
 
-# The last batch after a close() that timed out on a stuck disk.
 _CLOSED = """
 import run as studio_run
 

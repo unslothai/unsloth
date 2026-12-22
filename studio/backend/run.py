@@ -1779,7 +1779,7 @@ class _AsyncLogFile:
         self._closed = False
         self._dropped = 0
         self._dropped_total = 0
-        # Condition's own lock is reentrant: a finalizer collected under it can write to stderr on this thread.
+        # Condition's default RLock: a finalizer collected under it can write to stderr from this thread.
         self._cond = threading.Condition()
         stdout_file_writers.append(self)
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)

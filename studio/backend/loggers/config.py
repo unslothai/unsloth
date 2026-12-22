@@ -358,8 +358,7 @@ def quiet_third_party_progress_bars() -> None:
 
 # Reentrant: a collection inside the write can run a finalizer that logs on this thread.
 _STDOUT_LOCK = threading.RLock()
-# File writers behind stdout. Their lock is taken under _STDOUT_LOCK, so a finalizer that logs while its thread holds
-# one must not wait for _STDOUT_LOCK: it leaves the line to the thread that is printing.
+# Writer locks are taken under _STDOUT_LOCK: a finalizer logging while holding one must queue, not wait.
 stdout_file_writers: list = []
 _left_lines: deque = deque()
 
@@ -381,12 +380,11 @@ def _print_line(stream, message: str) -> None:
     try:
         stream.write(message + "\n")
     except UnicodeEncodeError:
-        # A stream that kept the strict handler (no reconfigure) on a non-UTF console: escape, do not raise.
         from .stream_encoding import encodable
         try:
             stream.write(encodable(message, stream) + "\n")
         except UnicodeEncodeError:
-            # A wrapper reporting a wider encoding than the stream that failed underneath: plain ASCII.
+            # Wrapper reports a wider encoding than the stream beneath it: plain ASCII.
             stream.write(message.encode("ascii", "backslashreplace").decode("ascii") + "\n")
     stream.flush()
 

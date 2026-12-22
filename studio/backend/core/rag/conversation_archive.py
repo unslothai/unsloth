@@ -551,8 +551,7 @@ def _embed_pending_chunks(
     return prefix, identity or embeddings.embedding_identity(model_name), cancelled, error
 
 
-# Reentrant: the finalizer of an unclosed gated_async_client takes it, on whichever thread collects, and can
-# empty _noted_branches under a holder.
+# Reentrant: an unclosed gated_async_client's finalizer can take it on a thread already holding it.
 _gap = threading.RLock()
 _inference_depth = 0
 _noted_branches: dict = {}
