@@ -10,6 +10,8 @@ mod browser_context_downloads;
 mod browser_downloads;
 #[cfg(target_os = "macos")]
 mod browser_layer;
+#[cfg(target_os = "macos")]
+mod browser_load_errors;
 mod browser_open_with;
 mod browser_proxy;
 #[cfg(target_os = "linux")]
