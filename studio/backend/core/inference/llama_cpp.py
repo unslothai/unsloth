@@ -42247,12 +42247,9 @@ class LlamaCppBackend:
                             floor_ctx,
                         )
 
-                    def _host_input_bytes_now(
-                        weights: int, on: Optional[Iterable[int]] = None
-                    ) -> int:
-                        # ``on``: the launch's devices (default all); an excluded APU does not count.
-                        _ids = [i for i, _f in gpus] if on is None else list(on)
-                        if not (
+                    def _own_vram(_ids: list) -> bool:
+                        """Whether every one of these GPUs has memory apart from host RAM."""
+                        return bool(
                             _ids
                             and _integrated_gpus.isdisjoint(_ids)
                             and _shared_gpu_ids.isdisjoint(_ids)
@@ -42264,7 +42261,14 @@ class LlamaCppBackend:
                                     LlamaCppBackend._integrated_cuda_mask_key(), ()
                                 )
                             ).intersection(_ids)
-                        ):
+                        )
+
+                    def _host_input_bytes_now(
+                        weights: int, on: Optional[Iterable[int]] = None
+                    ) -> int:
+                        # ``on``: the launch's devices (default all); an excluded APU does not count.
+                        _ids = [i for i, _f in gpus] if on is None else list(on)
+                        if not _own_vram(_ids):
                             return 0
                         # A streamed table stays on the host whatever -ot says.
                         _inp_extras = (
@@ -42503,6 +42507,10 @@ class LlamaCppBackend:
                             fast_mla = _arch_has_fast_mla_mtp(getattr(self, "_architecture", None)),
                         )
                         _mm_ctx_cost = None
+                        # Host RAM is the same memory on an integrated GPU: the move frees nothing there.
+                        _mm_ctx_cpu_ok = _mm_chain_snap[
+                            1
+                        ] <= _MMPROJ_CTX_CPU_MAX_BYTES and _own_vram([i for i, _f in gpus])
                         if (
                             not explicit_ctx
                             and not _mm_needs_fit
@@ -42727,11 +42735,7 @@ class LlamaCppBackend:
                                     _mm_cost = None
                             else:
                                 _mm_cost = None
-                            if (
-                                _mm_cost
-                                and (_mm_small_orig[1] if _mm_small_orig else mmproj_size)
-                                <= _MMPROJ_CTX_CPU_MAX_BYTES
-                            ):
+                            if _mm_cost and _mm_ctx_cpu_ok:
                                 if _mm_small_orig is not None:
                                     launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx, _mm_cost)
@@ -42825,7 +42829,7 @@ class LlamaCppBackend:
                                     _small = _mm_small_keeping_ctx(_p, _sz)
                                     if _small:
                                         return (_small[0], "gpu")
-                                    if _mm_chain_snap[1] <= _MMPROJ_CTX_CPU_MAX_BYTES:
+                                    if _mm_ctx_cpu_ok:
                                         return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
