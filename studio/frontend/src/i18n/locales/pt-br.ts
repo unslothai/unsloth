@@ -1166,8 +1166,6 @@ export const ptBR = {
     },
     navigation: {
       newChat: "Novo chat",
-      returnToChat: "Voltar ao chat",
-      returnToChats: "Voltar aos {count} chats",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
       chatUnread: "Não lida",

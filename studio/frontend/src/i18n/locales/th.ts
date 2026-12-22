@@ -1211,8 +1211,6 @@ export const th = {
     },
     navigation: {
       newChat: "แชทใหม่",
-      returnToChat: "กลับไปที่แชท",
-      returnToChats: "กลับไปที่แชท {count} รายการ",
       chatGenerating: "กำลังสร้าง",
       chatAwaitingApproval: "กำลังรอการอนุมัติ",
       chatUnread: "ยังไม่ได้อ่าน",
