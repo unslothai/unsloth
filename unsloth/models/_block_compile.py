@@ -10,6 +10,7 @@ import importlib
 import inspect
 import os
 import re
+import statistics
 import sys
 import time
 import types
@@ -610,6 +611,19 @@ def _new_cudagraph_state():
         "kept": weakref.WeakSet(),
         "gc_kinds": weakref.WeakSet(),
         "shared_kv_writes": 0,
+        "plan": _new_shape_plan(),
+    }
+
+
+# What auto mode saw before its verdict. first: shape to the layer whose call starts a forward pass at that shape;
+# uses: passes per shape; seen: passes in all; blocks: most block calls in one pass (calls: in this one).
+def _new_shape_plan():
+    return {
+        "first": {},
+        "uses": {},
+        "seen": 0,
+        "calls": 0,
+        "blocks": 1,
     }
 
 
@@ -1014,6 +1028,7 @@ def install_bucket_collator(trainer):
     """Called as a Trainer builds its train dataloader: wraps a padded (not padding-free) collator.
     The caller restores `trainer.data_collator` once the dataloader is built."""
     try:
+        _TRAINER[0] = weakref.ref(trainer)
         collator = getattr(trainer, "data_collator", None)
         args = getattr(trainer, "args", None)
         if (
@@ -2084,6 +2099,240 @@ def _graph_memory_need(total):
     return max(_AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * total)
 
 
+# Recording one batch shape takes a second or more (every block's forward and backward, warmed up and captured), a
+# replay saves milliseconds per block: graphs go on once the forward passes the run still has pay for the graphs of
+# the shapes seen so far, _SHAPE_PAYBACK times over (once over when the run has one shape: nothing to guess), and for
+# compiling the graphed blocks. Then every shape is recorded: a shape left out would need plain memory next to the
+# graph pool. UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
+try:
+    _SHAPE_PAYBACK = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK"]))
+except (KeyError, ValueError):
+    _SHAPE_PAYBACK = 1.5
+# Seconds a replayed block saves per pass (forward and backward) for each second its launches outlast the GPU.
+# Measured 1.2 to 1.8 on an RTX 4090 (Qwen3-0.6B, LoRA and QLoRA, padded and packed).
+_SAVING_PER_LAUNCH = 1.2
+# Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
+_GRAPH_SECONDS = {True: 0.012, False: 0.036}
+# Compiling the graphed blocks takes 0.5 (LoRA) to 0.6 (QLoRA) of the seconds compiled so far on an RTX 4090. Several
+# shapes must clear twice that: their shares are guessed from a few passes.
+_GRAPH_COMPILE_SHARE = 0.5
+_SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
+_SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
+_FORWARDS_UNKNOWN = (
+    240  # forward passes assumed left without a Trainer (60 steps of 4 micro batches)
+)
+# compile: seconds dynamo / Inductor spent compiling; graphs, seconds: captured graphs and the time they took.
+_GRAPH_COSTS = {"compile": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
+_TRAINER = [None]
+
+
+def _watch_compile_time():
+    """Sums compile seconds through dynamo's own start / end callbacks (graph captures count separately)."""
+    if getattr(_watch_compile_time, "on", False):
+        return
+    try:
+        from torch._dynamo.callback import CallbackTrigger, callback_handler
+
+        def started(args):
+            if args.callback_trigger is not CallbackTrigger.CUDAGRAPH_RECORDING:
+                _GRAPH_COSTS["started"] = time.perf_counter()
+
+        def ended(args):
+            t, _GRAPH_COSTS["started"] = _GRAPH_COSTS["started"], None
+            if t is not None:
+                _GRAPH_COSTS["compile"] += time.perf_counter() - t
+
+        callback_handler.register_start_callback(started)
+        callback_handler.register_end_callback(ended)
+        _watch_compile_time.on = True
+    except Exception:
+        pass
+
+
+# A capture looks up every input and output of its graph among all outputs of the graphs before it on the path, one
+# Python call per output: with a forward pass of kept layers on the path that scan is most of a capture's time. The
+# lookups below go by data pointer and return the same answers. UNSLOTH_BLOCK_CUDAGRAPHS_FAST_RECORD=0 keeps torch's.
+_FAST_RECORD = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FAST_RECORD", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+_PATH_POINTERS = [
+    None,
+    None,
+]  # the node being recorded (weak) and its ancestors' outputs by data pointer
+
+
+def _path_pointers(node):
+    ref, index = _PATH_POINTERS
+    if ref is None or ref() is not node:
+        index = {}
+        for depth, refs in enumerate(node.path_weakrefs[:-1]):
+            for i, ref in enumerate(refs):
+                if ref is not None:
+                    index.setdefault(ref.data_ptr(), []).append((depth, i))
+        _PATH_POINTERS[:] = weakref.ref(node), index
+    return index
+
+
+def _path_outputs_at(node, tensor):
+    """(depth, index) of every output on the node's path at the tensor's data pointer, in path order."""
+    pointer = tensor.untyped_storage().data_ptr()
+    yield from _path_pointers(node).get(pointer, ())
+    for i, ref in enumerate(node.path_weakrefs[-1] if node.path_weakrefs else ()):
+        if ref is not None and ref.data_ptr() == pointer:
+            yield len(node.path_weakrefs) - 1, i
+
+
+def _is_recorded_tensor(self, t):
+    return next(_path_outputs_at(self, t), None) is not None
+
+
+def _live_recorded_alias(self, t):
+    for depth, i in _path_outputs_at(self, t):
+        if self.path_weakrefs[depth][i]() is not None:
+            return depth, i
+    return None
+
+
+def _same_path_lookups(node_type, wrapper):
+    """The two lookups agree with torch's on a small path with live, dead, missing and shared outputs."""
+    tensors = [torch.empty(8) for _ in range(6)]
+    node = object.__new__(node_type)
+    node.path_weakrefs = [
+        [wrapper(tensors[0]), None, wrapper(tensors[1])],
+        [wrapper(tensors[1]), wrapper(tensors[2])],
+        [wrapper(tensors[3])],
+    ]
+    gone = tensors[2].data_ptr()
+    del tensors[2]
+    probes = [*tensors, tensors[0][2:], torch.empty(8)]
+    recorded, alias = (
+        node_type._is_cuda_graph_recorded_tensor,
+        node_type._is_alias_of_live_recorded_tensor,
+    )
+    dead = types.SimpleNamespace(
+        untyped_storage = lambda: types.SimpleNamespace(data_ptr = lambda: gone)
+    )
+    same = all(
+        recorded(node, t) == _is_recorded_tensor(node, t)
+        and alias(node, t) == _live_recorded_alias(node, t)
+        for t in [*probes, dead]
+    )
+    _PATH_POINTERS[:] = None, None
+    return same
+
+
+def _install_fast_path_lookups():
+    if not _FAST_RECORD:
+        return
+    try:
+        from torch._inductor.cudagraph_trees import CUDAGraphNode, StorageWeakRefWrapper
+        if _same_path_lookups(CUDAGraphNode, StorageWeakRefWrapper):
+            CUDAGraphNode._is_cuda_graph_recorded_tensor = _is_recorded_tensor
+            CUDAGraphNode._is_alias_of_live_recorded_tensor = _live_recorded_alias
+    except Exception:
+        pass
+
+
+def _watch_graph_captures():
+    """Times every warmup and capture of the cudagraph tree, so the cost of a shape is this machine's own."""
+    if getattr(_watch_graph_captures, "on", False):
+        return
+    try:
+        from torch._inductor.cudagraph_trees import CUDAGraphTreeManager as manager
+
+        def timed(method, captured):
+            @functools.wraps(method)
+            def wrapper(*args, **kwargs):
+                t = time.perf_counter()
+                try:
+                    return method(*args, **kwargs)
+                finally:
+                    _GRAPH_COSTS["seconds"] += time.perf_counter() - t
+                    _GRAPH_COSTS["graphs"] += captured
+                    _PATH_POINTERS[:] = None, None
+
+            return wrapper
+
+        record, warmup = manager.record_function, manager.run_eager
+        manager.record_function, manager.run_eager = timed(record, 1), timed(warmup, 0)
+        _watch_graph_captures.on = True
+        _install_fast_path_lookups()
+    except Exception:
+        pass
+
+
+def _forwards_left():
+    """Forward passes the running Trainer still has (None: no Trainer, or its length is unknown)."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    try:
+        steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
+        return steps * max(1, int(trainer.args.gradient_accumulation_steps)) if steps > 0 else None
+    except Exception:
+        return None
+
+
+def _note_shape_use(layer, shape):
+    """Counts a block call before the verdict (not a checkpoint recompute, not the trial)."""
+    if _IN_TRIAL[0] or torch._C._current_graph_task_id() != -1:
+        return
+    plan = _CUDAGRAPH_STATE["plan"]
+    first = plan["first"].get(shape)
+    if first is None or first() is None:
+        plan["first"][shape] = weakref.ref(layer)
+    elif first() is not layer:
+        plan["calls"] += 1
+        plan["blocks"] = max(plan["blocks"], plan["calls"])
+        return
+    plan["calls"] = 1
+    plan["seen"] += 1
+    plan["uses"][shape] = plan["uses"].get(shape, 0) + 1
+
+
+def _shape_gain(shape):
+    """(seconds the rest of the run saves by replaying `shape`, seconds recording it costs on every rank)."""
+    plan = _CUDAGRAPH_STATE["plan"]
+    left = _forwards_left()
+    if left is None:
+        left = max(_FORWARDS_UNKNOWN, plan["seen"])
+    blocks = plan["blocks"]
+    uses = plan["uses"].get(shape, 0)
+    if len(plan["uses"]) > 1:
+        # A few passes overrate the shapes they happen to hold, and one seen once may never come back.
+        uses = uses - 0.5 if uses > 1 else 0
+    uses = left * uses / max(1, plan["seen"])
+    graphs = _GRAPH_COSTS["graphs"]
+    each = (
+        _GRAPH_COSTS["seconds"] / graphs if graphs >= 2 * blocks else _GRAPH_SECONDS[_FAST_RECORD]
+    )
+    # Two of the uses are the warmup and the capture.
+    gain = max(0.0, uses - 2) * blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
+    return gain, 2 * blocks * each * _ranks_waiting()
+
+
+def _payback():
+    return _SHAPE_PAYBACK if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else min(1.0, _SHAPE_PAYBACK)
+
+
+def _ranks_waiting():
+    """Ranks whose batch shapes differ compile and record at different steps, and the others wait each time."""
+    return max(1, _auto_world()) if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1
+
+
+def _run_pays_for_graphs():
+    """Whether the shapes seen while probing pay for compiling the graphed blocks."""
+    if _SHAPE_PAYBACK <= 0:
+        return True
+    net = 0.0
+    for shape in _CUDAGRAPH_STATE["plan"]["uses"]:
+        gain, cost = _shape_gain(shape)
+        net += gain - _payback() * cost
+    share = _GRAPH_COMPILE_SHARE * (2 if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1)
+    return net > share * _GRAPH_COSTS["compile"] * _ranks_waiting()
+
+
 def _auto_note(message):
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
         _rank0_note("auto", message)
@@ -2825,6 +3074,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if outside:
         return "plain"
+    if auto["decision"] != "on":
+        _note_shape_use(layer, shape)
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
             if session:
@@ -2833,6 +3084,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             auto["first"] = None
             return "graphs"
         auto["passes"] += 1
+        if auto.get("detail") and auto["decision"] is None:
+            _auto_settle(auto)
     if auto["passes"] > _AUTO_WARMUP_PASSES and len(auto["host"]) < _AUTO_MEASURE_CALLS:
         return "measure"
     return "plain"
@@ -2854,6 +3107,22 @@ def _auto_decide(auto, device):
     need = _graph_memory_need(total)
     if free < need:
         _auto_off(auto, f"{free / 2**30:.1f} GiB free")
+        return
+    # Per block and forward pass, median: the first timed call can include one-off setup.
+    host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
+    auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
+    auto["detail"] = detail
+    _auto_settle(auto)
+
+
+def _auto_settle(auto):
+    """Launch-bound blocks: on once the run pays for its graphs. One shape is judged at once; several take up to
+    _SHORT_RUN_PASSES passes to show how often each comes back."""
+    detail = auto["detail"]
+    plan = _CUDAGRAPH_STATE["plan"]
+    if not _run_pays_for_graphs():
+        if (len(plan["uses"]) == 1 or plan["seen"] >= _SHORT_RUN_PASSES) and _forwards_left():
+            _auto_off(auto, _SHORT_RUN_WHY)
         return
     auto["decision"] = "on"
     auto["note"] = (
@@ -5058,6 +5327,8 @@ def _wrap(
     # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
     # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
+    if auto:
+        _watch_compile_time()
     if graphs:
         plain = torch.compile(
             original,
@@ -5216,6 +5487,7 @@ def _wrap(
 
     def graphed():
         if graphed_box[0] is None:
+            _watch_graph_captures()
             options = {**compile_options, "triton.cudagraphs": True}
             backend = _block_backend(options)
             owned = {} if backend is None else {"backend": backend}
