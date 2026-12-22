@@ -805,7 +805,30 @@ def test_refused_and_oversized_fetches_are_a_bad_gateway(monkeypatch, result, de
     _fetch(monkeypatch, result)
     with pytest.raises(HTTPException) as caught:
         _call()
-    assert caught.value.status_code == 502 and detail in caught.value.detail
+    shown = caught.value.detail
+    assert caught.value.status_code == 502
+    assert detail in (shown["message"] if isinstance(shown, dict) else shown)
+
+
+@pytest.mark.parametrize(
+    "result, limit",
+    [
+        (
+            (f"(content exceeds the {browser_mod._MAX_BROWSER_FETCH_BYTES} byte limit)", "", ""),
+            browser_mod._MAX_BROWSER_FETCH_BYTES,
+        ),
+        (("(compressed content exceeds the 1000 byte limit)", b"", ""), 1000),
+        (
+            (None, b"x" * (browser_mod._MAX_BROWSER_HTML_BYTES + 1), "text/html"),
+            browser_mod._MAX_BROWSER_HTML_BYTES,
+        ),
+    ],
+)
+def test_an_answer_over_the_limit_says_so_and_how_much_fits(monkeypatch, result, limit):
+    _fetch(monkeypatch, result)
+    with pytest.raises(HTTPException) as caught:
+        _call()
+    assert caught.value.detail["sizeLimit"] == limit
 
 
 def test_fetches_run_in_their_own_pool(monkeypatch):

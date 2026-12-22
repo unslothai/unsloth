@@ -239,6 +239,9 @@ export const th = {
     reload: "โหลดซ้ำ",
     more: "เพิ่มเติม",
     addressPlaceholder: "ค้นหาหรือป้อน URL",
+    addressSuggestions: "คำแนะนำ",
+    searchWeb: "ค้นหา ‘{query}’ บนเว็บ",
+    switchToTab: "สลับไปที่แท็บ",
     local: "ภายในเครื่อง",
     browserUse: {
       label: "การใช้เบราว์เซอร์",
@@ -268,6 +271,7 @@ export const th = {
       unmute: "เปิดเสียงแท็บ",
       close: "ปิด",
       closeRight: "ปิดแท็บทางขวา",
+      reopenClosed: "เปิดแท็บที่ปิดไปอีกครั้ง",
       pageOptions: "ตัวเลือกหน้า",
     },
     siteInfo: {
@@ -288,7 +292,6 @@ export const th = {
     },
     tools: "เครื่องมือ",
     recents: "ล่าสุด",
-    website: "เว็บไซต์",
     recentNewer: "ใหม่กว่า",
     recentOlder: "เก่ากว่า",
     openExternal: "เปิดในเบราว์เซอร์ของระบบ",
@@ -649,6 +652,8 @@ export const th = {
         "{host} ขอให้ผู้เข้าชมพิสูจน์ว่าเป็นมนุษย์ ซึ่งมุมมองในแอปไม่สามารถทำได้ที่นี่ เปิดในเบราว์เซอร์ของคุณแทน",
       botCheckDescriptionWeb:
         "{host} ขอให้ผู้เข้าชมพิสูจน์ว่าเป็นมนุษย์ ซึ่งมุมมองในแอปไม่สามารถทำได้ที่นี่ เปิดในเบราว์เซอร์ของคุณ หรือใน {app} ซึ่งเปิดหน้านี้ได้",
+      tooLargeTitle: "ใหญ่เกินกว่าจะเปิดที่นี่",
+      tooLargeDescription: "{host} ส่งข้อมูลมากกว่า {limit} ซึ่งเป็นขนาดสูงสุดที่มุมมองนี้เปิดได้ โปรดเปิดในเบราว์เซอร์ของคุณแทน",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "หน้านี้มาจากแบบฟอร์ม การโหลดอีกครั้งจะส่งแบบฟอร์มซ้ำ ซึ่งอาจทำให้การดำเนินการเดิมเกิดขึ้นซ้ำ",
@@ -1961,6 +1966,10 @@ export const th = {
         newBrowserTab: {
           label: "แท็บเบราว์เซอร์ใหม่",
           description: "เปิดแท็บใหม่ในเบราว์เซอร์ข้างแชท",
+        },
+        reopenBrowserTab: {
+          label: "เปิดแท็บที่ปิดไปอีกครั้ง",
+          description: "นำแท็บล่าสุดที่คุณปิดในเบราว์เซอร์ข้างแชทกลับมา",
         },
         toggleBrowserFullView: {
           label: "สลับมุมมองเต็มของเบราว์เซอร์",

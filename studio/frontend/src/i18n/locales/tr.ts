@@ -242,6 +242,9 @@ export const tr = {
     reload: "Yeniden yükle",
     more: "Diğer",
     addressPlaceholder: "Arayın veya bir URL girin",
+    addressSuggestions: "Öneriler",
+    searchWeb: "Web'de ‘{query}’ ara",
+    switchToTab: "Sekmeye geç",
     local: "Yerel",
     browserUse: {
       label: "Tarayıcı kullanımı",
@@ -272,6 +275,7 @@ export const tr = {
       unmute: "Sekmenin sesini aç",
       close: "Kapat",
       closeRight: "Sağdaki sekmeleri kapat",
+      reopenClosed: "Kapatılan sekmeyi yeniden aç",
       pageOptions: "Sayfa seçenekleri",
     },
     siteInfo: {
@@ -292,7 +296,6 @@ export const tr = {
     },
     tools: "Araçlar",
     recents: "Son Kullanılanlar",
-    website: "Web sitesi",
     recentNewer: "Daha yeni",
     recentOlder: "Daha eski",
     openExternal: "Sistem tarayıcısında aç",
@@ -671,6 +674,8 @@ export const tr = {
         "{host}, ziyaretçilerden insan olduklarını kanıtlamalarını istiyor; uygulama içi görünüm bunu burada yapamaz. Bunun yerine tarayıcınızda açın.",
       botCheckDescriptionWeb:
         "{host}, ziyaretçilerden insan olduklarını kanıtlamalarını istiyor; uygulama içi görünüm bunu burada yapamaz. Tarayıcınızda veya sayfayı açabilen {app} uygulamasında açın.",
+      tooLargeTitle: "Burada açmak için çok büyük",
+      tooLargeDescription: "{host}, bu görünümün açabileceği en yüksek boyut olan {limit} sınırından fazlasını gönderdi. Bunun yerine tarayıcınızda açın.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Bu sayfa bir formdan geldi. Yeniden yüklemek formu tekrar gönderir ve yaptığı işlemi yineleyebilir.",
@@ -2028,6 +2033,10 @@ export const tr = {
         newBrowserTab: {
           label: "Yeni tarayıcı sekmesi",
           description: "Sohbetin yanındaki tarayıcıda yeni bir sekme açın",
+        },
+        reopenBrowserTab: {
+          label: "Kapatılan sekmeyi yeniden aç",
+          description: "Sohbetin yanındaki tarayıcıda kapattığınız son sekmeyi geri getirin",
         },
         toggleBrowserFullView: {
           label: "Tarayıcı tam görünümünü aç/kapat",

@@ -234,6 +234,9 @@ export const es = {
     reload: "Recargar",
     more: "Más",
     addressPlaceholder: "Busca o escribe una URL",
+    addressSuggestions: "Sugerencias",
+    searchWeb: "Buscar ‘{query}’ en la web",
+    switchToTab: "Ir a la pestaña",
     local: "Local",
     browserUse: {
       label: "Uso del navegador",
@@ -263,6 +266,7 @@ export const es = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
+      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const es = {
     },
     tools: "Herramientas",
     recents: "Recientes",
-    website: "Sitio web",
     recentNewer: "Más recientes",
     recentOlder: "Más antiguos",
     openExternal: "Abrir en el navegador del sistema",
@@ -619,6 +622,8 @@ export const es = {
       botCheckTitle: "Este sitio comprueba que usas un navegador real",
       botCheckDescription: "{host} pide a los visitantes que demuestren que son personas, y la vista de la app no puede hacerlo aquí. Ábrelo en tu navegador.",
       botCheckDescriptionWeb: "{host} pide a los visitantes que demuestren que son personas, y la vista de la app no puede hacerlo aquí. Ábrelo en tu navegador o en la app {app}, que sí puede abrirlo.",
+      tooLargeTitle: "Demasiado grande para abrirlo aquí",
+      tooLargeDescription: "{host} ha enviado más de {limit}, el máximo que esta vista puede abrir. Ábrelo en tu navegador.",
       desktopApp: "Unsloth Desktop",
       resubmit: "Esta página proviene de un formulario. Volver a cargarla envía el formulario de nuevo, lo que podría repetir lo que hizo.",
       upload: "Las subidas de archivos no funcionan en esta vista. Abre la página en el navegador del sistema para enviarla.",
@@ -1906,6 +1911,10 @@ export const es = {
         newBrowserTab: {
           label: "Nueva pestaña del navegador",
           description: "Abrir una pestaña nueva en el navegador junto al chat",
+        },
+        reopenBrowserTab: {
+          label: "Volver a abrir la pestaña cerrada",
+          description: "Recuperar la última pestaña que cerraste en el navegador junto al chat",
         },
         toggleBrowserFullView: {
           label: "Alternar vista completa del navegador",

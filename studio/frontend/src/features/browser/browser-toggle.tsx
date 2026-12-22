@@ -70,6 +70,14 @@ export function BrowserToggleButton({
     { enabled: active },
   );
   useShortcut(
+    "reopenBrowserTab",
+    (event) => {
+      event.preventDefault();
+      useBrowserStore.getState().reopenTab();
+    },
+    { enabled: active },
+  );
+  useShortcut(
     "toggleBrowserFullView",
     (event) => {
       event.preventDefault();

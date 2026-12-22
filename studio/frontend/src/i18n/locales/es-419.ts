@@ -243,6 +243,9 @@ export const es419 = {
     reload: "Recargar",
     more: "Más",
     addressPlaceholder: "Busca o escribe una URL",
+    addressSuggestions: "Sugerencias",
+    searchWeb: "Buscar ‘{query}’ en la web",
+    switchToTab: "Ir a la pestaña",
     local: "Local",
     browserUse: {
       label: "Uso del navegador",
@@ -273,6 +276,7 @@ export const es419 = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
+      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -293,7 +297,6 @@ export const es419 = {
     },
     tools: "Herramientas",
     recents: "Recientes",
-    website: "Sitio web",
     recentNewer: "Más recientes",
     recentOlder: "Más antiguos",
     openExternal: "Abrir en el navegador del sistema",
@@ -674,6 +677,8 @@ export const es419 = {
         "{host} pide a los visitantes que demuestren que son personas, y la vista de la aplicación no puede hacerlo aquí. Ábrelo en tu navegador.",
       botCheckDescriptionWeb:
         "{host} pide a los visitantes que demuestren que son personas, y la vista de la aplicación no puede hacerlo aquí. Ábrelo en tu navegador o en {app}, que sí puede abrirlo.",
+      tooLargeTitle: "Demasiado grande para abrirlo aquí",
+      tooLargeDescription: "{host} envió más de {limit}, el máximo que esta vista puede abrir. Ábrelo en tu navegador.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Esta página proviene de un formulario. Volver a cargarla envía el formulario de nuevo, lo que podría repetir lo que hizo.",
@@ -2042,6 +2047,10 @@ export const es419 = {
         newBrowserTab: {
           label: "Nueva pestaña del navegador",
           description: "Abrir una pestaña nueva en el navegador junto al chat",
+        },
+        reopenBrowserTab: {
+          label: "Volver a abrir la pestaña cerrada",
+          description: "Recuperar la última pestaña que cerraste en el navegador junto al chat",
         },
         toggleBrowserFullView: {
           label: "Alternar vista completa del navegador",

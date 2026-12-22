@@ -235,6 +235,9 @@ export const ja = {
     reload: "再読み込み",
     more: "その他",
     addressPlaceholder: "検索または URL を入力",
+    addressSuggestions: "候補",
+    searchWeb: "ウェブで「{query}」を検索",
+    switchToTab: "タブに切り替え",
     local: "ローカル",
     browserUse: {
       label: "ブラウザ操作",
@@ -264,6 +267,7 @@ export const ja = {
       unmute: "タブのミュートを解除",
       close: "閉じる",
       closeRight: "右側のタブを閉じる",
+      reopenClosed: "閉じたタブを再度開く",
       pageOptions: "ページのオプション",
     },
     siteInfo: {
@@ -282,7 +286,6 @@ export const ja = {
     },
     tools: "ツール",
     recents: "最近",
-    website: "ウェブサイト",
     recentNewer: "新しい順",
     recentOlder: "古い順",
     openExternal: "システムのブラウザで開く",
@@ -620,6 +623,8 @@ export const ja = {
       botCheckTitle: "このサイトは本物のブラウザかを確認しています",
       botCheckDescription: "{host} は訪問者に人間であることの確認を求めていますが、アプリ内の表示ではここで対応できません。ブラウザで開いてください。",
       botCheckDescriptionWeb: "{host} は訪問者に人間であることの確認を求めていますが、アプリ内の表示ではここで対応できません。ブラウザか、このページを開ける {app} で開いてください。",
+      tooLargeTitle: "大きすぎるためここでは開けません",
+      tooLargeDescription: "{host} から送られたデータが、この表示で開ける上限の {limit} を超えています。ブラウザで開いてください。",
       desktopApp: "Unsloth Desktop",
       resubmit: "このページはフォーム送信の結果です。再読み込みするとフォームが再送信され、同じ操作が繰り返される可能性があります。",
       upload: "この表示ではファイルをアップロードできません。送信するにはシステムのブラウザでページを開いてください。",
@@ -1888,6 +1893,10 @@ export const ja = {
         newBrowserTab: {
           label: "新しいブラウザタブ",
           description: "チャットの横のブラウザで新しいタブを開く",
+        },
+        reopenBrowserTab: {
+          label: "閉じたタブを再度開く",
+          description: "チャットの横のブラウザで最後に閉じたタブを元に戻す",
         },
         toggleBrowserFullView: {
           label: "ブラウザの全画面表示を切り替え",

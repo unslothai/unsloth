@@ -238,6 +238,9 @@ export const zhTW = {
     reload: "重新載入",
     more: "更多",
     addressPlaceholder: "搜尋或輸入 URL",
+    addressSuggestions: "建議",
+    searchWeb: "在網路上搜尋「{query}」",
+    switchToTab: "切換到分頁",
     local: "本機",
     browserUse: {
       label: "瀏覽器操作",
@@ -267,6 +270,7 @@ export const zhTW = {
       unmute: "取消分頁靜音",
       close: "關閉",
       closeRight: "關閉右側分頁",
+      reopenClosed: "重新開啟已關閉的分頁",
       pageOptions: "頁面選項",
     },
     siteInfo: {
@@ -286,7 +290,6 @@ export const zhTW = {
     },
     tools: "工具",
     recents: "最近項目",
-    website: "網站",
     recentNewer: "較新",
     recentOlder: "較舊",
     openExternal: "在系統瀏覽器中開啟",
@@ -647,6 +650,8 @@ export const zhTW = {
         "{host} 要求訪客證明自己是真人，但應用程式內的檢視無法在此完成驗證。請改在您的瀏覽器中開啟。",
       botCheckDescriptionWeb:
         "{host} 要求訪客證明自己是真人，但應用程式內的檢視無法在此完成驗證。請在您的瀏覽器中開啟，或使用能開啟它的 {app}。",
+      tooLargeTitle: "太大，無法在此開啟",
+      tooLargeDescription: "{host} 傳送的內容超過 {limit}，這是此檢視能開啟的上限。請改在瀏覽器中開啟。",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "這個頁面來自表單。重新載入會再次送出表單，可能會重複執行原本的動作。",
@@ -1946,6 +1951,10 @@ export const zhTW = {
         newBrowserTab: {
           label: "新增瀏覽器分頁",
           description: "在聊天旁的瀏覽器中開啟新分頁",
+        },
+        reopenBrowserTab: {
+          label: "重新開啟已關閉的分頁",
+          description: "還原你在聊天旁的瀏覽器中最後關閉的分頁",
         },
         toggleBrowserFullView: {
           label: "切換瀏覽器全畫面檢視",

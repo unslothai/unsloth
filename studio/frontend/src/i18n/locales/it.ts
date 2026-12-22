@@ -231,6 +231,9 @@ export const it = {
     reload: "Ricarica",
     more: "Altro",
     addressPlaceholder: "Cerca o inserisci un URL",
+    addressSuggestions: "Suggerimenti",
+    searchWeb: "Cerca ‘{query}’ sul web",
+    switchToTab: "Passa alla scheda",
     local: "Locale",
     browserUse: {
       label: "Uso del browser",
@@ -260,6 +263,7 @@ export const it = {
       unmute: "Riattiva audio scheda",
       close: "Chiudi",
       closeRight: "Chiudi le schede a destra",
+      reopenClosed: "Riapri la scheda chiusa",
       pageOptions: "Opzioni della pagina",
     },
     siteInfo: {
@@ -278,7 +282,6 @@ export const it = {
     },
     tools: "Strumenti",
     recents: "Recenti",
-    website: "Sito web",
     recentNewer: "Più recenti",
     recentOlder: "Meno recenti",
     openExternal: "Apri nel browser di sistema",
@@ -616,6 +619,8 @@ export const it = {
       botCheckTitle: "Questo sito verifica che tu usi un browser reale",
       botCheckDescription: "{host} chiede ai visitatori di dimostrare di essere persone, cosa che la vista nell'app non può fare qui. Aprilo nel tuo browser.",
       botCheckDescriptionWeb: "{host} chiede ai visitatori di dimostrare di essere persone, cosa che la vista nell'app non può fare qui. Aprilo nel tuo browser o nell'app {app}, che può aprirlo.",
+      tooLargeTitle: "Troppo grande per aprirlo qui",
+      tooLargeDescription: "{host} ha inviato più di {limit}, il massimo che questa vista può aprire. Aprilo nel tuo browser.",
       desktopApp: "Unsloth Desktop",
       resubmit: "Questa pagina deriva da un modulo. Ricaricarla invia di nuovo il modulo e potrebbe ripeterne l'azione.",
       upload: "Il caricamento di file non funziona in questa vista. Apri la pagina nel browser di sistema per inviarlo.",
@@ -1687,6 +1692,10 @@ export const it = {
         newBrowserTab: {
           label: "Nuova scheda del browser",
           description: "Apri una nuova scheda nel browser accanto alla chat",
+        },
+        reopenBrowserTab: {
+          label: "Riapri la scheda chiusa",
+          description: "Ripristina l'ultima scheda chiusa nel browser accanto alla chat",
         },
         toggleBrowserFullView: {
           label: "Attiva/disattiva vista completa del browser",

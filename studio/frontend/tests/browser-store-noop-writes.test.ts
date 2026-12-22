@@ -63,3 +63,33 @@ test("bookmark actions that change nothing do not rewrite stored bookmarks", () 
   assert.deepEqual(writes, []);
   assert.equal(data.get("unsloth_browser_bookmarks:b1"), stored);
 });
+
+test("a title that settles late renames its visit without adding one", () => {
+  const store = useBrowserHistoryStore.getState();
+  store.clearHistory();
+  store.recordVisit("https://app.example/a", "A");
+  store.recordVisit("https://app.example/b", "A");
+  assert.equal(store.retitleVisit("https://app.example/b#part", "B"), true);
+  assert.equal(store.retitleVisit("https://app.example/never-visited", "C"), false);
+  store.retitleVisit("https://app.example/a", "");
+  assert.deepEqual(useBrowserHistoryStore.getState().history.map((visit) => [visit.url, visit.title]), [
+    ["https://app.example/b", "B"],
+    ["https://app.example/a", "A"],
+  ]);
+});
+
+test("removing a site's last visit removes its icon, which names the site", () => {
+  const store = useBrowserHistoryStore.getState();
+  store.clearHistory();
+  store.recordVisit("https://one.example/", "One");
+  store.recordIcon("one.example", "https://one.example/i.png");
+  store.recordVisit("https://two.example/x", "X");
+  store.recordVisit("https://two.example/y", "Y");
+  store.recordIcon("two.example", "https://two.example/i.png");
+  const id = (url: string) => useBrowserHistoryStore.getState().history.find((visit) => visit.url === url)?.id ?? "";
+  store.removeVisit(id("https://one.example/"));
+  store.removeVisits(new Set([id("https://two.example/x")]));
+  assert.deepEqual(Object.keys(useBrowserHistoryStore.getState().icons), ["two.example"]);
+  store.removeVisits(new Set([id("https://two.example/y")]));
+  assert.deepEqual(useBrowserHistoryStore.getState().icons, {});
+});

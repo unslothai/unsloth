@@ -234,6 +234,9 @@ export const hi = {
     reload: "फिर से लोड करें",
     more: "और",
     addressPlaceholder: "खोजें या URL डालें",
+    addressSuggestions: "सुझाव",
+    searchWeb: "वेब पर ‘{query}’ खोजें",
+    switchToTab: "टैब पर जाएं",
     local: "लोकल",
     browserUse: {
       label: "ब्राउज़र उपयोग",
@@ -263,6 +266,7 @@ export const hi = {
       unmute: "टैब अनम्यूट करें",
       close: "बंद करें",
       closeRight: "दाईं ओर के टैब बंद करें",
+      reopenClosed: "बंद टैब फिर से खोलें",
       pageOptions: "पेज विकल्प",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const hi = {
     },
     tools: "टूल",
     recents: "हाल ही के",
-    website: "वेबसाइट",
     recentNewer: "नए",
     recentOlder: "पुराने",
     openExternal: "सिस्टम ब्राउज़र में खोलें",
@@ -619,6 +622,8 @@ export const hi = {
       botCheckTitle: "यह साइट असली ब्राउज़र की जाँच करती है",
       botCheckDescription: "{host} आगंतुकों से यह साबित करने को कहता है कि वे इंसान हैं, जो ऐप के अंदर का व्यू यहाँ नहीं कर सकता। इसे अपने ब्राउज़र में खोलें।",
       botCheckDescriptionWeb: "{host} आगंतुकों से यह साबित करने को कहता है कि वे इंसान हैं, जो ऐप के अंदर का व्यू यहाँ नहीं कर सकता। इसे अपने ब्राउज़र में खोलें, या {app} में, जो इसे खोल सकता है।",
+      tooLargeTitle: "यहाँ खोलने के लिए बहुत बड़ा है",
+      tooLargeDescription: "{host} ने {limit} से ज़्यादा भेजा, जो इस व्यू में खुल सकने की सीमा है। इसे अपने ब्राउज़र में खोलें।",
       desktopApp: "Unsloth Desktop",
       resubmit: "यह पेज एक फ़ॉर्म से आया है। इसे फिर से लोड करने पर फ़ॉर्म दोबारा भेजा जाएगा, जिससे वही काम दोहराया जा सकता है।",
       upload: "इस व्यू में फ़ाइल अपलोड काम नहीं करता। भेजने के लिए पेज को सिस्टम ब्राउज़र में खोलें।",
@@ -1902,6 +1907,10 @@ export const hi = {
         newBrowserTab: {
           label: "नया ब्राउज़र टैब",
           description: "चैट के बगल में ब्राउज़र में नया टैब खोलें",
+        },
+        reopenBrowserTab: {
+          label: "बंद टैब फिर से खोलें",
+          description: "चैट के बगल वाले ब्राउज़र में आपका पिछला बंद किया टैब वापस लाएँ",
         },
         toggleBrowserFullView: {
           label: "ब्राउज़र पूर्ण दृश्य टॉगल करें",

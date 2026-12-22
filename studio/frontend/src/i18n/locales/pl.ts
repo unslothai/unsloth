@@ -242,6 +242,9 @@ export const pl = {
     reload: "Wczytaj ponownie",
     more: "Więcej",
     addressPlaceholder: "Wyszukaj lub wpisz adres URL",
+    addressSuggestions: "Sugestie",
+    searchWeb: "Szukaj „{query}” w internecie",
+    switchToTab: "Przejdź do karty",
     local: "Lokalne",
     browserUse: {
       label: "Korzystanie z przeglądarki",
@@ -272,6 +275,7 @@ export const pl = {
       unmute: "Wyłącz wyciszenie karty",
       close: "Zamknij",
       closeRight: "Zamknij karty po prawej",
+      reopenClosed: "Otwórz ponownie zamkniętą kartę",
       pageOptions: "Opcje strony",
     },
     siteInfo: {
@@ -292,7 +296,6 @@ export const pl = {
     },
     tools: "Narzędzia",
     recents: "Ostatnie",
-    website: "Witryna",
     recentNewer: "Nowsze",
     recentOlder: "Starsze",
     openExternal: "Otwórz w przeglądarce systemowej",
@@ -673,6 +676,8 @@ export const pl = {
         "{host} prosi odwiedzających o potwierdzenie, że są ludźmi, czego widok w aplikacji nie może tutaj zrobić. Otwórz witrynę w swojej przeglądarce.",
       botCheckDescriptionWeb:
         "{host} prosi odwiedzających o potwierdzenie, że są ludźmi, czego widok w aplikacji nie może tutaj zrobić. Otwórz witrynę w swojej przeglądarce lub w aplikacji {app}, która może ją otworzyć.",
+      tooLargeTitle: "Zbyt duże, aby otworzyć tutaj",
+      tooLargeDescription: "{host} wysłał więcej niż {limit}, czyli maksimum, które ten widok może otworzyć. Otwórz to w swojej przeglądarce.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Ta strona pochodzi z formularza. Ponowne wczytanie wyśle formularz jeszcze raz, co może powtórzyć wykonaną operację.",
@@ -2043,6 +2048,10 @@ export const pl = {
         newBrowserTab: {
           label: "Nowa karta przeglądarki",
           description: "Otwórz nową kartę w przeglądarce obok czatu",
+        },
+        reopenBrowserTab: {
+          label: "Otwórz ponownie zamkniętą kartę",
+          description: "Przywróć ostatnio zamkniętą kartę w przeglądarce obok czatu",
         },
         toggleBrowserFullView: {
           label: "Przełącz pełny widok przeglądarki",

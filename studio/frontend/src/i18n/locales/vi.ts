@@ -242,6 +242,9 @@ export const vi = {
     reload: "Tải lại",
     more: "Thêm",
     addressPlaceholder: "Tìm kiếm hoặc nhập URL",
+    addressSuggestions: "Gợi ý",
+    searchWeb: "Tìm ‘{query}’ trên web",
+    switchToTab: "Chuyển sang thẻ",
     local: "Cục bộ",
     browserUse: {
       label: "Sử dụng trình duyệt",
@@ -272,6 +275,7 @@ export const vi = {
       unmute: "Bật tiếng thẻ",
       close: "Đóng",
       closeRight: "Đóng các thẻ bên phải",
+      reopenClosed: "Mở lại thẻ đã đóng",
       pageOptions: "Tùy chọn trang",
     },
     siteInfo: {
@@ -292,7 +296,6 @@ export const vi = {
     },
     tools: "Công cụ",
     recents: "Gần đây",
-    website: "Trang web",
     recentNewer: "Mới hơn",
     recentOlder: "Cũ hơn",
     openExternal: "Mở trong trình duyệt hệ thống",
@@ -672,6 +675,8 @@ export const vi = {
         "{host} yêu cầu khách truy cập chứng minh họ là người thật, điều mà chế độ xem trong ứng dụng không thể làm ở đây. Hãy mở trang trong trình duyệt của bạn.",
       botCheckDescriptionWeb:
         "{host} yêu cầu khách truy cập chứng minh họ là người thật, điều mà chế độ xem trong ứng dụng không thể làm ở đây. Hãy mở trang trong trình duyệt của bạn hoặc trong {app}, nơi có thể mở trang này.",
+      tooLargeTitle: "Quá lớn để mở tại đây",
+      tooLargeDescription: "{host} đã gửi hơn {limit}, mức tối đa mà chế độ xem này có thể mở. Hãy mở trong trình duyệt của bạn.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Trang này được tạo từ một biểu mẫu. Tải lại trang sẽ gửi lại biểu mẫu, có thể lặp lại thao tác mà biểu mẫu đã thực hiện.",
@@ -2032,6 +2037,10 @@ export const vi = {
           label: "Thẻ trình duyệt mới",
           description:
             "Mở một thẻ mới trong trình duyệt bên cạnh cuộc trò chuyện",
+        },
+        reopenBrowserTab: {
+          label: "Mở lại thẻ đã đóng",
+          description: "Khôi phục thẻ bạn vừa đóng trong trình duyệt bên cạnh cuộc trò chuyện",
         },
         toggleBrowserFullView: {
           label: "Bật/tắt chế độ xem toàn bộ trình duyệt",

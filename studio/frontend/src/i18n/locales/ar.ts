@@ -234,6 +234,9 @@ export const ar = {
     reload: "إعادة التحميل",
     more: "المزيد",
     addressPlaceholder: "ابحث أو أدخل عنوان URL",
+    addressSuggestions: "اقتراحات",
+    searchWeb: "ابحث في الويب عن ‘{query}’",
+    switchToTab: "الانتقال إلى علامة التبويب",
     local: "محلي",
     browserUse: {
       label: "استخدام المتصفح",
@@ -263,6 +266,7 @@ export const ar = {
       unmute: "إلغاء كتم علامة التبويب",
       close: "إغلاق",
       closeRight: "إغلاق علامات التبويب على اليمين",
+      reopenClosed: "إعادة فتح علامة التبويب المغلقة",
       pageOptions: "خيارات الصفحة",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const ar = {
     },
     tools: "الأدوات",
     recents: "الأخيرة",
-    website: "موقع ويب",
     recentNewer: "الأحدث",
     recentOlder: "الأقدم",
     openExternal: "فتح في متصفح النظام",
@@ -619,6 +622,8 @@ export const ar = {
       botCheckTitle: "يتحقق هذا الموقع من استخدام متصفح حقيقي",
       botCheckDescription: "يطلب {host} من الزوار إثبات أنهم بشر، ولا يمكن للعرض داخل التطبيق فعل ذلك هنا. افتحه في متصفحك بدلاً من ذلك.",
       botCheckDescriptionWeb: "يطلب {host} من الزوار إثبات أنهم بشر، ولا يمكن للعرض داخل التطبيق فعل ذلك هنا. افتحه في متصفحك، أو في تطبيق {app} الذي يمكنه فتحه.",
+      tooLargeTitle: "أكبر من أن يُفتح هنا",
+      tooLargeDescription: "أرسل {host} أكثر من {limit}، وهو أقصى ما يمكن لهذا العرض فتحه. افتحه في متصفحك بدلاً من ذلك.",
       desktopApp: "Unsloth Desktop",
       resubmit: "هذه الصفحة ناتجة عن إرسال نموذج. إعادة تحميلها ترسل النموذج مجددًا، وقد يكرر ذلك ما قام به.",
       upload: "لا يعمل رفع الملفات في هذا العرض. افتح الصفحة في متصفح النظام لإرسالها.",
@@ -1899,6 +1904,10 @@ export const ar = {
         newBrowserTab: {
           label: "علامة تبويب جديدة في المتصفح",
           description: "فتح علامة تبويب جديدة في المتصفح بجانب المحادثة",
+        },
+        reopenBrowserTab: {
+          label: "إعادة فتح علامة التبويب المغلقة",
+          description: "استعادة آخر علامة تبويب أغلقتها في المتصفح بجانب المحادثة",
         },
         toggleBrowserFullView: {
           label: "تبديل العرض الكامل للمتصفح",

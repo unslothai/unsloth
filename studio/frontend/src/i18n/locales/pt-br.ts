@@ -234,6 +234,9 @@ export const ptBR = {
     reload: "Recarregar",
     more: "Mais",
     addressPlaceholder: "Pesquise ou digite um URL",
+    addressSuggestions: "Sugestões",
+    searchWeb: "Pesquisar ‘{query}’ na web",
+    switchToTab: "Ir para a aba",
     local: "Local",
     browserUse: {
       label: "Uso do navegador",
@@ -263,6 +266,7 @@ export const ptBR = {
       unmute: "Reativar som da aba",
       close: "Fechar",
       closeRight: "Fechar abas à direita",
+      reopenClosed: "Reabrir aba fechada",
       pageOptions: "Opções da página",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const ptBR = {
     },
     tools: "Ferramentas",
     recents: "Recentes",
-    website: "Site",
     recentNewer: "Mais recentes",
     recentOlder: "Mais antigos",
     openExternal: "Abrir no navegador do sistema",
@@ -619,6 +622,8 @@ export const ptBR = {
       botCheckTitle: "Este site verifica se você usa um navegador de verdade",
       botCheckDescription: "{host} pede que os visitantes provem que são pessoas, o que a visualização no app não consegue fazer aqui. Abra no seu navegador.",
       botCheckDescriptionWeb: "{host} pede que os visitantes provem que são pessoas, o que a visualização no app não consegue fazer aqui. Abra no seu navegador ou no app {app}, que consegue abrir.",
+      tooLargeTitle: "Grande demais para abrir aqui",
+      tooLargeDescription: "{host} enviou mais de {limit}, o máximo que esta visualização consegue abrir. Abra no seu navegador.",
       desktopApp: "Unsloth Desktop",
       resubmit: "Esta página veio de um formulário. Carregá-la de novo reenvia o formulário, o que pode repetir o que ele fez.",
       upload: "O envio de arquivos não funciona nesta visualização. Abra a página no navegador do sistema para enviá-lo.",
@@ -1903,6 +1908,10 @@ export const ptBR = {
         newBrowserTab: {
           label: "Nova aba do navegador",
           description: "Abrir uma nova aba no navegador ao lado do chat",
+        },
+        reopenBrowserTab: {
+          label: "Reabrir aba fechada",
+          description: "Trazer de volta a última aba que você fechou no navegador ao lado do chat",
         },
         toggleBrowserFullView: {
           label: "Alternar visualização completa do navegador",

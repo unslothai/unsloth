@@ -242,6 +242,9 @@ export const cs = {
     reload: "Znovu načíst",
     more: "Další",
     addressPlaceholder: "Vyhledejte nebo zadejte URL",
+    addressSuggestions: "Návrhy",
+    searchWeb: "Hledat na webu „{query}“",
+    switchToTab: "Přepnout na kartu",
     local: "Místní",
     browserUse: {
       label: "Ovládání prohlížeče",
@@ -272,6 +275,7 @@ export const cs = {
       unmute: "Zrušit ztlumení karty",
       close: "Zavřít",
       closeRight: "Zavřít karty vpravo",
+      reopenClosed: "Znovu otevřít zavřenou kartu",
       pageOptions: "Možnosti stránky",
     },
     siteInfo: {
@@ -292,7 +296,6 @@ export const cs = {
     },
     tools: "Nástroje",
     recents: "Nedávné",
-    website: "Web",
     recentNewer: "Novější",
     recentOlder: "Starší",
     openExternal: "Otevřít v systémovém prohlížeči",
@@ -671,6 +674,8 @@ export const cs = {
         "Web {host} žádá návštěvníky o ověření, že jsou lidé, což zobrazení v aplikaci zde nedokáže. Otevřete ho raději ve svém prohlížeči.",
       botCheckDescriptionWeb:
         "Web {host} žádá návštěvníky o ověření, že jsou lidé, což zobrazení v aplikaci zde nedokáže. Otevřete ho ve svém prohlížeči nebo v aplikaci {app}, která ho otevřít dokáže.",
+      tooLargeTitle: "Příliš velké na otevření zde",
+      tooLargeDescription: "{host} poslal více než {limit}, což je maximum, které lze v tomto zobrazení otevřít. Otevřete to raději ve svém prohlížeči.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Tato stránka vznikla odesláním formuláře. Opětovným načtením se formulář odešle znovu, což může zopakovat provedenou akci.",
@@ -2033,6 +2038,10 @@ export const cs = {
         newBrowserTab: {
           label: "Nová karta prohlížeče",
           description: "Otevřít novou kartu v prohlížeči vedle chatu",
+        },
+        reopenBrowserTab: {
+          label: "Znovu otevřít zavřenou kartu",
+          description: "Vrátit poslední kartu, kterou jste zavřeli v prohlížeči vedle chatu",
         },
         toggleBrowserFullView: {
           label: "Přepnout zobrazení prohlížeče přes celé okno",

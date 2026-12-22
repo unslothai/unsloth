@@ -234,6 +234,9 @@ export const zhCN = {
     reload: "重新加载",
     more: "更多",
     addressPlaceholder: "搜索或输入网址",
+    addressSuggestions: "建议",
+    searchWeb: "在网上搜索“{query}”",
+    switchToTab: "切换到标签页",
     local: "本地",
     browserUse: {
       label: "浏览器操作",
@@ -263,6 +266,7 @@ export const zhCN = {
       unmute: "取消标签页静音",
       close: "关闭",
       closeRight: "关闭右侧标签页",
+      reopenClosed: "重新打开关闭的标签页",
       pageOptions: "页面选项",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const zhCN = {
     },
     tools: "工具",
     recents: "最近",
-    website: "网站",
     recentNewer: "较新",
     recentOlder: "较早",
     openExternal: "在系统浏览器中打开",
@@ -619,6 +622,8 @@ export const zhCN = {
       botCheckTitle: "此网站会检查是否为真实浏览器",
       botCheckDescription: "{host} 要求访客证明自己是真人，应用内视图在此无法做到。请在浏览器中打开。",
       botCheckDescriptionWeb: "{host} 要求访客证明自己是真人，应用内视图在此无法做到。请在浏览器中打开，或在可以打开它的 {app} 中打开。",
+      tooLargeTitle: "太大，无法在此打开",
+      tooLargeDescription: "{host} 发送的内容超过 {limit}，这是此视图能打开的上限。请在浏览器中打开。",
       desktopApp: "Unsloth Desktop",
       resubmit: "此页面来自表单提交。重新加载会再次提交表单，可能会重复执行该操作。",
       upload: "此视图不支持上传文件。请在系统浏览器中打开该页面后再提交。",
@@ -1884,6 +1889,10 @@ export const zhCN = {
         newBrowserTab: {
           label: "新建浏览器标签页",
           description: "在聊天旁的浏览器中打开新标签页",
+        },
+        reopenBrowserTab: {
+          label: "重新打开关闭的标签页",
+          description: "恢复您在聊天旁的浏览器中最后关闭的标签页",
         },
         toggleBrowserFullView: {
           label: "切换浏览器全屏视图",

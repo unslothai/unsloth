@@ -234,6 +234,9 @@ export const de = {
     reload: "Neu laden",
     more: "Mehr",
     addressPlaceholder: "Suchen oder URL eingeben",
+    addressSuggestions: "Vorschläge",
+    searchWeb: "Im Web nach „{query}“ suchen",
+    switchToTab: "Zum Tab wechseln",
     local: "Lokal",
     browserUse: {
       label: "Browsernutzung",
@@ -263,6 +266,7 @@ export const de = {
       unmute: "Tab-Ton einschalten",
       close: "Schließen",
       closeRight: "Tabs rechts schließen",
+      reopenClosed: "Geschlossenen Tab wieder öffnen",
       pageOptions: "Seitenoptionen",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const de = {
     },
     tools: "Werkzeuge",
     recents: "Zuletzt verwendet",
-    website: "Website",
     recentNewer: "Neuere",
     recentOlder: "Ältere",
     openExternal: "Im Systembrowser öffnen",
@@ -619,6 +622,8 @@ export const de = {
       botCheckTitle: "Diese Website prüft auf einen echten Browser",
       botCheckDescription: "{host} verlangt von Besuchern einen Nachweis, dass sie Menschen sind. Die Ansicht in der App kann das hier nicht. Öffne die Seite stattdessen in deinem Browser.",
       botCheckDescriptionWeb: "{host} verlangt von Besuchern einen Nachweis, dass sie Menschen sind. Die Ansicht in der App kann das hier nicht. Öffne die Seite in deinem Browser oder in der App {app}, die sie öffnen kann.",
+      tooLargeTitle: "Zu groß, um es hier zu öffnen",
+      tooLargeDescription: "{host} hat mehr als {limit} gesendet. Mehr kann diese Ansicht nicht öffnen. Öffne es stattdessen in deinem Browser.",
       desktopApp: "Unsloth Desktop",
       resubmit: "Diese Seite stammt aus einem Formular. Erneutes Laden sendet das Formular noch einmal und kann dessen Aktion wiederholen.",
       upload: "Datei-Uploads funktionieren in dieser Ansicht nicht. Öffne die Seite im Systembrowser, um sie zu senden.",
@@ -1909,6 +1914,10 @@ export const de = {
         newBrowserTab: {
           label: "Neuer Browser-Tab",
           description: "Einen neuen Tab im Browser neben dem Chat öffnen",
+        },
+        reopenBrowserTab: {
+          label: "Geschlossenen Tab wieder öffnen",
+          description: "Den zuletzt geschlossenen Tab im Browser neben dem Chat zurückholen",
         },
         toggleBrowserFullView: {
           label: "Browser-Vollansicht umschalten",

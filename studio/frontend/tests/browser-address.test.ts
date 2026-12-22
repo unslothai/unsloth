@@ -9,7 +9,14 @@ import { fileNameFromUrl, isLoopbackUrl, isPrivateLanUrl, resolveAddress, unwrap
 test("the address bar takes URLs as typed and hosts as https", () => {
   assert.equal(resolveAddress("https://unsloth.ai/docs", "duckduckgo"), "https://unsloth.ai/docs");
   assert.equal(resolveAddress("  docs.unsloth.ai/get-started ", "duckduckgo"), "https://docs.unsloth.ai/get-started");
-  assert.equal(resolveAddress("192.168.1.10:8080", "duckduckgo"), "https://192.168.1.10:8080");
+  // Devices on the local network open as http, addresses on the internet as https.
+  assert.equal(resolveAddress("192.168.1.10:8080", "duckduckgo"), "http://192.168.1.10:8080");
+  assert.equal(resolveAddress("10.0.0.5/admin", "duckduckgo"), "http://10.0.0.5/admin");
+  assert.equal(resolveAddress("[fd00::1]:8080", "duckduckgo"), "http://[fd00::1]:8080");
+  assert.equal(resolveAddress("https://192.168.1.10", "duckduckgo"), "https://192.168.1.10");
+  assert.equal(resolveAddress("1.1.1.1", "duckduckgo"), "https://1.1.1.1");
+  // A number is a search, though URL parsing reads it as 10.0.0.5.
+  assert.match(resolveAddress("10.5", "duckduckgo") ?? "", /duckduckgo\.com/);
   assert.equal(resolveAddress("localhost:8888", "duckduckgo"), "http://localhost:8888");
   assert.equal(resolveAddress("127.0.0.1:7860/app", "duckduckgo"), "http://127.0.0.1:7860/app");
   assert.equal(resolveAddress("[::1]:3000", "duckduckgo"), "http://[::1]:3000");

@@ -39,6 +39,7 @@ export type ShortcutId =
   | "switchToExport"
   | "findInPage"
   | "newBrowserTab"
+  | "reopenBrowserTab"
   | "toggleBrowserFullView"
   | "toggleEditorPreview"
   | "toggleApiMonitor"
@@ -184,6 +185,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("findInPage", "Mod+KeyF"),
   // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
+  // A web browser keeps this one for its own tabs; the desktop app and the tab menu reopen the panel's.
+  def("reopenBrowserTab", "Mod+Shift+KeyT"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
@@ -306,7 +309,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ...RECENT_SLOT_DEFS.map((d) => d.id),
     ...WORKSPACE_IDS,
   ]),
-  group("browsers", ["newBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
+  group("browsers", ["newBrowserTab", "reopenBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
   group("other", [
     "logOut",
     "toggleApiMonitor",

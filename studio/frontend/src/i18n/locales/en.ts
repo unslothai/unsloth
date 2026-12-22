@@ -249,6 +249,9 @@ export const en = {
     reload: "Reload",
     more: "More",
     addressPlaceholder: "Search or enter a URL",
+    addressSuggestions: "Suggestions",
+    searchWeb: "Search the web for ‘{query}’",
+    switchToTab: "Switch to tab",
     local: "Local",
     browserUse: {
       label: "Browser use",
@@ -278,6 +281,7 @@ export const en = {
       unmute: "Unmute tab",
       close: "Close",
       closeRight: "Close tabs to the right",
+      reopenClosed: "Reopen closed tab",
       pageOptions: "Page options",
     },
     siteInfo: {
@@ -296,7 +300,6 @@ export const en = {
     },
     tools: "Tools",
     recents: "Recents",
-    website: "Website",
     recentNewer: "Newer",
     recentOlder: "Older",
     openExternal: "Open in system browser",
@@ -616,6 +619,8 @@ export const en = {
       botCheckTitle: "This site checks for a real browser",
       botCheckDescription: "{host} asks visitors to prove they're human, which the in-app view can't do here. Open it in your browser instead.",
       botCheckDescriptionWeb: "{host} asks visitors to prove they're human, which the in-app view can't do here. Open it in your browser, or in {app}, which can open it.",
+      tooLargeTitle: "Too big to open here",
+      tooLargeDescription: "{host} sent more than {limit}, the most this view can open. Open it in your browser instead.",
       desktopApp: "Unsloth Desktop",
       resubmit: "This page came from a form. Loading it again sends the form again, which could repeat what it did.",
       upload: "File uploads don't work in this view. Open the page in your system browser to send it.",
@@ -1906,6 +1911,10 @@ export const en = {
         newBrowserTab: {
           label: "New browser tab",
           description: "Open a new tab in the browser beside the chat",
+        },
+        reopenBrowserTab: {
+          label: "Reopen closed tab",
+          description: "Bring back the last tab you closed in the browser beside the chat",
         },
         toggleBrowserFullView: {
           label: "Toggle browser full view",

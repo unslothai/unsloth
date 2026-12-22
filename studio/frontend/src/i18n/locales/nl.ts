@@ -242,6 +242,9 @@ export const nl = {
     reload: "Opnieuw laden",
     more: "Meer",
     addressPlaceholder: "Zoek of voer een URL in",
+    addressSuggestions: "Suggesties",
+    searchWeb: "Zoek op het web naar ‘{query}’",
+    switchToTab: "Naar tabblad gaan",
     local: "Lokaal",
     browserUse: {
       label: "Browsergebruik",
@@ -272,6 +275,7 @@ export const nl = {
       unmute: "Geluid van tabblad aan",
       close: "Sluiten",
       closeRight: "Tabbladen rechts sluiten",
+      reopenClosed: "Gesloten tabblad opnieuw openen",
       pageOptions: "Paginaopties",
     },
     siteInfo: {
@@ -292,7 +296,6 @@ export const nl = {
     },
     tools: "Tools",
     recents: "Recent",
-    website: "Website",
     recentNewer: "Nieuwer",
     recentOlder: "Ouder",
     openExternal: "Openen in systeembrowser",
@@ -675,6 +678,8 @@ export const nl = {
         "{host} vraagt bezoekers te bewijzen dat ze een mens zijn, wat de weergave in de app hier niet kan. Open de site in plaats daarvan in je browser.",
       botCheckDescriptionWeb:
         "{host} vraagt bezoekers te bewijzen dat ze een mens zijn, wat de weergave in de app hier niet kan. Open de site in je browser of in {app}, dat de site wel kan openen.",
+      tooLargeTitle: "Te groot om hier te openen",
+      tooLargeDescription: "{host} stuurde meer dan {limit}, het maximum dat deze weergave kan openen. Open het in je browser.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Deze pagina is het resultaat van een formulier. Als je de pagina opnieuw laadt, wordt het formulier opnieuw verzonden, waardoor de actie mogelijk wordt herhaald.",
@@ -2047,6 +2052,10 @@ export const nl = {
         newBrowserTab: {
           label: "Nieuw browsertabblad",
           description: "Een nieuw tabblad openen in de browser naast de chat",
+        },
+        reopenBrowserTab: {
+          label: "Gesloten tabblad opnieuw openen",
+          description: "Het laatst gesloten tabblad terughalen in de browser naast de chat",
         },
         toggleBrowserFullView: {
           label: "Volledige browserweergave aan/uit",

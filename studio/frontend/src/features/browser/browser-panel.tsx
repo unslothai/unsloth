@@ -14,7 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -115,16 +115,18 @@ import {
   memo,
   useContext,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
+import { displayAddress, fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
 import { OtherSurfaceError, canPrintFrames, printPage, screenshotPage } from "./capture";
 import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -138,8 +140,10 @@ import { BROWSER_FIND_TARGET, registerBrowserFind } from "./find";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
+import { type AddressSuggestion, addressSuggestions, splitMatches } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
-import { useBookmarkFor } from "./bookmarks-store";
+import { useBrowserHistoryStore } from "./history-store";
+import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
@@ -181,7 +185,7 @@ import {
   pageDownload,
   useBrowserStore,
 } from "./store";
-import { sendFrameCommand, useFrameAvailable } from "./page-frame";
+import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
 import { TabView } from "./tab-view";
 import { ZOOM_STEPS, canZoom, homeZoom, stepZoom, zoomTab } from "./zoom";
 import { useShallow } from "zustand/shallow";
@@ -192,28 +196,6 @@ function tabAddress(tab: BrowserTab | undefined): string {
   if (entry.kind === "web") return tab.displayUrl ?? entry.url;
   if (entry.kind === "file") return entry.name;
   return "";
-}
-
-// Bidi controls can reverse the text after them, making one site's path read like another's.
-const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** Display address: no scheme/trailing slash, site+path unless full; punycode host, no credentials. */
-export function displayAddress(address: string, full: boolean): string {
-  if (!/^https?:\/\//i.test(address)) return address;
-  let shown: string;
-  try {
-    const url = new URL(address);
-    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
-  } catch {
-    shown = address.replace(/^https?:\/\//i, "");
-  }
-  shown = shown.replace(/\/$/, "");
-  try {
-    shown = decodeURI(shown);
-  } catch {
-    // Show it encoded.
-  }
-  return shown.replace(BIDI_CONTROLS, "");
 }
 
 /** "invoice_INV-6-1.pdf" -> "Invoice Inv 6 1", as the file button shows it. */
@@ -815,6 +797,10 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
+  // Suggestions wait for a change: focusing the bar only selects the page's own address.
+  const [typed, setTyped] = useState(false);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
   // Typing a local address is what lets it open: never a link, a redirect or the agent.
   function openTypedUrl(url: string) {
@@ -838,67 +824,147 @@ function AddressBar({
     input.select();
   }, [focusSequence]);
 
+  const go = (url: string) => {
+    if (!tab) return;
+    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+      setPendingLanUrl(url);
+    } else openTypedUrl(url);
+    setEditing(false);
+    inputRef.current?.blur();
+  };
+  const [picked, setPicked] = useState(-1);
+  // Read when the text changes, not subscribed: history writes on every page load.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the typed text is the trigger
+  const suggestions = useMemo(() => {
+    if (!editing || !typed) return [];
+    const state = useBrowserStore.getState();
+    const tabs = chatTabs(state).flatMap((candidate) => {
+      const entry = currentEntry(candidate);
+      if (candidate.id === tab?.id || entry.kind !== "web") return [];
+      const url = candidate.displayUrl ?? entry.url;
+      return [{ id: candidate.id, title: candidate.customTitle ?? (candidate.title || url), url, icon: candidate.favicon }];
+    });
+    return addressSuggestions(value, {
+      tabs,
+      bookmarks: useBrowserBookmarksStore.getState().bookmarks,
+      history: useBrowserHistoryStore.getState().history,
+      engine,
+    });
+  }, [editing, typed, value, engine]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new list starts unpicked
+  useEffect(() => setPicked(-1), [suggestions]);
+  const runSuggestion = (suggestion: AddressSuggestion) => {
+    if (suggestion.kind === "tab") {
+      setEditing(false);
+      inputRef.current?.blur();
+      useBrowserStore.getState().activateTab(suggestion.tabId);
+      return;
+    }
+    go(suggestion.url);
+  };
+
+  const open = suggestions.length > 0;
+
   return (
     <form
       className="min-w-0 flex-1"
       onSubmit={(event) => {
         event.preventDefault();
+        const chosen = suggestions[picked];
+        if (chosen) {
+          runSuggestion(chosen);
+          return;
+        }
         const url = resolveAddress(value, engine);
-        if (!url || !tab) return;
-        if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
-          setPendingLanUrl(url);
-        } else openTypedUrl(url);
-        setEditing(false);
-        inputRef.current?.blur();
+        if (url) go(url);
       }}
     >
-      <div className={cn("flex h-8 items-center gap-0.5 rounded-full pl-1 pr-1 transition-colors", URLBAR)}>
-        {/* Icons step aside while typing and come back after. */}
-        {editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
-        <div className="relative min-w-0 flex-1">
-          <input
-            ref={inputRef}
-            value={shown}
-            onChange={(event) => {
-              setEditing(true);
-              setValue(event.target.value);
-            }}
-            onFocus={(event) => {
-              setValue(address);
-              setEditing(true);
-              event.currentTarget.select();
-            }}
-            onBlur={() => setEditing(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setValue(address);
-                event.currentTarget.blur();
-              }
-            }}
-            placeholder={t("browser.addressPlaceholder")}
-            aria-label={t("browser.addressPlaceholder")}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            className={cn(
-              // pb-px: the UI font's lowercase sits low in its line box.
-              "h-8 w-full min-w-0 bg-transparent pe-1 pb-px text-ui-12p5 text-foreground outline-none placeholder:text-muted-foreground",
-              editing ? "ps-2.5" : "ps-0",
-              // The input keeps the full URL, so focusing never changes its text or selection.
-              !editing && address && "text-transparent",
-            )}
+      <Popover open={open}>
+        <PopoverAnchor asChild={true}>
+          <div ref={pillRef} className={cn("flex h-8 items-center gap-0.5 rounded-full pl-1 pr-1 transition-colors", URLBAR)}>
+            {/* Icons step aside while typing and come back after. */}
+            {editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
+            <div className="relative min-w-0 flex-1">
+              <input
+                ref={inputRef}
+                value={shown}
+                onChange={(event) => {
+                  setEditing(true);
+                  setTyped(true);
+                  setValue(event.target.value);
+                }}
+                onFocus={(event) => {
+                  setValue(address);
+                  setTyped(false);
+                  setEditing(true);
+                  event.currentTarget.select();
+                }}
+                onBlur={() => setEditing(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setValue(address);
+                    event.currentTarget.blur();
+                  }
+                  if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestions.length > 0) {
+                    event.preventDefault();
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    setPicked((at) => {
+                      const next = at + step;
+                      return next < -1 ? suggestions.length - 1 : next >= suggestions.length ? -1 : next;
+                    });
+                  }
+                }}
+                role="combobox"
+                aria-expanded={open}
+                aria-autocomplete="list"
+                aria-controls={open ? listId : undefined}
+                aria-activedescendant={open && picked >= 0 ? `${listId}-${picked}` : undefined}
+                placeholder={t("browser.addressPlaceholder")}
+                aria-label={t("browser.addressPlaceholder")}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                className={cn(
+                  // pb-px: the UI font's lowercase sits low in its line box.
+                  "h-8 w-full min-w-0 bg-transparent pe-1 pb-px text-ui-12p5 text-foreground outline-none placeholder:text-muted-foreground",
+                  editing ? "ps-2.5" : "ps-0",
+                  // The input keeps the full URL, so focusing never changes its text or selection.
+                  !editing && address && "text-transparent",
+                )}
+              />
+              {!editing && address ? (
+                <span
+                  aria-hidden={true}
+                  className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 pb-px text-ui-12p5 text-foreground"
+                >
+                  <span className="truncate">{displayAddress(address, showFullUrl)}</span>
+                </span>
+              ) : null}
+            </div>
+            {editing ? null : actions}
+          </div>
+        </PopoverAnchor>
+        {/* Portaled like the toolbar's menus, so it clears the page below, a desktop view included. */}
+        <PopoverContent
+          role={undefined}
+          align="start"
+          sideOffset={6}
+          collisionBoundary={pillRef.current?.closest('[data-slot="browser-panel"]') ?? undefined}
+          collisionPadding={8}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="browser-menu w-[max(var(--radix-popover-trigger-width),min(30rem,var(--radix-popover-content-available-width)))] gap-0 rounded-xl p-1.5"
+        >
+          <AddressSuggestionList
+            id={listId}
+            query={value}
+            suggestions={suggestions}
+            picked={picked}
+            onPick={setPicked}
+            onRun={runSuggestion}
           />
-          {!editing && address ? (
-            <span
-              aria-hidden={true}
-              className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 pb-px text-ui-12p5 text-foreground"
-            >
-              <span className="truncate">{displayAddress(address, showFullUrl)}</span>
-            </span>
-          ) : null}
-        </div>
-        {editing ? null : actions}
-      </div>
+        </PopoverContent>
+      </Popover>
       <AlertDialog open={pendingLanUrl !== null} onOpenChange={(open) => { if (!open) setPendingLanUrl(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -917,6 +983,96 @@ function AddressBar({
       </AlertDialog>
     </form>
   );
+}
+
+function SuggestionIcon({ suggestion }: { suggestion: AddressSuggestion }) {
+  const glyph = "size-[calc(16px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
+  if (suggestion.kind === "search") return <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className={glyph} />;
+  if (suggestion.kind === "go") return <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className={glyph} />;
+  return (
+    <SiteFavicon
+      url={suggestion.url}
+      icon={suggestion.icon ?? undefined}
+      className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0 rounded-[4px]"
+      fallbackClassName={glyph}
+    />
+  );
+}
+
+function Matched({ text, query, className }: { text: string; query: string; className?: string }) {
+  return (
+    <span className={className}>
+      {splitMatches(text, query).map((part, index) =>
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positional
+        index % 2 === 1 ? <strong key={index} className="font-semibold text-foreground">{part}</strong> : <span key={index}>{part}</span>,
+      )}
+    </span>
+  );
+}
+
+function AddressSuggestionList({
+  id,
+  query,
+  suggestions,
+  picked,
+  onPick,
+  onRun,
+}: {
+  id: string;
+  query: string;
+  suggestions: AddressSuggestion[];
+  picked: number;
+  onPick: (index: number) => void;
+  onRun: (suggestion: AddressSuggestion) => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      id={id}
+      role="listbox"
+      aria-label={t("browser.addressSuggestions")}
+      data-address-suggestions=""
+      className="flex flex-col gap-px"
+    >
+      {suggestions.map((suggestion, index) => {
+        const key = suggestion.kind === "tab" ? `tab:${suggestion.tabId}` : `${suggestion.kind}:${suggestion.url}`;
+        return (
+          <div
+            key={key}
+            id={`${id}-${index}`}
+            role="option"
+            tabIndex={-1}
+            aria-selected={index === picked}
+            // Keeps focus in the field, which would otherwise blur and close the list first.
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => onPick(index)}
+            onClick={() => onRun(suggestion)}
+            className="flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 cursor-pointer items-center gap-3 rounded-[calc(12px*var(--ui-space-scale,1))] px-3 text-ui-14 text-foreground aria-selected:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+          >
+            <SuggestionIcon suggestion={suggestion} />
+            {suggestion.kind === "search" ? (
+              <span className="min-w-0 truncate">{t("browser.searchWeb", { query: suggestion.query })}</span>
+            ) : suggestion.kind === "go" ? (
+              <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 truncate text-muted-foreground" />
+            ) : (
+              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                <Matched text={suggestion.title} query={query} className="min-w-0 shrink truncate" />
+                <span className="shrink-0 text-muted-foreground">{"\u2014"}</span>
+                <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 max-w-[45%] shrink-[2] truncate text-muted-foreground" />
+              </span>
+            )}
+            {suggestion.kind === "tab" ? (
+              <span className="ms-auto shrink-0 ps-3 text-ui-13 text-muted-foreground">{t("browser.switchToTab")}</span>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function bareAddress(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 }
 
 /** Over https Studio's fetch checks the certificate, so a page that loaded had a valid one. */
@@ -1277,6 +1433,17 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
+  // A desktop view's markup stays in its engine; a framed page hands over a copy, as for printing.
+  const savable = pageSave !== undefined || (showsWebPage(tab) && !tab?.pageError && !nativePage(tab));
+  const save = async () => {
+    if (pageSave) return saveBrowserDownload(pageSave);
+    const entry = tab && currentEntry(tab);
+    if (!tab || !webUrl || entry?.kind !== "web") return;
+    const page = cachedPage(entry);
+    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? page.html : null);
+    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary);
+    else toast.error(t("linkMenu.saveFailed"));
+  };
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
   const toolbarMode = useBrowserPrefsStore((state) => state.bookmarksToolbar);
   // The star's editor opens as the menu closes; focus going back to the menu button would shut it.
@@ -1373,8 +1540,8 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
             {t("browser.openExternal")}
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={!pageSave}
-            onSelect={() => pageSave && void saveBrowserDownload(pageSave)}
+            disabled={!savable}
+            onSelect={() => void save()}
           >
             {t("browser.downloads.savePage")}
           </DropdownMenuItem>
@@ -2459,10 +2626,17 @@ const MAX_MOUNTED_TABS = 4;
 // Hidden pages share the chat's thread; keep only one ordinary page and three drafts.
 const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
+// Put away mid-load, a page's request stops, and with it a download.
+const MAX_LOADING_PAGES = 3;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
+}
+
+function loadingTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
+  const loading = new Set(tabs.filter((tab) => tab.loading && tab.id !== activeTabId && currentEntry(tab).kind === "web").map((tab) => tab.id));
+  return new Set([...mounted].reverse().filter((id) => loading.has(id)).slice(0, MAX_LOADING_PAGES));
 }
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
@@ -2471,6 +2645,7 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
   const kept = new Set(
     tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
   );
+  for (const id of loadingTabIds(mounted, tabs, activeTabId)) kept.add(id);
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
   return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
@@ -2478,12 +2653,13 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
   const typed = typedTabIds(tabs, activeTabId);
+  const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
   for (const id of [...mounted].reverse()) {
     const tab = byId.get(id);
     if (!tab) continue;
-    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id)) {
+    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id) && !loading.has(id)) {
       if (hiddenWeb >= MAX_HIDDEN_WEB_PAGES) continue;
       hiddenWeb += 1;
     }
@@ -2644,12 +2820,13 @@ export const BrowserPanel = memo(function BrowserPanel({
         >
           {activeTab && activeEntry?.kind === "file" ? (
             floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             )
           ) : (
-            <WebToolbar tab={activeTab} visible={active} />
+            // Hidden, its Downloads button has no place to show a finished file: a toast says so instead.
+            <WebToolbar tab={activeTab} visible={active && !floating} />
           )}
         </div>
         {floatingFileControls || floating ? null : (

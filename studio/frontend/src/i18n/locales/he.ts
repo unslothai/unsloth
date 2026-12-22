@@ -235,6 +235,9 @@ export const he = {
     reload: "טען מחדש",
     more: "עוד",
     addressPlaceholder: "חפש או הזן URL",
+    addressSuggestions: "הצעות",
+    searchWeb: "חיפוש ‘{query}’ ברשת",
+    switchToTab: "מעבר לכרטיסייה",
     local: "מקומי",
     browserUse: {
       label: "שימוש בדפדפן",
@@ -264,6 +267,7 @@ export const he = {
       unmute: "בטל השתקת כרטיסייה",
       close: "סגירה",
       closeRight: "סגור כרטיסיות מימין",
+      reopenClosed: "פתח מחדש כרטיסייה שנסגרה",
       pageOptions: "אפשרויות דף",
     },
     siteInfo: {
@@ -284,7 +288,6 @@ export const he = {
     },
     tools: "כלים",
     recents: "אחרונים",
-    website: "אתר",
     recentNewer: "חדשים יותר",
     recentOlder: "ישנים יותר",
     openExternal: "פתח בדפדפן המערכת",
@@ -632,6 +635,8 @@ export const he = {
         "{host} מבקש מהמבקרים להוכיח שהם בני אדם, דבר שהתצוגה המובנית לא יכולה לעשות כאן. פתח אותו בדפדפן שלך במקום זאת.",
       botCheckDescriptionWeb:
         "{host} מבקש מהמבקרים להוכיח שהם בני אדם, דבר שהתצוגה המובנית לא יכולה לעשות כאן. פתח אותו בדפדפן שלך, או ב{app}, שיכולה לפתוח אותו.",
+      tooLargeTitle: "גדול מכדי להיפתח כאן",
+      tooLargeDescription: "{host} שלח יותר מ-{limit}, המקסימום שתצוגה זו יכולה לפתוח. פתח אותו בדפדפן שלך במקום זאת.",
       desktopApp: "אפליקציית Unsloth לשולחן העבודה",
       resubmit:
         "דף זה התקבל מטופס. טעינה חוזרת תשלח את הטופס שוב, מה שעלול לחזור על הפעולה שביצע.",
@@ -1941,6 +1946,10 @@ export const he = {
         newBrowserTab: {
           label: "לשונית דפדפן חדשה",
           description: "פתח לשונית חדשה בדפדפן שליד הצ'אט",
+        },
+        reopenBrowserTab: {
+          label: "פתח מחדש כרטיסייה שנסגרה",
+          description: "החזר את הכרטיסייה האחרונה שסגרת בדפדפן שליד הצ'אט",
         },
         toggleBrowserFullView: {
           label: "החלפת תצוגה מלאה של הדפדפן",

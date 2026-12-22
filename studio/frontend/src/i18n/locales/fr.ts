@@ -234,6 +234,9 @@ export const fr = {
     reload: "Actualiser",
     more: "Plus",
     addressPlaceholder: "Rechercher ou saisir une URL",
+    addressSuggestions: "Suggestions",
+    searchWeb: "Rechercher « {query} » sur le web",
+    switchToTab: "Aller à l'onglet",
     local: "Local",
     browserUse: {
       label: "Utilisation du navigateur",
@@ -263,6 +266,7 @@ export const fr = {
       unmute: "Réactiver le son de l’onglet",
       close: "Fermer",
       closeRight: "Fermer les onglets à droite",
+      reopenClosed: "Rouvrir l'onglet fermé",
       pageOptions: "Options de la page",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const fr = {
     },
     tools: "Outils",
     recents: "Récents",
-    website: "Site web",
     recentNewer: "Plus récents",
     recentOlder: "Plus anciens",
     openExternal: "Ouvrir dans le navigateur du système",
@@ -619,6 +622,8 @@ export const fr = {
       botCheckTitle: "Ce site vérifie que vous utilisez un vrai navigateur",
       botCheckDescription: "{host} demande aux visiteurs de prouver qu'ils sont humains, ce que l'affichage intégré ne peut pas faire ici. Ouvrez-le plutôt dans votre navigateur.",
       botCheckDescriptionWeb: "{host} demande aux visiteurs de prouver qu'ils sont humains, ce que l'affichage intégré ne peut pas faire ici. Ouvrez-le dans votre navigateur, ou dans l'application {app}, qui peut l'ouvrir.",
+      tooLargeTitle: "Trop volumineux pour s'ouvrir ici",
+      tooLargeDescription: "{host} a envoyé plus de {limit}, le maximum que cet affichage peut ouvrir. Ouvrez-le plutôt dans votre navigateur.",
       desktopApp: "Unsloth Desktop",
       resubmit: "Cette page provient d'un formulaire. La recharger renvoie le formulaire, ce qui pourrait répéter son action.",
       upload: "L'envoi de fichiers ne fonctionne pas dans cette vue. Ouvrez la page dans le navigateur du système pour l'envoyer.",
@@ -1910,6 +1915,10 @@ export const fr = {
         newBrowserTab: {
           label: "Nouvel onglet du navigateur",
           description: "Ouvrir un nouvel onglet dans le navigateur à côté de la discussion",
+        },
+        reopenBrowserTab: {
+          label: "Rouvrir l'onglet fermé",
+          description: "Rétablir le dernier onglet fermé dans le navigateur à côté de la discussion",
         },
         toggleBrowserFullView: {
           label: "Basculer le plein écran du navigateur",

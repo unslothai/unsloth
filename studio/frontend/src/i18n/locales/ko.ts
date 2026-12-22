@@ -234,6 +234,9 @@ export const ko = {
     reload: "새로고침",
     more: "더보기",
     addressPlaceholder: "검색어 또는 URL 입력",
+    addressSuggestions: "추천",
+    searchWeb: "웹에서 ‘{query}’ 검색",
+    switchToTab: "탭으로 전환",
     local: "로컬",
     browserUse: {
       label: "브라우저 사용",
@@ -263,6 +266,7 @@ export const ko = {
       unmute: "탭 음소거 해제",
       close: "닫기",
       closeRight: "오른쪽 탭 닫기",
+      reopenClosed: "닫은 탭 다시 열기",
       pageOptions: "페이지 옵션",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const ko = {
     },
     tools: "도구",
     recents: "최근 항목",
-    website: "웹사이트",
     recentNewer: "최신",
     recentOlder: "이전",
     openExternal: "시스템 브라우저에서 열기",
@@ -619,6 +622,8 @@ export const ko = {
       botCheckTitle: "이 사이트는 실제 브라우저인지 확인합니다",
       botCheckDescription: "{host}에서 방문자에게 사람임을 증명하도록 요청하지만, 앱 내 보기에서는 여기서 할 수 없습니다. 브라우저에서 여세요.",
       botCheckDescriptionWeb: "{host}에서 방문자에게 사람임을 증명하도록 요청하지만, 앱 내 보기에서는 여기서 할 수 없습니다. 브라우저에서 열거나, 이 사이트를 열 수 있는 {app}에서 여세요.",
+      tooLargeTitle: "너무 커서 여기서 열 수 없음",
+      tooLargeDescription: "{host}에서 이 보기로 열 수 있는 최대 크기인 {limit}보다 많은 데이터를 보냈습니다. 브라우저에서 여세요.",
       desktopApp: "Unsloth Desktop",
       resubmit: "이 페이지는 양식 제출 결과입니다. 다시 불러오면 양식이 다시 전송되어 같은 작업이 반복될 수 있습니다.",
       upload: "이 보기에서는 파일 업로드가 작동하지 않습니다. 보내려면 시스템 브라우저에서 페이지를 여세요.",
@@ -1887,6 +1892,10 @@ export const ko = {
         newBrowserTab: {
           label: "새 브라우저 탭",
           description: "채팅 옆 브라우저에서 새 탭 열기",
+        },
+        reopenBrowserTab: {
+          label: "닫은 탭 다시 열기",
+          description: "채팅 옆 브라우저에서 마지막으로 닫은 탭 되돌리기",
         },
         toggleBrowserFullView: {
           label: "브라우저 전체 보기 전환",

@@ -232,6 +232,9 @@ export const sv = {
     reload: "Läs in igen",
     more: "Mer",
     addressPlaceholder: "Sök eller ange en URL",
+    addressSuggestions: "Förslag",
+    searchWeb: "Sök efter ‘{query}’ på webben",
+    switchToTab: "Byt till flik",
     local: "Lokal",
     browserUse: {
       label: "Webbläsaranvändning",
@@ -261,6 +264,7 @@ export const sv = {
       unmute: "Slå på ljud för flik",
       close: "Stäng",
       closeRight: "Stäng flikar till höger",
+      reopenClosed: "Öppna stängd flik igen",
       pageOptions: "Sidalternativ",
     },
     siteInfo: {
@@ -281,7 +285,6 @@ export const sv = {
     },
     tools: "Verktyg",
     recents: "Senaste",
-    website: "Webbplats",
     recentNewer: "Nyare",
     recentOlder: "Äldre",
     openExternal: "Öppna i systemets webbläsare",
@@ -638,6 +641,8 @@ export const sv = {
         "{host} ber besökare bevisa att de är människor, vilket appens inbyggda vy inte kan göra här. Öppna den i din webbläsare i stället.",
       botCheckDescriptionWeb:
         "{host} ber besökare bevisa att de är människor, vilket appens inbyggda vy inte kan göra här. Öppna den i din webbläsare eller i {app}, som kan öppna den.",
+      tooLargeTitle: "För stort för att öppnas här",
+      tooLargeDescription: "{host} skickade mer än {limit}, det mesta som den här vyn kan öppna. Öppna det i din webbläsare i stället.",
       desktopApp: "Unsloth-skrivbordsappen",
       resubmit:
         "Sidan kom från ett formulär. Om du läser in den igen skickas formuläret igen, vilket kan upprepa det som formuläret gjorde.",
@@ -1978,6 +1983,10 @@ export const sv = {
         newBrowserTab: {
           label: "Ny webbläsarflik",
           description: "Öppna en ny flik i webbläsaren bredvid chatten",
+        },
+        reopenBrowserTab: {
+          label: "Öppna stängd flik igen",
+          description: "Ta tillbaka den senast stängda fliken i webbläsaren bredvid chatten",
         },
         toggleBrowserFullView: {
           label: "Växla webbläsarens helvy",
