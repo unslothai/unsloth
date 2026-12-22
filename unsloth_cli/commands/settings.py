@@ -146,7 +146,7 @@ _CUSTOM_TRANSLATE_MODEL = "custom"
 # Studio's own limit (MAX_PINNED_MODELS).
 _MAX_PINS = 512
 # A path, or a provider connection saved in this machine's database.
-_LOCAL_MODEL = re.compile(r"(?:connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
+_LOCAL_MODEL = re.compile(r"(?:(?i:connection:)|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
 
 _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
@@ -253,25 +253,17 @@ def _check_json_value(value: Any, path: str) -> None:
     raise SettingsTransferError(f"'{path}' has unsupported type {type(value).__name__}.")
 
 
-def read_studio_settings(studio_home: Path) -> dict[str, Any]:
-    """Read the allowlisted rows from `<studio_home>/studio.db`. Never creates the database."""
-    db_path = studio_home / "studio.db"
-    if not db_path.is_file():
-        return {}
+def _read_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     keys = sorted(PORTABLE_SETTING_KEYS | MACHINE_SPECIFIC_SETTING_KEYS)
-    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri = True, timeout = 5.0)
-    try:
-        has_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
-        ).fetchone()
-        if not has_table:
-            return {}
-        rows = conn.execute(
-            f"SELECT key, value_json FROM app_settings WHERE key IN ({','.join('?' * len(keys))})",
-            keys,
-        ).fetchall()
-    finally:
-        conn.close()
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+    ).fetchone()
+    if not has_table:
+        return {}
+    rows = conn.execute(
+        f"SELECT key, value_json FROM app_settings WHERE key IN ({','.join('?' * len(keys))})",
+        keys,
+    ).fetchall()
     settings: dict[str, Any] = {}
     for key, raw in rows:
         try:
@@ -279,6 +271,18 @@ def read_studio_settings(studio_home: Path) -> dict[str, Any]:
         except (TypeError, ValueError):
             typer.echo(f"Warning: skipped unreadable setting '{key}'.", err = True)
     return settings
+
+
+def read_studio_settings(studio_home: Path) -> dict[str, Any]:
+    """Read the allowlisted rows from `<studio_home>/studio.db`. Never creates the database."""
+    db_path = studio_home / "studio.db"
+    if not db_path.is_file():
+        return {}
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri = True, timeout = 5.0)
+    try:
+        return _read_settings(conn)
+    finally:
+        conn.close()
 
 
 def _is_local_model(entry: Any) -> bool:
@@ -495,12 +499,19 @@ def format_diff(changes: dict[str, Any], current: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def apply_import(studio_home: Path, changes: dict[str, Any]) -> None:
+def apply_import(studio_home: Path, changes: dict[str, Any], current: dict[str, Any]) -> None:
+    """Write `changes`, unless the settings they were planned from have changed since."""
     studio_home.mkdir(parents = True, exist_ok = True)
     now = datetime.now(timezone.utc).isoformat()
     conn = sqlite3.connect(str(studio_home / "studio.db"), timeout = 5.0)
     try:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not _same_json(_read_settings(conn), current):
+                raise SettingsTransferError(
+                    "Studio's settings changed in the meantime; nothing was applied. "
+                    "Run the import again to see the new changes."
+                )
             conn.execute(_APP_SETTINGS_DDL)
             conn.executemany(
                 """
@@ -625,7 +636,7 @@ def import_settings_cmd(
             typer.echo("No changes applied.")
             return
     try:
-        apply_import(home, changes)
-    except (OSError, sqlite3.Error) as exc:
+        apply_import(home, changes, current)
+    except (SettingsTransferError, OSError, sqlite3.Error) as exc:
         raise _fail(exc) from exc
     typer.echo(f"Applied {len(changes)} setting(s). Restart Unsloth Studio if it is running.")

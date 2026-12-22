@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -311,6 +312,7 @@ def test_export_refuses_to_overwrite_a_symlinked_database_with_capitals(tmp_path
         "./embed",
         "external::p1::m",
         "connection:My Server/embed-model",
+        "Connection:My Server/embed-model",
         r"C:\embed",
         r"\\nas\embed",
     ],
@@ -587,3 +589,23 @@ def test_including_machine_settings_keeps_the_other_client_preferences(tmp_path)
             "updatedAt": 9,
         }
     }
+
+
+def test_import_applies_nothing_when_studio_saves_during_the_prompt(tmp_path, monkeypatch):
+    home, out = tmp_path / "studio", tmp_path / "s.json"
+    _seed(home, {"client_preferences": {"interfaceScale": 100}})
+    saved = {"client_preferences": {"interfaceScale": 100, "globalSystemPrompt": "new"}}
+    portable = {"client_preferences": {"interfaceScale": 120}}
+    out.write_text(json.dumps({"schema_version": 1, "portable": portable}))
+
+    def confirm(*_args, **_kwargs):
+        settings_cmd.apply_import(home, saved, settings_cmd.read_studio_settings(home))
+        return True
+
+    monkeypatch.setattr(settings_cmd.typer, "confirm", confirm)
+    monkeypatch.setattr(
+        settings_cmd, "sys", SimpleNamespace(stdin = SimpleNamespace(isatty = lambda: True))
+    )
+    result = runner.invoke(app, ["import", str(out), "--studio-home", str(home)])
+    assert result.exit_code == 1 and "changed in the meantime" in result.output
+    assert _rows(home) == saved
