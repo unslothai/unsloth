@@ -475,6 +475,7 @@ import {
   markLiteralThinkTags,
   parseAssistantContent,
 } from "../utils/parse-assistant-content";
+import { audioPlayerTag, replayTextWithoutClips } from "../utils/audio-player-tag";
 import { createSegmentedAssistantText } from "../utils/incremental-assistant-content";
 import {
   createTrailingPlaceholderWatch,
@@ -1450,10 +1451,7 @@ function studioToolHistoryRequestFieldsAfterReplay(
 
 function sanitizeAssistantReplayText(text: string): string {
   // The tokens the model wrote last turn are renderer markup scoped to that message, not prose to repeat.
-  return stripSearchImageTokens(text).replace(
-    /data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g,
-    "[audio]",
-  );
+  return replayTextWithoutClips(stripSearchImageTokens(text));
 }
 
 function buildReplayContent(
@@ -9094,7 +9092,7 @@ export function createOpenAIStreamAdapter(
               if (typeof spokenAudio === "string" && spokenAudio) {
                 spokenReplyPart = {
                   type: "text",
-                  text: `<audio-player src="data:audio/wav;base64,${spokenAudio}" />`,
+                  text: audioPlayerTag(spokenAudio),
                 };
                 replayStateChanged = true;
               }
