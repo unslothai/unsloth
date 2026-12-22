@@ -937,6 +937,10 @@ CAPABILITY_TABLES = {
         [(8, 0), (8, 9), (10, 0), (12, 0)],
         "determinism: Qwen-Image B200 26 dB apart; 6/6 bitwise with the filter",
     ),
+    "diffusion_flux3_step_kernels.py:ARCH": (
+        [(8, 9)],
+        "FLUX.3 klein INT8 1024^2, 16 steps on an RTX 4090: 1.949 -> 1.793 s with wheel 1.0.2; off with older wheels",
+    ),
     "diffusion_fp8_unit_scale.py:_ADA_CAPS": (
         [(8, 9)],
         "fp8 unit-scale path is the Ada fp8 GEMM route",

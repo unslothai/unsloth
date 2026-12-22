@@ -823,6 +823,69 @@ def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
     assert tokenizer.apply_chat_template is own
 
 
+def test_preference_reads_late_reasoning_from_json(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    user = {"role": "user", "content": "2+2?"}
+    good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
+    plain = {"role": "assistant", "content": "4"}
+    bad = {"role": "assistant", "content": "5"}
+    rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
+    rows.append({"chosen": [user, good], "rejected": [user, bad]})
+    path = tmp_path / "pairs.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+    dataset = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+
+    def filled(turn):
+        return {key: value for key, value in turn.items() if value is not None}
+
+    kto = _pref().build_preference_dataset(dataset, "kto")[0]
+    assert [filled(turn) for turn in kto[-2]["completion"]] == [good]
+    dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
+    assert [filled(turn) for turn in dpo[-1]["chosen"]] == [good]
+    assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
+
+
+def test_preference_reads_late_tool_calls_from_json(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    user = {"role": "user", "content": "Refund order 71"}
+    plain, bad = ({"role": "assistant", "content": text} for text in ("Done", "No"))
+    call = {"role": "assistant", "content": "", "tool_calls": [_call("refund", {"order": "71"})]}
+    result = {"role": "tool", "content": "ok", "tool_call_id": "c1", "name": "refund"}
+    rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
+    rows.append({"chosen": [user, call, result, plain], "rejected": [user, call, result, bad]})
+    rows.append({"chosen": [user, call], "rejected": [user, bad]})
+    path = tmp_path / "pairs.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+    dataset = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    as_text = _call("refund", '{"order": "71"}')
+    dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
+    assert dpo[-1]["chosen"][0]["tool_calls"] == [as_text]
+    assert dpo[-2]["prompt"][1]["tool_calls"] == [as_text]
+    assert dpo[-2]["prompt"][2]["tool_call_id"] == "c1"
+    kto = _pref().build_preference_dataset(dataset, "kto")[0]
+    assert kto[-2]["completion"][0]["tool_calls"] == [as_text]
+    assert "Json" not in str(dpo.features) and "Json" not in str(kto.features)
+
+
+def test_the_template_never_sees_a_null_name():
+    pref = _pref()
+    named = {"role": "user", "content": "q", "name": "ann"}
+    row = {
+        "prompt": [named],
+        "chosen": [{"role": "assistant", "content": "a"}],
+        "rejected": [{"role": "assistant", "content": "b"}],
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = SimpleNamespace(apply_chat_template = lambda turns, **kwargs: turns)
+    with pref.tool_call_rendering(tokenizer, mapped):
+        seen = tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0]["chosen"])
+    assert seen == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+
+
 def test_sharegpt_turns_are_normalised():
     pref = _pref()
     ds = _dataset(

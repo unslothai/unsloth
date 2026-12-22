@@ -9017,6 +9017,9 @@ _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 # Q8_0 sibling on the GPU, else the CPU. A user --mmproj is pinned, never replaced.
 # UNSLOTH_MMPROJ_DRAFTER_FLOOR: unset / "q8" default, "0" / "off" stock, "1" / "cpu" skips Q8_0.
 _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
+_MMPROJ_MIN_CTX = 65536
+# Projectors above this stay on the GPU: Muse Glimmer's 3.9 GB needs about 25 s per picture on the CPU.
+_MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -42433,7 +42436,9 @@ class LlamaCppBackend:
                     # Projector goes to host RAM first when the load does not fit, but never drops vision; pin only helps where a device has its own budget (total > 0).
                     _mm_pin_deferred = False
 
-                    def _apply_mmproj_cpu_pin(floor_ctx: int) -> None:
+                    def _apply_mmproj_cpu_pin(
+                        floor_ctx: int, ctx_beside: Optional[tuple] = None
+                    ) -> None:
                         nonlocal _mmproj_cpu_pinned, _mmproj_pinned_bytes
                         nonlocal mmproj_size, model_size
                         _mmproj_cpu_pinned = True
@@ -42443,6 +42448,16 @@ class LlamaCppBackend:
                         model_size = gguf_size
                         # Announce a CPU-resident projector: set after the per-load reset and before recovery paths, which override it with a more specific reason.
                         self._mmproj_fallback_reason = "cpu_offload"
+                        if ctx_beside is not None:
+                            logger.info(
+                                "Auto: running the vision projector on the CPU (--no-mmproj-offload). "
+                                "On the GPU it would leave room for about %d tokens of context, on the "
+                                "CPU for about %d. Pictures take longer to read, text generation is "
+                                "unaffected. For faster pictures and the shorter context, pass "
+                                "--mmproj-offload in the advanced arguments.",
+                                *ctx_beside,
+                            )
+                            return
                         logger.info(
                             "Auto: running the vision projector on the CPU "
                             "(--no-mmproj-offload); it does not fit in VRAM "
@@ -42453,12 +42468,8 @@ class LlamaCppBackend:
                             floor_ctx,
                         )
 
-                    def _host_input_bytes_now(
-                        weights: int, on: Optional[Iterable[int]] = None
-                    ) -> int:
-                        # ``on``: the launch's devices (default all); an excluded APU does not count.
-                        _ids = [i for i, _f in gpus] if on is None else list(on)
-                        if not (
+                    def _own_vram(_ids: list) -> bool:
+                        return bool(
                             _ids
                             and _integrated_gpus.isdisjoint(_ids)
                             and _shared_gpu_ids.isdisjoint(_ids)
@@ -42470,7 +42481,13 @@ class LlamaCppBackend:
                                     LlamaCppBackend._integrated_cuda_mask_key(), ()
                                 )
                             ).intersection(_ids)
-                        ):
+                        )
+
+                    def _host_input_bytes_now(
+                        weights: int, on: Optional[Iterable[int]] = None
+                    ) -> int:
+                        _ids = [i for i, _f in gpus] if on is None else list(on)
+                        if not _own_vram(_ids):
                             return 0
                         # A streamed table stays on the host whatever -ot says.
                         _inp_extras = (
@@ -42708,10 +42725,14 @@ class LlamaCppBackend:
                             mla = self._kv_lora_rank is not None,
                             fast_mla = _arch_has_fast_mla_mtp(getattr(self, "_architecture", None)),
                         )
+                        _mm_ctx_cost = None
+                        # Host RAM is the same memory on an integrated GPU: the move frees nothing there.
+                        _mm_ctx_cpu_ok = (
+                            _own_vram([i for i, _f in gpus])
+                            and _mm_chain_snap[1] <= _MMPROJ_CTX_CPU_MAX_BYTES
+                        )
                         if (
-                            _mm_df_mode != "off"
-                            and _mm_df_kind is not None
-                            and not explicit_ctx
+                            not explicit_ctx
                             and not _mm_needs_fit
                             and not tensor_parallel
                             and effective_ctx > _mm_floor_ctx
@@ -42816,7 +42837,44 @@ class LlamaCppBackend:
                                         return True
                                 return False
 
-                            if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
+                            def _mm_plan_ctx(proj: int) -> int:
+                                drafter = _mm_mtp_on_gpu and (
+                                    _mm_df_kind is None or _mm_keeps_drafter(proj)
+                                )
+                                least = 1 if drafter and _mm_slots_reducible else n_parallel
+                                return max(
+                                    _mm_max_ctx(proj, drafter, s)
+                                    for s in range(least, n_parallel + 1)
+                                )
+
+                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                                # The plan may still drop the drafter for a longer context.
+                                _on = max(_mm_plan_ctx(proj), _mm_max_ctx(proj, False, n_parallel))
+                                if _on >= _MMPROJ_MIN_CTX:
+                                    return None
+                                _off = _mm_plan_ctx(0)
+                                return (_on, _off) if _off >= max(1, _on) * 2 else None
+
+                            def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
+                                if not (
+                                    _mmproj_small_sibling_enabled()
+                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                                ):
+                                    return None
+                                for _cand in _mmproj_small_siblings(
+                                    path, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                                ):
+                                    _bytes = self._mmproj_vram_bytes(_cand)
+                                    if 0 < _bytes < proj and not _mm_ctx_cost(_bytes):
+                                        return _cand, _bytes
+                                return None
+
+                            if (
+                                _mm_df_mode != "off"
+                                and _mm_df_kind is not None
+                                and not _mm_keeps_drafter(mmproj_size)
+                                and _mm_keeps_drafter(0)
+                            ):
                                 _mm_q8_ladder: list[str] = []
                                 if (
                                     _mmproj_q8_mode(_mm_df_mode)
@@ -42873,6 +42931,29 @@ class LlamaCppBackend:
                                         # The CPU runs the projector the plan started from.
                                         launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
+
+                            if not _mmproj_cpu_pinned and (_mm_cost := _mm_ctx_cost(mmproj_size)):
+                                _mm_small = _mm_small_keeping_ctx(launch_mmproj_path, mmproj_size)
+                                if _mm_small:
+                                    logger.info(
+                                        "Auto: using the smaller vision projector %s (%.1f GB) instead of "
+                                        "%s (%.1f GB), which would leave room for only about %d tokens of "
+                                        "context.",
+                                        Path(_mm_small[0]).name,
+                                        _mm_small[1] / 1e9,
+                                        Path(launch_mmproj_path).name,
+                                        mmproj_size / 1e9,
+                                        _mm_cost[0],
+                                    )
+                                    model_size += _mm_small[1] - mmproj_size
+                                    launch_mmproj_path, mmproj_size = _mm_small
+                                    _mm_cost = None
+                            else:
+                                _mm_cost = None
+                            if _mm_cost and _mm_ctx_cpu_ok:
+                                if _mm_small_orig is not None:
+                                    launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
+                                _apply_mmproj_cpu_pin(_mm_floor_ctx, _mm_cost)
 
                         def _mm_placement(chain: bool) -> tuple:
                             # Mirrors the projector decisions above; any drift stands the chain down.
@@ -42959,6 +43040,12 @@ class LlamaCppBackend:
                                                 return (_cand, "gpu")
                                         if _spec_canon_requested == "auto":
                                             return (_orig or _p, "cpu")
+                                if _mm_ctx_cost is not None and _mm_ctx_cost(_sz):
+                                    _small = _mm_small_keeping_ctx(_p, _sz)
+                                    if _small:
+                                        return (_small[0], "gpu")
+                                    if _mm_ctx_cpu_ok:
+                                        return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
                                 # A helper the plan without the chain never built: not comparable.

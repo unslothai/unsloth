@@ -14,7 +14,14 @@ import math
 from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
-from .grpo import _content_text, _finite, _message_text, _row_system_prompt
+from .grpo import (
+    _content_text,
+    _finite,
+    _messages as _chat_messages,
+    _reasoning_message_features,
+    _row_system_prompt,
+    _turn_keys,
+)
 
 METHODS = ("dpo", "orpo", "kto")
 METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
@@ -26,6 +33,7 @@ CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen")
 REJECTED_COLUMN_CANDIDATES = ("rejected", "rejected_response", "dispreferred", "response_rejected")
 COMPLETION_COLUMN_CANDIDATES = ("completion", "response", "output", "answer")
 LABEL_COLUMN_CANDIDATES = ("label", "desirable", "is_desirable", "preferred")
+_TOOL_FIELDS = ("name", "tool_call_id", "tool_calls")
 _TRUE = frozenset({"true", "1", "yes", "y", "good", "desirable", "chosen", "positive"})
 _FALSE = frozenset({"false", "0", "no", "n", "bad", "undesirable", "rejected", "negative"})
 
@@ -290,7 +298,8 @@ def tool_call_rendering(tokenizer, dataset):
     without the nulls Arrow fills in."""
     from utils.datasets.chat_templates import _drop_none_values
 
-    if "tool_calls" not in str(getattr(dataset, "features", None)):
+    features = str(getattr(dataset, "features", None))
+    if not any(f"'{key}'" in features for key in _TOOL_FIELDS):
         yield
         return
     own = vars(tokenizer).get("apply_chat_template")
@@ -322,28 +331,19 @@ def tool_call_rendering(tokenizer, dataset):
 
 def _messages(value: Any) -> Optional[list[dict]]:
     """Normalize roles and content, retaining the reasoning and tool calls for the chat template."""
-    if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
+    messages = _chat_messages(value)
+    if messages is None:
         return None
-    out = []
-    for m in value:
-        role = str(m.get("role") or m.get("from") or "user").strip().lower()
-        role = {"human": "user", "gpt": "assistant"}.get(role, role)
-        message = {"role": role, "content": _message_text(m)}
-        # Preference pairs can differ only in their reasoning. Let the model's
-        # chat template decide how to render it, including the thinking tags.
-        reasoning = m.get("reasoning_content")
-        if role == "assistant" and isinstance(reasoning, str) and reasoning:
-            message["reasoning_content"] = reasoning
-        if role == "assistant" and m.get("tool_calls"):
-            tool_calls = _tool_calls(m["tool_calls"])
+    for source, message in zip(value, messages):
+        if message["role"] == "assistant" and source.get("tool_calls"):
+            tool_calls = _tool_calls(source["tool_calls"])
             if tool_calls:
                 message["tool_calls"] = tool_calls
-        if role == "tool":
+        if message["role"] == "tool":
             for key in ("tool_call_id", "name"):
-                if m.get(key) not in (None, ""):
-                    message[key] = str(m[key])
-        out.append(message)
-    return out
+                if source.get(key) not in (None, ""):
+                    message[key] = str(source[key])
+    return messages
 
 
 def _is_empty(message: dict) -> bool:
@@ -492,30 +492,17 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
 
 
 def _turn_schema(dataset, cols: dict, method: str) -> dict:
-    """Keep the Arrow schema stable when an optional field first appears after the first batch."""
-    features = getattr(dataset, "features", None) or {}
-    source_keys: set = set()
-    for name in cols.values():
-        column = features.get(name)
-        turn = (
-            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
-        )
-        if isinstance(turn, dict):
-            source_keys.update(turn)
-    optional = {"reasoning_content", "tool_calls", "tool_call_id", "name"} & source_keys
-    if not optional:
+    """Keep the Arrow schema stable when an optional field first appears after the first map batch."""
+    messages = _reasoning_message_features(dataset, cols.values())
+    tool_keys = _turn_keys(dataset, cols.values(), _TOOL_FIELDS)
+    if messages is None and not tool_keys:
         return {}
     from datasets import Features, Value
 
     text = Value("string")
     call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
-    messages = [
-        {
-            "role": text,
-            "content": text,
-            **{key: [call] if key == "tool_calls" else text for key in sorted(optional)},
-        }
-    ]
+    tools = {key: [call] if key == "tool_calls" else text for key in sorted(tool_keys)}
+    messages = [{**(messages[0] if messages else {"role": text, "content": text}), **tools}]
     if method == "kto":
         output = {"prompt": messages, "completion": messages, "label": Value("bool")}
     else:
