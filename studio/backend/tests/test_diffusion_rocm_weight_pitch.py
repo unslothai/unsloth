@@ -16,6 +16,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_families as fams  # noqa: E402
 from core.inference import diffusion_rocm_tunableop as tunableop  # noqa: E402
 from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
+from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
 
 TABLE_ROWS = [
     (
@@ -181,6 +182,93 @@ def test_explicit_pitch_uses_the_family_rule(gfx, monkeypatch):
     assert (
         wp.pad_weights(dit, family = "qwen-image-2.1") == 1
     )  # table family keeps its rows either way
+
+
+def _shipped_rows() -> dict:
+    """{(N, K): {M, ...}} of every ``tn_*`` row in the shipped tables."""
+    out: dict = {}
+    for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            got = wp.parse_row(line.split(",")[1]) if line.startswith("Gemm") else None
+            if got is not None:
+                out.setdefault(got[:2], set()).add(got[2])
+    return out
+
+
+class LtxBlock(torch.nn.Module):
+    """The LTX-2.x video Linears whose (N, K) the shipped tables hold, and the FFN down they do not (ranks as shipped)."""
+
+    def __init__(self):
+        super().__init__()
+        self.to_q = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
+        self.ff_up = torch.nn.Linear(4096, 16384, bias = False, dtype = torch.bfloat16)
+        self.ff_down = torch.nn.Linear(16384, 4096, bias = False, dtype = torch.bfloat16)
+
+
+LTX_ROWS = [
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_4096_4096_4096_ld_4096_4096_4096",
+        "Gemm_Hipblaslt_547",
+        "4.4",
+    ),
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_16384_2_4096_ld_4096_4096_16384",
+        "Gemm_Hipblaslt_664",
+        "0.7",
+    ),
+]
+
+
+def test_shipped_rows_never_match_an_ltx_clip():
+    """The premise: both (N, K) are in the tables, at token counts the default 1280x704x121 clip does not run."""
+    rows = _shipped_rows()
+    clip = {16 * 11 * 20, 16 * 22 * 40}  # stage 1 / stage 2 video tokens
+    for shape in ((4096, 4096), (16384, 4096)):
+        assert shape in rows and not rows[shape] & clip
+    names = {f.name for f in VIDEO_FAMILIES}
+    assert wp.ROW_FREE_FAMILIES <= names and not wp.ROW_FREE_FAMILIES & wp.TABLE_FAMILIES
+
+
+@pytest.mark.parametrize("family", ["ltx-2.5", "ltx-2"])
+def test_ltx_pads_shapes_only_another_token_count_is_tuned_for(gfx, monkeypatch, family):
+    _table_on(monkeypatch, LTX_ROWS)
+    block = LtxBlock()
+    ref = {k: v.detach().clone() for k, v in block.state_dict().items()}
+    assert wp.install(block, family = family) == 1
+    x = torch.randn(3, 4096, dtype = torch.bfloat16)
+    monkeypatch.setattr(LtxBlock, "forward", lambda self, y: self.to_q(y), raising = False)
+    block(x)
+    assert _padded(block.to_q) and _padded(block.ff_up) and _padded(block.ff_down)
+    assert wp.STATS["padded"] == 3 and wp.STATS["skipped_table"] == 0
+    assert all(torch.equal(v, ref[k]) for k, v in block.state_dict().items())
+
+
+def test_ltx_kill_switch_and_user_rows_keep_the_shapes(gfx, monkeypatch, tmp_path):
+    _table_on(monkeypatch, LTX_ROWS)
+    monkeypatch.setenv(wp.ROW_FREE_ENV, "0")
+    assert wp.pad_weights(LtxBlock(), family = "ltx-2.5") == 1
+    monkeypatch.delenv(wp.ROW_FREE_ENV)
+    # rows tuned on this machine may hold the clip's own token counts
+    cache = tmp_path / "gfx1151_local.csv"
+    cache.write_text("Validator,PT_VERSION,2.11.0\n", encoding = "utf-8")
+    monkeypatch.setattr(tunableop, "results_file", lambda arch: cache)
+    assert wp.pad_weights(LtxBlock(), family = "ltx-2.5") == 1
+
+
+def test_ltx_unreadable_table_still_pads_nothing(gfx, monkeypatch):
+    monkeypatch.setattr(wp, "table_shapes", lambda: {"*"})
+    assert wp.pad_weights(LtxBlock(), family = "ltx-2.5") == 0
+
+
+def test_replaced_storage_is_released_in_steps(gfx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wp, "_release_old_storage", lambda _t: calls.append(wp.STATS["bytes"]))
+    monkeypatch.setattr(wp, "RELEASE_EVERY_BYTES", 3072 * 3072 * 2, raising = False)
+    assert wp.pad_weights(Dit()) == 2
+    # after attn, after ffn, and the final release; the first came before the second weight was re-stored
+    assert len(calls) == 3 and calls[0] < calls[1] == calls[2]
 
 
 def test_no_table_pads_table_families(gfx):
