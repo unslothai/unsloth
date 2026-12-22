@@ -3167,9 +3167,7 @@ type ChatRuntimeStore = {
   // Last local load that failed, so Run settings can edit its settings with nothing loaded.
   failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
-  /** What New chat opens on; a saved chat's own model never changes it. */
   newChatModel: NewChatModel;
-  /** A saved chat or Compare is on screen, so a model change belongs to it alone. */
   chatOwnsModel: boolean;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
@@ -6177,12 +6175,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // Clear stale per-turn usage on model change, or the relaxed external render gate shows it.
       const checkpointChanged = state.params.checkpoint !== modelId;
       const newChatModelId = state.newChatModel.modelId;
-      // With none of its own, New chat would adopt a loaded local model anyway.
       const setsNewChatModel = (options?.pickedInChat ?? state.chatOwnsModel)
         ? newChatModelId === "" && !isExternalModelId(modelId)
         : checkpointChanged ||
           (newChatModelId === modelId &&
-            // Another quant of its repo can be the last chat's.
             (state.newChatModel.ggufVariant === null ||
               state.newChatModel.ggufVariant === state.activeGgufVariant));
       // Only external selections persist; a stale local id would race the freshly loaded model.
@@ -6327,7 +6323,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             : state.loadingModelPick,
         ...getReplayStatePatch(state, nextParams, outgoing, baseParams),
         activeGgufVariant: nextGgufVariant,
-        // Provider-hosted tools: no local load or status read resets them.
         ...(isExternalModelId(modelId)
           ? {}
           : {
@@ -8668,7 +8663,6 @@ export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boo
   useChatRuntimeStore.setState({ newChatModel: model });
 }
 
-/** The status read after a saved chat's load names its quant while the store still holds New chat's. */
 export async function readLoadedStatus(
   read: () => Promise<void>,
   pickedInChat: boolean,

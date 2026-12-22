@@ -4521,7 +4521,6 @@ export function ChatPage({
       : null;
   const chatOwnsModel =
     active && (view.mode === "compare" || Boolean(noticeOpenKey ?? projectChatShownId));
-  // Layout effect: runs before the auto-switch effect changes the model.
   useLayoutEffect(() => {
     useChatRuntimeStore.setState({ chatOwnsModel });
     return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
@@ -5352,7 +5351,6 @@ export function ChatPage({
     [handleCheckpointChange, loraModels, noticeOpenKey],
   );
 
-  // Never loads: the status read drops a local model that is gone, for whichever is loaded now.
   const restoreNewChatModel = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const { modelId, ggufVariant, loadId, nativePathToken, nativePathExpiresAtMs } =
@@ -5380,7 +5378,6 @@ export function ChatPage({
     }
     void refresh({ includeLoras: false, preserveIdleUnloaded: true, previous });
   }, [handleCheckpointChange, refresh, selectableModelIds]);
-  // A pick in New chat updates its model too, so a mismatch always comes from another chat.
   const onNewChatModel = useChatRuntimeStore(isOnNewChatModel);
   const restoresNewChatModel =
     active &&
@@ -5391,7 +5388,6 @@ export function ChatPage({
   useEffect(() => {
     if (restoresNewChatModel) restoreNewChatModel();
   }, [restoresNewChatModel, restoreNewChatModel]);
-  // New chat with a default assistant opens a saved chat that has not run on any model yet.
   const restoreNewChatModelRef = useRef(restoreNewChatModel);
   useEffect(() => {
     restoreNewChatModelRef.current = restoreNewChatModel;

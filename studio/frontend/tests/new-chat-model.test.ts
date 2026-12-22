@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A model change in a saved chat or Compare stays there; New chat keeps its own model.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -72,7 +71,6 @@ test("a local model in a saved chat does not forget New chat's cloud model", () 
   store().setCheckpoint(CLOUD, null);
   openSavedChat();
   store().setCheckpoint(LOCAL, "Q4_K_M");
-  // Off the chat page, a status re-read repeats the open chat's model.
   leaveSavedChat();
   store().setCheckpoint(LOCAL, "Q4_K_M");
 
@@ -91,7 +89,6 @@ test("with no model of its own, New chat takes a local one but never a cloud one
   assert.equal(store().newChatModel.modelId, LOCAL);
 });
 
-/** A real load moves the checkpoint through setParams; the status read then repeats it. */
 function finishLoad(pickedInChat: boolean) {
   const loaded = {
     ...model(LOCAL, "Q4_K_M"),
@@ -153,7 +150,6 @@ test("a saved chat's other quant of the same model does not replace New chat's q
   store().setCheckpoint(LOCAL, "Q4_K_M");
   openSavedChat();
   store().setCheckpoint(LOCAL, "Q8_0");
-  // The status read after a load, or one on another page, repeats the chat's quant.
   leaveSavedChat();
   store().setCheckpoint(LOCAL, "Q8_0");
   assert.equal(store().newChatModel.ggufVariant, "Q4_K_M");
@@ -170,7 +166,6 @@ test("another quant loaded from a saved chat does not reach a New chat opened me
   ] as const) {
     leaveSavedChat();
     store().setCheckpoint(LOCAL, "Q4_K_M");
-    // The load itself leaves the store's quant alone; the status read moves it.
     noteLoadedModelForNewChat(model(LOCAL, "Q8_0"), pickedInChat);
     await readLoadedStatus(
       async () => store().setCheckpoint(LOCAL, "Q8_0"),

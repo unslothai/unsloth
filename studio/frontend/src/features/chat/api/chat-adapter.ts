@@ -3935,7 +3935,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   /** A load failure was already toasted, so callers must not replace it with generic advice. */
   loadFailureReported?: boolean;
 }> {
-  // A background run's load is never New chat's model either.
   const pickedInChat =
     options?.preserveVisibleSettings === true || useChatRuntimeStore.getState().chatOwnsModel;
   options?.abortSignal?.throwIfAborted();
