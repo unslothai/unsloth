@@ -66,7 +66,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import hub_reachability
+from . import hub_reachability, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -19989,6 +19989,7 @@ class DiffusionBackend:
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
+                numpy_huge_pages.refresh()
                 prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
                 if prebuild is not None:
                     prebuild.yield_to_render("image", logger)
@@ -22667,6 +22668,7 @@ class DiffusionBackend:
             release_pinned_host_memory()
         # Must follow clear_gpu_cache() (runs gc) so the freed staging buffers can be returned.
         reclaim_host_memory(logger = logger)
+        numpy_huge_pages.refresh()
 
     def static_skip_view(self) -> tuple:
         """(owner, ``transformer_cache_stats``) from one read; the owner is never part of status()."""
