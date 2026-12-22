@@ -15294,6 +15294,64 @@ def _dill_module_is_importable_by_name(module, files = ()):
     return ext in (".pyc", ".pyo") and stem + ".py" in files
 
 
+def _compact_reduce(plain, rebuild_args):
+    import marshal
+    try:
+        # Format 2 writes no references, so equal content gives equal bytes: a dataset fingerprint needs that.
+        return marshal.loads, (marshal.dumps(plain, 2),)
+    except ValueError:  # an entry marshal cannot write
+        return type(plain), rebuild_args
+
+
+class _CompactDict(dict):
+    """A dict that pickles as one bytes object and unpickles as a plain dict."""
+
+    def __reduce_ex__(self, protocol):
+        return _compact_reduce(dict(self), (list(self.items()),))
+
+    def __deepcopy__(self, memo):
+        load, args = self.__reduce_ex__(4)
+        return type(self)(load(*args))
+
+
+class _CompactList(list):
+    """A list that pickles as one bytes object and unpickles as a plain list."""
+
+    def __reduce_ex__(self, protocol):
+        return _compact_reduce(list(self), (tuple(self),))
+
+    __deepcopy__ = _CompactDict.__deepcopy__
+
+
+def fix_slow_tokenizer_pickling():
+    """Pickle a tokenizer's `_vocab` and `_merges` as bytes instead of entry by entry.
+
+    transformers 5 tokenizer classes (Gemma, Qwen, GPT-2, ...) keep both as Python objects, 777,000 of them for
+    Gemma. datasets and dill walk them in Python for every fingerprint and once more for every num_proc worker.
+    """
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    except Exception:  # transformers 4 keeps neither
+        return False
+    original = TokenizersBackend.__init__
+    if getattr(original, "_unsloth_compact_vocab", False):
+        return False
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        for name in ("_vocab", "_merges"):
+            value = self.__dict__.get(name)
+            if type(value) is dict:
+                self.__dict__[name] = _CompactDict(value)
+            elif type(value) is list:
+                self.__dict__[name] = _CompactList(value)
+
+    __init__._unsloth_compact_vocab = True
+    TokenizersBackend.__init__ = __init__
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """Let dill pickle importable modules by reference on an off-prefix install.
 

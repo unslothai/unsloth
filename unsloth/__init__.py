@@ -2550,6 +2550,14 @@ try:
 except Exception:
     pass
 
+# Large vocabularies make datasets and dill spend seconds per map on the tokenizer alone.
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
+except Exception:
+    pass
+
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:
