@@ -1107,10 +1107,13 @@ def _seek_media(container: Any, stream: Any, absolute_seconds: float, *, label: 
 def _fit_h3_video_frame(
     frame: Any,
     fitted_size: Optional[tuple[int, int]],
+    stream: Any,
     *,
     alignment: Optional[dict] = None,
 ) -> tuple[Any, tuple[int, int]]:
     from PIL import Image
+
+    from .video_color import sdr_image
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
     image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
@@ -1118,7 +1121,7 @@ def _fit_h3_video_frame(
         fitted_size = h3_reference_frame_size(*image.size)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
-    return image, fitted_size
+    return sdr_image(image, stream), fitted_size
 
 
 def _h3_video_track(container: Any) -> int:
@@ -1153,7 +1156,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
             target_source = int(next_target * source_fps / H3_FPS)
             if target_source > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while int(next_target * source_fps / H3_FPS) <= source_index:
                 frames.append(image)
                 next_target += 1
@@ -1260,7 +1263,9 @@ def _read_h3_video_timestamps(
                 wanted = min(wanted, frame_limit)
             if wanted <= len(frames):
                 return
-            image, fitted_size = _fit_h3_video_frame(candidate, fitted_size, alignment = alignment)
+            image, fitted_size = _fit_h3_video_frame(
+                candidate, fitted_size, stream, alignment = alignment
+            )
             frames.extend([image] * (wanted - len(frames)))
 
         for decoded_count, frame in enumerate(container.decode(video = track), 1):
@@ -1360,7 +1365,7 @@ def _decode_h3_video_trim_by_ordinal(
                 break
             if _source_frame(next_target) > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while len(frames) < target_count and _source_frame(next_target) <= source_index:
                 frames.append(image)
                 next_target += 1

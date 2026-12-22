@@ -118,7 +118,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
 
     from PIL import Image
 
-    from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
@@ -160,6 +160,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 display_rotation_degrees(frame, stream),
                 Image,
             )
+            image = sdr_image(image, stream)
             items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
     if not items:
         raise ValueError("No frames could be decoded from the video.")
