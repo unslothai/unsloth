@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Expert-cache launches of newer llama.cpp builds that lend the KV tail, or run Qwen4 MTP, get 160 MiB more --fit-target."""
-
 from __future__ import annotations
 
 import os
@@ -107,7 +105,6 @@ def test_launch_plans(tmp_path):
     old, new = (plans[MOVED.format(p)][2] for p in ("auto", "borrow"))
     assert H.flag(old, "--spec-type") == "draft-mtp" and H.flag(old, "--moe-cache-mib") == "auto"
     assert H.flag(old, "--fit-target") == "512"
-    # Only the target changes.
     old[old.index("--fit-target") + 1] = "672"
     assert new == old
     for c in SAME:

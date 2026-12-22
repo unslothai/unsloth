@@ -14597,10 +14597,7 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
-# llama.cpp's fit leaves out what an expert-cache launch takes later: prompt groups, CUDA graphs, the outputs' buffer and,
-# with a lent KV tail, its growth. Lowest free VRAM measured at the planned target: 126 to 240 MiB for Gemma 4 with
-# lending on 12 and 16 GB (266 to 278 without), 149 MiB for NemoChonk with lending on 24 GB, 126 MiB for Qwen4 with MTP
-# at 512. 160 MiB more leaves at least 256.
+# fit omits the expert cache's later allocations; free VRAM fell to 126-278 MiB at the planned target, +160 MiB leaves 256+.
 _MOE_CACHE_BORROW_MARKER = b"to the compute buffer, %d slots"
 _CACHE_FIT_TARGET_EXTRA_MIB = 160
 
@@ -14608,8 +14605,6 @@ _CACHE_FIT_TARGET_EXTRA_MIB = 160
 def _cache_fit_target_argv(
     cmd: Sequence[str], env: Mapping[str, str], binary: str, arch: Optional[str]
 ) -> Optional[list[str]]:
-    """``cmd`` with ``--fit-target`` raised for a lending launch, or for Qwen4 MTP at the smallest target, else None.
-    Older builds do not lend and keep the target they were measured with."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)

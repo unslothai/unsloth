@@ -1781,7 +1781,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
     if prof.get("borrow_lib"):
-        # A build whose expert cache moves layers into the compute buffer.
         _borrow_has = L._lib_has_bytes
         L._lib_has_bytes = lambda d, g, m, *a, **k: (
             m == L._MOE_CACHE_BORROW_MARKER or _borrow_has(d, g, m, *a, **k)
