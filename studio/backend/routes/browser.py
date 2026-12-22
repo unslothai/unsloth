@@ -65,6 +65,7 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 # HTML goes into srcdoc and the page cache; more would stall the renderer.
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
+_SIZE_LIMIT_RE = re.compile(r"exceeds the (\d+) byte limit")
 _MAX_REFRESH_DELAY_S = 10
 _HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")
 _DEFAULT_BROWSER_UA = next(
@@ -557,15 +558,16 @@ _FRAME_HTML = r"""<!doctype html>
         // Throttle to 200 ms: some sites replaceState per scroll.
         let reportedUrl = pageUrl;
         let urlTimer = 0;
-        const reportUrl = () => {
-          if (urlTimer) return;
-          urlTimer = setTimeout(() => {
-            urlTimer = 0;
-            if (pageUrl === reportedUrl) return;
-            reportedUrl = pageUrl;
-            post({ type: "url", url: pageUrl });
-          }, 200);
+        let pushed = false;
+        const sendUrl = () => {
+          clearTimeout(urlTimer);
+          urlTimer = 0;
+          if (pageUrl === reportedUrl) return;
+          reportedUrl = pageUrl;
+          post({ type: "url", url: pageUrl, pushed });
+          pushed = false;
         };
+        const reportUrl = () => { urlTimer ||= setTimeout(sendUrl, 200); };
         const setRoute = (state, title, next) => {
           try { originalReplace.call(history, state, title, next ? shellPath(next) : undefined); }
           catch {
@@ -596,6 +598,7 @@ _FRAME_HTML = r"""<!doctype html>
         const pushRoute = (state, title, next) => {
           routes[route].scroll = { x: scrollX, y: scrollY };
           routes[route].skip = navigator.userActivation?.hasBeenActive === false;
+          if (!routes[route].skip) pushed = true;
           setRoute(state, title, next);
           routes.splice(++route);
           routes[route] = { state: history.state, url: pageUrl };
@@ -845,6 +848,8 @@ _FRAME_HTML = r"""<!doctype html>
           const title = document.title || "";
           if (title === lastTitle) return;
           lastTitle = title;
+          // Address first, or the title goes to the page before.
+          sendUrl();
           post({ type: "title", title });
         });
         const observeTitle = () => {
@@ -2168,6 +2173,10 @@ def _build_response(
         logger.info("browser_fetch_failed", host = host, error = error)
         if meta.get("bot_check"):
             raise HTTPException(status_code = 502, detail = {"message": error, "botCheck": True})
+        if limit := _SIZE_LIMIT_RE.search(error):
+            raise HTTPException(
+                status_code = 502, detail = {"message": error, "sizeLimit": int(limit.group(1))}
+            )
         raise HTTPException(status_code = 502, detail = error)
 
     final_url = meta.get("url") or url
@@ -2175,7 +2184,10 @@ def _build_response(
         if len(body) > _MAX_BROWSER_HTML_BYTES:
             raise HTTPException(
                 status_code = 502,
-                detail = f"(page exceeds the {_MAX_BROWSER_HTML_BYTES} byte limit for the panel)",
+                detail = {
+                    "message": f"(page exceeds the {_MAX_BROWSER_HTML_BYTES} byte limit for the panel)",
+                    "sizeLimit": _MAX_BROWSER_HTML_BYTES,
+                },
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url

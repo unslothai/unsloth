@@ -48,6 +48,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       react: {
         useCallback: (fn: unknown) => fn,
         useEffect: (effect: () => void) => { effects.push(effect); },
+        useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
           const slot = index++;
           if (!(slot in values)) values[slot] = initial;
@@ -82,6 +83,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/features/settings": {
         COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: () => {},
       },
+      "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
         useChatActive: () => true,
         useChatNavigationStore: (selector: (s: unknown) => unknown) => selector({ selectionActive: false }),

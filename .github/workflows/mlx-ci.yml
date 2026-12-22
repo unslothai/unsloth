@@ -35,6 +35,7 @@ on:
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
+      - 'studio/backend/tests/test_mlx_vlm_prompt_cache.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
@@ -84,6 +85,7 @@ on:
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
+      - 'studio/backend/tests/test_mlx_vlm_prompt_cache.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
@@ -246,7 +248,7 @@ jobs:
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
           python -m pytest -v --tb=short tests/test_mlx_inference_backend.py tests/test_mlx_qwen4_moe.py \
-            tests/test_mlx_qwen4_fused.py tests/test_mlx_qwen4_mtp.py
+            tests/test_mlx_qwen4_fused.py tests/test_mlx_qwen4_mtp.py tests/test_mlx_vlm_prompt_cache.py
 
       # Every case skips off the MLX backend, so a real Mac is the only place they execute.
       - name: MLX public trainer API tests
