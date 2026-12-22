@@ -8136,8 +8136,8 @@ export const tr = {
   chatComposer: {
     workspace: {
       label: "Çalışma alanı",
-      host: "Studio ana makinesi",
-      hostTitle: "Studio'yu çalıştıran ve bu sohbetin araçlarının çalıştığı makine",
+      host: "Unsloth ana makinesi",
+      hostTitle: "Unsloth'u çalıştıran ve bu sohbetin araçlarının çalıştığı makine",
       noProject: "Bir projede çalışma",
       openFolder: "Klasör aç…",
       browse: "{name} içindeki dosyalara göz at",
@@ -9572,6 +9572,18 @@ export const tr = {
       expandAll: "Tümünü genişlet",
       collapseAll: "Tümünü daralt",
       showInChat: "Sohbette göster",
+      uncommitted: "Commit edilmemiş değişiklikler",
+      branch: "Dal değişiklikleri",
+      sideBySide: "Yan yana",
+      hideWhitespace: "Boşluk değişikliklerini gizle",
+      onlyWhitespace: "Yalnızca boşluklar değişti",
+      noChanges: "Değişiklik yok",
+      fileList: "Dosya listesi",
+      filter: "Dosyaları filtrele",
+      noMatch: "Eşleşen dosya yok",
+      binary: "İkili dosya, karşılaştırılacak metin yok",
+      loadFailed: "Bu değişiklik yüklenemedi",
+      firstFiles: "İlk {count} dosya gösteriliyor",
     },
     activity: {
       search: {

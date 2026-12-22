@@ -7,7 +7,7 @@ export type WordRange = [start: number, end: number];
 
 const WORDS = /[\p{L}\p{N}\p{M}_]+|\s+|[^\p{L}\p{N}\p{M}_\s]/gu;
 const MAX_WORDS = 400;
-// Below this share of common text the lines are different lines, and marking most of both says nothing.
+// Less alike than this, marking most of both lines says nothing.
 const MIN_ALIKE = 0.4;
 
 const inked = (text: string) => text.replace(/\s/g, "").length;
@@ -27,7 +27,7 @@ function rangesOf(words: readonly string[], kept: ReadonlySet<number>) {
       index + 1 < words.length &&
       !kept.has(index + 1)
     )
-      last[1] = end; // A space between two changed words belongs to the change.
+      last[1] = end;
     at = end;
   });
   return ranges;
@@ -80,7 +80,6 @@ export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
     while (rows[at]?.kind === "remove") at++;
     const added = at;
     while (rows[at]?.kind === "add") at++;
-    // Each removed line pairs with the next added one like it: a line may be new above it.
     let next = added;
     for (let old = start; old < added; old++) {
       const last = Math.min(at, next + MAX_LOOKAHEAD);

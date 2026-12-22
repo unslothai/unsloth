@@ -8140,8 +8140,8 @@ export const id = {
   chatComposer: {
     workspace: {
       label: "Ruang kerja",
-      host: "Host Studio",
-      hostTitle: "Mesin yang menjalankan Studio, tempat alat obrolan ini bekerja",
+      host: "Host Unsloth",
+      hostTitle: "Mesin yang menjalankan Unsloth, tempat alat obrolan ini bekerja",
       noProject: "Jangan bekerja di proyek",
       openFolder: "Buka folder…",
       browse: "Jelajahi file di {name}",
@@ -9581,6 +9581,18 @@ export const id = {
       expandAll: "Luaskan semua",
       collapseAll: "Ciutkan semua",
       showInChat: "Tampilkan di chat",
+      uncommitted: "Perubahan belum di-commit",
+      branch: "Perubahan cabang",
+      sideBySide: "Berdampingan",
+      hideWhitespace: "Sembunyikan perubahan spasi",
+      onlyWhitespace: "Hanya spasi yang berubah",
+      noChanges: "Tidak ada perubahan",
+      fileList: "Daftar file",
+      filter: "Filter file",
+      noMatch: "Tidak ada file yang cocok",
+      binary: "File biner, tidak ada teks untuk dibandingkan",
+      loadFailed: "Tidak dapat memuat perubahan ini",
+      firstFiles: "Menampilkan {count} file pertama",
     },
     activity: {
       search: {

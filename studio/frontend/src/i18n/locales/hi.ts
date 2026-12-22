@@ -7745,8 +7745,8 @@ export const hi = {
   chatComposer: {
     workspace: {
       label: "वर्कस्पेस",
-      host: "Studio होस्ट",
-      hostTitle: "वह मशीन जिस पर Studio चल रहा है, जहाँ इस चैट के टूल काम करते हैं",
+      host: "Unsloth होस्ट",
+      hostTitle: "वह मशीन जिस पर Unsloth चल रहा है, जहाँ इस चैट के टूल काम करते हैं",
       noProject: "किसी प्रोजेक्ट में काम न करें",
       openFolder: "फ़ोल्डर खोलें…",
       browse: "{name} में फ़ाइलें ब्राउज़ करें",
@@ -9179,6 +9179,18 @@ export const hi = {
       expandAll: "सभी खोलें",
       collapseAll: "सभी समेटें",
       showInChat: "चैट में दिखाएँ",
+      uncommitted: "कमिट न किए गए बदलाव",
+      branch: "ब्रांच के बदलाव",
+      sideBySide: "अगल-बगल",
+      hideWhitespace: "स्पेस के बदलाव छिपाएँ",
+      onlyWhitespace: "सिर्फ़ स्पेस बदले हैं",
+      noChanges: "कोई बदलाव नहीं",
+      fileList: "फ़ाइल सूची",
+      filter: "फ़ाइलें फ़िल्टर करें",
+      noMatch: "कोई फ़ाइल मेल नहीं खाती",
+      binary: "बाइनरी फ़ाइल, तुलना के लिए कोई टेक्स्ट नहीं",
+      loadFailed: "यह बदलाव लोड नहीं हो सका",
+      firstFiles: "पहली {count} फ़ाइलें दिखाई जा रही हैं",
     },
     activity: {
       search: {

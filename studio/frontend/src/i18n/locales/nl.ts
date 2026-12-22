@@ -8196,8 +8196,8 @@ export const nl = {
   chatComposer: {
     workspace: {
       label: "Werkruimte",
-      host: "Studio-host",
-      hostTitle: "De machine waarop Studio draait, waar de tools van deze chat werken",
+      host: "Unsloth-host",
+      hostTitle: "De machine waarop Unsloth draait, waar de tools van deze chat werken",
       noProject: "Niet in een project werken",
       openFolder: "Map openen…",
       browse: "Bestanden in {name} bekijken",
@@ -9648,6 +9648,18 @@ export const nl = {
       expandAll: "Alles uitvouwen",
       collapseAll: "Alles invouwen",
       showInChat: "Tonen in chat",
+      uncommitted: "Niet-gecommitte wijzigingen",
+      branch: "Wijzigingen in de branch",
+      sideBySide: "Naast elkaar",
+      hideWhitespace: "Wijzigingen in witruimte verbergen",
+      onlyWhitespace: "Alleen witruimte gewijzigd",
+      noChanges: "Geen wijzigingen",
+      fileList: "Bestandslijst",
+      filter: "Bestanden filteren",
+      noMatch: "Geen overeenkomende bestanden",
+      binary: "Binair bestand, geen tekst om te vergelijken",
+      loadFailed: "Kan deze wijziging niet laden",
+      firstFiles: "De eerste {count} bestanden worden getoond",
     },
     activity: {
       search: {

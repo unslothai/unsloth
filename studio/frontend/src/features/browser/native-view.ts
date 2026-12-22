@@ -1018,7 +1018,7 @@ function syncBackground(): void {
   }
 }
 
-/** Before a tab's first page. The app keeps mute by tab id, which a reopened or restored tab does not have there yet. */
+/** The app keeps mute by tab id, which a reopened tab does not have there yet. */
 async function prepareView(tabId: string): Promise<void> {
   await reopenedTabReady(tabId);
   if (!useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.muted) return;

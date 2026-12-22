@@ -170,7 +170,6 @@ function EditTile({
       onDragLeave={() => setOver(false)}
       onDrop={(event) => {
         event.preventDefault();
-        // Or the grid's own drop, which places it last, runs next.
         event.stopPropagation();
         setOver(false);
         onDrop();
@@ -229,8 +228,7 @@ function TileMenuRow({ tile, shown }: { tile: TileInfo; shown: boolean }) {
 export function SurfaceLaunchers({
   tabId,
   title,
-  menuItems,
-}: { tabId: string; title: string; menuItems?: ReactNode }) {
+}: { tabId: string; title: string }) {
   const t = useT();
   const tiles = useTileBases();
   const order = useOpenTilesStore((state) => state.order);
@@ -279,12 +277,6 @@ export function SurfaceLaunchers({
                   {(tile) => <TileMenuRow tile={tile} shown={isShown(tile.id)} />}
                 </Resolved>
               ))}
-              {menuItems ? (
-                <>
-                  <DropdownMenuSeparator />
-                  {menuItems}
-                </>
-              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         )}

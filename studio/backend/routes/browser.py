@@ -65,7 +65,6 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 # HTML goes into srcdoc and the page cache; more would stall the renderer.
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
-# _fetch_url_raw's error text.
 _SIZE_LIMIT_RE = re.compile(r"exceeds the (\d+) byte limit")
 _MAX_REFRESH_DELAY_S = 10
 _HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")

@@ -5,11 +5,9 @@ export type DiffRow =
   | {
       kind: "hunk";
       text: string;
-      /** What git names after the hunk: the function it is in. */
       context: string;
       before: number | null;
       after: number | null;
-      /** Unmodified lines left out above it; null when the diff doesn't say. */
       skipped: number | null;
     }
   | { kind: "note"; text: string }
@@ -80,4 +78,95 @@ export function sourceLines(
     return row.after !== null && lines[row.after - 1] === row.text;
   });
   return fits ? lines : null;
+}
+
+const MAX_CELLS = 250_000;
+const bare = (text: string) => text.replace(/\s+/g, "");
+
+export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
+  const out: DiffRow[] = [];
+  for (let at = 0; at < rows.length; ) {
+    const start = at;
+    while (rows[at]?.kind === "remove") at++;
+    const removed = rows.slice(start, at) as Extract<
+      DiffRow,
+      { before: number | null; kind: "remove" | "add" | "same" }
+    >[];
+    const added = at;
+    while (rows[at]?.kind === "add") at++;
+    const gained = rows.slice(added, at) as typeof removed;
+    if (at === start) {
+      out.push(rows[at++] as DiffRow);
+      continue;
+    }
+    if (
+      !removed.length ||
+      !gained.length ||
+      removed.length * gained.length > MAX_CELLS
+    ) {
+      out.push(...removed, ...gained);
+      continue;
+    }
+    const a = removed.map((row) => bare(row.text));
+    const b = gained.map((row) => bare(row.text));
+    const width = b.length + 1;
+    const table = new Uint32Array((a.length + 1) * width);
+    const cell = (i: number, j: number) => table[i * width + j] ?? 0;
+    for (let i = a.length - 1; i >= 0; i--)
+      for (let j = b.length - 1; j >= 0; j--)
+        table[i * width + j] =
+          a[i] === b[j]
+            ? cell(i + 1, j + 1) + 1
+            : Math.max(cell(i + 1, j), cell(i, j + 1));
+    let waiting: DiffRow[] = [];
+    let [i, j] = [0, 0];
+    while (i < a.length || j < b.length) {
+      const [old, now] = [removed[i], gained[j]];
+      if (old && now && a[i] === b[j]) {
+        out.push(...waiting, {
+          kind: "same",
+          text: now.text,
+          before: old.before,
+          after: now.after,
+        });
+        waiting = [];
+        i++;
+        j++;
+      } else if (old && (!now || cell(i + 1, j) >= cell(i, j + 1))) {
+        out.push(old);
+        i++;
+      } else if (now) {
+        waiting.push(now);
+        j++;
+      }
+    }
+    out.push(...waiting);
+  }
+  return out;
+}
+
+export function sideBySide(
+  rows: readonly DiffRow[],
+): { left: number | null; right: number | null; full?: number }[] {
+  const out: { left: number | null; right: number | null; full?: number }[] =
+    [];
+  for (let at = 0; at < rows.length; ) {
+    const start = at;
+    while (rows[at]?.kind === "remove") at++;
+    const added = at;
+    while (rows[at]?.kind === "add") at++;
+    for (let step = 0; step < Math.max(added - start, at - added); step++)
+      out.push({
+        left: start + step < added ? start + step : null,
+        right: added + step < at ? added + step : null,
+      });
+    if (at > start) continue;
+    out.push(
+      rows[at]?.kind === "same"
+        ? { left: at, right: at }
+        : { left: null, right: null, full: at },
+    );
+    at++;
+  }
+  return out;
 }

@@ -8234,8 +8234,8 @@ export const es419 = {
   chatComposer: {
     workspace: {
       label: "Espacio de trabajo",
-      host: "Host de Studio",
-      hostTitle: "La computadora que ejecuta Studio, donde funcionan las herramientas de este chat",
+      host: "Host de Unsloth",
+      hostTitle: "La computadora que ejecuta Unsloth, donde funcionan las herramientas de este chat",
       noProject: "No trabajar en un proyecto",
       openFolder: "Abrir carpeta…",
       browse: "Explorar archivos en {name}",
@@ -9677,6 +9677,18 @@ export const es419 = {
       expandAll: "Expandir todo",
       collapseAll: "Contraer todo",
       showInChat: "Mostrar en el chat",
+      uncommitted: "Cambios sin confirmar",
+      branch: "Cambios de la rama",
+      sideBySide: "En paralelo",
+      hideWhitespace: "Ocultar cambios de espacios",
+      onlyWhitespace: "Solo cambiaron los espacios",
+      noChanges: "Sin cambios",
+      fileList: "Lista de archivos",
+      filter: "Filtrar archivos",
+      noMatch: "Ningún archivo coincide",
+      binary: "Archivo binario, no hay texto para comparar",
+      loadFailed: "No se pudo cargar este cambio",
+      firstFiles: "Se muestran los primeros {count} archivos",
     },
     activity: {
       search: {

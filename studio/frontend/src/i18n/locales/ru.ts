@@ -7764,8 +7764,8 @@ export const ru = {
   chatComposer: {
     workspace: {
       label: "Рабочее пространство",
-      host: "Хост Studio",
-      hostTitle: "Компьютер, на котором запущен Studio и где работают инструменты этого чата",
+      host: "Хост Unsloth",
+      hostTitle: "Компьютер, на котором запущен Unsloth и где работают инструменты этого чата",
       noProject: "Работать без проекта",
       openFolder: "Открыть папку…",
       browse: "Просмотреть файлы в {name}",
@@ -9205,6 +9205,18 @@ export const ru = {
       expandAll: "Развернуть всё",
       collapseAll: "Свернуть всё",
       showInChat: "Показать в чате",
+      uncommitted: "Незакоммиченные изменения",
+      branch: "Изменения ветки",
+      sideBySide: "Рядом",
+      hideWhitespace: "Скрыть изменения пробелов",
+      onlyWhitespace: "Изменились только пробелы",
+      noChanges: "Нет изменений",
+      fileList: "Список файлов",
+      filter: "Фильтр файлов",
+      noMatch: "Нет подходящих файлов",
+      binary: "Двоичный файл, нет текста для сравнения",
+      loadFailed: "Не удалось загрузить это изменение",
+      firstFiles: "Показаны первые файлы: {count}",
     },
     activity: {
       search: {

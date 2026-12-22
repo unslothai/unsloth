@@ -102,11 +102,11 @@ test("the project overview hosts its modal and the conversation uses the single-
   assert.match(page, /const hasConversationLayout = view\.mode === "single" \|\| projectChatShownId !== null;/);
   assert.match(
     page,
-    /<BrowserToggleButton\s*active=\{active\}\s*hideWhenOpen=\{hasConversationLayout \|\| showBrowserOverlay\}\s*layoutControls=\{hasConversationLayout\}/,
+    /<BrowserToggleButton\s*active=\{active\}\s*hideWhenOpen=\{hasConversationLayout \|\| showBrowserOverlay\}\s*holdWhileOpening=\{!IMMEDIATE_CONTEXT_PANEL && !showBrowserOverlay\}\s*layoutControls=\{hasConversationLayout\}/,
   );
   const toggle = read("../src/features/browser/browser-toggle.tsx");
   assert.match(toggle, /hideWhenOpen = true,/);
-  assert.match(toggle, /if \(hideWhenOpen && open\) return null;/);
+  assert.match(toggle, /if \(hideWhenOpen && open && !holding\) return null;/);
   assert.match(toggle, /\{ enabled: active && layoutControls && !\(hideWhenOpen && panelOpen\) \}/);
   assert.match(page, /<BrowserOverlay allowFullView=\{!projectOverview\} \/>/);
 });
@@ -133,7 +133,6 @@ test("a desktop research run opens as a side panel tab beside the chat's pages, 
     page,
     /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !chatActive\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
   );
-  // Phones keep the sheet, which the desktop hand-off above never leaves open.
   assert.match(page, /<ResearchActivitySheet\s+runId=\{openResearchRunId\}\s+open=\{chatActive && isMobile\}/);
 });
 

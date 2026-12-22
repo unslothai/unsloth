@@ -35,19 +35,51 @@ function openNewTab(layout: Layout) {
   if (layout === "fullView") state.setFullView(true);
 }
 
+const docked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
+const OPENING_MS = 100;
+let openedAt = Number.NEGATIVE_INFINITY;
+let watching = false;
+
+function watchOpening(): void {
+  if (watching) return;
+  watching = true;
+  useBrowserStore.subscribe((state, before) => {
+    if (docked(state) && !docked(before)) openedAt = performance.now();
+  });
+}
+
 export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
+  holdWhileOpening = false,
   layoutControls = false,
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
+  holdWhileOpening?: boolean;
   layoutControls?: boolean;
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
   // The floating window leaves the header free, so the button stays there.
-  const open = useBrowserStore((state) => state.open && !state.floating);
+  const open = useBrowserStore(docked);
+  const [settled, setSettled] = useState(() => open && performance.now() - openedAt > OPENING_MS);
+  // Run settings' button opened the panel and this one replaced it: a frame less to wait.
+  const late = useRef(open);
+  useEffect(watchOpening, []);
+  useEffect(() => {
+    if (!open) {
+      late.current = false;
+      setSettled(false);
+      return;
+    }
+    let frame = requestAnimationFrame(() => {
+      if (late.current) setSettled(true);
+      else frame = requestAnimationFrame(() => setSettled(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  const holding = holdWhileOpening && !settled;
   const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
   const newTabShortcut = useShortcutLabel("newBrowserTab");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -141,7 +173,7 @@ export function BrowserToggleButton({
     setMenuOpen(false);
   }, [open]);
   const running = usePanelRunning((state) => state.running);
-  if (hideWhenOpen && open) return null;
+  if (hideWhenOpen && open && !holding) return null;
   const label = t("browser.newTab");
   const panelLabel = t("browser.surfaces.openPanel");
   const onMouse = (handler: () => void) => (event: { pointerType: string }) => {

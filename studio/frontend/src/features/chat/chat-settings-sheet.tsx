@@ -1273,7 +1273,7 @@ export function ChatSettingsPanel({
         ? // A floating card reads cramped at the docked panel's 18px.
           "bg-transparent !pl-[calc(26px*var(--ui-space-scale,1))] !pr-[calc(26px*var(--ui-space-scale,1))] !pt-[calc(14px*var(--ui-space-scale,1))]"
         : "bg-panel-surface")}>
-        <span className="flex h-[var(--studio-chat-control-height,34px)] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
+        <span className="flex h-[calc(30px*var(--ui-space-scale,1))] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
           {t("runSettings.title")}
         </span>
         {isCompact || dockSlot ? null : (
@@ -1283,7 +1283,7 @@ export function ChatSettingsPanel({
                 type="button"
                 onClick={() => onOpenChange?.(false)}
                 aria-pressed={true}
-                className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 aria-label={t("runSettings.close")}
               >
                 <HugeiconsIcon
@@ -1299,7 +1299,7 @@ export function ChatSettingsPanel({
           </Tooltip>
         )}
         {isCompact || dockSlot || !panelToggle ? null : (
-          <span className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] -ms-1 flex">
+          <span className="-ms-1 flex">
             {panelToggle}
           </span>
         )}

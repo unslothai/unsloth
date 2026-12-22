@@ -1471,7 +1471,13 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1525,13 +1531,18 @@ export async function readProjectFile(
   return response.blob();
 }
 
+export type ProjectChangeScope = "uncommitted" | "branch";
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const query = counted ? `?scope=${counted}&counts=true` : "";
+  const response = await authFetch(
+    projectFilesUrl(projectId, `changes${query}`),
+    { signal },
+  );
   return parseJsonOrThrow<ProjectChanges>(response);
 }
 
@@ -1544,9 +1555,12 @@ export type ProjectFileDiff = {
 export async function getProjectFileDiff(
   projectId: string,
   path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
 ): Promise<ProjectFileDiff> {
   const response = await authFetch(
-    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path })}`,
+    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
+    { signal },
   );
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }

@@ -89,6 +89,7 @@ import {
 } from "react";
 import { create } from "zustand";
 import {
+  type ProjectChangeScope,
   type ProjectChangeStatus,
   getProjectFileDiff,
   readProjectFile,
@@ -984,6 +985,10 @@ const useFilesProject = create<{
   turns: number;
 }>(() => ({ projectId: null, turns: 0 }));
 
+export function useFilesProjectTurns(): number {
+  return useFilesProject((state) => state.turns);
+}
+
 export function useFilesProjectId(): string | null {
   return useFilesProject((state) => state.projectId);
 }
@@ -1104,12 +1109,13 @@ export async function openEditedFile(
   );
 }
 
-async function openProjectChange(
+export async function openProjectChange(
   projectId: string,
   path: string,
   status: ProjectChangeStatus,
+  scope?: ProjectChangeScope,
 ): Promise<boolean> {
-  const { diff } = await getProjectFileDiff(projectId, path);
+  const { diff } = await getProjectFileDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
   return openChatFile(
@@ -1311,7 +1317,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : // Studio's menu surface around the sidebar's sections and rows.
+            : // Unsloth's menu surface around the sidebar's sections and rows.
               "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
         )}
         style={

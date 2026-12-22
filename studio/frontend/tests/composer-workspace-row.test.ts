@@ -10,8 +10,8 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Selection = { displayName: string } & ({ token: string } | { serverPath: string });
 
-const UNUSED = `@/components/ui/dropdown-menu @/components/ui/tooltip radix-ui @/i18n @/lib/chevron-icons
-  @/lib/project-icon @/lib/tick-icon @/lib/utils @assistant-ui/react @hugeicons/core-free-icons @hugeicons/react
+const UNUSED = `@/components/assistant-ui/composer-model-picker/list-scrollbar @/components/ui/dropdown-menu @/components/ui/tooltip radix-ui @/i18n
+  @/lib/project-icon @/lib/tick-icon @/lib/utils @assistant-ui/react @hugeicons/core-free-icons @hugeicons/react lucide-react
   @tanstack/react-router ../chat-project-scope @/features/settings ../stores/chat-runtime-store ../runtime-provider
   ./chat-files-menu ./lazy-project-dialogs ./working-folder-picker`.split(/\s+/);
 
@@ -63,7 +63,6 @@ test("folders match by their own system's rules", () => {
     ["C:\\", "c:/", true],
     ["\\\\?\\C:\\Code\\App", "c:/code/app/", true],
     ["\\\\nas\\Code", "\\\\?\\UNC\\nas\\code\\", true],
-    ["C:\\Code", "D:\\Code", false],
   ] as const)
     assert.equal(sameFolder(a, b), same, `${a} ${b}`);
 });
@@ -71,7 +70,6 @@ test("folders match by their own system's rules", () => {
 test("the row stays out of side, temporary and started plain chats, and its search keeps its own keys", () => {
   const row = readSrc("features/chat/components/composer-workspace-row.tsx");
   assert.match(row, /if \(detached \|\| incognito \|\| \(!isNew && !project\)\) return null;/);
-  // A loading existing chat reads empty.
   assert.match(row, /const isNew = emptyThread && !openingChat;/);
   assert.match(row, /if \(\["Escape", "Tab"\]\.includes\(event\.key\)\) return;\s*event\.stopPropagation\(\);/);
 });

@@ -11,19 +11,26 @@ import {
   ChevronDownStandardIcon,
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
-import { type DiffRow, diffRows, sourceLines } from "@/lib/diff-rows";
+import {
+  type DiffRow,
+  diffRows,
+  sideBySide,
+  sourceLines,
+  withoutWhitespaceChanges,
+} from "@/lib/diff-rows";
 import { cn } from "@/lib/utils";
 import { type WordRange, markedPieces, wordRanges } from "@/lib/word-diff";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import type { HighlightResult } from "@streamdown/code";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 const MAX_ROWS = 5_000;
 const MAX_REVEALED = 2_000;
 const MAX_INDENT = 24;
 
 type Tokens = HighlightResult["tokens"];
+type Line = Exclude<DiffRow, { kind: "hunk" | "note" }>;
 
 function useLineTokens(source: string, language: string | null): Tokens | null {
   const [done, setDone] = useState<{ source: string; tokens: Tokens } | null>(
@@ -96,7 +103,6 @@ function LineText({
   );
 }
 
-/** Wrapped lines hang at their own indent. */
 function hanging(text: string) {
   const spaces = /^[ \t]*/.exec(text)?.[0].replace(/\t/g, "    ").length ?? 0;
   const indent = `${Math.min(spaces, MAX_INDENT)}ch`;
@@ -117,7 +123,7 @@ function Gap({
   const t = useT();
   const Row = onOpen ? "button" : "div";
   return (
-    <div className="flex h-10 select-none items-center text-muted-foreground">
+    <div className="flex h-8 select-none items-center text-muted-foreground">
       <Row
         {...(onOpen ? { type: "button", onClick: onOpen } : {})}
         data-diff-gap={count}
@@ -149,20 +155,29 @@ export function DiffView({
   diff,
   name,
   source,
-  wrap = false,
+  onSource,
+  wrap: wraps = false,
+  split = false,
+  hideWhitespace = false,
   maxRows,
   className,
 }: {
   diff: string;
   name: string;
-  /** The changed file, so the lines a diff leaves out can be opened. */
   source?: string;
+  onSource?: () => void;
   wrap?: boolean;
+  split?: boolean;
+  hideWhitespace?: boolean;
   maxRows?: number;
   className?: string;
 }) {
   const t = useT();
-  const all = useMemo(() => diffRows(diff), [diff]);
+  const wrap = wraps || split;
+  const all = useMemo(() => {
+    const parsed = diffRows(diff);
+    return hideWhitespace ? withoutWhitespaceChanges(parsed) : parsed;
+  }, [diff, hideWhitespace]);
   const rows = useMemo(
     () => (maxRows ? all.slice(0, maxRows) : all),
     [all, maxRows],
@@ -170,7 +185,6 @@ export function DiffView({
   const huge = rows.length > MAX_ROWS;
   const language = huge ? null : attachmentTextLanguage(name, null);
   const lines = useMemo(() => sourceLines(all, source), [all, source]);
-  // The whole file colours the lines a gap opens as well.
   const whole = lines && lines.length <= MAX_ROWS ? lines : null;
   const before = useMemo(() => side(rows, "remove"), [rows]);
   const after = useMemo(
@@ -201,15 +215,25 @@ export function DiffView({
         className={cn("h-auto overflow-visible px-4 py-3", className)}
       />
     );
-  const gutter = { width: `${digits + 2}ch` };
+  if (
+    hideWhitespace &&
+    all.every((row) => row.kind !== "add" && row.kind !== "remove")
+  )
+    return (
+      <p className="px-3 py-3 text-xs text-muted-foreground">
+        {t("chatExtras.edits.onlyWhitespace")}
+      </p>
+    );
+  const gutter = { width: `${digits + 1}ch` };
 
   const line = (
     key: string,
-    row: Exclude<DiffRow, { kind: "hunk" | "note" }>,
+    row: Line,
     tokens: Tokens[number] | undefined,
     ranges?: readonly WordRange[],
+    shown = row.kind === "remove" ? 0 : 1,
   ) => (
-    <div key={key} data-diff-row={row.kind} className="flex">
+    <div key={key} data-diff-row={row.kind} className="flex min-w-0">
       <span
         aria-hidden={true}
         className="diff-edge w-[calc(5px*var(--ui-space-scale,1))] shrink-0 select-none"
@@ -220,6 +244,8 @@ export function DiffView({
               // biome-ignore lint/suspicious/noArrayIndexKey: the old and new columns
               key={column}
               aria-hidden={true}
+              // Both stay in the page: annotations read a row's numbers from it.
+              hidden={column !== shown}
               className="shrink-0 select-none text-end tabular-nums text-muted-foreground"
               style={gutter}
             >
@@ -245,6 +271,22 @@ export function DiffView({
       </code>
     </div>
   );
+  const pair = (key: string, left: ReactNode, right: ReactNode) => (
+    <div key={key} className="grid grid-cols-2">
+      {left ?? <div className="bg-wash-5" />}
+      <div className="flex min-w-0 flex-col border-s border-border/60 *:flex-1">
+        {right ?? <div className="bg-wash-5" />}
+      </div>
+    </div>
+  );
+  const same = (key: string, row: Line, tokens: Tokens[number] | undefined) =>
+    split
+      ? pair(
+          key,
+          line("old", row, tokens, undefined, 0),
+          line("new", row, tokens, undefined, 1),
+        )
+      : line(key, row, tokens);
   const gap = (
     at: number,
     count: number,
@@ -254,13 +296,20 @@ export function DiffView({
     firstAfter: number,
   ) => {
     if (lines && open.includes(at))
-      return lines.slice(firstAfter - 1, firstAfter - 1 + count).map((text, step) =>
-        line(
-          `${at}:${step}`,
-          { kind: "same", text, before: firstBefore + step, after: firstAfter + step },
-          whole ? newTokens?.[firstAfter - 1 + step] : undefined,
-        ),
-      );
+      return lines
+        .slice(firstAfter - 1, firstAfter - 1 + count)
+        .map((text, step) =>
+          same(
+            `${at}:${step}`,
+            {
+              kind: "same",
+              text,
+              before: firstBefore + step,
+              after: firstAfter + step,
+            },
+            whole ? newTokens?.[firstAfter - 1 + step] : undefined,
+          ),
+        );
     return (
       <Gap
         key={at}
@@ -268,14 +317,16 @@ export function DiffView({
         count={count}
         context={context}
         onOpen={
-          lines && count <= MAX_REVEALED
-            ? () => setOpened({ diff, at: [...open, at] })
+          (lines || (onSource && source === undefined)) && count <= MAX_REVEALED
+            ? () => {
+                setOpened({ diff, at: [...open, at] });
+                if (!lines) onSource?.();
+              }
             : undefined
         }
       />
     );
   };
-  // Where each side stands after the last row.
   let [nextBefore, nextAfter] = [1, 1];
   for (const row of rows) {
     if (row.kind === "note") continue;
@@ -283,6 +334,51 @@ export function DiffView({
     if (row.before !== null) nextBefore = row.before + step;
     if (row.after !== null) nextAfter = row.after + step;
   }
+  const tokensOf = (index: number, row: Line) =>
+    whole && row.kind !== "remove"
+      ? newTokens?.[(row.after ?? 1) - 1]
+      : (row.kind === "remove" ? oldTokens : newTokens)?.[index];
+  const rowAt = (index: number) => {
+    const row = rows[index];
+    if (!row) return null;
+    if (row.kind === "hunk") {
+      if (EVERY_MATCH.test(row.text) || (row.skipped === null && index > 0))
+        return (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
+            key={index}
+            className="select-none px-3 py-1.5 font-sans text-muted-foreground"
+          >
+            {EVERY_MATCH.test(row.text)
+              ? t("chatExtras.edits.everywhere")
+              : "⋯"}
+          </div>
+        );
+      if (!row.skipped) return null;
+      return gap(
+        index,
+        row.skipped,
+        index === 0 ? ChevronUpStandardIcon : UnfoldMoreIcon,
+        row.context,
+        (row.before ?? 1) - row.skipped,
+        (row.after ?? 1) - row.skipped,
+      );
+    }
+    if (row.kind === "note")
+      return (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
+          key={index}
+          className="select-none px-3 py-1 font-sans text-muted-foreground"
+        >
+          {row.text}
+        </div>
+      );
+    const tokens = tokensOf(index, row);
+    return row.kind === "same"
+      ? same(`${index}`, row, tokens)
+      : line(`${index}`, row, tokens, words.get(index));
+  };
   const tail = lines && rows === all ? lines.length - nextAfter + 1 : 0;
   return (
     <div
@@ -294,47 +390,26 @@ export function DiffView({
         className,
       )}
     >
-      {rows.map((row, index) => {
-        if (row.kind === "hunk") {
-          if (EVERY_MATCH.test(row.text) || (row.skipped === null && index > 0))
-            return (
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
-                key={index}
-                className="select-none px-3 py-1.5 font-sans text-muted-foreground"
-              >
-                {EVERY_MATCH.test(row.text)
-                  ? t("chatExtras.edits.everywhere")
-                  : "⋯"}
-              </div>
-            );
-          if (!row.skipped) return null;
-          return gap(
-            index,
-            row.skipped,
-            index === 0 ? ChevronUpStandardIcon : UnfoldMoreIcon,
-            row.context,
-            (row.before ?? 1) - row.skipped,
-            (row.after ?? 1) - row.skipped,
-          );
-        }
-        if (row.kind === "note")
-          return (
-            <div
-              // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
-              key={index}
-              className="select-none px-3 py-1 font-sans text-muted-foreground"
-            >
-              {row.text}
-            </div>
-          );
-        let tokens = (row.kind === "remove" ? oldTokens : newTokens)?.[index];
-        if (whole && row.kind !== "remove")
-          tokens = newTokens?.[(row.after ?? 1) - 1];
-        return line(`${index}`, row, tokens, words.get(index));
-      })}
+      {split
+        ? sideBySide(rows).map(({ left, right, full }, index) =>
+            full === undefined && left !== right
+              ? pair(
+                  `pair:${index}`,
+                  left === null ? null : rowAt(left),
+                  right === null ? null : rowAt(right),
+                )
+              : rowAt(full ?? left ?? 0),
+          )
+        : rows.map((_, index) => rowAt(index))}
       {tail > 0
-        ? gap(-1, tail, ChevronDownStandardIcon, undefined, nextBefore, nextAfter)
+        ? gap(
+            -1,
+            tail,
+            ChevronDownStandardIcon,
+            undefined,
+            nextBefore,
+            nextAfter,
+          )
         : null}
     </div>
   );

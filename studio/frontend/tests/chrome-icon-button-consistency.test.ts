@@ -53,7 +53,6 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   for (const toggle of toggles) {
     const classes = buttonClasses(toggle);
     assert.ok(classes.has("size-[30px]"));
-    // The top row's hover is a perfect circle for a lone icon.
     assert.ok(classes.has("rounded-full"));
     assert.ok(!classes.has("rounded-[10px]"));
   }
@@ -63,7 +62,6 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   assert.ok(
     headerClasses.has("pt-[var(--studio-chat-header-padding-top,11px)]"),
   );
-  // The chat header's right inset (scrollbar gutter + 2px), so its corner buttons do not move as it opens.
   assert.ok(headerClasses.has("pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))]"));
 });
 

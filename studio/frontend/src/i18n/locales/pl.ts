@@ -8193,8 +8193,8 @@ export const pl = {
   chatComposer: {
     workspace: {
       label: "Obszar roboczy",
-      host: "Host Studio",
-      hostTitle: "Komputer, na którym działa Studio i na którym pracują narzędzia tego czatu",
+      host: "Host Unsloth",
+      hostTitle: "Komputer, na którym działa Unsloth i na którym pracują narzędzia tego czatu",
       noProject: "Nie pracuj w projekcie",
       openFolder: "Otwórz folder…",
       browse: "Przeglądaj pliki w {name}",
@@ -9634,6 +9634,18 @@ export const pl = {
       expandAll: "Rozwiń wszystko",
       collapseAll: "Zwiń wszystko",
       showInChat: "Pokaż w czacie",
+      uncommitted: "Niezatwierdzone zmiany",
+      branch: "Zmiany w gałęzi",
+      sideBySide: "Obok siebie",
+      hideWhitespace: "Ukryj zmiany odstępów",
+      onlyWhitespace: "Zmieniły się tylko odstępy",
+      noChanges: "Brak zmian",
+      fileList: "Lista plików",
+      filter: "Filtruj pliki",
+      noMatch: "Brak pasujących plików",
+      binary: "Plik binarny, brak tekstu do porównania",
+      loadFailed: "Nie udało się wczytać tej zmiany",
+      firstFiles: "Wyświetlane pliki: pierwsze {count}",
     },
     activity: {
       search: {

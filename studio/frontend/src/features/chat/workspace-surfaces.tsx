@@ -34,9 +34,12 @@ import {
   ChatFilesPanel,
   FilesProjectBridge,
   useChatHasFiles,
+  useFilesProjectId,
 } from "./components/chat-files-menu";
 import { SummaryBridge } from "./components/chat-summary";
-import { EditsBridge, EditsPanel } from "./components/edits";
+import { EditsBridge } from "./components/edits";
+import { EditsPanel } from "./components/edits-panel";
+import { useChatProjects } from "./hooks/use-chat-projects";
 import { useHasChatEdits } from "./stores/chat-edits-store";
 import { ResearchActivityPanel } from "./components/research-activity-panel";
 import {
@@ -59,7 +62,14 @@ const chatHost: SurfaceHost = {
   useHasCalls: useHasToolActivity,
   useHasSteps: () => Boolean(useTaskList()),
   useHasFiles: useChatHasFiles,
-  useHasEdits: useHasChatEdits,
+  useHasEdits: () => {
+    const edited = useHasChatEdits();
+    const projectId = useFilesProjectId();
+    const { projects } = useChatProjects();
+    return (
+      projects.some(({ id, workingFolderBranch }) => id === projectId && Boolean(workingFolderBranch)) || edited
+    );
+  },
   useResearchRunId: () => {
     const threadId = useChatRuntimeStore((state) => state.activeThreadId);
     return useResearchRunStore((state) =>

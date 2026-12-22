@@ -243,6 +243,18 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
 export const MAX_TAB_TITLE_CHARS = 120;
 
 // A copy of each entry, so the copy keeps its own cached pages and native view.
+export const reopenedFrom = new Map<string, string>();
+const closedSessions = new Set<string>();
+
+/** A closed tab keeps its sites' sessionStorage only while it can be reopened. */
+function dropClosedSessions(closed: readonly ClosedTab[]): void {
+  for (const id of closedSessions) {
+    if (closed.some((item) => item.tab.id === id)) continue;
+    closedSessions.delete(id);
+    dropTabPageStorage(id);
+  }
+}
+
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
   return {
     ...createTab({ kind: "newtab" }),
@@ -406,10 +418,9 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  /** `forget`: Studio closed it, so it can't be reopened. */
+  /** `forget`: Unsloth closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
-  /** The reopened tab; null when none, or its page was already open. */
   reopenTab: () => BrowserTab | null;
   forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;
@@ -676,6 +687,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const { [chat]: _forgotten, ...chats } = state.chats;
         return { chats, closed };
       });
+      dropClosedSessions(get().closed);
       releaseFiles([...get().tabs, ...get().closed.map((item) => item.tab)]);
       forgetMarks((marked) => marked.chat === chat);
     },
@@ -963,17 +975,21 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const open = chatTabs(get());
       const pinned = tab.pinnedId ? open.find((other) => other.pinnedId === tab.pinnedId) : undefined;
       if (pinned) {
+        dropClosedSessions(get().closed);
         set((state) => ({ open: true, activeTabId: pinned.id, openSequence: state.openSequence + 1 }));
         return null;
       }
       const { openKey, muted, pinnedId } = tab;
       const copy = { ...copyTab(tab), openKey, muted, pinnedId };
+      copyTabPageStorage(tab.id, copy.id);
+      dropClosedSessions(get().closed);
       // It is the same tab again, so its files keep their keys, unless one opened elsewhere since.
       copy.history.forEach((entry, index) => {
         const from = tab.history[index];
         if (entry.kind !== "file" || from.kind !== "file" || !from.openKey) return;
         if (!open.some((other) => other.openKey === from.openKey)) entry.openKey = from.openKey;
       });
+      reopenedFrom.set(copy.id, tab.id);
       openTab(copy);
       get().moveTab(copy.id, at);
       return copy;
@@ -981,6 +997,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     forgetClosedTabs: () => {
       if (get().closed.length === 0) return;
       set({ closed: [] });
+      dropClosedSessions([]);
       releaseFiles(get().tabs);
       const live = new Set(get().tabs.map((tab) => tab.id));
       forgetMarks((marked) => !live.has(marked.tabId));
@@ -997,9 +1014,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (!forget && reopenable(closing)) {
         set((state) => ({ closed: [...state.closed, { tab: closing, at: index }].slice(-MAX_CLOSED_TABS) }));
       }
+      closedSessions.add(tabId);
+      dropClosedSessions(get().closed);
       releaseFiles([...remaining, ...get().closed.map((item) => item.tab)]);
       pageDownloads.delete(tabId);
-      dropTabPageStorage(tabId);
       const { [tabId]: _closed, ...fileViews } = get().fileViews;
       const annotateTabId = get().annotateTabId === tabId ? null : get().annotateTabId;
       const renamingTabId = get().renamingTabId === tabId ? null : get().renamingTabId;

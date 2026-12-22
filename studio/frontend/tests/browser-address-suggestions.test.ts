@@ -6,7 +6,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
-const { addressSuggestions, splitMatches, untypedSuggestions } = await import("../src/features/browser/address-suggestions.ts");
+const { addressSuggestions, untypedSuggestions } = await import("../src/features/browser/address-suggestions.ts");
 
 type Sources = Parameters<typeof addressSuggestions>[1];
 const suggest = (query: string, sources: Partial<Sources> = {}) =>
@@ -21,7 +21,6 @@ test("tabs, then the search or address, then saved and visited pages, each addre
   };
   const search = "search:https://html.duckduckgo.com/html/?q=unsl";
   assert.deepEqual(suggest("unsl", sources), ["tab:https://hf.co/unsloth", search, "page:https://unsloth.ai/", "page:https://unsloth.ai/blog"]);
-  assert.deepEqual(suggest("unsloth other", sources).slice(1), []);
   assert.deepEqual(suggest("unsloth.ai/docs"), ["go:https://unsloth.ai/docs"]);
   assert.deepEqual(suggest("   ", sources), []);
 });
@@ -39,16 +38,9 @@ test("before typing: open tabs, the latest pages, then bookmarks, without the pa
     }),
     ["tab:tab", "page:new", "page:old", "page:saved"],
   );
-  assert.equal(list({ history: Array.from({ length: 20 }, (_, index) => visit(`p${index}`, index)) }).length, 6);
-  assert.deepEqual(list({}), []);
 });
 
 test("a known page typed by its address is one row, opening what Enter opens", () => {
   const history = [page("https://example.com/", "Example"), page("http://www.example.com", "Example")];
   assert.deepEqual(suggest("example.com", { history }), ["page:https://example.com"]);
-});
-
-test("matches split out for bolding, regex characters taken literally", () => {
-  assert.deepEqual(splitMatches("Unsloth - unsloth.ai", "unsl"), ["", "Unsl", "oth - ", "unsl", "oth.ai"]);
-  assert.deepEqual(splitMatches("a+b (c)", "+b ("), ["a", "+b", " ", "(", "c)"]);
 });

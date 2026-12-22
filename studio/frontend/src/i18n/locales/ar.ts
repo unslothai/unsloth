@@ -7735,8 +7735,8 @@ export const ar = {
   chatComposer: {
     workspace: {
       label: "مساحة العمل",
-      host: "مضيف Studio",
-      hostTitle: "الجهاز الذي يشغّل Studio، حيث تعمل أدوات هذه المحادثة",
+      host: "مضيف Unsloth",
+      hostTitle: "الجهاز الذي يشغّل Unsloth، حيث تعمل أدوات هذه المحادثة",
       noProject: "لا تعمل في مشروع",
       openFolder: "فتح مجلد…",
       browse: "تصفح الملفات في {name}",
@@ -9161,6 +9161,18 @@ export const ar = {
       expandAll: "توسيع الكل",
       collapseAll: "طي الكل",
       showInChat: "إظهار في المحادثة",
+      uncommitted: "تغييرات غير مُودَعة",
+      branch: "تغييرات الفرع",
+      sideBySide: "جنبًا إلى جنب",
+      hideWhitespace: "إخفاء تغييرات المسافات",
+      onlyWhitespace: "تغيّرت المسافات فقط",
+      noChanges: "لا توجد تغييرات",
+      fileList: "قائمة الملفات",
+      filter: "تصفية الملفات",
+      noMatch: "لا توجد ملفات مطابقة",
+      binary: "ملف ثنائي، لا يوجد نص للمقارنة",
+      loadFailed: "تعذّر تحميل هذا التغيير",
+      firstFiles: "يتم عرض أول {count} ملف",
     },
     activity: {
       search: {

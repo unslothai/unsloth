@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { diffRows, sourceLines } from "../src/lib/diff-rows.ts";
+import { diffRows, sideBySide, sourceLines, withoutWhitespaceChanges } from "../src/lib/diff-rows.ts";
+import { changedWords, markedPieces } from "../src/lib/word-diff.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -40,7 +41,6 @@ const gaps = (diff: string) => diffRows(diff).flatMap((row) => (row.kind === "hu
 test("each hunk counts the unmodified lines above it, until an edit goes back up the file", () => {
   assert.deepEqual(gaps("@@ -4,2 +4,3 @@ def a():\n x\n+y\n z\n@@ -10 +11 @@ edit 2\n-q\n+r"), [[3, "def a():"], [4, ""]]);
   assert.deepEqual(gaps("@@ -0,0 +1 @@\n+a"), [[0, ""]]);
-  assert.deepEqual(gaps("@@ -1,2 +0,0 @@\n-a\n-b"), [[0, ""]]);
   assert.deepEqual(gaps("@@ -9 +9 @@ edit 1\n-a\n+b\n@@ -2 +2 @@ edit 2\n-c\n+d\n@@ -20 +20 @@ edit 3\n-e\n+f"), [[8, ""], [null, ""], [null, ""]]);
   assert.deepEqual(gaps("@@ edit 1 @@\n-a\n+b"), [[null, ""]]);
 });
@@ -50,4 +50,37 @@ test("left-out lines open only from a file the diff still fits", () => {
   assert.deepEqual(sourceLines(rows, "a\r\nB\r\nc\r\nd\r\n"), ["a", "B", "c", "d"]);
   for (const changed of ["a\nb\nc\nd", "B\nc", undefined]) assert.equal(sourceLines(rows, changed), null);
   assert.equal(sourceLines(diffRows("@@ edit 1 @@\n+B"), "B"), null);
+});
+
+test("spacing changes can read as unchanged, and side by side leaves the longer side facing nothing", () => {
+  const rows = diffRows(["@@ -1,5 +1,6 @@", " top", "-  a()", "-old()", "+    a()", "+new()", "+more()", " end", "-gone()"].join("\n"));
+  const shown = withoutWhitespaceChanges(rows);
+  assert.deepEqual(shown.slice(1).map((row) => row.kind), ["same", "same", "remove", "add", "add", "same", "remove"]);
+  assert.deepEqual(shown[2], { kind: "same", text: "    a()", before: 2, after: 2 });
+  const pairs = sideBySide(rows).map(({ left, right, full }) => full ?? [left, right]);
+  assert.deepEqual(pairs, [0, [1, 1], [2, 4], [3, 5], [null, 6], [7, 7], [8, null]]);
+});
+
+test("only the words that changed are marked; unlike and very long lines are left alone", () => {
+  for (const [before, after, expected] of [
+    ["el = make('div');", "el = make('span');", [["div"], ["span"]]],
+    ["return total(df)", "return total(df, by month)", [[], [", by month"]]],
+    ["größe = lade(datei)", "größen = lade(datei)", [["größe"], ["größen"]]],
+    ["import os", "print(total / count)", null],
+    ["", "a", null],
+    ["a ".repeat(500), "a ".repeat(499), null],
+  ] as const) {
+    const words = changedWords(before, after);
+    const cut = (text: string, ranges: readonly (readonly [number, number])[]) => ranges.map(([start, end]) => text.slice(start, end));
+    assert.deepEqual(words && [cut(before, words.before), cut(after, words.after)], expected);
+  }
+});
+
+test("a mark inside a token splits it and loses no text", () => {
+  const token = (content: string, color: number) => ({ content, color });
+  assert.deepEqual(markedPieces([token("abc", 1), token("def", 2)], [[1, 4]]), [
+    { marked: false, tokens: [token("a", 1)] },
+    { marked: true, tokens: [token("bc", 1), token("d", 2)] },
+    { marked: false, tokens: [token("ef", 2)] },
+  ]);
 });

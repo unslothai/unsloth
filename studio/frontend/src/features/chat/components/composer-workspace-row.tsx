@@ -2,24 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isImeComposing } from "@/features/settings";
 import { useT } from "@/i18n";
-import {
-  ChevronDownStandardIcon,
-  ChevronRightStandardIcon,
-} from "@/lib/chevron-icons";
 import { ProjectIcon } from "@/lib/project-icon";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -30,11 +23,11 @@ import {
   ComputerIcon,
   LaptopIcon,
   FolderSearchIcon,
-  GitBranchIcon,
   PlusSignIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
@@ -71,11 +64,12 @@ import {
 } from "./working-folder-picker";
 
 const ROW_BUTTON =
-  "flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const ROW_LABEL =
-  "flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 px-1.5";
-const MENU = "unsloth-plus-menu pill-menu-items";
-const PICKER = `${MENU} workspace-picker-menu`;
+  "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 px-1.5";
+const PICKER = "unsloth-plus-menu workspace-picker-menu";
+const PICKER_ICON = "workspace-picker-icon";
+const SEARCH_FROM = 6;
 const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
@@ -104,7 +98,7 @@ export async function projectForFolder(
       selection.serverPath,
     );
   } catch (error) {
-    // Refused (a Studio folder, read-only, remote access on): the empty project and its managed folder go too.
+    // Refused: the empty project and its managed folder go too.
     await deleteChatProject(project.id, { deleteFiles: true }).catch(
       () => undefined,
     );
@@ -135,6 +129,16 @@ function useStudioDevice(): StudioDevice | null {
   return device;
 }
 
+const HALF_STROKE = 0.5;
+
+/** Where the drawing starts: each icon's box has its own margin. */
+function inkStart(svg: Element): number {
+  const shapes = [...svg.children].map(
+    (shape) => shape.getBoundingClientRect().left,
+  );
+  return Math.min(...shapes);
+}
+
 function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
   useLayoutEffect(() => {
     const row = rowRef.current;
@@ -144,9 +148,8 @@ function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
       const glyph = shell.querySelector(".unsloth-composer-plus svg");
       const icon = row.querySelector("svg");
       if (!glyph || !icon) return;
-      const delta =
-        glyph.getBoundingClientRect().left - icon.getBoundingClientRect().left;
-      if (Math.abs(delta) < 0.5) return;
+      const delta = inkStart(glyph) + HALF_STROKE - inkStart(icon);
+      if (Math.abs(delta) < 0.2) return;
       const current =
         Number.parseFloat(getComputedStyle(row).paddingInlineStart) || 0;
       row.style.paddingInlineStart = `${Math.max(0, current + delta)}px`;
@@ -156,17 +159,6 @@ function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
     observer.observe(shell);
     return () => observer.disconnect();
   });
-}
-
-function Chevron() {
-  return (
-    <HugeiconsIcon
-      icon={ChevronRightStandardIcon}
-      strokeWidth={1.5}
-      aria-hidden={true}
-      className="size-[calc(13px*var(--ui-space-scale,1))] shrink-0 opacity-60 rtl:-scale-x-100"
-    />
-  );
 }
 
 function Tick() {
@@ -211,11 +203,11 @@ function MenuSearch({
     return () => cancelAnimationFrame(frame);
   }, []);
   return (
-    <div className="flex items-center gap-2 px-3 pt-1.5 pb-2">
+    <div className="workspace-picker-search">
       <HugeiconsIcon
         icon={Search01Icon}
         strokeWidth={1.75}
-        className="size-4 shrink-0 text-muted-foreground"
+        className={cn(PICKER_ICON, "text-muted-foreground")}
       />
       <input
         ref={input}
@@ -240,23 +232,46 @@ function MenuSearch({
             rows.find((row) => row.closest(".workspace-picker-list"))?.click();
           }
         }}
-        className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+        className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
       />
     </div>
   );
 }
 
-function NoMatches({ children }: { children: ReactNode }) {
-  return <p className="px-3 py-2 text-sm text-muted-foreground">{children}</p>;
+function Note({ children }: { children: ReactNode }) {
+  return (
+    <p className="workspace-picker-note text-muted-foreground">{children}</p>
+  );
+}
+
+function PickerIcon({ icon }: { icon: IconSvgElement }) {
+  return (
+    <HugeiconsIcon icon={icon} strokeWidth={1.75} className={PICKER_ICON} />
+  );
 }
 
 const MIN_MENU_ROOM = 260;
 
-function menuSide(trigger: HTMLElement | null): "top" | "bottom" {
+type Placement = { side: "top" | "bottom"; alignOffset: number };
+const MENU_WIDTH = 272;
+const EDGE = 8;
+
+/** Fixed as it opens: searching shrinks the menu, which must not send it to the other side. */
+function placeMenu(trigger: HTMLElement | null): Placement {
   const rect = trigger?.getBoundingClientRect();
-  if (!rect) return "bottom";
+  if (!rect) return { side: "bottom", alignOffset: 0 };
   const below = window.innerHeight - rect.bottom;
-  return below < MIN_MENU_ROOM && rect.top > below ? "top" : "bottom";
+  const scale =
+    Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(
+        "--ui-space-scale",
+      ),
+    ) || 1;
+  const past = rect.left + MENU_WIDTH * scale + EDGE - window.innerWidth;
+  return {
+    side: below < MIN_MENU_ROOM && rect.top > below ? "top" : "bottom",
+    alignOffset: -Math.max(0, Math.min(past, rect.left - EDGE)),
+  };
 }
 
 function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -281,32 +296,27 @@ function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
 
 function PickerMenu({
   trigger,
-  side,
-  query,
-  onQuery,
-  placeholder,
+  placement,
+  onClosed,
   children,
-  footer,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
-  side: "top" | "bottom";
-  query: string;
-  onQuery: (value: string) => void;
-  placeholder: string;
+  placement: Placement;
+  onClosed?: () => void;
   children: ReactNode;
-  footer?: ReactNode;
 }) {
   return (
     <DropdownMenuContent
-      side={side}
+      side={placement.side}
+      alignOffset={placement.alignOffset}
       align="start"
       sideOffset={6}
       onKeyDownCapture={returnToSearch}
       avoidCollisions={false}
       collisionPadding={8}
-      className={cn(PICKER, "w-[calc(280px*var(--ui-space-scale,1))]")}
+      className={cn(PICKER, "w-[calc(272px*var(--ui-space-scale,1))]")}
       onCloseAutoFocus={(event) => {
-        onQuery("");
+        onClosed?.();
         // Without this the browser treats focus returning from the search box as keyboard focus.
         event.preventDefault();
         trigger.current?.focus({
@@ -315,18 +325,20 @@ function PickerMenu({
         } as FocusOptions);
       }}
     >
-      <MenuSearch value={query} onChange={onQuery} placeholder={placeholder} />
-      <DropdownMenuSeparator className="mt-0" />
-      <div className="workspace-picker-list max-h-[calc(336px*var(--ui-space-scale,1))] min-h-0 flex-1 overflow-y-auto">
+      {children}
+    </DropdownMenuContent>
+  );
+}
+
+function PickerList({ children }: { children: ReactNode }) {
+  const list = useRef<HTMLDivElement | null>(null);
+  return (
+    <div className="workspace-picker-scroll">
+      <div ref={list} className="workspace-picker-list">
         {children}
       </div>
-      {footer ? (
-        <>
-          <DropdownMenuSeparator />
-          <div className="shrink-0">{footer}</div>
-        </>
-      ) : null}
-    </DropdownMenuContent>
+      <ListScrollbar target={list} edge={true} />
+    </div>
   );
 }
 
@@ -351,10 +363,12 @@ export function ComposerWorkspaceRow() {
   const { projects } = useChatProjects();
   const canChoose = useCanChooseFolder();
   const device = useStudioDevice();
-  const [deviceQuery, setDeviceQuery] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [side, setSide] = useState<"top" | "bottom">("bottom");
+  const [placement, setPlacement] = useState<Placement>({
+    side: "bottom",
+    alignOffset: 0,
+  });
   const deviceTrigger = useRef<HTMLButtonElement | null>(null);
   const projectTrigger = useRef<HTMLButtonElement | null>(null);
   const project = projectId
@@ -383,13 +397,23 @@ export function ComposerWorkspaceRow() {
   const listed = [...projects]
     .filter((entry) => matches(entry.name, projectQuery))
     .sort((x, y) => y.updatedAt - x.updatedAt);
-  const deviceShown = matches(deviceName, deviceQuery);
+  const searching = projectQuery.trim() !== "";
+  const folderHint = (entry: ProjectRecord) => {
+    const folder = folderLabel(entry, managed);
+    const twin = projects.some(
+      (other) =>
+        other.name === entry.name && folderLabel(other, managed) !== folder,
+    );
+    return twin ? folder.split(/[\\/]/).filter(Boolean).pop() : undefined;
+  };
   const DeviceIcon =
     device && device.platform !== "mac" ? ComputerIcon : LaptopIcon;
 
   const devicePill = isNew ? (
     <DropdownMenu
-      onOpenChange={(open) => open && setSide(menuSide(deviceTrigger.current))}
+      onOpenChange={(open) =>
+        open && setPlacement(placeMenu(deviceTrigger.current))
+      }
     >
       <DropdownMenuTrigger asChild={true}>
         <button
@@ -407,25 +431,16 @@ export function ComposerWorkspaceRow() {
           <span className={DEVICE_NAME}>{deviceName}</span>
         </button>
       </DropdownMenuTrigger>
-      <PickerMenu
-        trigger={deviceTrigger}
-        side={side}
-        query={deviceQuery}
-        onQuery={setDeviceQuery}
-        placeholder={t("chatComposer.workspace.workIn")}
-      >
-        {deviceShown ? (
-          <DropdownMenuItem
-            data-device-row=""
-            title={t("chatComposer.workspace.hostTitle")}
-          >
-            <HugeiconsIcon icon={DeviceIcon} strokeWidth={2} />
-            <span className="min-w-0 flex-1 truncate">{deviceName}</span>
-            <Tick />
-          </DropdownMenuItem>
-        ) : (
-          <NoMatches>{t("chatComposer.workspace.noMatches")}</NoMatches>
-        )}
+      <PickerMenu trigger={deviceTrigger} placement={placement}>
+        <Note>{t("chatComposer.workspace.workIn")}</Note>
+        <DropdownMenuItem
+          data-device-row=""
+          title={t("chatComposer.workspace.hostTitle")}
+        >
+          <PickerIcon icon={DeviceIcon} />
+          <span className="min-w-0 flex-1 truncate">{deviceName}</span>
+          <Tick />
+        </DropdownMenuItem>
       </PickerMenu>
     </DropdownMenu>
   ) : (
@@ -464,7 +479,7 @@ export function ComposerWorkspaceRow() {
       ) : null}
       <DropdownMenu
         onOpenChange={(open) =>
-          open && setSide(menuSide(projectTrigger.current))
+          open && setPlacement(placeMenu(projectTrigger.current))
         }
       >
         <DropdownMenuTrigger asChild={true}>
@@ -491,53 +506,63 @@ export function ComposerWorkspaceRow() {
         </DropdownMenuTrigger>
         <PickerMenu
           trigger={projectTrigger}
-          side={side}
-          query={projectQuery}
-          onQuery={setProjectQuery}
-          placeholder={t("chatComposer.workspace.searchProjects")}
-          footer={
-            <>
-              <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
-                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                {t("projectsPage.newProject")}
-              </DropdownMenuItem>
-              {canChoose ? (
-                <DropdownMenuItem onSelect={() => void change(true)}>
-                  <HugeiconsIcon icon={FolderSearchIcon} strokeWidth={2} />
-                  {t("chatComposer.workspace.openFolder")}
-                </DropdownMenuItem>
-              ) : null}
-            </>
-          }
+          placement={placement}
+          onClosed={() => setProjectQuery("")}
         >
-          {listed.map((entry, index) => (
-            <DropdownMenuItem
-              key={entry.id}
-              title={folderLabel(entry, managed)}
-              className={cn(projectQuery.trim() && index === 0 && "bg-accent")}
-              onSelect={() => {
-                if (entry.id !== projectId) start(entry.id);
-              }}
-            >
-              <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-              {folderGone(entry) ? (
-                <span
-                  title={t("chatComposer.workspace.folderMissing")}
-                  data-folder-gone=""
-                  className="flex shrink-0 text-amber-600 dark:text-amber-400"
+          {projects.length >= SEARCH_FROM ? (
+            <>
+              <MenuSearch
+                value={projectQuery}
+                onChange={setProjectQuery}
+                placeholder={t("chatComposer.workspace.searchProjects")}
+              />
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          {listed.length > 0 ? (
+            <PickerList>
+              {listed.map((entry, index) => (
+                <DropdownMenuItem
+                  key={entry.id}
+                  data-first-match={searching && index === 0 ? "" : undefined}
+                  onSelect={() => {
+                    if (entry.id !== projectId) start(entry.id);
+                  }}
                 >
-                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-                  <span className="sr-only">
-                    {t("chatComposer.workspace.folderMissing")}
+                  <PickerIcon icon={ProjectIcon} />
+                  <span className="max-w-[60%] shrink-0 truncate">{entry.name}</span>
+                  <span className="workspace-picker-path min-w-0 flex-1 truncate text-ui-12">
+                    {folderHint(entry)}
                   </span>
-                </span>
-              ) : null}
-              {entry.id === projectId ? <Tick /> : null}
+                  {folderGone(entry) ? (
+                    <span
+                      title={t("chatComposer.workspace.folderMissing")}
+                      data-folder-gone=""
+                      className="flex shrink-0 text-amber-600 dark:text-amber-400"
+                    >
+                      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                      <span className="sr-only">
+                        {t("chatComposer.workspace.folderMissing")}
+                      </span>
+                    </span>
+                  ) : null}
+                  {entry.id === projectId ? <Tick /> : null}
+                </DropdownMenuItem>
+              ))}
+            </PickerList>
+          ) : searching ? (
+            <Note>{t("chatComposer.workspace.noMatches")}</Note>
+          ) : null}
+          {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+          <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
+            <PickerIcon icon={PlusSignIcon} />
+            {t("projectsPage.newProject")}
+          </DropdownMenuItem>
+          {canChoose ? (
+            <DropdownMenuItem onSelect={() => void change(true)}>
+              <PickerIcon icon={FolderSearchIcon} />
+              {t("chatComposer.workspace.openFolder")}
             </DropdownMenuItem>
-          ))}
-          {listed.length === 0 ? (
-            <NoMatches>{t("chatComposer.workspace.noMatches")}</NoMatches>
           ) : null}
         </PickerMenu>
       </DropdownMenu>
@@ -568,7 +593,12 @@ export function ComposerWorkspaceRow() {
       aria-label={t("chatComposer.workspace.label")}
       ref={rowRef}
       data-composer-workspace=""
-      className="relative z-20 mt-[calc(12px*var(--ui-space-scale,1))] flex min-w-0 items-center gap-1 px-[calc(6px*var(--ui-space-scale,1))] text-ui-13 text-muted-foreground"
+      className={cn(
+        "relative z-20 flex min-w-0 items-center gap-1 px-[calc(6px*var(--ui-space-scale,1))] text-ui-13 text-muted-foreground",
+        isNew
+          ? "mt-[calc(12px*var(--ui-space-scale,1))]"
+          : "mt-[calc(6px*var(--ui-space-scale,1))] mb-[calc(-8px*var(--ui-space-scale,1))]",
+      )}
     >
       {devicePill}
       {projectPill}
@@ -589,11 +619,7 @@ export function ComposerWorkspaceRow() {
       ) : null}
       {branch ? (
         <span className={ROW_LABEL} title={branch}>
-          <HugeiconsIcon
-            icon={GitBranchIcon}
-            strokeWidth={1.75}
-            className={ROW_ICON}
-          />
+          <GitBranchIcon strokeWidth={1.75} className={ROW_ICON} aria-hidden={true} />
           <span className="truncate">{branch}</span>
         </span>
       ) : null}

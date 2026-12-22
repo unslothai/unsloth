@@ -173,7 +173,6 @@ export function folderPath(path: string): string | null {
 // studio/backend/core/inference/tools.py: "Edited ./a.py (2 replacements)", "Created ./a.py (3 lines)".
 const RECEIPT = /^(?:Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
 
-/** Null for a write outside the folder (full access), never shown as the project's. */
 function writtenPath(result: unknown, args: Args): string | null {
   const receipt = RECEIPT.exec(resultText(result).split("\n")[0] ?? "")?.[1];
   if (receipt) return receipt.startsWith("./") ? folderPath(receipt) : null;

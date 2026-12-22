@@ -7791,8 +7791,8 @@ export const zhTW = {
   chatComposer: {
     workspace: {
       label: "工作區",
-      host: "Studio 主機",
-      hostTitle: "執行 Studio 的機器，此聊天的工具在這裡運作",
+      host: "Unsloth 主機",
+      hostTitle: "執行 Unsloth 的機器，此聊天的工具在這裡運作",
       noProject: "不在專案中工作",
       openFolder: "開啟資料夾…",
       browse: "瀏覽 {name} 中的檔案",
@@ -9186,6 +9186,18 @@ export const zhTW = {
       expandAll: "全部展開",
       collapseAll: "全部收合",
       showInChat: "在對話中顯示",
+      uncommitted: "未提交的變更",
+      branch: "分支變更",
+      sideBySide: "並排顯示",
+      hideWhitespace: "隱藏空白變更",
+      onlyWhitespace: "僅空白有變更",
+      noChanges: "沒有變更",
+      fileList: "檔案清單",
+      filter: "篩選檔案",
+      noMatch: "沒有相符的檔案",
+      binary: "二進位檔案，沒有可比較的文字",
+      loadFailed: "無法載入此變更",
+      firstFiles: "顯示前 {count} 個檔案",
     },
     activity: {
       search: {

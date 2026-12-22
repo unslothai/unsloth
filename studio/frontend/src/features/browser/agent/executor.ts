@@ -1219,7 +1219,7 @@ async function listTabs(action: BrowserAction, context: Run): Promise<Result> {
             : entry.kind === "internal"
               ? `The browser's ${entry.page} page`
               : entry.kind === "surface"
-                ? `Studio's ${entry.surface} view`
+                ? `Unsloth's ${entry.surface} view`
                 : "New tab";
       const marks = [tab.id === agentId ? "the agent's tab" : "", tab.id === frontId ? "in front" : ""].filter(Boolean);
       return `${index + 1}. ${what}${marks.length ? ` (${marks.join(", ")})` : ""}`;

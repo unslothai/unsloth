@@ -38,7 +38,6 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
   if (!text) return null;
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
-  // LAN devices rarely have a certificate.
   if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
   if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);
@@ -130,7 +129,7 @@ export function hostOf(url: string): string {
 // Bidi controls can reverse the text after them, making one site's path read like another's.
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-/** Display address: no scheme/trailing slash, site+path unless full; punycode host, no credentials. */
+/** Punycode host and no credentials: neither may pass for another site. */
 export function displayAddress(address: string, full: boolean): string {
   if (!/^https?:\/\//i.test(address)) return address;
   let shown: string;

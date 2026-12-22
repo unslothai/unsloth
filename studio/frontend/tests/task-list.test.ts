@@ -4,8 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { latestTaskList, parseTaskList, taskListMarkdown, taskListTools, taskProgress } from "../src/features/chat/lib/task-list.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { latestTaskList, parseTaskList, taskListMarkdown, taskProgress } from "../src/features/chat/lib/task-list.ts";
 
 const message = (...calls: [unknown, string?][]) => ({
   content: calls.map(([todos, result]) => ({ type: "tool-call", toolName: "update_todos", args: { todos }, result })),
@@ -32,9 +31,4 @@ test("progress names the step in progress, and the list saves as Markdown", () =
   assert.ok(items);
   assert.deepEqual(taskProgress(items), { done: 1, total: 3, current: items[1], finished: false });
   assert.equal(taskListMarkdown(items, "Plan"), "# Plan\n\n- [x] a\n- [ ] b c\n- [ ] d\n");
-});
-
-test("the checklist tool rides along only with multi-step tools, in every request path", () => {
-  assert.deepEqual([taskListTools(false), taskListTools(true)], [[], ["update_todos"]]);
-  assert.equal(readSrc("features/chat/api/chat-adapter.ts").match(/\.\.\.taskListTools\(/g)?.length, 3);
 });

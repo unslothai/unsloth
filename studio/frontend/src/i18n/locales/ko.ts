@@ -7706,8 +7706,8 @@ export const ko = {
   chatComposer: {
     workspace: {
       label: "작업 공간",
-      host: "Studio 호스트",
-      hostTitle: "Studio를 실행하는 컴퓨터로, 이 채팅의 도구가 작동하는 곳입니다",
+      host: "Unsloth 호스트",
+      hostTitle: "Unsloth를 실행하는 컴퓨터로, 이 채팅의 도구가 작동하는 곳입니다",
       noProject: "프로젝트 없이 작업",
       openFolder: "폴더 열기…",
       browse: "{name}의 파일 찾아보기",
@@ -9113,6 +9113,18 @@ export const ko = {
       expandAll: "모두 펼치기",
       collapseAll: "모두 접기",
       showInChat: "채팅에서 보기",
+      uncommitted: "커밋되지 않은 변경 사항",
+      branch: "브랜치 변경 사항",
+      sideBySide: "나란히 보기",
+      hideWhitespace: "공백 변경 숨기기",
+      onlyWhitespace: "공백만 변경됨",
+      noChanges: "변경 사항 없음",
+      fileList: "파일 목록",
+      filter: "파일 필터링",
+      noMatch: "일치하는 파일 없음",
+      binary: "바이너리 파일이라 비교할 텍스트가 없습니다",
+      loadFailed: "이 변경 사항을 불러올 수 없습니다",
+      firstFiles: "처음 {count}개 파일 표시 중",
     },
     activity: {
       search: {

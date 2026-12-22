@@ -727,7 +727,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 pl-1.5 pt-[calc(2*var(--studio-chat-header-padding-top,11px)+var(--studio-chat-control-height,33px)-var(--studio-chat-header-height,48px))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 pl-1.5 pt-[max(0px,calc(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px))] pb-[max(0px,calc(-1*(2*var(--studio-chat-header-padding-top,11px)+30px*var(--ui-space-scale,1)-var(--studio-chat-header-height,48px)+1px)))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -1025,7 +1025,6 @@ function AddressBar({
           autoCapitalize="off"
           autoCorrect="off"
           className={cn(
-            // pb-px: the UI font's lowercase sits low in its line box.
             "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
             hero ? "h-10 ps-1 text-ui-16" : onLeave ? "h-6 text-ui-11" : "h-8 text-ui-12p5",
             !hero && (editing ? "ps-2.5" : "ps-0"),
@@ -1875,7 +1874,6 @@ function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boo
   useEffect(() => {
     if (seenSequence.current === focusSequence) return;
     seenSequence.current = focusSequence;
-    // A new tab's own search box takes it.
     if (!blank) type(false);
   }, [focusSequence]);
   const glyph = (icon: IconSvgElement) => (

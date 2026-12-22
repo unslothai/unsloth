@@ -7825,8 +7825,8 @@ export const fr = {
   chatComposer: {
     workspace: {
       label: "Espace de travail",
-      host: "Hôte Studio",
-      hostTitle: "La machine qui exécute Studio, où fonctionnent les outils de ce chat",
+      host: "Hôte Unsloth",
+      hostTitle: "La machine qui exécute Unsloth, où fonctionnent les outils de ce chat",
       noProject: "Ne pas travailler dans un projet",
       openFolder: "Ouvrir un dossier…",
       browse: "Parcourir les fichiers de {name}",
@@ -9278,6 +9278,18 @@ export const fr = {
       expandAll: "Tout développer",
       collapseAll: "Tout réduire",
       showInChat: "Afficher dans la discussion",
+      uncommitted: "Modifications non validées",
+      branch: "Modifications de la branche",
+      sideBySide: "Côte à côte",
+      hideWhitespace: "Masquer les changements d'espaces",
+      onlyWhitespace: "Seuls les espaces ont changé",
+      noChanges: "Aucune modification",
+      fileList: "Liste des fichiers",
+      filter: "Filtrer les fichiers",
+      noMatch: "Aucun fichier ne correspond",
+      binary: "Fichier binaire, aucun texte à comparer",
+      loadFailed: "Impossible de charger cette modification",
+      firstFiles: "Affichage des {count} premiers fichiers",
     },
     activity: {
       search: {

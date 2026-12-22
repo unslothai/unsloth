@@ -7765,8 +7765,8 @@ export const ptBR = {
   chatComposer: {
     workspace: {
       label: "Espaço de trabalho",
-      host: "Host do Studio",
-      hostTitle: "A máquina que executa o Studio, onde as ferramentas deste chat funcionam",
+      host: "Host do Unsloth",
+      hostTitle: "A máquina que executa o Unsloth, onde as ferramentas deste chat funcionam",
       noProject: "Não trabalhar em um projeto",
       openFolder: "Abrir pasta…",
       browse: "Navegar pelos arquivos em {name}",
@@ -9208,6 +9208,18 @@ export const ptBR = {
       expandAll: "Expandir tudo",
       collapseAll: "Recolher tudo",
       showInChat: "Mostrar no chat",
+      uncommitted: "Alterações sem commit",
+      branch: "Alterações do branch",
+      sideBySide: "Lado a lado",
+      hideWhitespace: "Ocultar alterações de espaços",
+      onlyWhitespace: "Só os espaços mudaram",
+      noChanges: "Nenhuma alteração",
+      fileList: "Lista de arquivos",
+      filter: "Filtrar arquivos",
+      noMatch: "Nenhum arquivo corresponde",
+      binary: "Arquivo binário, sem texto para comparar",
+      loadFailed: "Não foi possível carregar esta alteração",
+      firstFiles: "Mostrando os primeiros {count} arquivos",
     },
     activity: {
       search: {
