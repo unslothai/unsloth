@@ -98,6 +98,9 @@ def _question(part):
             "completion": [{"role": "assistant", "content": "red"}],
         },
         lambda p: _rows({"type": "audio", "audio": {"url": _URL, "path": p}})[0],
+        lambda p: _rows({"type": "audio", "audio": {"bytes": "x", "path": p}})[0],
+        lambda p: _rows({"type": "audio", "audio": "", "path": p})[0],
+        lambda p: _rows({"type": "image", "image": {"array": [0], "path": p}})[0],
     ],
     ids = [
         "url_beside_path",
@@ -107,6 +110,9 @@ def _question(part):
         "images_column",
         "prompt",
         "audio",
+        "audio_bytes_beside_path",
+        "audio_empty_beside_path",
+        "image_array_beside_path",
     ],
 )
 def test_every_field_the_collator_opens_is_checked(tmp_path, row):

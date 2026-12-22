@@ -1127,23 +1127,27 @@ def own_message_videos(
     return rows
 
 
-_PART_MEDIA_KEYS = ("image", "image_url", "video", "audio", "audio_url")
+_AUDIO_KEYS = ("audio", "audio_url")
+_PART_MEDIA_KEYS = ("image", "image_url", "video", *_AUDIO_KEYS)
 
 
-def _local_media_paths(value):
+def _local_media_paths(value, audio = False):
     """Every local file a media cell can name: the collator tries `path` before `url`, nested and in lists."""
     if isinstance(value, (list, tuple)):
-        if value and isinstance(value[0], (int, float)):
+        if audio and value and isinstance(value[0], (int, float)):
             return  # an inline waveform
         for item in value:
-            yield from _local_media_paths(item)
+            yield from _local_media_paths(item, audio)
         return
     if isinstance(value, dict):
-        yield from _local_media_paths(value.get("url"))
-        # Beside embedded data, `path` is only the original filename.
-        if not value.get("bytes") and value.get("array") is None:
+        yield from _local_media_paths(value.get("url"), audio)
+        # Beside embedded data `path` is only the original filename, but the collator opens it for audio
+        # `bytes` and for an image `array`, which it does not read.
+        embedded = value.get("array") is not None if audio else value.get("bytes")
+        if not embedded:
             path = value.get("path")
-            yield from _local_media_paths(os.fsdecode(path) if isinstance(path, bytes) else path)
+            path = os.fsdecode(path) if isinstance(path, bytes) else path
+            yield from _local_media_paths(path, audio)
         return
     if not isinstance(value, str) or not value.strip():
         return
@@ -1169,7 +1173,7 @@ def require_own_message_images(rows, videos_checked = False) -> None:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        values = [row.get(key) for key in ("images", "image", "audio")]
+        values = [(key, row.get(key)) for key in ("images", "image", "audio")]
         for column in ("messages", "conversations", "prompt", "completion"):
             messages = row.get(column)
             for message in messages if isinstance(messages, list) else []:
@@ -1181,14 +1185,17 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                         videos_checked and column == "messages" and part.get("type") == "video"
                     )
                     values.extend(
-                        part.get(key)
+                        (key, part.get(key))
                         for key in _PART_MEDIA_KEYS
                         if not (checked and key == "video")
                     )
-                    if part.get("type") == "audio" and part.get("audio") is None:
-                        values.extend((part.get("path"), part.get("url")))
-        for value in values:
-            for path in _local_media_paths(value):
+                    clip = part.get("audio")
+                    if part.get("type") == "audio" and (
+                        clip is None or (isinstance(clip, str) and not clip)
+                    ):
+                        values.extend(("audio", part.get(key)) for key in ("path", "url"))
+        for key, value in values:
+            for path in _local_media_paths(value, key in _AUDIO_KEYS):
                 _own_image_path(path, account)
 
 
