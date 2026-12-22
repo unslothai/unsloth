@@ -8211,6 +8211,8 @@ export const tr = {
       unreadable: "{name} okunamadı.",
       long: "Çok uzun: yaklaşık {tokens} token",
       longerThanModel: "Bu modelin okuduğu {limit} tokenden uzun",
+      pasted: "Yapıştırılan metin",
+      showInTextField: "Metin kutusunda göster",
     },
     enhanceNeedsModel: "Mesajınızı yüklü modelle yeniden yazar. Önce bir model yükleyin.",
     enhanceNeedsText:

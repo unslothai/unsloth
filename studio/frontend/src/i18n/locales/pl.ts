@@ -8268,6 +8268,8 @@ export const pl = {
       unreadable: "Nie udało się odczytać pliku {name}.",
       long: "Bardzo długi: około {tokens} tokenów",
       longerThanModel: "Dłuższy niż {limit} tokenów, które czyta ten model",
+      pasted: "Wklejony tekst",
+      showInTextField: "Pokaż w polu",
     },
     enhanceNeedsModel:
       "Przeredagowuje Twoją wiadomość za pomocą wczytanego modelu. Najpierw wczytaj model.",

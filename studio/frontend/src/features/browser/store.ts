@@ -42,6 +42,7 @@ export type BrowserEntry =
       openKey?: string;
       chatPage?: boolean;
       diff?: string;
+      pasteTitle?: string;
     }
   | SurfaceEntry;
 
@@ -126,6 +127,7 @@ export type OpenFileInput = {
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
   diff?: string;
+  pasteTitle?: string;
 };
 
 // Blobs live outside the store; documents can be 50 MB.
@@ -235,7 +237,7 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
     chat: "",
     history: [entry],
     index: 0,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -514,7 +516,7 @@ function pushEntry(tab: BrowserTab, entry: BrowserEntry, replace = false): Brows
     ...tab,
     history,
     index: history.length - 1,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -534,7 +536,7 @@ function moveTo(tab: BrowserTab, index: number): BrowserTab {
     ...tab,
     zoom: zoomFor(tab, entry, true),
     index,
-    title: entry.kind === "file" ? entry.name : "",
+    title: entry.kind === "file" ? (entry.pasteTitle ?? entry.name) : "",
     favicon: null,
     documentType: null,
     displayUrl: null,
@@ -812,7 +814,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff, pasteTitle }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -827,6 +829,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         ...(openKey ? { openKey } : {}),
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
         ...(diff ? { diff } : {}),
+        ...(pasteTitle ? { pasteTitle } : {}),
       };
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {

@@ -100,6 +100,7 @@ import {
   PlusSignIcon,
   SmartPhone01Icon,
   StarIcon,
+  TextAlignLeft01Icon,
   Tablet01Icon,
   ThreeDViewIcon,
   UndoIcon,
@@ -335,22 +336,25 @@ const DOCUMENT_KINDS = new Set(["pdf", "word", "spreadsheet", "presentation"]);
 function KindIcon({
   name,
   contentType,
+  pasted = false,
   className,
   mono = false,
 }: {
   name: string;
   contentType?: string;
+  pasted?: boolean;
   className?: string;
   mono?: boolean;
 }) {
   const kind = attachmentFileKind(name, contentType);
   return (
     <HugeiconsIcon
-      icon={ATTACHMENT_KIND_ICONS[kind]}
+      icon={pasted ? TextAlignLeft01Icon : ATTACHMENT_KIND_ICONS[kind]}
       strokeWidth={1.75}
       className={cn(
         "size-4 shrink-0",
-        !mono && ATTACHMENT_KIND_ICON_CLASS[kind],
+        pasted && !mono && "text-muted-foreground",
+        !mono && !pasted && ATTACHMENT_KIND_ICON_CLASS[kind],
         className,
       )}
     />
@@ -369,7 +373,7 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   const entry = currentEntry(tab);
   if (tab.loading) return <Spinner className="size-4 shrink-0" />;
   if (entry.kind === "file")
-    return <KindIcon name={entry.name} contentType={entry.contentType} />;
+    return <KindIcon name={entry.name} contentType={entry.contentType} pasted={Boolean(entry.pasteTitle)} />;
   if (entry.kind === "surface") return <SurfaceTabIcon surface={entry.surface} />;
   if (entry.kind === "internal") {
     const icon = INTERNAL_PAGE_ICONS[entry.page];
@@ -2357,10 +2361,11 @@ function FloatingFileToolbar({
       <KindIcon
         name={entry.name}
         contentType={entry.contentType}
+        pasted={Boolean(entry.pasteTitle)}
         className="size-4.5"
         mono={true}
       />
-      <span className="min-w-0 truncate">{fileTitle(entry.name)}</span>
+      <span className="min-w-0 truncate">{entry.pasteTitle ?? fileTitle(entry.name)}</span>
     </>
   );
   return (
@@ -2392,10 +2397,11 @@ function FloatingFileToolbar({
             <KindIcon
               name={entry.name}
               contentType={entry.contentType}
+              pasted={Boolean(entry.pasteTitle)}
               className="mt-0.5 size-4.5"
               mono={true}
             />
-            <span className="min-w-0 break-words">{entry.name}</span>
+            <span className="min-w-0 break-words">{entry.pasteTitle ?? entry.name}</span>
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!blob} onSelect={copyContents}>

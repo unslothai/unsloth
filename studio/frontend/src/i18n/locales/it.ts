@@ -7881,6 +7881,8 @@ export const it = {
       unreadable: "Impossibile leggere {name}.",
       long: "Molto lungo: circa {tokens} token",
       longerThanModel: "Più lungo dei {limit} token che questo modello legge",
+      pasted: "Testo incollato",
+      showInTextField: "Mostra nel campo",
     },
     enhanceNeedsModel:
       "Riscrive il tuo messaggio con il modello caricato. Carica prima un modello.",

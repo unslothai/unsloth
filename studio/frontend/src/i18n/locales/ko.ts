@@ -7781,6 +7781,8 @@ export const ko = {
       unreadable: "{name} 파일을 읽을 수 없습니다.",
       long: "매우 김: 약 {tokens} 토큰",
       longerThanModel: "이 모델이 읽는 {limit} 토큰보다 김",
+      pasted: "붙여넣은 텍스트",
+      showInTextField: "입력란에 표시",
     },
     enhanceNeedsModel: "로드된 모델로 메시지를 다시 씁니다. 먼저 모델을 로드하세요.",
     enhanceNeedsText: "로드된 모델로 메시지를 다시 씁니다. 맞춤법과 표현을 고치거나 더 명확한 프롬프트로 바꿉니다. 먼저 메시지를 입력하세요.",

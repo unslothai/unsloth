@@ -8271,6 +8271,8 @@ export const nl = {
       unreadable: "{name} kan niet worden gelezen.",
       long: "Erg lang: ongeveer {tokens} tokens",
       longerThanModel: "Langer dan de {limit} tokens die dit model leest",
+      pasted: "Geplakte tekst",
+      showInTextField: "Tonen in tekstvak",
     },
     enhanceNeedsModel: "Herschrijft je bericht met het geladen model. Laad eerst een model.",
     enhanceNeedsText:

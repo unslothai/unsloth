@@ -7866,6 +7866,8 @@ export const zhTW = {
       unreadable: "無法讀取 {name}。",
       long: "非常長：約 {tokens} 個 token",
       longerThanModel: "超過此模型可讀取的 {limit} 個 token",
+      pasted: "貼上的文字",
+      showInTextField: "在輸入框中顯示",
     },
     enhanceNeedsModel: "使用已載入的模型改寫您的訊息。請先載入模型。",
     enhanceNeedsText: "使用已載入的模型改寫您的訊息：修正拼字與措辭，或改成更清楚的提示詞。請先輸入訊息。",

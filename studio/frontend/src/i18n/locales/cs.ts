@@ -8234,6 +8234,8 @@ export const cs = {
       unreadable: "Soubor {name} se nepodařilo přečíst.",
       long: "Velmi dlouhé: asi {tokens} tokenů",
       longerThanModel: "Delší než {limit} tokenů, které tento model přečte",
+      pasted: "Vložený text",
+      showInTextField: "Zobrazit v poli",
     },
     enhanceNeedsModel: "Přepíše vaši zprávu pomocí načteného modelu. Nejprve načtěte model.",
     enhanceNeedsText:

@@ -3,10 +3,11 @@
 
 import Dexie, { type EntityTable } from "dexie";
 import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
+import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
 
 type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
-type SavedFile = { file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
+type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
@@ -35,7 +36,8 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
   let files: File[] = [];
   try {
     const saved = await drafts().get(key);
-    files = (saved?.files ?? []).map(({ file, bytes, name, type, lastModified, annotations }) => {
+    files = (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations }) => {
+      if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
       if (annotations) return createAnnotationsFile(annotations);
       return file ?? new File([bytes ?? ""], name, { type, lastModified });
     });
@@ -68,6 +70,8 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
         files: await Promise.all(
           fitting.map(async (file) => {
             const { name, type, lastModified } = file;
+            const pasted = pastedTextOf(file);
+            if (pasted !== undefined) return { name, type, lastModified, pasted };
             return { name, type, lastModified, annotations: annotationsOfFile(file), ...(await body(file)) };
           }),
         ),

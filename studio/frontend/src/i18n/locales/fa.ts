@@ -8185,6 +8185,8 @@ export const fa = {
       unreadable: "خواندن {name} ممکن نشد.",
       long: "بسیار طولانی: حدود {tokens} توکن",
       longerThanModel: "طولانی‌تر از {limit} توکنی که این مدل می‌خواند",
+      pasted: "متن جای‌گذاری‌شده",
+      showInTextField: "نمایش در کادر متن",
     },
     enhanceNeedsModel:
       "پیام شما را با مدل بارگذاری‌شده بازنویسی می‌کند. ابتدا یک مدل بارگذاری کنید.",

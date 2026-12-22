@@ -4,7 +4,7 @@
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
 import { draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
-import { pastedTextOf } from "../utils/pasted-text";
+import { draftPasteOf } from "../utils/pasted-text";
 
 // Storage that never answers must not hold Send for good.
 const MAX_WAIT_MS = 3000;
@@ -23,7 +23,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         .getState()
         .attachments.flatMap((attachment) => {
           const { file } = attachment as { file?: File };
-          return file && pastedTextOf(file) === undefined ? [file] : [];
+          return file && draftPasteOf(file) === undefined ? [file] : [];
         }),
     [aui],
   );

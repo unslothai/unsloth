@@ -7889,6 +7889,8 @@ export const de = {
       unreadable: "{name} konnte nicht gelesen werden.",
       long: "Sehr lang: etwa {tokens} Token",
       longerThanModel: "Länger als die {limit} Token, die dieses Modell liest",
+      pasted: "Eingefügter Text",
+      showInTextField: "Im Textfeld zeigen",
     },
     enhanceNeedsModel:
       "Formuliert deine Nachricht mit dem geladenen Modell um. Lade zuerst ein Modell.",
