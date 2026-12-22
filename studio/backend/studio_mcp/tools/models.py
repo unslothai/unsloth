@@ -701,7 +701,12 @@ async def load_model(
         kind,
         model,
         catalog,
-        refused = {"gpu_ids": gpu_ids, "checkpoint": checkpoint, "export": export, "hf_token": hf_token},
+        refused = {
+            "gpu_ids": gpu_ids,
+            "checkpoint": checkpoint,
+            "export": export,
+            "hf_token": hf_token,
+        },
     )
     trained = await trained_models.resolve_by(
         deadline,
@@ -730,7 +735,9 @@ async def load_model(
     if trained:
         # The export listing knows the type: a GGUF export is placed by its variant, not the Hub's listing.
         variant = trained.gguf_variant or variant
-        if trained.unplaced_gguf and (device is not None or gpu_layers is not None or gpu_ids is not None):
+        if trained.unplaced_gguf and (
+            device is not None or gpu_layers is not None or gpu_ids is not None
+        ):
             raise ToolError(
                 f"Pass variant (the export's quantization, such as Q4_K_M) to load {trained.name} with device or gpu_layers."
             )

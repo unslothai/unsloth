@@ -497,7 +497,15 @@ async def load_llm(
         # skip them (and the CPU check).
         attach = all(
             v is None
-            for v in (max_seq_length, load_in_4bit, device, alongside, kv_cache_type, gpu_layers, gpu_ids)
+            for v in (
+                max_seq_length,
+                load_in_4bit,
+                device,
+                alongside,
+                kv_cache_type,
+                gpu_layers,
+                gpu_ids,
+            )
         ),
     )
 
