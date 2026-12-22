@@ -301,6 +301,61 @@ EPI_TORCHAO = 0
 EPI_NATIVE = 1
 
 
+SETTLED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SETTLED"
+# (tiles under ``_LARGE_M`` rows, tiles from there on) served without a race, by ``tiles`` entry: the first that passes
+# its probe. ``race`` ranks its finalists by short bursts, where the tiles fastest under a render's load look slow.
+_SETTLED = {
+    (8, 6): (
+        ((128, 128, 64, 64, 64, 64, 4, 4), (128, 128, 64, 64, 64, 64, 4, 1)),
+        (
+            (128, 256, 64, 64, 64, 64, 3, 4),
+            (128, 256, 64, 64, 64, 64, 4, 4),
+            (256, 128, 64, 64, 64, 64, 3, 4),
+        ),
+    )
+}
+
+
+def settles(index: int) -> Optional[tuple]:
+    """Card ``index``'s (small, large) tile candidates, before their probe; None = race. ``SETTLED_ENV=0``: race."""
+    raw = (os.environ.get(SETTLED_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no") or mode() != "auto":
+        return None
+    try:
+        import torch
+
+        cap = tuple(int(v) for v in torch.cuda.get_device_capability(index))
+        known = tiles(family(cap)) if cap in _SETTLED else ()
+        pair = tuple(
+            tuple(known.index(t) for t in want if t in known) for want in _SETTLED.get(cap, ())
+        )
+        return pair if pair and all(pair) else None
+    except Exception:  # noqa: BLE001 - unknown card or library: it races
+        return None
+
+
+def settled_tiles(index: int) -> Optional[tuple]:
+    pair = settles(index)
+    if pair is None:
+        return None
+    ok = probed_tiles(index)
+    pair = tuple(next((t for t in want if t in ok), None) for want in pair)
+    return None if None in pair else pair
+
+
+def settled_entry(
+    index: int, pair: tuple, xs_dtype: Any, ws_dtype: Any, bias: bool
+) -> Optional[dict]:
+    """A plan entry of ``pair`` (``settled_tiles``) at every race point, None where the shape races. Probes nothing."""
+    import torch
+
+    fam = family(torch.cuda.get_device_capability(index))
+    out = out_dtype_for(fam)
+    if not all(has_kernel(fam, t, out, xs_dtype, ws_dtype, bias) for t in pair):
+        return None
+    return {m: pair[m >= _LARGE_M] for m in race_points()}
+
+
 def has_kernel(
     fam: int,
     tile: int,

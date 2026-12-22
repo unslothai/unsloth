@@ -49,7 +49,8 @@ def _env(plans, cid):
 @pytest.mark.parametrize("model", ["qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"])
 def test_cpu_miss_and_kv_lend_coexist(plans, model):
     env = _env(plans, CELL % model)
-    assert env.get("LLAMA_KV_LEND") == "20480", env
+    # UD-Q4_K_XL lends on this card, UD-IQ3_XXS does not.
+    assert env.get("LLAMA_KV_LEND") == ("20480" if "q4kxl" in model else None), env
     assert env.get("LLAMA_MOE_CPU_MISS") == "1", env
     assert env.get("GGML_HIP_CPU_EXPERTS") == "1", env
 
