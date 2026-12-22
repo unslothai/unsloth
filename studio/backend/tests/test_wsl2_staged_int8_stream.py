@@ -437,7 +437,14 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
 
 
 @pytest.mark.parametrize(
-    "total,free,want", ((62_600, 60_000, 25_040), (15_700, 12_000, 6_280), (15_700, 6_000, 1_904))
+    "total,free,want",
+    (
+        (62_600, 60_000, 25_040),
+        (62_600, 45_000, 23_090),
+        (15_700, 12_000, 6_280),
+        (15_700, 6_000, 505),
+        (15_700, 5_000, 0),
+    ),
 )
 def test_wsl2_pins_within_its_share_of_the_vm(monkeypatch, total, free, want):
     for name, value in (
@@ -451,6 +458,7 @@ def test_wsl2_pins_within_its_share_of_the_vm(monkeypatch, total, free, want):
     _kernel(monkeypatch, WSL2)
     assert dm._pinned_memory_capped() is False
     assert dm._pin_budget_mib() == want
+    assert want == 0 or free - want >= 0.35 * total  # stays available: NumPy gets slow below it
     assert dm._pin_budget_mib(pageable = True) == native
 
 

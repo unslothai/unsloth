@@ -9503,6 +9503,7 @@ def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
     if total is None or available is None:
         return None
     available = _pin_available_mib(int(available))
+    reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
         headroom = _windows_commit_headroom_mib()
@@ -9510,8 +9511,9 @@ def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
             return None
         available = min(available, int(headroom))
     elif not pageable and _is_wsl2():
-        available = min(available, _pin_reserve_mib(int(total)) + int(int(total) * _WSL2_PIN_SHARE))
-    return max(0, available - _pin_reserve_mib(int(total)))
+        reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
+        available = min(available, reserve + int(int(total) * _WSL2_PIN_SHARE))
+    return max(0, available - reserve)
 
 
 # 0 restores the stricter cgroup reading that counts mapped file pages on the active list as used.
@@ -9572,6 +9574,8 @@ WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
 WSL2_PIN_STREAMED_ENV = "UNSLOTH_WSL2_PIN_STREAMED"
 # Windows page-locks about 44% of the PC's RAM at the lowest reported, and the VM can be configured up to all of it.
 _WSL2_PIN_SHARE = 0.40
+# Below about 35% available RAM, NumPy's large arrays get several times slower next to pinned pages (#25106).
+_WSL2_PIN_FREE_SHARE = 0.35
 _WSL2_PIN_REFUSED = threading.Event()
 
 
