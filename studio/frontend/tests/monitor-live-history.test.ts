@@ -609,3 +609,17 @@ test("compressed CPU, RAM, GPU load and VRAM series keep independent breaks",asy
     assert.ok(page.includes("sensor: "+metric),metric);
   assert.ok(source("monitor-detailed.tsx").includes('sensor: "vramUsedGb:" + key'));
 });
+
+test("a delayed first observation and faster replies do not lose package energy",async()=>{
+  const {sensorClock}=await import("../src/features/monitor/sensor-energy.ts");
+  let offset:number|undefined;
+  const rows=[0,3000,6000,9000].map((ms,i)=>{
+    const at=ms+(i?200:1000);
+    const clock=sensorClock(at,ms,0,offset);
+    offset=clock.offset;
+    return {...sample(at,100),cpuPowerW:100,cpuTime:clock.time,breakBefore:i===0};
+  });
+  assert.ok(Math.abs(windowEnergy(rows,1000).cpuWh!-820/3600)<1e-12);
+  assert.equal(sensorClock(10000,undefined,300,offset).time,9700);
+  assert.equal(sensorClock(10000,5,300,undefined).time,9700);
+});

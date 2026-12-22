@@ -46,7 +46,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
         if (${JSON.stringify([...stubs])}.includes(id)) {
           return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))} };
         }
-        if (id === "./live-history") return next(id + ".ts", context);
+        if (id === "./live-history" || id === "./sensor-energy") return next(id + ".ts", context);
       }
       return next(id, context);
     }

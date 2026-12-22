@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { sensorClock } from "./sensor-energy";
 import { authFetch } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
@@ -126,12 +127,11 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const stamp = system?.cpu?.sampled_at_ms;
     const age = system?.cpu?.sample_age_ms ?? 0;
     const reset = !previous || measured - previous.t > 15000 || !system;
-    const offset = stamp == null ? undefined :
-      (!reset && previous.cpuOffset != null ? previous.cpuOffset : measured - age - stamp);
+    const clock = sensorClock(measured, stamp, age, reset ? undefined : previous?.cpuOffset);
     const sample: MonitorSample = {
       t: measured,
-      cpuTime: stamp != null && offset != null ? stamp + offset : measured - age,
-      cpuOffset: offset,
+      cpuTime: clock.time,
+      cpuOffset: clock.offset,
       cpu: system ? finite(system.cpu?.usage_percent) : null,
       breakBefore: reset,
       cpuPowerW: finite(system?.cpu?.power_draw_w),
