@@ -15297,7 +15297,7 @@ def _dill_module_is_importable_by_name(module, files = ()):
 def _compact_reduce(plain, rebuild_args):
     import marshal
     try:
-        # Format 2 writes no references, so equal content gives equal bytes: a dataset fingerprint needs that.
+        # Marshal v2 writes no references, so equal content gives equal bytes for fingerprints.
         return marshal.loads, (marshal.dumps(plain, 2),)
     except ValueError:
         return type(plain), rebuild_args

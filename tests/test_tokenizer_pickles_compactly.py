@@ -93,7 +93,7 @@ def test_a_deep_copy_is_independent_and_stays_fast(saves):
 
 def test_an_entry_marshal_cannot_write_still_pickles():
     tokenizer = _tokenizer()
-    marker = object  # a class: pickle can write it, marshal cannot
+    marker = object
     tokenizer._vocab["odd"] = marker
     tokenizer._merges.append(marker)
     other = pickle.loads(pickle.dumps(tokenizer))
