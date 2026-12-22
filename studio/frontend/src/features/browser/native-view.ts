@@ -54,7 +54,9 @@ type NativeEvent =
   | { kind: "newTab"; tabId: string; url: string }
   | { kind: "refused"; tabId: string; url: string }
   | { kind: "external"; tabId: string; url: string }
-  | { kind: "failed"; tabId: string; error: string }
+  /** No `url`: the view was closed before it loaded. */
+  | { kind: "failed"; tabId: string; url?: string | null; error: string }
+  | { kind: "stopped"; tabId: string }
   | {
       kind: "download";
       tabId: string;
@@ -88,6 +90,8 @@ const icons = new Map<string, string>();
 const pages = new Map<string, { url: string; title: string; favicon: string | null }>();
 // Where a closed view's page had got to, so it reopens there rather than at the entry's address.
 const resume = new Map<string, { entry: number; url: string }>();
+// The entry each tab last failed to load.
+const failedLoads = new Map<string, number>();
 let newTabTimes: number[] = [];
 // The view on screen, as last shown; menus and dialogs over the page hide it.
 let shownView: string | null = null;
@@ -117,9 +121,17 @@ function keepReachedPage(tabId: string): void {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
   const shown = pages.get(tabId);
-  if (!tab || !shown?.url || currentEntry(tab).kind !== "web" || shown.url === currentEntryUrl(tab)) return;
-  store.navigate(tabId, { url: shown.url, temporary: temporaryPages.get(tabId) }, { replace: false });
-  store.updateTab(tabId, { title: shown.title, favicon: shown.favicon, loading: false });
+  if (!tab || !shown?.url || currentEntry(tab).kind !== "web") return;
+  const failed = failedLoads.has(tabId) ? resume.get(tabId)?.url : undefined;
+  const temporary = temporaryPages.get(tabId);
+  const entryUrl = currentEntryUrl(tab);
+  if (shown.url !== entryUrl) {
+    store.navigate(tabId, { url: shown.url, temporary }, { replace: failed === entryUrl });
+    store.updateTab(tabId, { title: shown.title, favicon: shown.favicon, loading: false });
+  }
+  if (!failed) return;
+  if (failed !== shown.url) store.navigate(tabId, { url: failed, temporary }, { replace: false });
+  store.updateTab(tabId, { loading: false, nativeError: tab.nativeError });
 }
 
 // A view pruned while its tab is still on the granted origin keeps the grant, to reopen.
@@ -139,6 +151,7 @@ function closeView(tabId: string): void {
   temporaryPages.delete(tabId);
   pageEntries.delete(tabId);
   loadingPages.delete(tabId);
+  failedLoads.delete(tabId);
   recency = recency.filter((id) => id !== tabId);
   if (parkedView === tabId) parkedView = null;
   background = background.filter((id) => id !== tabId);
@@ -239,7 +252,7 @@ function onNativeEvent(event: NativeEvent): void {
     return;
   }
   if (!tab) return;
-  if (event.kind === "failed") {
+  if (event.kind === "failed" && !event.url) {
     // It never reached a page: what `pages` holds is the view it replaced.
     pages.delete(tab.id);
     closeView(tab.id);
@@ -248,6 +261,12 @@ function onNativeEvent(event: NativeEvent): void {
   }
   const entry = currentEntry(tab);
   if (entry.kind !== "web") return;
+  if (event.kind === "stopped" || event.kind === "failed") {
+    loadingPages.delete(tab.id);
+    if (event.kind === "failed" && event.url) onLoadFailed(tab, entry, event.url, event.error);
+    else store.updateTab(tab.id, { loading: false });
+    return;
+  }
   const history = useBrowserHistoryStore.getState();
   if ((event.kind === "load" && event.loading) || event.kind === "url") notePageStart(tab.id, entry);
   if (event.kind === "load") {
@@ -312,6 +331,19 @@ function onNativeEvent(event: NativeEvent): void {
       });
       break;
   }
+}
+
+function onLoadFailed(tab: BrowserTab, entry: BrowserEntry, url: string, message: string): void {
+  failedLoads.set(tab.id, entryKey(entry));
+  resume.set(tab.id, { entry: entryKey(entry), url });
+  useBrowserStore.getState().updateTab(tab.id, {
+    title: "",
+    favicon: null,
+    displayUrl: url,
+    loading: false,
+    nativeError: message,
+    ...leftOpenedPage(tab, url),
+  });
 }
 
 // A page at work in a chat off screen opens its popups there, not over this chat's tabs.
@@ -386,6 +418,10 @@ function currentEntryUrl(tab: BrowserTab): string {
 
 export function nativeAction(tabId: string, action: "back" | "forward" | "reload" | "stop"): void {
   if (!views.has(tabId)) return;
+  if (action === "reload" && failedLoads.has(tabId)) {
+    useBrowserStore.getState().updateTab(tabId, { nativeError: null });
+    return;
+  }
   void call("browser_view_action", { tabId, action }).catch(() => undefined);
 }
 
@@ -405,6 +441,7 @@ export function returnToNativePage(tabId: string): boolean {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
   if (!shown?.url || !tab?.nativeError || !views.has(tabId)) return false;
+  failedLoads.delete(tabId);
   store.navigate(tabId, { url: shown.url }, { replace: true });
   const back = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
   if (back) views.set(tabId, entryKey(currentEntry(back)));
@@ -592,9 +629,9 @@ function openHole(tabId: string, bounds: Bounds): void {
   if (!markHole() && moved) placeHole();
 }
 
-// Set per holed node, not the root, since the vars do not inherit; under the app's interface zoom
-// WebKit scales fixed-background lengths by that zoom again, so it is undone here or a zoomed-out
-// app covers the right and bottom of the page.
+// Set per holed node, not the root, since the vars do not inherit. Under the app's interface zoom WebKit
+// scales registered <length> vars by that zoom twice, so the vars are divided by it; the plain lengths
+// cutAt writes (which win) are scaled once, so dividing them too cut a zoomed-out page's left and top.
 function placeHole(): void {
   if (!holeBounds) return;
   const zoom = getAppliedInterfaceZoom() || 1;
@@ -605,7 +642,7 @@ function placeHole(): void {
   for (const node of holed) {
     if (local.includes(node)) continue;
     HOLE_VARS.forEach((name, index) => node.style.setProperty(name, `${values[index]}px`));
-    cutAt(node, "background", values[0], values[1], values[2], values[3]);
+    cutAt(node, "background", rect[0], rect[1], rect[2], rect[3]);
   }
   // No zoom correction: neither a mask nor a box-local cut is a fixed background.
   for (const node of [...local, ...masked]) {
@@ -773,6 +810,14 @@ function visibleRect(element: HTMLElement): DOMRect | null {
   if (area) {
     const left = Math.max(rect.left, area.left);
     rect = new DOMRect(left, rect.top, Math.min(rect.right, area.right) - left, rect.height);
+  }
+  // A native page above the app would intercept drags on the sidebar's resize handle.
+  if (!layered && !floats(element)) {
+    const handle = outsideThread('[data-slot="sidebar-resize-handle"]')[0]?.getBoundingClientRect();
+    if (handle && handle.left <= rect.left && intersects(handle, rect)) {
+      const left = Math.ceil(handle.right);
+      rect = new DOMRect(left, rect.top, rect.right - left, rect.height);
+    }
   }
   if (rect.width < 2 || rect.height < 2) return null;
   let bottom = rect.bottom;
@@ -948,9 +993,23 @@ function syncBackground(): void {
     const entry = currentEntry(tab);
     if (tabId === shownView || tabId === parkedView || entry.kind !== "web" || openingInBackground.has(tabId)) continue;
     const key = entryKey(entry);
-    if (views.get(tabId) === key) continue;
+    if (views.get(tabId) === key && !retries(tabId, key)) continue;
     void openInBackground(tabId, entry.url, key);
   }
+}
+
+function retries(tabId: string, entry: number): boolean {
+  if (failedLoads.get(tabId) !== entry) return false;
+  return !useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError;
+}
+
+async function navigateView(tabId: string, url: string, entry: number): Promise<void> {
+  const resumed = resume.get(tabId);
+  const again = retries(tabId, entry) && resumed?.entry === entry ? resumed.url : null;
+  failedLoads.delete(tabId);
+  if (again) useBrowserStore.getState().updateTab(tabId, { loading: true });
+  await call("browser_view_navigate", { tabId, url: again ?? url });
+  zooms.delete(tabId);
 }
 
 async function openInBackground(tabId: string, url: string, key: number): Promise<void> {
@@ -958,8 +1017,7 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
   const resumed = resume.get(tabId);
   try {
     if (views.has(tabId)) {
-      await call("browser_view_navigate", { tabId, url });
-      zooms.delete(tabId);
+      await navigateView(tabId, url, key);
     } else {
       const bounds = viewBounds.get(tabId) ??
         shownBounds ?? { x: 0, y: 0, width: Math.round(window.innerWidth / 2), height: window.innerHeight, viewportWidth: window.innerWidth };
@@ -969,7 +1027,8 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
       recency = [...recency.filter((id) => id !== tabId), tabId];
     }
     views.set(tabId, key);
-    if (useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError) {
+    // The load can fail before the call returns.
+    if (failedLoads.get(tabId) !== key && useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError) {
       useBrowserStore.getState().updateTab(tabId, { nativeError: null });
     }
   } catch (cause) {
@@ -1298,9 +1357,8 @@ async function applyView(desired: Desired): Promise<void> {
     viewBounds.set(tabId, bounds);
     setShownView(tabId);
     // record the entry after navigation succeeds so failures remain retryable.
-    if (existed && loaded !== entry) {
-      await call("browser_view_navigate", { tabId, url });
-      zooms.delete(tabId);
+    if (existed && (loaded !== entry || retries(tabId, entry))) {
+      await navigateView(tabId, url, entry);
       if (stale()) return;
     }
     views.set(tabId, entry);
@@ -1355,6 +1413,7 @@ onNativeViewsClosed(() => {
   temporaryPages.clear();
   pageEntries.clear();
   loadingPages.clear();
+  failedLoads.clear();
   resume.clear();
   recency = [];
   epoch += 1;

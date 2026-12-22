@@ -3,15 +3,27 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatFilePreviewSource, inlineImageExceedsLimit } from "../src/features/chat/lib/chat-file-preview-source.ts";
+import {
+  chatFilePreviewSource,
+  inlineImageExceedsLimit,
+} from "../src/features/chat/lib/chat-file-preview-source.ts";
 import type { ChatFile } from "../src/features/chat/lib/chat-files.ts";
 
-const image: ChatFile = { id: "img", kind: "image", name: "view.png", messageId: null, prompt: null };
+const image: ChatFile = {
+  id: "img",
+  kind: "image",
+  name: "view.png",
+  messageId: null,
+  prompt: null,
+};
 const previewPath = (name: string) =>
   chatFilePreviewSource({ ...image, sandbox: { sessionId: "chat", name } });
 
 test("preview uses the original sandbox path, including nested folders and URL punctuation", () => {
-  assert.equal(previewPath("tmp/plot #1.PNG"), "/api/inference/sandbox/chat/tmp/plot%20%231.PNG");
+  assert.equal(
+    previewPath("tmp/plot #1.PNG"),
+    "/api/inference/sandbox/chat/tmp/plot%20%231.PNG",
+  );
   assert.equal(previewPath("tmp/../plot.png"), null);
   assert.equal(previewPath("tmp/plot.svg"), null);
 });
@@ -26,7 +38,10 @@ test("only inline raster image data can bypass the authenticated sandbox loader"
   ]) {
     assert.equal(chatFilePreviewSource({ ...image, dataUrl: url }), null);
   }
-  assert.equal(chatFilePreviewSource({ ...image, kind: "file", dataUrl: png }), null);
+  assert.equal(
+    chatFilePreviewSource({ ...image, kind: "file", dataUrl: png }),
+    null,
+  );
 });
 
 test("inline previews accept images at the byte limit and reject larger payloads before decoding", () => {

@@ -25,6 +25,7 @@ from hub.utils import gguf_plan
 from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils.hf_cache_state import (
     has_active_incomplete_blobs,
+    iter_repo_cache_dirs,
     preferred_repo_cache_dirs,
     repo_cache_dir_name,
     scoped_delete_root,
@@ -232,17 +233,29 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
     from hub.utils.host_paths import resolve_host_path_reference
     from utils.hf_cache_settings import get_hf_cache_paths, paths_for_known_hub_cache
 
-    if not variant or not _is_valid_gguf_variant(variant) or not _is_valid_repo_id(repo_id):
-        raise HTTPException(status_code = 400, detail = "A GGUF update needs a valid repo and variant.")
+    if (variant and not _is_valid_gguf_variant(variant)) or not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "An update needs a valid repo and variant.")
     path = resolve_host_path_reference(cache_path) or cache_path
     root = scoped_delete_root("model", repo_id, path)
     if root is None or not Path(path).expanduser().exists():
         raise HTTPException(
-            status_code = 400, detail = "The selected GGUF copy is no longer in a known cache."
+            status_code = 400, detail = "The selected copy is no longer in a known cache."
         )
     active = get_hf_cache_paths()
-    if account_access.managed_account() and root != active.hub_cache.resolve():
-        # Managed accounts can only write to the Models folder.
+    # Managed accounts can only write to the Models folder.
+    redirected = account_access.managed_account() and root != active.hub_cache.resolve()
+    target = active.hub_cache.resolve() if redirected else root
+    # A whole-snapshot job skips every GGUF and would move refs/main off the quants it writes beside.
+    if not variant and any(
+        any(p.suffix.lower() == ".gguf" for p in (copy / "snapshots").glob("*/**/*"))
+        for copy in iter_repo_cache_dirs("model", repo_id)
+        if copy.parent.resolve() == target
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = "The copy this update writes into holds GGUF quants; update them one variant at a time.",
+        )
+    if redirected:
         return active, None
     expected = repo_cache_dir_name("model", repo_id).lower()
     resolved = Path(path).expanduser().resolve(strict = False)
@@ -341,7 +354,7 @@ async def download_model_response(
     update_repo_id = None
     if update_cache_path is not None:
         if not update_cache_path.strip() or body.scope_id:
-            raise HTTPException(status_code = 400, detail = "A GGUF update needs an installed copy.")
+            raise HTTPException(status_code = 400, detail = "An update needs an installed copy.")
         cache_paths, update_repo_id = await asyncio.to_thread(
             _gguf_update_cache_paths, body.repo_id.strip(), body.gguf_variant, update_cache_path
         )
@@ -848,9 +861,11 @@ async def get_model_transport_status_response(
             _variant_transport_status, repo_id, variant, hf_token, hub_cache = hub_cache
         )
     return {
-        "has_partial": has_active_incomplete_blobs("model", repo_id),
-        "last_transport": download_registry.read_active_transport_marker("model", repo_id),
-        "resumable": download_registry.is_resumable_partial("model", repo_id),
+        "has_partial": has_active_incomplete_blobs("model", repo_id, root = hub_cache),
+        "last_transport": download_registry.read_active_transport_marker(
+            "model", repo_id, root = hub_cache
+        ),
+        "resumable": download_registry.is_resumable_partial("model", repo_id, root = hub_cache),
     }
 
 

@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -99,6 +100,7 @@ export interface CachedInventoryResponse<Repo> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   inventory_id?: string | null;
   load_id?: string | null;
@@ -126,6 +128,7 @@ export interface LocalModelInfo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -192,6 +195,7 @@ export interface ScanFolderInfo {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Opaque stand-in for `cache_path` under host-path redaction. */
@@ -228,6 +232,7 @@ export interface EngramTableDetail {
   filename: string;
   size_bytes: number;
   downloaded: boolean;
+  deletable?: boolean;
 }
 
 export interface GgufVariantsResponse {
@@ -454,6 +459,23 @@ export async function deleteCachedModel(
   }
 }
 
+export async function deleteEngramTable(
+  repoId: string,
+  precision: string,
+): Promise<void> {
+  const response = await authFetch("/api/hub/engram-table", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_id: repoId, precision }),
+  });
+  try {
+    await throwIfNotOk(response, `Failed to delete the ${precision} Engram table`);
+    bumpInventoryVersion();
+  } finally {
+    invalidateGgufVariantsCache(repoId);
+  }
+}
+
 export const DELETABLE_LOCAL_SOURCES: ReadonlySet<string> = new Set([
   "models_dir",
   "lmstudio",
@@ -638,6 +660,30 @@ export async function listGgufVariants(
     }
   });
   return withAbort(promise, signal);
+}
+
+/** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */
+export async function checkCheckpointUpdate(
+  repoId: string,
+  hfToken?: string,
+  loadId?: string | null,
+): Promise<boolean> {
+  const params = new URLSearchParams({ repo_id: repoId });
+  // A row loads a pinned snapshot when its load id is a path, not the repo id.
+  if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
+    params.set("load_path", loadId);
+  }
+  const result = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) =>
+      parseJsonOrThrow<{ update_available?: boolean }>(
+        await authFetch(`/api/hub/checkpoint-update?${params}`, {
+          headers: hubTokenHeader(hfToken),
+          signal,
+        }),
+      ),
+  );
+  return result.update_available === true;
 }
 
 export function invalidateGgufVariantsCache(repoId?: string): void {

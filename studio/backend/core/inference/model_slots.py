@@ -30,6 +30,7 @@ class ExtraSlot:
     last_used: float = 0.0
     generations: set = field(default_factory = set)
     refs: int = 0
+    generation_refs: dict[threading.Event, int] = field(default_factory = dict)
 
 
 slots: list[ExtraSlot] = []

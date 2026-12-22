@@ -48,6 +48,8 @@ PIPELINE_BATCHED: dict[str, str] = {
 NOT_BATCHABLE: dict[str, str] = {
     "QwenImage21Transformer2DModel": "each branch passes its own prefix KV cache object",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer on image-only tokens",
+    "Ideogram46Transformer2DModel": "the negative branch has its own conditioning length (no references), so the "
+    "pipeline runs it as a separate pass",
     "MOSSImageTransformer": "the negative branch skips block 22 (uncond_skip_layers): per-branch compute",
     "Cosmos3OmniTransformer": "each branch packs its own variable-length token sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair to batch)",

@@ -150,3 +150,11 @@ test("a status without the baked set never asks for a reload, and the backend re
   assert.ok(start >= 0 && end > start);
   assert.match(models.slice(start, end), /\n    baked_lora_specs: list\[dict\] = Field\(/);
 });
+
+test("a tensor-parallel load that carries LoRAs on its shards runs a new selection without a reload", () => {
+  // the backend skips the bake on such a load; a reload would bake at load and drop tensor parallelism
+  const tp = { ...int8(), tp_lora: true };
+  assert.equal(bakesLorasAtLoad(tp), false);
+  assert.equal(loraReloadReason(tp, [{ id: "tarot", weight: 1 }]), null);
+  assert.equal(bakesLorasAtLoad({ ...int8(), tp_lora: false }), true);
+});

@@ -37,9 +37,28 @@ class _Net(torch.nn.Module):
         self.register_buffer("table", buf)
 
 
+_PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 3, 4
+
+
+def _prctl(*args):
+    import ctypes
+    return ctypes.CDLL(None, use_errno = True).prctl(*args, 0, 0, 0)
+
+
+@pytest.fixture(autouse = True)
+def dumpable():
+    """Pin dumpable: a tool test clears PR_SET_DUMPABLE; then the per-page tests silently take the fallback."""
+    before = _prctl(_PR_GET_DUMPABLE)
+    _prctl(_PR_SET_DUMPABLE, 1)
+    yield
+    _prctl(_PR_SET_DUMPABLE, before)
+
+
 @pytest.fixture
 def forced(monkeypatch):
     monkeypatch.setenv("UNSLOTH_ROCM_SHARED_MAPPING", "1")
+    with open("/proc/self/pagemap", "rb"):
+        pass
 
 
 def test_safetensors_style_private_storage_moves_to_shared_view(tmp_path, forced):
@@ -179,3 +198,49 @@ def test_lora_merged_layers_keep_their_private_view(tmp_path, forced):
     assert moved == 2
     assert _mapping_perms(merged.weight.data_ptr())[3] == "p"  # a later re-merge writes it in place
     assert _mapping_perms(other.weight.data_ptr())[3] == "s"
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root reads a 0400 pagemap anyway"
+)
+def test_non_dumpable_process_falls_back_to_per_mapping_check(tmp_path, forced):
+    from core.inference.rocm_shared_mapping import share_mapped_weights
+
+    path, data = _checkpoint(tmp_path)
+    mapped = torch.from_numpy(np.memmap(path, dtype = np.float32, mode = "c"))
+    clean = _Net(mapped[:4096], mapped[4096:8192])
+    dirty_path = tmp_path / "dirty.bin"
+    data.tofile(dirty_path)
+    written = torch.from_numpy(np.memmap(dirty_path, dtype = np.float32, mode = "c"))
+    written[7] = -1.0
+    edited = _Net(written[:4096], written[1 << 18 : (1 << 18) + 4096])
+    _prctl(_PR_SET_DUMPABLE, 0)
+    with pytest.raises(PermissionError):
+        open("/proc/self/pagemap", "rb")
+    moved, _ = share_mapped_weights([clean, edited])
+    assert moved == 2
+    assert _mapping_perms(clean.weight.data_ptr())[3] == "s"
+    assert _mapping_perms(clean.table.data_ptr())[3] == "s"
+    assert _mapping_perms(edited.weight.data_ptr())[3] == "p"
+    assert _mapping_perms(edited.table.data_ptr())[3] == "p"
+    assert float(edited.weight[7]) == -1.0
+    assert torch.equal(clean.table, torch.from_numpy(data[4096:8192].copy()))
+
+
+def test_dirty_ranges_match_by_overlap_not_start(tmp_path):
+    from core.inference.rocm_shared_mapping import _dirty_ranges, _overlaps
+
+    smaps = tmp_path / "smaps"
+    smaps.write_text(
+        "1000-3000 r--p 00000000 08:01 7 /w.bin\nAnonymous:             0 kB\nSwap:                  0 kB\n"
+        "3000-5000 r--p 00002000 08:01 7 /w.bin\nAnonymous:             4 kB\nVmFlags: rd mr mw me\n"
+        "6000-7000 rw-p 00000000 00:00 0\nSwap:                  8 kB\n"
+        "8000-9000 r--p 00000000 08:01 9 /other\rfile-name.bin\nAnonymous:             0 kB\n"
+        "a000-c000 r--p 00000000 00:2f 5 /hugepages/w.bin\nAnonymous:             0 kB\nShared_Hugetlb:     2048 kB\nVmFlags: rd mr mw me de ht\n"
+    )
+    dirty = _dirty_ranges(str(smaps))
+    assert dirty == [(0x3000, 0x5000), (0x6000, 0x7000), (0xA000, 0xC000)]
+    assert _overlaps(dirty, 0x1000, 0x5000)
+    assert not _overlaps(dirty, 0x1000, 0x3000)
+    assert not _overlaps(dirty, 0x5000, 0x6000)
+    assert _dirty_ranges(str(tmp_path / "missing")) is None

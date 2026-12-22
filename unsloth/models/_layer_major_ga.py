@@ -252,15 +252,12 @@ def _trainer_ok(trainer):
     return True
 
 
-# Instance-level method wrappers known to run outside every training step, so the window cannot reorder them, as
-# Unsloth's SFT trainer installs them: train (prepare_for_training_mode), _prepare_dataset (the one-shot packing
-# guard, unsloth/trainer.py), _load_optimizer_and_scheduler (portable resume, unsloth/models/portable_resume.py) and
-# get_train_dataloader (UNSLOTH_TOKEN_BALANCE, on by default under DDP: it only regroups rows, once per epoch).
-# Any other instance-level override keeps the step standard.
+# These wrappers run outside training steps, so a layer-major window cannot reorder them.
 _INSTANCE_OK = (
     "train",
     "_prepare_dataset",
     "_load_optimizer_and_scheduler",
+    "_save_optimizer_and_scheduler",
     "get_train_dataloader",
     # optimizers/auto_fit.py: builds the optimizer; an in-backward step it engages is refused on its own.
     "create_optimizer",
@@ -283,6 +280,9 @@ def _instance_overrides(trainer):
             name == "training_step"
             and getattr(value, "_unsloth_layer_major_observer", None) is value
         ):
+            continue
+        # Our own wrappers outside the step (offload_layers host promotion's evaluate / predict demotion).
+        if getattr(value, "_unsloth_layer_major_safe", False):
             continue
         return name
     return None
@@ -481,10 +481,12 @@ def _timing_step_begin(trainer, samples = None):
         and state["end"] is not None
         and state["full"]
         and epoch == state["epoch"]
+        and state["warm"]
     ):
+        state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
+    if state["t"] is not None:
         # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
-        if state["warm"]:
-            state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
+        # Only that one: a later step that compiles nothing still counts; skipping it forces control steps.
         state["warm"] = True
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
     ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
@@ -512,6 +514,12 @@ def _timing_hold(trainer):
             return False
     if state["controls"] < _TIMING_CONTROLS:
         state["controls"] += 1
+        _say_once(
+            trainer,
+            "timing-control",
+            f"Unsloth: offload_layers runs up to {_TIMING_CONTROLS} steps' micro-batches one after another to time "
+            "them against the layer-major steps, and keeps layer-major windows only if they are not slower.",
+        )
         return True
     state["decided"] = True
     if not state["std"]:
@@ -1527,6 +1535,11 @@ def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
         _compile_abort(trainer, state, why)
         return None
     if why.startswith("random draws"):
+        _say_once(
+            trainer,
+            "rng-rollback",
+            f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}.",
+        )
         state = _rng_state(trainer)
         for sample in rolled:
             state["ledger"].pop(_signature(sample), None)
@@ -1681,12 +1694,13 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         if k in trainer.__dict__
     }
     rng_trace = []
-    group = trainer.__dict__.pop("_unsloth_layer_major_group", None)
-    if group is None or ddp is not None or fsdp is not None:
-        group = len(fns)
+    # Not `group`: the DDP branch's agree() closes over that name for the process group.
+    per_window = trainer.__dict__.pop("_unsloth_layer_major_group", None)
+    if per_window is None or ddp is not None or fsdp is not None:
+        per_window = len(fns)
     losses, why, rolled_back = [], None, False
-    for start in range(0, len(fns), group):
-        end = min(start + group, len(fns))
+    for start in range(0, len(fns), per_window):
+        end = min(start + per_window, len(fns))
         if start and end - start < 2:
             break
         if start:
@@ -1728,11 +1742,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         return losses[0]
     if not losses:
         return None
-    if group < len(fns):
+    if per_window < len(fns):
         _say_once(
             trainer,
             "group",
-            f"Unsloth: offload_layers runs layer-major windows over groups of {group} micro-batches on steps whose "
+            f"Unsloth: offload_layers runs layer-major windows over groups of {per_window} micro-batches on steps whose "
             f"{len(fns)} micro-batches' layer inputs do not fit the card together.",
         )
     if ddp is not None:

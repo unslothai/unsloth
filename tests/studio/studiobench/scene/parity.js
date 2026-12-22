@@ -44,8 +44,11 @@
       .replace(/\b[a-z]+:\/\/[^/\s]+/gi, "")
       .replace(ID_RE, "#ID");
 
+  // Token rates are wall-clock readings (#16506 badge flips 81.0/81.1 within one build); the unit is
+  // kept so a lost or reworded badge still moves the digest.
   const normText = (s) =>
     (s || "")
+      .replace(/\b\d+(?:[,.]\d+){0,4}\s?tok\/s\b/gi, "#R tok/s")
       .replace(/\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi, "#T")
       .replace(/\b(just now|a few seconds ago|yesterday)\b/gi, "#T")
       .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s?(am|pm)?\b/gi, "#T")

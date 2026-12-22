@@ -329,6 +329,51 @@ def test_moe_needs_opt_in(monkeypatch):
     assert not getattr(model, pghf.MOE_OK_ATTR, False)
 
 
+@pytest.mark.parametrize(
+    "device_type, quant, zoo_replays, expected",
+    [
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, True),
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False, True),
+        ("cuda", "bnb_config_object", True, True),
+        ("cuda", None, True, True),
+        ("cuda", None, False, False),
+        ("cuda", {"load_in_8bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cuda", {"quant_method": "fp8"}, True, False),
+        ("hip", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("hip", None, True, False),
+        ("xpu", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cpu", None, True, False),
+    ],
+)
+def test_moe_default_on_for_4bit_and_16bit_on_nvidia_cuda_only(
+    monkeypatch, device_type, quant, zoo_replays, expected
+):
+    """Unset: on for 4-bit and unquantized loads on NVIDIA CUDA (where the GRPO A/B gained speed and peak); 16-bit
+    only with a zoo whose PG forward replays the expert GEMMs. Other quantized loads, ROCm and other devices stay
+    off."""
+    monkeypatch.delenv(pghf.MOE_ENV, raising = False)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.device_type", types.SimpleNamespace(DEVICE_TYPE = device_type)
+    )
+    monkeypatch.setattr(pghf, "_zoo_replays_16bit_experts", lambda: zoo_replays)
+    config = _config()
+    if quant == "bnb_config_object":
+        from transformers import BitsAndBytesConfig
+        quant = BitsAndBytesConfig(load_in_4bit = True)
+    if quant is not None:
+        config.quantization_config = quant
+    assert pghf.moe_opt_in(config) is expected
+    assert pghf.moe_opt_in() is False
+    model = _model(config)
+    assert pg.prefix_seg_info_applied(model) is expected
+    assert bool(getattr(model, pghf.MOE_OK_ATTR, False)) is expected
+    # Explicit values win for every load and device.
+    monkeypatch.setenv(pghf.MOE_ENV, "1")
+    assert pghf.moe_opt_in() is True and pghf.moe_opt_in(config) is True
+    monkeypatch.setenv(pghf.MOE_ENV, "0")
+    assert pghf.moe_opt_in(config) is False
+
+
 def test_routing_replay_keeps_it_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
     model = _model(_config())

@@ -162,3 +162,17 @@ test("offload needs a CUDA or ROCm card that is not a unified-memory APU", () =>
   assert.equal(offloadPayload(saved, [], sys("rocm", [true])).offload_layers, 0);
   assert.equal(offloadPayload(saved, [], sys("cuda", [false])).offload_layers, 14);
 });
+
+test("the expert LoRA lower-rank opt-in is sent only when on with Auto offload", () => {
+  assert.equal(base.offloadExpertLoraLowerRank, false);
+  assert.equal("offload_expert_lora_lower_rank" in offloadPayload(base), false);
+  const on = { ...base, offloadExpertLoraLowerRank: true };
+  assert.equal(offloadPayload(on).offload_expert_lora_lower_rank, true);
+  for (const off of [{ offloadLayers: 0 }, { offloadLayers: 12 }, { trainingMethod: "full" as const }]) {
+    assert.equal(
+      "offload_expert_lora_lower_rank" in offloadPayload({ ...on, ...off }),
+      false,
+      JSON.stringify(off),
+    );
+  }
+});

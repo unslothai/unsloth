@@ -203,17 +203,17 @@ test("the offload band credits the budget, not the whole card", async () => {
   const { classifyGgufFit, requiredGgufMemoryGb } = await import(
     "../src/lib/gguf-fit.ts"
   );
-  const input = { gpuGb: 24, systemRamGb: 16, budgetFraction: 0.8 };
+  const input = { gpuGb: 24, systemRamGb: 8, budgetFraction: 0.8 };
   for (const sizeGb of [23, 24, 25, 26]) {
     const bytes = sizeGb * 1024 ** 3;
     const required = requiredGgufMemoryGb(bytes);
-    // Beyond what budget plus offloadable RAM can hold: 19.2 + 8 = 27.2.
+    // Beyond what budget plus free RAM can hold: 19.2 + 8 = 27.2.
     assert.ok(required > 27.2, `fixture ${sizeGb} must exceed the real ceiling`);
     assert.equal(
       classifyGgufFit(bytes, input),
       "oom",
       `a ${sizeGb} GiB quant needs ${required.toFixed(2)} GiB, and 0.80 of a ` +
-        "24 GiB card plus half of 16 GiB of RAM cannot hold it",
+        "24 GiB card plus 8 GiB of free RAM cannot hold it",
     );
   }
 });

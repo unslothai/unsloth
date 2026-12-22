@@ -11,8 +11,31 @@ export interface OpenAIStyleRecord {
   messages: Json[];
 }
 
+// Symbol-keyed so a time key in imported JSON cannot set it.
+export const SOURCE_TIME = Symbol("sourceTime");
+
+const MAX_EPOCH_MS = 8.64e15;
+
+function sentAt(time: unknown): { [SOURCE_TIME]?: number } {
+  const ms =
+    typeof time === "number"
+      ? time * 1000
+      : typeof time === "string"
+        ? Date.parse(time)
+        : Number.NaN;
+  return ms > 0 && ms <= MAX_EPOCH_MS
+    ? { [SOURCE_TIME]: Math.round(ms) }
+    : {};
+}
+
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const objects = (value: unknown): Json[] =>
+  Array.isArray(value) ? value.filter(isObject) : [];
+
+const fileName = (name: unknown): string =>
+  typeof name === "string" && name.trim() ? name : "Attachment";
 
 // ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
@@ -73,6 +96,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
     const metadata = isObject(message.metadata) ? message.metadata : {};
     const content = isObject(message.content) ? message.content : {};
     const kind = content.content_type;
+    const sent = sentAt(message.create_time);
     if (
       role === "system" ||
       metadata.is_visually_hidden_from_conversation === true ||
@@ -105,7 +129,19 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       .trim();
 
     if (role === "user") {
-      if (text) messages.push({ role: "user", content: text });
+      const files = objects(metadata.attachments).map((file) =>
+        fileName(file.name),
+      );
+      if (
+        files.length === 0 &&
+        objects(content.parts).some(
+          (part) => part.content_type === "image_asset_pointer",
+        )
+      ) {
+        files.push("Image");
+      }
+      const body = [...(text ? [text] : []), ...files].join("\n\n");
+      if (body) messages.push({ role: "user", content: body, ...sent });
       continue;
     }
     if (role === "assistant") {
@@ -132,6 +168,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
               function: { name: recipient, arguments: JSON.stringify(args) },
             },
           ],
+          ...sent,
         });
         reasoning = [];
         continue;
@@ -143,6 +180,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
           ...reasoningParts(),
           ...(text ? [{ type: "text", text }] : []),
         ],
+        ...sent,
       });
       reasoning = [];
       continue;
@@ -206,19 +244,26 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         ? message.content.filter(isObject)
         : [{ type: "text", text: message.text }];
     if (message.sender === "human") {
-      const files = (
-        Array.isArray(message.attachments) ? message.attachments : []
-      )
-        .filter(isObject)
-        .filter(
-          (file) =>
-            typeof file.extracted_content === "string" &&
-            file.extracted_content.trim(),
-        )
-        .map(
-          (file) =>
-            `${typeof file.file_name === "string" ? file.file_name : "Attachment"}:\n\n${file.extracted_content}`,
-        );
+      const attached = [
+        ...objects(message.attachments),
+        ...objects(message.files),
+      ];
+      const extracted = attached.filter(
+        (file) =>
+          typeof file.extracted_content === "string" &&
+          file.extracted_content.trim(),
+      );
+      const read = new Set(extracted.map((file) => fileName(file.file_name)));
+      const files = [
+        ...extracted.map(
+          (file) => `${fileName(file.file_name)}:\n\n${file.extracted_content}`,
+        ),
+        ...new Set(
+          attached
+            .map((file) => fileName(file.file_name))
+            .filter((name) => !read.has(name)),
+        ),
+      ];
       const text = [
         ...blocks.flatMap((block) =>
           block.type === "text" &&
@@ -229,21 +274,29 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         ),
         ...files,
       ].join("\n\n");
-      if (text) messages.push({ role: "user", content: text });
+      if (text)
+        messages.push({
+          role: "user",
+          content: text,
+          ...sentAt(message.created_at),
+        });
       continue;
     }
     if (message.sender !== "assistant") continue;
     let parts: Json[] = [];
+    let sent = sentAt(message.created_at);
     const flush = (toolCalls?: Json[]) => {
       if (parts.length === 0 && !toolCalls) return;
       messages.push({
         role: "assistant",
         content: parts,
         ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        ...sent,
       });
       parts = [];
     };
     for (const block of blocks) {
+      sent = { ...sent, ...sentAt(block.stop_timestamp) };
       if (
         block.type === "text" &&
         typeof block.text === "string" &&

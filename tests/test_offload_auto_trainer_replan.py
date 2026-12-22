@@ -21,6 +21,9 @@ NAMES = (
     "replan_auto_offload_for_trainer",
     "_replan_load_auto_offload_for_adapters",
     "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
     "_optimizer_state_bytes_per_param",
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
@@ -28,6 +31,17 @@ NAMES = (
     "_reserve_is_measured",
     "_trainer_batch",
     "_promote_disk_layers_for_trainer",
+    "_trainer_optim_name",
+    "_trainer_optim_options",
+    "_optimizer_outgrows_load_plan",
+    "_optimizer_state_bytes",
+    "_load_plan_left_out_expert_lora",
+    "_host_first_picks",
+    "_layer_offload_home_bytes",
+    "_shared_layer_param_ids",
+    "_host_first_params",
+    "_move_layers_to_host",
+    "_move_layers_back",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()
@@ -164,6 +178,7 @@ def _load(
         "inspect": inspect,
         "usable_cuda_bytes": lambda device: state.free_by.get(device, state.free),
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for node in nodes.values():

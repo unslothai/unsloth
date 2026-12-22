@@ -38,8 +38,19 @@ _WANTED = {
     "_CastShardsOnWrite",
     "_cast_hook_stack",
     "_dispatch_cast_save",
+    "_is_main_rank",
 }
 _WANTED_ASSIGNS = {"_CAST_HOOK_LOCK", "_CAST_HOOK_STATE", "_CAST_HOOK_LOCAL"}
+
+
+def _no_adapter_to_move_aside(save_directory):
+    """Stands in for save.py's _move_aside_lora_adapter (#23847), whose relative import cannot run in this
+    exec'd namespace; tests/test_merged_save_moves_adapter.py covers the real helper."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
 
 
 def _generic_save():
@@ -67,6 +78,8 @@ def _generic_save():
         _internal_mtp_save = contextlib.nullcontext,
         _stitch_mtp_head = lambda m, d: None,
         _mtp_head_tensor_names = lambda m: [],
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        _move_aside_lora_adapter = _no_adapter_to_move_aside,
         _release_layout_for_merged_save = lambda m, d, s: False,
         _push_lfm3_audio_release_config = lambda *a, **k: False,
         logger = types.SimpleNamespace(warning_once = lambda *a, **k: None),

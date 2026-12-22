@@ -695,11 +695,21 @@ def fsdp2_gathered(
     scales = contextlib.ExitStack()
     try:
         # Sharded 4-bit absmax: whole in its QuantState while rank 0 writes (not for adapter-only
-        # saves); on the CPU when the packed weights go there, held by the writer only.
+        # saves unless they write a frozen 4-bit weight). Must match on every rank: the gather is collective.
         scales.enter_context(
             _full_absmax(
                 model,
-                enabled = not trainable_only or include is not None,
+                enabled = not trainable_only
+                or (
+                    include is not None
+                    and any(
+                        getattr(param, "quant_state", None) is not None
+                        and not param.requires_grad
+                        and not _is_absmax_holder(name, param)
+                        and include(name, param)
+                        for name, param in model.named_parameters()
+                    )
+                ),
                 device = "cpu" if offload_4bit and offload_to_cpu is True else None,
                 keep = writer,
             )
@@ -1218,6 +1228,18 @@ def _module_tree_kept(model):
     quantization_config = (
         config.__dict__.get("quantization_config", missing) if config is not None else missing
     )
+    thinker = getattr(config, "thinker_config", None)
+    tied_configs = []
+    seen_configs = set()
+    for cfg in (
+        config,
+        getattr(config, "text_config", None),
+        thinker,
+        getattr(thinker, "text_config", None),
+    ):
+        if cfg is not None and id(cfg) not in seen_configs:
+            seen_configs.add(id(cfg))
+            tied_configs.append((cfg, cfg.__dict__.get("tie_word_embeddings", missing)))
     bake_scope.__enter__()
     try:
         yield
@@ -1238,6 +1260,11 @@ def _module_tree_kept(model):
                 config.__dict__.pop("quantization_config", None)
             else:
                 config.__dict__["quantization_config"] = quantization_config
+        for cfg, prior_tied in tied_configs:
+            if prior_tied is missing:
+                cfg.__dict__.pop("tie_word_embeddings", None)
+            else:
+                cfg.__dict__["tie_word_embeddings"] = prior_tied
 
 
 @contextlib.contextmanager

@@ -116,6 +116,26 @@ def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch):
     assert not seen
 
 
+def test_latched_pair_respects_current_eligibility(tmp_path, monkeypatch):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "1")
+    monkeypatch.setenv(U.STICKY_PLAN_ENV, "1")
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force")
+    vae, _ = _gated(monkeypatch, 1000)
+    z = torch.randn(1, 4, 5, 4, 6)
+    ref = _frames(vae, z)
+    assert vae._unsloth_untiled_stats["paired"] == 1
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    one = _frames(vae, z)
+    assert vae._unsloth_untiled_stats["paired"] == 1
+    fresh, _ = _gated(monkeypatch, 1000)
+    assert torch.equal(_frames(fresh, z), one)
+    assert fresh._unsloth_untiled_stats["paired"] == 0
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force")
+    assert torch.equal(_frames(fresh, z), ref)
+    assert fresh._unsloth_untiled_stats["paired"] == 1
+
+
 def test_kill_switch(monkeypatch):
     monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
     vae, _ = _gated(monkeypatch, 1000)

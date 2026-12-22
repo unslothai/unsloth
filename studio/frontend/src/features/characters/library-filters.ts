@@ -16,11 +16,22 @@ export function readSort(): SortKey {
   }
 }
 
+const sortListeners = new Set<(sort: SortKey) => void>();
+
+/** Settings > Characters can change the sort while the library is mounted underneath it. */
+export function subscribeSort(listener: (sort: SortKey) => void): () => void {
+  sortListeners.add(listener);
+  return () => {
+    sortListeners.delete(listener);
+  };
+}
+
 export function writeSort(sort: SortKey): void {
   try {
     window.localStorage.setItem(SORT_KEY, sort);
   } catch {
   }
+  for (const listener of sortListeners) listener(sort);
 }
 
 export interface TagGroup {

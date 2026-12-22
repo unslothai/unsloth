@@ -29,6 +29,7 @@ const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   loadedGpuIds: [1, 0],
   loadedSplitRatio: [3, 1],
   loadedLlamaExtraArgs: ["--no-kv-offload"],
+  loadedLoadMode: "mmap",
   loadedCpuFallback: false,
   specFallbackReason: null,
   mmprojFallbackReason: null,
@@ -55,6 +56,7 @@ test("pending controls cannot change the loaded placement or memory requirements
     selectedGpuIds: [0, 1],
     tensorSplit: [1, 2],
     llamaExtraArgs: ["--swa-full"],
+    loadMode: "dio",
   };
   const request = resolveResidentEstimateRequest(
     pending,
@@ -84,6 +86,7 @@ test("pending controls cannot change the loaded placement or memory requirements
     selectedGpuIds: [1, 0],
     tensorSplit: [3, 1],
     llamaExtraArgs: ["--no-kv-offload"],
+    loadMode: "mmap",
   });
   const defaults = resolveResidentEstimateRequest(
     pending,

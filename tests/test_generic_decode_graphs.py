@@ -516,6 +516,30 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["eager_steps"] == 8, s
 
 
+def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
+    resets = []
+    monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
+    host.fail = True
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and len(resets) == 1, s
+    keys = []
+    real_window_state = GG._window_state
+    monkeypatch.setattr(
+        GG, "_window_state", lambda cache: keys.append(1) or real_window_state(cache)
+    )
+    for _ in range(2):
+        GG.release(llama)
+        eager = _generate(llama, ids, mask, False)
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 0 and len(resets) == 1 and len(s["capture_errors"]) == 1, (resets, s)
+    assert len(keys) == 2, keys
+    host.fail = False
+    # _both drops the model's state, so the failed key is forgotten and captures again.
+    assert _both(llama, ids, mask)["captures"] == 1
+
+
 def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
     host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
     ids, mask = _ids(llama)
@@ -1095,3 +1119,37 @@ def test_replayable_allows_only_restartable_stopping_criteria():
     assert GG.replayable({"stopping_criteria": [recorder]})
     assert not GG.replayable({"stopping_criteria": [recorder, object()]})
     assert not GG.replayable({"stopping_criteria": [object()]})
+
+
+def test_linear_reason_ignores_unused_state_slots(host):
+    conv, rec = torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4)
+    layer = types.SimpleNamespace(
+        conv_states = {0: conv, 1: None, 2: None},
+        recurrent_states = {0: rec, 1: None, 2: None},
+        has_previous_state = {0: True, 1: False, 2: False},
+        is_conv_states_initialized = {0: True, 1: False, 2: False},
+        is_recurrent_states_initialized = {0: True, 1: False, 2: False},
+    )
+    assert GG._linear_reason(layer) is None
+    layer.conv_states[1] = torch.zeros(1, 2, 3)
+    layer.is_conv_states_initialized[1] = True
+    assert GG._linear_reason(layer) == "uninitialized layer"
+    layer.has_previous_state[1] = True
+    assert GG._linear_reason(layer) is None
+    empty = types.SimpleNamespace(
+        conv_states = {0: None},
+        recurrent_states = {0: None},
+        has_previous_state = {0: False},
+        is_conv_states_initialized = {0: False},
+        is_recurrent_states_initialized = {0: False},
+    )
+    assert GG._linear_reason(empty) == "uninitialized layer"
+
+
+def test_compressed_states_listed():
+    a, b = torch.zeros(1, 4, 8), torch.zeros(1, 4, 8)
+    layer = types.SimpleNamespace(
+        compressed_states = {"indexer": a}, compression_tails = {"indexer": b}
+    )
+    assert GG._compressed_states(layer) == [a, b]
+    assert GG._compressed_states(types.SimpleNamespace()) == []

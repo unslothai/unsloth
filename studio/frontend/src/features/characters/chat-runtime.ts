@@ -9,12 +9,14 @@ import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
 import {
   buildCharacterPrompt,
+  cleanupFor,
   replyNameOf,
   resumedPrefill,
   shapeReplayMessage,
   type BuiltPrompt,
   type PromptCharacter,
 } from "./prompt/build";
+import { characterPromptOptions, useCharacterPreferences } from "./preferences-store";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
 import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
@@ -39,6 +41,7 @@ export interface CharacterRun {
   stop: string[];
   /** A resumed reply's partial as the model should see it: named like the rest of a group's replies. */
   prefill: (partial: string) => string;
+  assistant: boolean;
   /** Stamped on the reply as `metadata.custom.roleplay`. */
   replyMeta: CharacterReplyMeta;
   built: BuiltPrompt;
@@ -56,6 +59,9 @@ export function toPromptCharacter(character: Character): PromptCharacter {
     postHistoryInstructions: character.postHistoryInstructions,
     depthPrompt: character.depthPrompt,
     characterBook: character.characterBook,
+    assistant: Boolean(character.assistant),
+    contextMessages: character.assistant?.contextMessages,
+    replyLanguage: character.assistant?.replyLanguage,
   };
 }
 
@@ -139,13 +145,21 @@ export function promptHistoryOf(threadId: string, messages: readonly ThreadMessa
   };
 }
 
-/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
-export async function prepareCharacterRun(args: {
+export interface CharacterTurn {
+  scene: ChatScene;
+  cast: Character[];
+  persona: ResolvedPersona;
+  speaker: { speakerId: string; plan?: string[] };
+}
+
+type CharacterTurnArgs = {
   threadId: string | undefined;
   messages: readonly ThreadMessage[];
   runConfig?: { custom?: Record<string, unknown> } | null;
   revalidate?: boolean;
-}): Promise<CharacterRun | null> {
+};
+
+export async function resolveCharacterTurn(args: CharacterTurnArgs): Promise<CharacterTurn | null> {
   const { threadId, messages } = args;
   if (!threadId) return null;
   const store = useCharactersStore.getState();
@@ -170,20 +184,40 @@ export async function prepareCharacterRun(args: {
     throw new CharacterChatUnavailableError(null);
   }
   const requested = args.runConfig?.custom?.[CHARACTER_SPEAKER_RUN_KEY];
+  const prefs = useCharacterPreferences.getState();
   const speaker = resolveSpeaker({
     scene,
     cast,
     messages,
     requested: typeof requested === "string" ? requested : null,
+    defaults: { replyOrder: prefs.replyOrder, allowSelfReplies: prefs.allowSelfReplies },
   });
-  if (!speaker) return null;
+  return speaker ? { scene, cast, persona, speaker } : null;
+}
+
+/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
+export async function prepareCharacterRun(
+  args: CharacterTurnArgs & {
+    /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
+    turn?: CharacterTurn | null;
+    model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+    modelName?: string;
+  },
+): Promise<CharacterRun | null> {
+  const { threadId, messages } = args;
+  const turn = args.turn === undefined ? await resolveCharacterTurn(args) : args.turn;
+  if (!threadId || !turn) return null;
+  const { scene, cast, persona, speaker } = turn;
   const { chat, input } = promptHistoryOf(threadId, messages);
+  const options = characterPromptOptions();
   const built = buildCharacterPrompt({
     cast: cast.map(toPromptCharacter),
     speakerId: speaker.speakerId,
     persona: { name: persona.name, description: persona.description },
     scene: scene.settings,
     ...input,
+    options,
+    model: args.modelName,
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));
@@ -194,7 +228,8 @@ export async function prepareCharacterRun(args: {
     const meta = roleplayMetaOf(thread);
     const name = replyNameOf(meta, cast, cast[0].name);
     const recorded = meta?.kind === "reply" ? meta.speakerName || name : name;
-    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded) as unknown as M;
+    const cleanup = cleanupFor(built.assistant, options);
+    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, cleanup) as unknown as M;
   };
   return {
     system: built.system,
@@ -204,11 +239,14 @@ export async function prepareCharacterRun(args: {
     notedIds: new Set(chat.filter((_m, index) => built.noted[index] && built.sent[index]).map((m) => m.id)),
     stop: built.stop,
     prefill: (partial) => resumedPrefill(partial, built.speaker.name, built.namesTurns),
+    assistant: built.assistant,
     replyMeta: {
       kind: "reply",
       speakerId: built.speaker.id,
       speakerName: built.speaker.name,
       ...(speaker.plan && cast.length > 1 ? { plan: speaker.plan } : {}),
+      ...(args.model?.model ? { model: args.model.model } : {}),
+      ...(args.model?.model && args.model.modelFallback ? { modelFallback: true } : {}),
     },
     built,
   };
@@ -222,10 +260,22 @@ export function characterOutbound<M extends MessageLike & { id: string }>(run: C
 type CountRun = { threadId: string | undefined; inputs: readonly unknown[] | null; run: Promise<CharacterRun | null> };
 const countRuns = new WeakMap<object, CountRun>();
 
-/** The store objects a run's prompt is built from; an edit to a card, persona or scene replaces one. */
+/** What a run's prompt is built from: store objects an edit replaces, and the Settings > Characters values it reads. */
 function countInputs(threadId: string | undefined): readonly unknown[] {
   const { characters, personas, scenes } = useCharactersStore.getState();
-  return [characters, personas, threadId ? scenes[threadId] : undefined];
+  const prefs = useCharacterPreferences.getState();
+  return [
+    characters,
+    personas,
+    threadId ? scenes[threadId] : undefined,
+    prefs.exampleDialogue,
+    prefs.trimIncomplete,
+    prefs.collapseBlankLines,
+    prefs.loreScanDepth,
+    prefs.loreBudget,
+    prefs.replyOrder,
+    prefs.allowSelfReplies,
+  ];
 }
 
 /** prepareCharacterRun for a token count, cached per raw branch and prompt inputs; only a built run is reused. */

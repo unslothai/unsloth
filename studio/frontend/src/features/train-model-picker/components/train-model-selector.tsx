@@ -32,8 +32,8 @@ import {
   hfApiToken,
   looksLikeLocalPath,
   matchTokens,
+  modelSearchTerms,
   normalizeModelIdentity,
-  tokenizeQuery,
   useHfTokenStore,
   useHubInfiniteScroll,
   useHubInventory,
@@ -84,7 +84,7 @@ import {
   toCachedTrainModelDeviceItem,
   toLocalTrainModelDeviceItem,
 } from "./train-model-picker-view-model";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { AiMagicIcon } from "@hugeicons/core-free-icons";
 
 function explicitLocalPath(path: string): string {
   const trimmed = path.trim();
@@ -216,16 +216,15 @@ function filterTrainableLocalModels(
   models: readonly TrainModelDeviceItem[],
   query: string,
 ): TrainModelDeviceItem[] {
-  const tokens = tokenizeQuery(query);
+  const haystack = (model: TrainModelDeviceItem) =>
+    `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`;
+  const tokens = modelSearchTerms(query, (typed) =>
+    models.some((model) => matchTokens(haystack(model), typed)),
+  );
   if (tokens.length === 0) {
     return [...models];
   }
-  return models.filter((model) =>
-    matchTokens(
-      `${model.id} ${model.title} ${model.path} ${model.sourceLabel}`,
-      tokens,
-    ),
-  );
+  return models.filter((model) => matchTokens(haystack(model), tokens));
 }
 
 function shouldShowFreeformModelOption({
@@ -831,7 +830,7 @@ export function TrainModelSelector({
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <HugeiconsIcon
-              icon={ChipIcon}
+              icon={AiMagicIcon}
               strokeWidth={1.75}
               className="size-3.5 shrink-0"
             />

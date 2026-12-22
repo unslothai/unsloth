@@ -470,6 +470,30 @@ def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
     assert b == pytest.approx([float(n[1]) for _, n in seen])
 
 
+def test_max_grad_norm_zero_turns_batched_clipping_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    clipped, measured = [], []
+    real_norm = ml.per_adapter_grad_norm
+
+    def norm_spy(model, *a, **k):
+        norms = real_norm(model, *a, **k)
+        measured.append(norms)
+        return torch.full_like(norms, float("inf"))
+
+    real_clip = ml.clip_grad_norm_per_adapter_
+
+    def clip_spy(*a, **k):
+        clipped.append(a)
+        return real_clip(*a, **k)
+
+    monkeypatch.setattr(ml, "clip_grad_norm_per_adapter_", clip_spy)
+    monkeypatch.setattr(ml, "per_adapter_grad_norm", norm_spy)
+    events, base, _ = _run(monkeypatch, MEMBERS[:2], max_grad_norm = 0.0)
+    assert measured and not clipped
+    for p in base.parameters():
+        assert torch.isfinite(p).all()
+
+
 def test_each_member_keeps_its_own_weight_decay_and_warmup(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     members = [
@@ -1228,11 +1252,12 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     from unsloth.optimizers import muon
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    steps = []
+    steps, scales = [], set()
     original = muon.UnslothMuon._muon_group
 
     def counted(self, group):
         steps.append(len(self.param_groups))
+        scales.add(group["adjust_lr_fn"])
         return original(self, group)
 
     monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
@@ -1240,6 +1265,7 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
     # One Muon group per member, so each member's schedule still writes only its own rate.
     assert steps and set(steps) == {2}
+    assert scales == {"match_rms_adamw"}
     alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
     adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
     out = {}

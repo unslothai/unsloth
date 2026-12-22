@@ -552,6 +552,29 @@ def test_an_imported_claude_code_read_image_reaches_the_model():
     assert out[2]["content"][1]["type"] == "image_url"
 
 
+def test_an_imported_pi_read_image_reaches_the_model():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "k1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "k1",
+            "name": "read",
+            "content": _envelope("Read image file [image/png]", _image()),
+        },
+    ]
+
+    out = promote_history(history, vision = True)
+
+    assert out[1]["content"] == "Read image file [image/png]"
+    assert out[2]["content"][1]["type"] == "image_url"
+
+
 def test_an_unnamed_tool_result_keeps_working():
     """Older turns carry no name; an absent name is no evidence against a genuine envelope."""
     history = [{"role": "tool", "content": _envelope("[1 image returned]", _image())}]

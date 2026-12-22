@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth/api";
+import { type TranslationKey, translate } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
   compactSearchHaystack,
@@ -216,28 +217,53 @@ export function npuRowTooltip(model: NpuModel): string | null {
   // A folder saved outside the exports root comes as its full path.
   const where = /^(\/|[A-Za-z]:\/)/.test(folder) ? folder : `exports/${folder}`;
   return problem
-    ? `Can't load ${folder}: ${problem}`
-    : `Converted on the Export page, from ${where}`;
+    ? translate("composerModelPicker.npu.cantLoad", { folder, problem })
+    : translate("composerModelPicker.npu.convertedFrom", { where });
 }
 
 export function npuDeleteDescription(model: NpuModel): string {
-  return model.local
-    ? "This removes the model from the NPU list. Your exported folder stays on disk."
-    : "This removes the model's NPU files from this device.";
+  return translate(
+    model.local ? "composerModelPicker.npu.deleteConverted" : "composerModelPicker.npu.deleteFiles",
+  );
 }
 
 /** Rehashing kept files before a resume, or Lemonade registering the files after the download. */
 export type NpuDownloadPhase = "verifying" | "finishing";
+
+const NPU_PROGRESS = {
+  reconnecting: {
+    plain: "composerModelPicker.npu.progress.reconnecting",
+    percent: "composerModelPicker.npu.progress.reconnectingPercent",
+  },
+  verifying: {
+    plain: "composerModelPicker.npu.progress.verifying",
+    percent: "composerModelPicker.npu.progress.verifyingPercent",
+  },
+  downloading: {
+    plain: "composerModelPicker.npu.progress.downloading",
+    percent: "composerModelPicker.npu.progress.downloadingPercent",
+  },
+} as const satisfies Record<
+  string,
+  { plain: TranslationKey; percent: TranslationKey }
+>;
 
 export function npuDownloadLabel(
   percent: number | null | undefined,
   reconnecting = false,
   phase?: NpuDownloadPhase,
 ): string {
-  const done = percent == null ? "" : ` ${Math.round(percent)}%`;
-  if (reconnecting) return `Reconnecting${done}`;
-  if (phase === "finishing") return "Finishing";
-  return phase === "verifying" ? `Verifying${done}` : `Downloading${done}`;
+  if (phase === "finishing" && !reconnecting) {
+    return translate("composerModelPicker.npu.progress.finishing");
+  }
+  const state = reconnecting
+    ? "reconnecting"
+    : phase === "verifying"
+      ? "verifying"
+      : "downloading";
+  return percent == null
+    ? translate(NPU_PROGRESS[state].plain)
+    : translate(NPU_PROGRESS[state].percent, { percent: Math.round(percent) });
 }
 
 export interface NpuDownloadEvent {

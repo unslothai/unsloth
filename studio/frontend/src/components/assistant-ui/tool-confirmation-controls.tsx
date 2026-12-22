@@ -5,6 +5,14 @@
 
 import { Button } from "@/components/ui/button";
 import { AlertDialog } from "@/components/ui/alert-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { formatBytes } from "@/features/hub";
@@ -202,6 +210,10 @@ export function ToolConfirmationControls({
       ]
     : [];
 
+  const offerAlways = !disclosure && (!computer || !!alwaysApp);
+  const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
+    !!confirmation?.sessionId && !!confirmation?.runId;
+
   if (!showControls) return null;
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
@@ -228,61 +240,80 @@ export function ToolConfirmationControls({
             : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
-      <Button
-        size="xs"
-        disabled={pending !== null || failure === "gone"}
-        onClick={() => void resolve("allow")}
-      >
-        {disclosure ? "Share image once" : "Allow"}
-      </Button>
-      {alwaysApp && !disclosure ? (
+      <div className="inline-flex gap-px">
         <Button
           size="xs"
-          variant="outline"
+          variant="dark"
+          className={offerFullAccess || offerAlways ? "rounded-r-none pr-2" : undefined}
+          aria-keyshortcuts={disclosure ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
-          onClick={() => void resolve("allow", false, false, alwaysApp)}
+          onClick={() => void resolve("allow")}
         >
-          {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
+          {disclosure ? "Share image once" : "Allow"}
         </Button>
-      ) : null}
-      {disclosure || computer ? null : (
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={pending !== null || failure === "gone"}
-          onClick={() => void resolve("allow", true)}
-        >
-          Always allow
-        </Button>
-      )}
+        {offerFullAccess || offerAlways ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="xs"
+                variant="dark"
+                className="rounded-l-none px-1.5"
+                aria-label="More ways to allow"
+                disabled={pending !== null || failure === "gone"}
+              >
+                <HugeiconsIcon icon={ArrowDown01Icon} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-auto">
+              {alwaysApp && !disclosure ? (
+                <DropdownMenuItem
+                  disabled={pending !== null || failure === "gone"}
+                  onClick={() => void resolve("allow", false, false, alwaysApp)}
+                >
+                  {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
+                </DropdownMenuItem>
+              ) : null}
+              {disclosure || computer ? null : (
+                <DropdownMenuItem
+                  disabled={pending !== null || failure === "gone"}
+                  onClick={() => void resolve("allow", true)}
+                >
+                  Always allow
+                </DropdownMenuItem>
+              )}
+              {offerFullAccess ? (
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={pending !== null || failure === "gone"}
+                  onClick={() => setFullAccessOpen(true)}
+                >
+                  Full Access
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
       <Button
         size="xs"
-        variant="destructive"
+        variant="ghost"
+        className="text-muted-foreground"
+        aria-keyshortcuts={disclosure ? undefined : "Escape"}
         disabled={pending !== null || failure === "gone"}
         onClick={() => void resolve("deny")}
       >
         Deny
       </Button>
-      {!disclosure && fullAccessAllowed && permissionMode !== "full" && confirmation?.sessionId && confirmation?.runId ? (
-        <>
-          <Button
-            size="xs"
-            variant="destructive"
-            disabled={pending !== null || failure === "gone"}
-            onClick={() => setFullAccessOpen(true)}
-          >
-            Full Access
-          </Button>
-          <AlertDialog open={fullAccessOpen} onOpenChange={setFullAccessOpen}>
-            <FullAccessConfirmContent
-              onConfirm={() => {
-                setFullAccessOpen(false);
-                void resolve("allow", false, true);
-              }}
-              onClose={() => setFullAccessOpen(false)}
-            />
-          </AlertDialog>
-        </>
+      {offerFullAccess ? (
+        <AlertDialog open={fullAccessOpen} onOpenChange={setFullAccessOpen}>
+          <FullAccessConfirmContent
+            onConfirm={() => {
+              setFullAccessOpen(false);
+              void resolve("allow", false, true);
+            }}
+            onClose={() => setFullAccessOpen(false)}
+          />
+        </AlertDialog>
       ) : null}
       {failure !== null ? (
         <span className="text-xs text-destructive">
