@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { subscribeInferenceStatus } from "@/lib/model-lifecycle-events";
-import { shallow } from "zustand/shallow";
 import { useCallback, useEffect, useRef } from "react";
 import {
   Popover,
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
+  cachedPinnableGpuIndexKind,
   useInferenceGpuDevices,
   useInferenceGpuInfo,
 } from "@/hooks/use-gpu-info";
@@ -37,8 +37,12 @@ import {
   placementForSelection,
   placementPool,
   placementResident,
+  samePlacement,
 } from "../lib/partial-offload";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import {
+  type LoadedPlacement,
+  useChatRuntimeStore,
+} from "../stores/chat-runtime-store";
 
 /** Where the loaded GGUF's weights landed, for as long as it stays loaded (#24609). The load toast says it once;
  *  this keeps "N of M layers on the GPU" and the VRAM / RAM / mmap split one hover away, and a tap opens the same details with a copy action. */
@@ -49,8 +53,7 @@ export function LoadedPlacementChip() {
   const variant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   const loading = useChatRuntimeStore((s) => s.modelLoading);
-  const loadedGpuIds = useChatRuntimeStore((s) => s.loadedGpuIds);
-  const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
+  const diffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const gpu = useInferenceGpuInfo(placement !== null);
   // llama.cpp's inventory: on a cross-vendor host the torch list names other GPUs.
@@ -76,7 +79,7 @@ export function LoadedPlacementChip() {
       // The inventory also reports other slots. Only a targeted request can
       // treat a missing match as evidence that this selection is gone.
       if (shared && (!next || (variant && !status.gguf_variant))) return null;
-      if (!shallow(next, placement)) {
+      if (!samePlacement(next, placement)) {
         useChatRuntimeStore.setState({ loadedPlacement: next });
       }
       // Reconcile the picker through the normal sequenced sync only on a lost slot.
@@ -145,19 +148,22 @@ export function LoadedPlacementChip() {
   }, [visible, refresh, applyStatus]);
 
   if (!visible) return null;
-  const pool = placementPool({
-    appleSilicon,
-    devices,
-    loadedGpuIds,
-    loadedGpuIndexKind,
-  });
-  const chip = placementChip(placement, t, pool);
+  // Ids mean nothing where GPUs cannot be pinned, so read those loads as unpinned.
+  const indexKind = cachedPinnableGpuIndexKind(diffusion) ?? null;
+  const poolOf = (p: LoadedPlacement) =>
+    placementPool({
+      appleSilicon,
+      devices,
+      loadedGpuIds: indexKind === null ? null : (p.gpuIds ?? null),
+      loadedGpuIndexKind: indexKind,
+    });
+  const chip = placementChip(placement, t, poolOf(placement));
   if (chip === null) return null;
   const title = t("generationStats.placement.title");
   const copy = async () => {
     const copied = await copyToClipboardFrom(async () => {
       const latest = await refresh();
-      return (latest && placementChip(latest, t, pool)?.summary) ?? "";
+      return (latest && placementChip(latest, t, poolOf(latest))?.summary) ?? "";
     });
     if (copied) {
       toast.success(t("generationStats.placement.copied"));

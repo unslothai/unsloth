@@ -24,6 +24,7 @@ const {
   placementForSelection,
   placementPool,
   placementResident,
+  samePlacement,
 } = await import(
   "../src/features/chat/lib/partial-offload.ts"
 );
@@ -232,6 +233,27 @@ test("one memory figure only when every GPU holding the model shares host memory
   const split = { offloaded: 20, total: 31, overflowLayers: null, gpuWeightsMib: 12288, hostWeightsMib: 5120, expertCacheMib: null };
   assert.equal(describePlacement(split, t, pool([apu, discrete], [1])).memory, "12 GiB in VRAM · 5.0 GiB in RAM");
   assert.equal(describePlacement(split, t, pool([apu], null)).memory, "17 GiB in shared memory");
+});
+
+test("a reload onto another GPU with the same figures refreshes the pool", () => {
+  const model = "unsloth/Qwen3-GGUF";
+  const read = (gpu_ids: number[] | null) =>
+    placementForSelection({
+      active_model: model, is_gguf: true, offloaded_layers: 20, offload_total_layers: 31,
+      gpu_weights_mib: 13312, host_weights_mib: 4096, gpu_ids: [0, 1], requested_gpu_ids: gpu_ids,
+    }, model, null);
+  const memory = (placement: ReturnType<typeof read>) => {
+    assert.ok(placement);
+    const devices = [device(0, { unifiedMemory: true, memoryTotalGb: 4 }), device(1)];
+    const pool = placementPool({ appleSilicon: false, devices, loadedGpuIds: placement.gpuIds ?? null, loadedGpuIndexKind: "physical" });
+    return describePlacement(placement, t, pool).memory;
+  };
+  // An unchanged read must not replace the snapshot; another card must, even with equal weights.
+  assert.equal(samePlacement(read([0]), read([0])), true);
+  assert.equal(samePlacement(read([0]), read([1])), false);
+  assert.equal(samePlacement(read([0]), read(null)), false);
+  assert.equal(memory(read([0])), "17 GiB in shared memory");
+  assert.equal(memory(read([1])), "13 GiB in VRAM · 4.0 GiB in RAM");
 });
 
 const gpuHooks = loadWithStubs<typeof GpuHooks>(

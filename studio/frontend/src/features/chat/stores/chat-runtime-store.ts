@@ -47,6 +47,7 @@ import {
   type ReconciledGpuSelection,
   type GpuIndexKind,
 } from "@/hooks/use-gpu-info";
+import { requestedGpuIdsFromResponse } from "@/hooks/gpu-selection";
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create } from "zustand";
@@ -489,6 +490,8 @@ export type LoadedPlacement = {
   /** The load toast's verdict: layers on the CPU nobody asked for (a Manual split or -ngl is the user's choice),
    *  a GPU backend that failed to start, or a CPU fallback. */
   shortfall?: boolean;
+  /** The GPUs this load was pinned to, read with the figures so the memory pool never describes an older load. */
+  gpuIds?: number[] | null;
   /** Set when every routed expert is in RAM with a GPU cache of the busiest (--moe-cache-mib auto). */
   expertCacheMib: number | null;
 };
@@ -2962,15 +2965,6 @@ export function reconcilePersistedGpuSelection(
   forGguf = false,
 ): ReconciledGpuSelection {
   return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
-}
-
-export function requestedGpuIdsFromResponse(resp: {
-  gpu_ids?: number[] | null;
-  requested_gpu_ids?: number[] | null;
-}): number[] | null {
-  return Object.prototype.hasOwnProperty.call(resp, "requested_gpu_ids")
-    ? (resp.requested_gpu_ids ?? null)
-    : (resp.gpu_ids ?? null);
 }
 
 export function loadedGpuMemoryFields(resp: {

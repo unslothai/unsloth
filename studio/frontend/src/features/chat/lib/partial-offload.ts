@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { shallow } from "zustand/shallow";
 import { formatGiB } from "../../../lib/memory/format";
 import type { Translate } from "./generation-progress";
 import type { LoadedPlacement } from "../stores/chat-runtime-store";
 import { cpuFallbackMessage } from "../utils/mmproj-fallback";
 import { sharesHostMemory } from "../../../hooks/gpu-vram";
-import type { GpuIndexKind, SystemGpuDevice } from "../../../hooks/gpu-selection";
+import {
+  type GpuIndexKind,
+  type SystemGpuDevice,
+  requestedGpuIdsFromResponse,
+  sameGpuSelection,
+} from "../../../hooks/gpu-selection";
 import { ggufVariantsMatch, modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "../../hub/lib/model-identity";
 
 // React-free so node:test can import it.
@@ -182,6 +188,8 @@ export function loadedPlacementFrom(response: {
   gpu_backend_unavailable?: boolean | null;
   cpu_fallback_reason?: string | null;
   n_cpu_moe?: number | null;
+  gpu_ids?: number[] | null;
+  requested_gpu_ids?: number[] | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
   const manualExperts =
@@ -197,6 +205,7 @@ export function loadedPlacementFrom(response: {
     expertCacheMib: count(response.expert_cache_mib) || null,
     // The toast's own verdict, so the chip warns exactly when the load toast did.
     shortfall: shortfallCause(offloadCountsFrom(response)) !== null,
+    gpuIds: requestedGpuIdsFromResponse(response),
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&
@@ -227,6 +236,14 @@ function describeLayers(p: LoadedPlacement, t: Translate): string | null {
     );
   }
   return t("generationStats.placement.allOnGpu", { total });
+}
+
+export function samePlacement(a: LoadedPlacement | null, b: LoadedPlacement | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    shallow({ ...a, gpuIds: null }, { ...b, gpuIds: null }) &&
+    sameGpuSelection({ ids: a.gpuIds ?? null, indexKind: null }, { ids: b.gpuIds ?? null, indexKind: null })
+  );
 }
 
 export type PlacementPool = "unified" | "shared";
