@@ -412,6 +412,11 @@ def _shared_prefix_row(
     }
 
 
+def _without_reasoning(turn: dict) -> dict:
+    """The prompt column may leave out the reasoning of its earlier turns."""
+    return {k: v for k, v in turn.items() if k not in ("reasoning_content", "thinking")}
+
+
 def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
     """A response next to an explicit prompt column. A conversation that repeats one of `prompts` keeps
     every turn after it, so multi-turn completions are not cut down to their last reply."""
@@ -428,7 +433,9 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     shared = 0
     for prompt_turns in prompts:
         limit, matched = min(len(prompt_turns), len(messages) - 1), 0
-        while matched < limit and _same_turn(messages[matched], prompt_turns[matched]):
+        while matched < limit and _same_turn(
+            _without_reasoning(messages[matched]), _without_reasoning(prompt_turns[matched])
+        ):
             matched += 1
         shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":
