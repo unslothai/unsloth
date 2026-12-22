@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""gpt-oss trains with FlexAttention, so its estimate must not grow with the square of the context."""
-
 import sys
 from pathlib import Path
 
@@ -15,7 +13,6 @@ if _BACKEND_DIR not in sys.path:
 from core.training import parallel_plan as pp  # noqa: E402
 from utils.hardware import hardware as hw  # noqa: E402
 
-# unsloth/gpt-oss-20b
 _CONFIG = dict(
     model_type = "gpt_oss",
     hidden_size = 2880,
@@ -64,7 +61,7 @@ def estimate(monkeypatch):
 
 
 def test_a_long_context_fits_a_24_gb_card(estimate):
-    # Measured on an A100: 14.2 to 15.5 GB at 1 x 4096 (attention LoRA), 16.9 GB at 1 x 2048 on an L4.
+    # Measured on an A100 at 1 x 4096 (attention LoRA): 14.2 to 15.5 GB.
     required, meta = estimate(1, 4096)
     assert meta["attention_implementation"] == "flex_attention"
     assert 15.5 < required < 21, required

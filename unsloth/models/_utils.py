@@ -804,18 +804,15 @@ def _is_eager_only(model_type):
 
 
 def attention_used_in_training(model_type, attn_implementation):
-    """What a model resolved to "eager" really runs in training: unsloth_zoo swaps the attention of these families,
-    so no sequence x sequence scores are kept. For memory estimates; any other name is returned as it is."""
+    """Attention a model resolved to "eager" really runs in training (memory estimates); other names pass through."""
     if attn_implementation != "eager":
         return attn_implementation
-    # patch_GptOssAttention, with the two switches that leave the stock eager attention in place.
     if (
         model_type == "gpt_oss"
         and os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
         and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") not in ("1", "partial")
     ):
         return "flex_attention"
-    # patch_Gemma3Attention(_generic): what a card without flex_attention gets.
     if model_type in _FLEX_PREFERRED_MODELS:
         return "sdpa"
     return attn_implementation

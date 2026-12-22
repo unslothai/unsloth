@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Memory estimates must price the attention a model trains with, not the name it was resolved to."""
-
 import pytest
 
 from unsloth.models._utils import attention_used_in_training
