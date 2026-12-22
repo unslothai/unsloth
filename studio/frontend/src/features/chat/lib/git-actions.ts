@@ -9,7 +9,6 @@ type Translate = ReturnType<typeof useT>;
 
 export type SyncStep = "push" | "publish" | "pull" | "update" | "diverged";
 
-/** What the branch and its remote need next. */
 export function syncStep(state: GitState): SyncStep | null {
   const { branch, head, remote, operation, published, ahead, behind } = state;
   if (!branch || !head || !remote || operation) return null;
@@ -20,11 +19,11 @@ export function syncStep(state: GitState): SyncStep | null {
   return ahead ? "push" : null;
 }
 
-// remoteUrl has no scheme or sign-in, and joins several addresses with a comma.
+// remoteUrl has no scheme, and joins several addresses with a comma.
 const GITHUB =
   /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
 
-/** GitHub's page for a new pull request, once all of a branch is there. GitHub picks the target. */
+/** Once all of a branch is there. GitHub picks the target. */
 export function pullRequestUrl(state: GitState): string | null {
   const { branch, published, mainBranch, operation } = state;
   const repository = GITHUB.exec(state.remoteUrl ?? "");
@@ -35,7 +34,6 @@ export function pullRequestUrl(state: GitState): string | null {
   return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
-/** Why a commit has to wait, as the text to show. */
 export function commitBlock(
   state: GitState,
   running: boolean,
@@ -73,7 +71,6 @@ const ERRORS: Record<string, TranslationKey> = {
   worktree_dirty: "chatExtras.git.errors.worktreeDirty",
 };
 
-/** A line to show, and what Git itself said when the line alone does not explain it. */
 export function gitErrorText(
   error: unknown,
   t: Translate,
@@ -104,7 +101,6 @@ export function gitErrorText(
   };
 }
 
-/** The commit message in a model's reply: no fences, quotes or label around it. */
 export function draftedMessage(reply: string): string {
   const lines = reply
     .trim()

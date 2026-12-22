@@ -183,11 +183,9 @@ export function visibleRewrite(raw: string): string {
   return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
 }
 
-/** One tool-free reply from the chat's model. `onText` gets the reply so far. */
 export async function askChatModel(
   system: string,
   prompt: string,
-  /** Characters the reply may need. */
   length: number,
   signal: AbortSignal,
   onText: (text: string) => void,

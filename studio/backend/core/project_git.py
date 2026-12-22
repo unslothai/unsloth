@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Git writes for a project's folder. The model's tools can write that folder, so nothing it
-defines may run a program: no hooks, and only filters and credential helpers from the user's own config."""
+"""Git writes for a project's folder. The model's tools can write it, so nothing it defines may run."""
 
 import functools
 import os
@@ -32,10 +31,8 @@ LOG_PAGE = 30
 BRANCHES_MAX = 100
 DRAFT_MAX_BYTES = 24 * 1024
 DRAFT_MAX_FILES = 40
-# merge --no-autostash.
-MIN_VERSION = (2, 27)
-# merge-tree --write-tree.
-MERGE_VERSION = (2, 38)
+MIN_VERSION = (2, 27)  # merge --no-autostash
+MERGE_VERSION = (2, 38)  # merge-tree --write-tree
 # No local paths: a push to a folder runs that folder's hooks.
 PROTOCOLS = "https:http:ssh"
 DISCARD_NOTE = "Changes discarded in Unsloth"
@@ -97,13 +94,13 @@ _RUNS_PROGRAM = re.compile(
     r"|lfs\.(customtransfer\..*|extension\..*|standalonetransferagent)|include(if\..*)?\.path",
     re.DOTALL,
 )
-# Could send the person's sign-in through someone else's proxy, or write a cookie file anywhere.
+# Could send the person's sign-in through someone else's proxy.
 _REROUTES = re.compile(
     r"core\.sshcommand|remote\..*\.proxy(authmethod)?"
     r"|http\.(?!(.*\.)?(postbuffer|lowspeedlimit|lowspeedtime|maxrequests|version)$).*",
     re.DOTALL,
 )
-# Git writes through a link in its folder. These are only read here, or hold no names Git writes.
+# Git writes through a link in its folder, except in these.
 _LINKS_ALLOWED = frozenset({"hooks", "info", "lfs", "modules", "worktrees"})
 _HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-push")
 _OPERATIONS = {
@@ -122,8 +119,6 @@ _EMPTY_TREES = {
 
 
 class GitRefused(Exception):
-    """An action that did not happen. `code` names why, `detail` is what Git or the check said."""
-
     def __init__(
         self,
         code: str,
@@ -173,8 +168,7 @@ def _pointer(
 
 
 def _layout(root: str) -> Optional[tuple[str, str]]:
-    """(git dir, shared repository) of a checkout. Tools can rewrite a worktree's `.git` file, so
-    it counts only when the repository it names points back here."""
+    # Tools can rewrite a worktree's `.git` file, so the repository it names has to point back here.
     dot_git = os.path.join(root, ".git")
     if os.path.islink(dot_git):
         return None
@@ -214,7 +208,7 @@ def _version(git: str) -> tuple:
 
 
 def _stop(process: subprocess.Popen) -> None:
-    """SIGTERM first: Git removes its lock files on it."""
+    # SIGTERM first: Git removes its lock files on it.
     if os.name == "nt":
         process.kill()
         process.wait()
@@ -357,7 +351,6 @@ def _config_entries(repo: Repo) -> list[tuple[str, str, str]]:
 
 
 def _filter_config(defined: dict, own: dict) -> tuple[list[str], set]:
-    """Values for every filter: the user's own, Git LFS's standard ones, else off."""
     config, foreign = [], set()
     for name in sorted({*defined, *own}):
         if "=" in name:
@@ -445,7 +438,6 @@ _locks_guard = threading.Lock()
 
 @contextmanager
 def writing(root: str, busy = None):
-    """The repository, held for one write. `busy(root)` says whether a tool call is running there."""
     repo = open_repo(root)
     if _has_links(repo):
         raise GitRefused("unsupported")
@@ -531,7 +523,6 @@ def _expect(repo: Repo, status: _Status, head: Optional[str]) -> None:
 
 
 def _chosen(status: _Status, paths: Optional[list[str]]) -> list[str]:
-    """The asked-for changes that still exist; all of them for None. Private files never."""
     if paths is None:
         found = [path for path in status.files if not _hidden(path)]
     else:
@@ -553,7 +544,6 @@ _FROM_STDIN = ("--pathspec-from-file=-", "--pathspec-file-nul")
 
 
 def _refuse_filtered(repo: Repo, paths: list[str]) -> None:
-    """Files whose filter cannot run here would be saved with the wrong contents."""
     fields = _run(repo, "check-attr", "-z", "--stdin", "filter", data = _packed(paths) + b"\0").out
     parts = fields.decode("utf-8", "surrogateescape").split("\0")
     for path, value in zip(parts[::3], parts[2::3]):
@@ -567,14 +557,13 @@ def _network(repo: Repo) -> None:
 
 
 def _checkout_ready(repo: Repo) -> None:
-    """A checkout runs filters, and may download what a partial clone or Git LFS left out."""
+    # A checkout runs filters, and may download what a partial clone or Git LFS left out.
     if repo.foreign_filters:
         raise GitRefused("filter", sorted(repo.foreign_filters)[0])
     _network(repo)
 
 
 def _shown_url(url: str) -> str:
-    """host/path, without a scheme, a name or a password."""
     if "://" in url:
         url = url.split("://", 1)[1]
         host, slash, path = url.partition("/")
@@ -604,7 +593,6 @@ def _push_remote(repo: Repo, branch: str) -> Optional[str]:
 
 
 def _destination(repo: Repo, remote: str) -> str:
-    """Every address a push goes to."""
     urls = _run(repo, "remote", "get-url", "--push", "--all", remote).text.splitlines()
     return ", ".join(_shown_url(url) for url in urls)
 
@@ -674,7 +662,7 @@ def state(root: str) -> dict:
         incoming = _count(repo, since, "--not", "HEAD") if known else 0
     behind = status.behind
     if status.ahead and status.upstream != f"{remote}/{branch}":
-        # It follows another branch and has work of its own, so a pull could not bring those in.
+        # Follows another branch and has work of its own, so a pull would be refused.
         behind = 0
     default = _run(
         repo,
@@ -741,7 +729,7 @@ def commit(repo: Repo, message: str, paths: Optional[list[str]], head: Optional[
         raise GitRefused("identity")
     gone = [path for path in chosen if status.files[path] == "deleted"]
     here = [path for path in chosen if status.files[path] != "deleted"]
-    # An index of its own: what the person staged themselves stays staged, and out of this commit.
+    # Its own index: what the person staged stays staged, and out of this commit.
     with _own_index(repo, status.head) as (folder, env):
         if gone:
             _run(
@@ -763,7 +751,6 @@ def commit(repo: Repo, message: str, paths: Optional[list[str]], head: Optional[
 
 
 def undo_commit(repo: Repo, head: str) -> dict:
-    """Takes back the last commit and keeps its changes. Never one a remote has."""
     status = _status(repo)
     _expect(repo, status, head)
     if not status.head or not _last_commit(repo)["undoable"]:
@@ -800,7 +787,7 @@ def push(repo: Repo, branch: str, head: str, url: str) -> dict:
         )
     except GitRefused as exc:
         if exc.code == "rejected":
-            # So the panel can count what is there and offer to bring it in.
+            # So the panel can offer to bring in what is there.
             with suppress(GitRefused):
                 _fetch(repo, remote)
         raise
@@ -812,7 +799,6 @@ def _fetch(repo: Repo, remote: str) -> None:
 
 
 def _move_to(repo: Repo, commit: str) -> None:
-    """Moves the branch ahead to `commit`. Git refuses before it would touch an uncommitted change."""
     _run(
         repo,
         "merge",
@@ -827,7 +813,6 @@ def _move_to(repo: Repo, commit: str) -> None:
 
 
 def pull(repo: Repo, branch: str) -> dict:
-    """Brings in the branch's upstream when nothing here has to be merged with it."""
     status = _status(repo)
     if status.branch != branch:
         raise GitRefused("changed")
@@ -842,7 +827,7 @@ def pull(repo: Repo, branch: str) -> dict:
 
 
 def _merged(repo: Repo, ours: str, theirs: str, message: str) -> str:
-    """A commit that joins both, made without touching the folder, the index or the branch."""
+    # Never touches the folder, the index or the branch, so a conflict changes nothing.
     done = _run(
         repo,
         "merge-tree",
@@ -873,7 +858,6 @@ def _merged(repo: Repo, ours: str, theirs: str, message: str) -> str:
 
 
 def update(repo: Repo, branch: str, head: str) -> dict:
-    """Joins the pushed copy of this branch with the commits made here. A conflict changes nothing."""
     status = _status(repo)
     if status.branch != branch:
         raise GitRefused("changed")
@@ -902,8 +886,7 @@ def _real_file(
     path: str,
     create: bool = False,
 ) -> str:
-    """The file a Git path names, never through a link."""
-    # Only "/" separates here: elsewhere than Windows a name may hold a backslash.
+    # Never through a link. Only Windows also separates folders with a backslash.
     *folders, name = path.split("/")
     if _hidden(path) or not name or (os.name == "nt" and re.search(r"[\\:]", path)):
         raise ProjectPathError(path)
@@ -933,7 +916,7 @@ def _delete_files(repo: Repo, paths: Iterable[str]) -> None:
 
 
 def _hash_files(repo: Repo, paths: list[str]) -> list[tuple[str, str, str]]:
-    """(mode, blob, path) of each file's exact bytes: a filter may not give back what it took."""
+    # Exact bytes: a filter may not give back what it took.
     found, plain = [], []
     for path in paths:
         target = _real_file(repo, path)
@@ -964,8 +947,7 @@ def _hash_files(repo: Repo, paths: list[str]) -> list[tuple[str, str, str]]:
 
 
 def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict:
-    """Puts files back to the last commit. What they held is kept in a loose commit that
-    `restore` reads; Git drops it after about two weeks."""
+    # What the files held is kept in a loose commit; Git drops it after about two weeks.
     status = _status(repo)
     _expect(repo, status, head)
     if not status.head:
@@ -1013,7 +995,6 @@ def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict
         )
         tree = _run(repo, "write-tree", env = env).text
         saved = _run(repo, "commit-tree", tree, "-p", status.head, "-m", DISCARD_NOTE, env = env).text
-    # From here on the copy exists, so a file that will not budge is reported, not raised.
     added = [path for path in chosen if path in status.new]
     back = [path for path in chosen if path not in status.new]
     if added:
@@ -1128,7 +1109,6 @@ def switch(
     create: bool = False,
     remote: Optional[str] = None,
 ) -> dict:
-    """Uncommitted changes come along; Git refuses when the other branch would overwrite them."""
     current = operation(repo)
     if current:
         raise GitRefused("operation", current)
@@ -1173,7 +1153,6 @@ def _main_folder(repo: Repo) -> str:
 
 
 def add_worktree(repo: Repo, branch: str) -> dict:
-    """A second folder for `branch`, next to the repository. An existing one is handed back."""
     _checkout_ready(repo)
     branch = _checked_name(repo, branch)
     there = _checkouts(repo).get(branch)
@@ -1222,10 +1201,9 @@ def add_worktree(repo: Repo, branch: str) -> dict:
 
 
 def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
-    """Deletes this linked folder and keeps its branch. Git refuses one with uncommitted files."""
     if not repo.linked:
         raise GitRefused("unsupported")
-    # Git checks this folder for changes first, with the filters its own settings name.
+    # Git checks this folder for changes first, so it needs this folder's filters.
     main = replace(open_repo(_main_folder(repo)), config = repo.config)
     _run(main, "worktree", "remove", repo.root, timeout = CHECKOUT_SECONDS)
     if forget_branch:
@@ -1237,7 +1215,6 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
 
 
 def _read(root: str, *args: str) -> bytes:
-    """Read only, and confined for a managed account like the rest of project_files."""
     git = shutil.which("git")
     root = os.path.realpath(root)
     if not git or not os.path.lexists(os.path.join(root, ".git")):
@@ -1289,7 +1266,6 @@ def _commit_range(root: str, sha: str) -> tuple[str, str]:
 
 
 def commit_changes(root: str, sha: str) -> dict:
-    """One commit's files, against its first parent."""
     since, until = _commit_range(root, sha)
     diff = ("diff", *project_files._DIFF_FLAGS, "-M", "-z")
     names = (
@@ -1355,7 +1331,6 @@ def commit_file_diff(root: str, sha: str, path: str) -> dict:
 
 
 def draft(root: str, paths: list[str]) -> str:
-    """The chosen changes as text for a model to describe, shortened to fit a small context."""
     parts, left = [], DRAFT_MAX_BYTES
     for path in paths[:DRAFT_MAX_FILES]:
         try:
@@ -1372,7 +1347,6 @@ def draft(root: str, paths: list[str]) -> str:
         if hunk:
             kind = {hunk[1]: "new", hunk[2]: "deleted"}.get("0,0", kind)
         text = f"### {path} ({kind})\n{body or '(no text to show)'}\n".encode()
-        # One large file must not crowd out the rest.
         share = max(512, left // 2)
         parts.append(text[:share].decode("utf-8", "ignore"))
         left -= min(len(text), share)

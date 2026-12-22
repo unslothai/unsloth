@@ -65,7 +65,7 @@ const MESSAGE_ASK =
   'Write the commit message for this diff. One short sentence that starts with "This commit will". Do not copy lines from the diff.';
 const MESSAGE_ROOM = 1200;
 
-/** Files ticked for the commit. `paths` null is every change, more than the list shows. */
+/** `paths` null is every change, more than the list shows. */
 export type CommitChoice = {
   count: number;
   paths: string[] | null;
@@ -439,7 +439,6 @@ function SyncButton({
   );
 }
 
-/** Sits under the changes: the commit box while they are shown, then the branch and its remote. */
 export function GitDock({
   projectId,
   state,
@@ -485,7 +484,7 @@ export function GitDock({
           {notes.join(" · ")}
         </p>
       ) : null}
-      {/* The buttons take a second line before the branch name gets too short to read. */}
+      {/* Wraps before the branch name gets too short to read. */}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-13 text-muted-foreground">
         <div className="flex min-w-0 grow basis-[calc(120px*var(--ui-space-scale,1))] items-center gap-1.5">
           <BranchMenu

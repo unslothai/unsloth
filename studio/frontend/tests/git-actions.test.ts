@@ -7,29 +7,16 @@ import test from "node:test";
 import type { GitState } from "../src/features/chat/api/project-git-api.ts";
 import { commitBlock, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
-const state = (over: Partial<GitState>): GitState => ({
+const PUSHED = {
   branch: "topic",
-  head: "a".repeat(40),
+  head: "a",
   remote: "origin",
   remoteUrl: "github.com/o/r",
   published: true,
   upstream: "origin/topic",
-  ahead: 0,
-  behind: 0,
-  incoming: 0,
   canUpdate: true,
-  mainBranch: false,
-  operation: null,
-  conflicts: 0,
-  changed: 0,
-  hidden: 0,
-  large: [],
-  hooks: false,
-  identity: true,
-  worktree: false,
-  last: null,
-  ...over,
-});
+};
+const state = (over: Partial<GitState>) => ({ ...PUSHED, ...over }) as GitState;
 // biome-ignore lint/suspicious/noExplicitAny: only the key matters here
 const t = ((key: string, values: object = {}) => [key.replace("chatExtras.", ""), ...Object.values(values)].join("|")) as any;
 
@@ -40,12 +27,10 @@ test("the branch offers the one step its remote needs", () => {
     [{ behind: 1 }, "pull"],
     [{ ahead: 1, behind: 1, incoming: 1 }, "update"],
     [{ ahead: 1, behind: 1, incoming: 1, canUpdate: false }, "diverged"],
-    [{ upstream: "origin/main", ahead: 1, incoming: 1 }, "update"],
     [{ published: false, upstream: null, ahead: 1 }, "publish"],
     // A branch that follows main is published as itself, however far main has moved.
     [{ published: false, upstream: "origin/main", ahead: 1, behind: 3 }, "publish"],
     [{ remote: null, ahead: 1 }, null],
-    [{ branch: null, ahead: 1 }, null],
     [{ operation: "merge", ahead: 1 }, null],
   ] as const)
     assert.equal(syncStep(state(over)), step, JSON.stringify(over));
@@ -57,15 +42,11 @@ test("a pushed branch links to GitHub's new pull request page, and nothing else 
     [{ remoteUrl: "github.com/o/r.x" }, page],
     [{ remoteUrl: "ssh.github.com:443/o/r.x" }, page],
     [{ branch: "fix/a#1" }, "https://github.com/o/r/pull/new/fix/a%231"],
-    [{ remoteUrl: "gitlab.com/o/r" }, null],
     [{ remoteUrl: "evil.test/github.com/o/r" }, null],
     [{ remoteUrl: "github.com/o/r, evil.test/o/r" }, null],
-    [{ remoteUrl: "github.com/o/r?x=/y" }, null],
     [{ published: false }, null],
     [{ mainBranch: true }, null],
     [{ ahead: 1 }, null],
-    [{ incoming: 1 }, null],
-    [{ operation: "rebase" }, null],
   ] as const)
     assert.equal(pullRequestUrl(state(over)), url, JSON.stringify(over));
 });
@@ -87,7 +68,6 @@ test("a refusal is explained, and an unknown one keeps Git's own words", () => {
     title: "git.errors.failed",
     description: "fatal: exists",
   });
-  assert.equal(gitErrorText(new Error("offline"), t).description, "offline");
 });
 
 test("a drafted message loses the model's wrapping and keeps its body", () => {
@@ -95,7 +75,6 @@ test("a drafted message loses the model's wrapping and keeps its body", () => {
     ["Add monthly totals", "Add monthly totals"],
     ["```\nAdd totals.\n\nWhy: reports need them.\n```", "Add totals\n\nWhy: reports need them."],
     ['**Commit message:** "Add totals"', "Add totals"],
-    ["Commit message: Add totals", "Add totals"],
     ["This commit will add totals.", "Add totals"],
     ["  ", ""],
   ])

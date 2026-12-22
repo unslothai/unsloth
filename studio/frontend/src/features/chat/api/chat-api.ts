@@ -1533,7 +1533,6 @@ export async function readProjectFile(
 
 export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
 
-/** Where a scope is read: one commit has its own address. */
 function changesUrl(
   projectId: string,
   scope: ProjectChangeScope | undefined,

@@ -45,14 +45,12 @@ export function useGitState(
   return read && read.of === projectId ? read : NOTHING;
 }
 
-/** The chat is answering, so its tools may still be changing the folder. */
 export function useReplyRunning(): boolean {
   return useChatRuntimeStore(({ activeThreadId, runningByThreadId }) =>
     Boolean(activeThreadId && runningByThreadId[activeThreadId]),
   );
 }
 
-/** Runs one Git action at a time, says why it was refused, and reads the folder again. */
 export function useGitAction(): {
   busy: boolean;
   act: (run: () => Promise<unknown>) => Promise<void>;
@@ -75,10 +73,9 @@ export function useGitAction(): {
   return { busy, act };
 }
 
-/** One toast: its Undo goes once the commit is pushed or undone. */
+/** One id, so its Undo goes once the commit is pushed or undone. */
 export const COMMITTED = "git-committed";
 
-/** Takes the last commit back and hands its message to the commit box. */
 export async function undoLastCommit(
   projectId: string,
   sha: string,

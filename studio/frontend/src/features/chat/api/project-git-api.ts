@@ -13,9 +13,8 @@ export type GitState = {
   upstream: string | null;
   ahead: number;
   behind: number;
-  /** Commits the pushed copy of this branch has and this one lacks. */
+  /** Commits only the pushed copy of this branch has. */
   incoming: number;
-  /** This Git can merge without touching the folder. */
   canUpdate: boolean;
   mainBranch: boolean;
   operation: string | null;
@@ -24,7 +23,6 @@ export type GitState = {
   hidden: number;
   large: string[];
   hooks: boolean;
-  /** Git knows who is committing. */
   identity: boolean;
   worktree: boolean;
   last: { sha: string; subject: string; undoable: boolean } | null;
@@ -35,19 +33,17 @@ export type GitCommit = {
   author: string;
   date: number;
   subject: string;
-  /** No remote has it yet. */
   local: boolean;
 };
 
 export type GitBranch = {
   name: string;
   current: boolean;
-  /** The other folder that has it checked out. */
+  /** Another folder that has it checked out. */
   worktree?: string | null;
   remote?: string;
 };
 
-/** Git, or a check before it, said no. Nothing changed. */
 export class GitError extends Error {
   readonly code: string;
   readonly paths: string[];
@@ -86,7 +82,7 @@ async function request<T>(
   throw new GitError("failed", typeof detail === "string" ? detail : "");
 }
 
-/** Null when this person cannot change the repository from here; `refused` says why, if there is a reason. */
+/** Null when this person cannot change the repository from here. */
 export async function getGitState(
   projectId: string,
   signal?: AbortSignal,
@@ -131,7 +127,6 @@ export const gitPush = (
 export const gitPull = (projectId: string, branch: string) =>
   request<{ commits: number }>(projectId, "/pull", { body: { branch } });
 
-/** Merges the pushed copy of the branch in. A conflict changes nothing. */
 export const gitUpdate = (projectId: string, branch: string, head: string) =>
   request<{ commits: number }>(projectId, "/update", {
     body: { branch, head },

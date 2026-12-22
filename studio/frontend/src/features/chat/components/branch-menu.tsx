@@ -78,10 +78,9 @@ function Branches({
   const query = typed.trim();
   const read = useBranches(projectId, query);
   const running = useReplyRunning();
-  // Git allows no spaces in a name.
   const name = query.replace(/\s+/g, "-");
   const branches = read?.branches ?? [];
-  // A name only the remote has is picked from the list, not made again from here.
+  // A name only the remote has is picked from the list, not made again.
   const isNew =
     name !== "" &&
     !branches.some(

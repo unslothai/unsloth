@@ -168,7 +168,7 @@ export function PickerMenu({
       className={cn(PICKER, "w-[calc(272px*var(--ui-space-scale,1))]")}
       onCloseAutoFocus={(event) => {
         onClosed?.();
-        // Without this the browser treats focus returning from the search box as keyboard focus.
+        // Otherwise focus returning from the search box shows a keyboard ring.
         event.preventDefault();
         trigger.current?.focus({
           preventScroll: true,

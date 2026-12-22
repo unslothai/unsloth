@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Git for a project's folder. Reading follows the folder's own access; writing is the owner's alone."""
+"""Git for a project's folder. Only the owner writes."""
 
 import os
 import time
@@ -60,7 +60,6 @@ class RestoreRequest(_Body):
 class PushRequest(_Body):
     branch: Name
     head: Sha
-    # The address the person was shown.
     url: Annotated[str, Field(min_length = 1, max_length = 4096)]
 
 
@@ -231,7 +230,6 @@ def draft(project_id: str, body: DraftRequest):
 
 @router.post("/worktrees")
 def open_worktree(project_id: str, body: WorktreeRequest):
-    """A project working in its own checkout of `branch`: the one there is, or a new one."""
     from routes.chat_history import _checked_project_folder, _project_out
     from storage import studio_db
 
@@ -274,7 +272,6 @@ def open_worktree(project_id: str, body: WorktreeRequest):
 
 @router.delete("/worktree")
 def remove_worktree(project_id: str):
-    """Deletes this project's linked checkout. The project and its branch stay."""
     from routes.chat_history import _project_out
     from storage import studio_db
 
