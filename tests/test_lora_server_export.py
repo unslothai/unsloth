@@ -261,12 +261,36 @@ def test_push_uploads_the_server_files(monkeypatch):
 
         def upload_folder(self, **kwargs):
             calls.append(sorted(os.listdir(kwargs["folder_path"])))
+            calls.append(kwargs["repo_id"])
+            calls.append(huggingface_hub.ModelCard.load(f"{kwargs['folder_path']}/README.md").data)
 
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     monkeypatch.setattr(unsloth.save, "_refuse_private_push_to_public_repo", lambda *a, **k: None)
     model, _ = _model("gpt_oss")
-    model.push_to_hub_merged("user/repo", None, save_method = "lora_server", token = "x")
+    monkeypatch.setattr(huggingface_hub, "whoami", lambda token = None: {"name": "user"})
+    model.push_to_hub_merged(
+        "repo", None, save_method = "lora_server", token = "x", tags = ["mine"], datasets = ["a/b"]
+    )
     assert calls[0] == "user/repo"
     assert {"adapter_config.json", "adapter_model.safetensors", lora_server.SGLANG_FILE} <= set(
         calls[1]
     )
+    assert calls[2] == "user/repo"
+    assert "mine" in calls[3].tags and calls[3].datasets == ["a/b"]
+
+
+def test_state_dict_of_the_caller_is_saved(tmp_path):
+    from peft import get_peft_model_state_dict
+
+    model, _ = _model("qwen3_moe")
+    state = {k: torch.zeros_like(v) for k, v in model.state_dict().items() if "lora_" in k}
+    assert any(v.any() for v in get_peft_model_state_dict(model).values())
+    model.save_pretrained_merged(str(tmp_path), None, save_method = "lora_server", state_dict = state)
+    assert not any(v.any() for v in load_file(tmp_path / "adapter_model.safetensors").values())
+
+
+def test_counts_as_an_adapter_save():
+    # FSDP2 gathers only the adapter for these, and SentenceTransformer refuses them
+    from unsloth.save import _is_adapter_save_method
+    assert _is_adapter_save_method("LoRA-server") and _is_adapter_save_method("lora")
+    assert not _is_adapter_save_method("merged_16bit")

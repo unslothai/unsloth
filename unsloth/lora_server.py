@@ -127,11 +127,7 @@ def warn_expert_lora_servers(model):
         pass
 
 
-def _module_of(key):
-    return re.split(r"\.lora_(?:embedding_)?[AB]", key)[0]
-
-
-def _expert_factors(wrapper, adapter, A, B):
+def _expert_factors(wrapper, adapter, A, B, family):
     """lora_A as experts x rank x in, lora_B as experts x out x rank."""
     from unsloth_zoo.temporary_patches.moe_utils import moe_lora_b_layout_for_wrapper
 
@@ -140,8 +136,14 @@ def _expert_factors(wrapper, adapter, A, B):
     if (
         moe_lora_b_layout_for_wrapper(wrapper, adapter) == "rank_major"
     ):  # PEFT's own: the expert index runs fastest
-        return A, B.reshape(B.shape[0], -1, experts).permute(2, 0, 1)
-    return A, B.reshape(B.shape[0], experts, -1).permute(1, 0, 2)
+        B = B.reshape(B.shape[0], -1, experts).permute(2, 0, 1)
+    else:
+        B = B.reshape(B.shape[0], experts, -1).permute(1, 0, 2)
+    # PEFT 0.18 / 0.19 / 0.20 disagree on which axis of a stack is the input. gpt-oss alone stores in x out, so a swap
+    # there, or none elsewhere, leaves lora_A on the output side.
+    if bool(getattr(wrapper, "_did_swap_in_out_features", False)) == (family == "gpt_oss"):
+        A, B = B.transpose(1, 2), A.transpose(1, 2)
+    return A, B
 
 
 def _split_projections(parameter, A, B, family):
@@ -198,7 +200,7 @@ def _convert(model, adapter, tensors, config):
                 )
             main.update(zip(keys, fit(module, A, B)))
             continue
-        A, B = fit(module, *_expert_factors(module, adapter, A, B))
+        A, B = fit(module, *_expert_factors(module, adapter, A, B, family))
         if family in _VLLM_STACKED:
             main[keys[0]] = A.reshape(-1, A.shape[-1])
             main[keys[1]] = B.permute(1, 2, 0).reshape(B.shape[1], -1)
@@ -271,6 +273,9 @@ def save_lora_server(
     commit_description = None,
     create_pr = False,
     revision = None,
+    state_dict = None,
+    tags = None,
+    datasets = None,
 ):
     global _warned
     from peft import PeftModel
@@ -295,6 +300,7 @@ def save_lora_server(
                 safe_serialization = True,
                 selected_adapters = [adapter],
                 is_main_process = is_main_process,
+                **({} if state_dict is None else {"state_dict": state_dict}),
             )
         finally:
             _warned = warned
@@ -313,19 +319,27 @@ def save_lora_server(
         if tokenizer is not None:
             tokenizer.save_pretrained(folder)
         if push_to_hub:
-            from huggingface_hub import HfApi
+            from huggingface_hub import HfApi, ModelCard
 
+            from .save import _determine_username, _refuse_private_push_to_public_repo
+
+            save_directory, _ = _determine_username(save_directory, None, token)
             api = HfApi(token = token)
             api.create_repo(
                 repo_id = save_directory, repo_type = "model", private = private, exist_ok = True
             )
-            from .save import _refuse_private_push_to_public_repo
-
             _refuse_private_push_to_public_repo(save_directory, private, api = api)
             if revision is not None and not create_pr and not revision.startswith("refs/pr/"):
                 api.create_branch(
                     repo_id = save_directory, repo_type = "model", branch = revision, exist_ok = True
                 )
+            readme = os.path.join(folder, "README.md")
+            if (tags or datasets) and os.path.isfile(readme):
+                card = ModelCard.load(readme)
+                card.data.tags = list(dict.fromkeys([*(card.data.tags or []), *(tags or [])]))
+                if datasets:
+                    card.data.datasets = datasets
+                card.save(readme)
             api.upload_folder(
                 folder_path = folder,
                 repo_id = save_directory,
@@ -334,6 +348,7 @@ def save_lora_server(
                 commit_description = commit_description,
                 create_pr = create_pr,
                 revision = revision,
+                delete_patterns = [SGLANG_FILE],  # an earlier push of another model
             )
     # SGLang 1.0 refuses LoRA on the attention of Qwen3-Next and on any MLP of Gemma 4.
     servers = {"gemma4": "vLLM 0.35 or newer", "qwen3_next": "vLLM"}.get(

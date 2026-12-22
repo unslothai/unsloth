@@ -643,7 +643,8 @@ def _is_adapter_save_method(save_method):
     """
     if not isinstance(save_method, str):
         return False
-    return save_method.lower().strip().replace("-", "_").replace(" ", "_") == "lora"
+    save_method = save_method.lower().strip().replace("-", "_").replace(" ", "_")
+    return save_method in ("lora", "lora_server")
 
 
 def _normalize_torchao_method(save_method):
@@ -3533,6 +3534,9 @@ def unsloth_save_pretrained_merged(
             push_to_hub = push_to_hub,
             token = token,
             is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -3683,6 +3687,8 @@ def unsloth_push_to_hub_merged(
             commit_description = commit_description,
             create_pr = create_pr,
             revision = revision,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -9278,6 +9284,9 @@ def unsloth_generic_save_pretrained_merged(
             push_to_hub = push_to_hub,
             token = token,
             is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -9454,6 +9463,8 @@ def unsloth_generic_push_to_hub_merged(
             commit_description = commit_description,
             create_pr = create_pr,
             revision = revision,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
