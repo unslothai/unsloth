@@ -7253,6 +7253,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "search_knowledge_base",
         "search_conversation",
         "update_memory",
+        "update_todos",
         "read_skill",
         "deep_research",
         "ask_user",
@@ -7271,7 +7272,13 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671); ask_user only shows a question."""
-    return name in {"search_conversation", "update_memory", "background_task", "ask_user"}
+    return name in {
+        "search_conversation",
+        "update_memory",
+        "update_todos",
+        "background_task",
+        "ask_user",
+    }
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -16183,6 +16190,9 @@ def execute_tool(
         if "lookup" in arguments and not _model_text_fits(result):
             return "Error: Memory result does not fit."
         return result
+    if name == "update_todos":
+        from .task_list import execute as update_todos
+        return update_todos(arguments)
 
     if is_computer_tool(name):
         return execute_computer_tool(
