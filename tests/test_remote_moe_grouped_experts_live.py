@@ -33,7 +33,11 @@ def _load_remote_moe_shims():
 
 
 class _TinyExpert(nn.Module):
-    def __init__(self, d: int = 16, h: int = 16):
+    def __init__(
+        self,
+        d: int = 16,
+        h: int = 16,
+    ):
         super().__init__()
         self.gate_proj = nn.Linear(d, h, bias = False, dtype = torch.bfloat16)
         self.up_proj = nn.Linear(d, h, bias = False, dtype = torch.bfloat16)
