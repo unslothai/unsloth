@@ -1245,6 +1245,44 @@ def native_mm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     return out.to(torch.float16)
 
 
+NATIVE_SETTLED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_NATIVE_SETTLED"
+# sm75 (T4): (tiles under ``_NATIVE_LARGE_M`` rows, tiles from there on), by ``tiles`` entry; the first that passes its
+# probe serves every weight shape from the first image. The race it replaces cost a new install its fast kernels for the
+# first images and made a back-to-back client wait up to 3.5 s per image for one shape's timings.
+_NATIVE_SETTLED_TILES = (
+    ((128, 256, 64, 64, 64, 64, 2, 4),),
+    ((128, 256, 64, 64, 64, 64, 2, 4),),
+)
+
+
+def native_settled(index: int) -> Optional[dict]:
+    """A plan entry for any weight shape on sm75 card ``index``, or None: race (switched off, forced, no usable tile).
+    The caller checked that nothing captures or compiles: the first call per card may probe."""
+    raw = (os.environ.get(NATIVE_SETTLED_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no") or mode() != "auto":
+        return None
+    import torch
+
+    ok = {tuple(int(v) for v in dims): t for t, dims in enumerate(tiles(75))}
+    probed = probed_tiles(index)
+    entry = {}
+    for m, want in zip((min(_NATIVE_RACE_M), max(_NATIVE_RACE_M)), _NATIVE_SETTLED_TILES):
+        entry[m] = next(
+            (
+                ok[d]
+                for d in want
+                if ok.get(d) in probed
+                and has_kernel(
+                    75, ok[d], torch.float16, torch.float32, torch.float32, False, EPI_NATIVE
+                )
+            ),
+            None,
+        )
+        if entry[m] is None:
+            return None
+    return entry
+
+
 # (card, N, K) -> {race M: tile or None}, sm75 NativeWeightOnlyLinear
 _NATIVE_PLAN: dict = {}
 _NATIVE_RACES: dict = {}
@@ -1296,6 +1334,10 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
             return
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            return
+        settled = native_settled(index)
+        if settled is not None:
+            _NATIVE_PLAN[key] = settled
             return
         kind, today = _native_today(index)
         cached = _native_cache_get(index, key, kind)
@@ -1400,6 +1442,10 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
             return
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
             _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
+            return
+        settled = native_settled(index)
+        if settled is not None:
+            _NATIVE_PLAN[key] = settled
             return
         cached = _native_cache_get(index, key, native_served_kind(index))
         if cached is not None:
