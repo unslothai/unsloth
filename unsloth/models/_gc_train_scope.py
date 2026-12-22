@@ -32,6 +32,15 @@ def active_trainer_state():
     return None
 
 
+def active_trainer():
+    """The innermost Trainer.train in progress, else None."""
+    for ref in reversed(_ACTIVE_TRAINERS):
+        trainer = ref()
+        if trainer is not None:
+            return trainer
+    return None
+
+
 def _gc_freeze_enabled():
     value = os.environ.get("UNSLOTH_GC_FREEZE", "1").strip().lower()
     return value not in ("0", "false", "no", "off")
