@@ -401,7 +401,7 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  /** `forget`: Studio closed it, so it can't be reopened. */
+  /** `forget`: Unsloth closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
   /** The reopened tab; null when none, or its page was already open. */
