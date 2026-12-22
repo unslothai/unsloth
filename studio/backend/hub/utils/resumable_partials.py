@@ -119,8 +119,11 @@ def _probe_dir(hub_cache: Optional[Path | str] = None) -> Optional[Path]:
 def _mounts() -> list[tuple[str, str]]:
     """``(mountpoint, fstype)`` for every mount, via psutil so macOS and Windows answer too."""
     import psutil
+
     # Windows all=False skips remote drives before querying volume information, and a missing mount already counts as not local.
-    return [(part.mountpoint, part.fstype or "") for part in psutil.disk_partitions(all = not _ON_WINDOWS)]
+    return [
+        (part.mountpoint, part.fstype or "") for part in psutil.disk_partitions(all = not _ON_WINDOWS)
+    ]
 
 
 class _ProbeUnavailable(Exception):
