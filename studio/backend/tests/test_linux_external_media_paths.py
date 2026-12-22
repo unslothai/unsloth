@@ -61,6 +61,7 @@ def _stub_linux_path_checks(monkeypatch):
 
 def _stub_scan_folder_db(monkeypatch):
     monkeypatch.setattr(studio_db, "get_connection", _ExistingScanFolderConn)
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
 
 
 def test_linux_run_media_policy_accepts_mounted_volume_descendants(monkeypatch):

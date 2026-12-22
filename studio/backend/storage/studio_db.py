@@ -2521,7 +2521,8 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
         raise ValueError("Path is outside this account's workspace")
 
     denied = _denied_prefix(normalized)
-    if denied is not None:
+    # A folder added before its location was denied can still change its sub-folders setting.
+    if denied is not None and all(row["path"] != normalized for row in list_scan_folders()):
         raise ValueError(f"Path under {denied} is not allowed")
 
     # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.

@@ -125,6 +125,22 @@ def test_storage_round_trips_and_updates_the_flag(tmp_path):
     assert studio_db.list_scan_folders()[0]["recursive"] is False
 
 
+def test_a_folder_added_before_its_location_was_denied_keeps_its_switch(tmp_path, monkeypatch):
+    folder, other = tmp_path / "models", tmp_path / "other"
+    folder.mkdir()
+    other.mkdir()
+    row = studio_db.add_scan_folder(str(folder))
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [os.path.realpath(tmp_path)])
+
+    changed, _ = studio_db.add_scan_folder_with_status(row["path"], True)
+    assert changed["id"] == row["id"] and changed["recursive"]
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(other))
+    assert studio_db.remove_scan_folder(row["id"])
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(folder))
+
+
 def test_an_existing_table_gains_the_column(tmp_path):
     db_path = studio_db.studio_db_path()
     db_path.parent.mkdir(parents = True, exist_ok = True)
