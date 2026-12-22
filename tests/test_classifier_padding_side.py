@@ -106,7 +106,21 @@ def test_save_side_by_model(tmp_path):
         def generate(self):
             pass
 
-    models = (_llama(), "left"), (bart, "right"), (_classifier(), "right"), (None, "left")
+    class TextDiffusion(
+        transformers.PreTrainedModel
+    ):  # LLaDA-MoE: sampled by Unsloth, no generate() at all
+        config_class = transformers.LlamaConfig
+
+    diffusion = TextDiffusion(transformers.LlamaConfig(**SMALL))
+    diffusion._unsloth_slow_diffusion = True
+
+    models = (
+        (diffusion, "left"),
+        (_llama(), "left"),
+        (bart, "right"),
+        (_classifier(), "right"),
+        (None, "left"),
+    )
     for model, side in (*models, (RepoCodeVLM(transformers.LlamaConfig(**SMALL)), "left")):
         with _left_padding_side(tokenizer, model):
             assert tokenizer.padding_side == side

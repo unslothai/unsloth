@@ -1133,6 +1133,8 @@ def _never_generates(model):
     """A classifier, masked language model or bare encoder. Repo-code models may define generate() without GenerationMixin, which can_generate() does not see."""
     if hasattr(model, "get_base_model"):
         model = model.get_base_model()
+    if getattr(model, "_unsloth_slow_diffusion", False):
+        return False  # Text diffusion samples outside generate(), and LLaDA-MoE has no GenerationMixin.
     can_generate = getattr(model, "can_generate", None)
     return callable(can_generate) and not (can_generate() or hasattr(type(model), "generate"))
 
