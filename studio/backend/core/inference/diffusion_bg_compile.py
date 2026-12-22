@@ -297,6 +297,26 @@ def idle_grace_seconds() -> float:
     return max(0.0, min(_IDLE_GRACE_MAX_S, value))
 
 
+STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
+# Eager render seconds beside a parked compile after which one render waits for it: about the compile's seconds over the
+# share of a render it saves. Whole denoiser 9-16 s (4-7 s from a saved bundle), SDXL per block 74-136 s.
+_STARVED_S = 60.0
+_STARVED_WARM_S = 25.0
+_STARVED_BLOCKS_S = 1000.0
+
+
+def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
+    """STARVED_ENV (0 or less: never wait), else the limit for this kind of compile."""
+    raw = (os.environ.get(STARVED_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else None
+    except ValueError:
+        value = None
+    if value is None or value != value:
+        return _STARVED_BLOCKS_S if per_block else _STARVED_WARM_S if warm else _STARVED_S
+    return value if value > 0 else float("inf")
+
+
 # Mid-trace freeze via sys.monitoring PY_START (3.12+): park only the compile thread, only inside torch's compile,
 # never with a lock-taking module frame (or a Studio frame inside a lock block) on its stack.
 _FREEZE_TOOL_IDS = (4, 3)
@@ -1301,6 +1321,8 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
+        # Render seconds this compile stood still for: back-to-back renders leave it no idle time.
+        self.held_s = 0.0
         self._tid: Optional[int] = None
         self._freeze_ok = False
         self._frozen = False
@@ -1415,6 +1437,7 @@ class BackgroundCompile:
             if not self._pause_depth:
                 self._release_epoch += 1
                 if self.idle:
+                    self.held_s += time.perf_counter() - self._pause_t0
                     self._frame_memo = {}
                     self._release_at = time.perf_counter() + self._idle_grace_s
                     if (
@@ -1446,6 +1469,18 @@ class BackgroundCompile:
                     # the next pause() waits for a fresh park, after the block graph this release owes
                     self._parked = False
             self._cv.notify_all()
+
+    def starved(self, warm: bool = False) -> bool:
+        """Back-to-back renders have already run eager for longer than finishing this compile is worth."""
+        return self.idle and self.held_s >= starved_limit_seconds(self.yields(), warm)
+
+    def finish(self, cancel: Any = None) -> float:
+        """Skip the idle grace and wait for the compile; returns the seconds waited."""
+        with self._cv:
+            if not self._pause_depth:
+                self._release_at = 0.0
+            self._cv.notify_all()
+        return self.wait(cancel)
 
     def _log_unfrozen(self) -> None:
         if self.logger is None:
@@ -1919,6 +1954,7 @@ class BackgroundCompile:
             "paused_s": round(self.paused_s, 2),
             "float_seeds": self.float_seeds,
             "idle_only": self.idle,
+            "held_s": round(self.held_s, 3),
             "freezes": self.freezes,
             "thaws": self.thaws,
             "pause_wait_s": round(self.pause_wait_s, 3),

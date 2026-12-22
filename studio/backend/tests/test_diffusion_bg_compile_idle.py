@@ -29,7 +29,7 @@ needs_monitoring = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _idle_env(monkeypatch):
-    for env in (bg.IDLE_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
+    for env in (bg.IDLE_ENV, bg.STARVED_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.3")
     yield
@@ -384,6 +384,9 @@ class _FakeBg:
     def compiling(self):
         return True
 
+    def starved(self, warm = False):
+        return False
+
     def yields(self):
         return True
 
@@ -459,3 +462,98 @@ class _FakeBlocks(torch.nn.Module):
         for blk in self.blocks:
             x = blk(x)
         return x
+
+
+def _session(
+    job,
+    state,
+    renders,
+    render_s = 0.05,
+):
+    """Back-to-back renders as Studio runs them; per render: (seconds before it could start, ran eager)."""
+    from core.inference import diffusion as d
+
+    out = []
+    for _ in range(renders):
+        t0 = time.perf_counter()
+        paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+        out.append((time.perf_counter() - t0, job.pending()))
+        time.sleep(render_s)
+        if paused is not None:
+            paused.resume()
+        time.sleep(0.01)  # the client's turnaround, inside the grace
+    return out
+
+
+def _fake_job(
+    monkeypatch,
+    starved_s,
+    n = 4,
+    compile_s = 0.05,
+):
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "5")
+    if starved_s is not None:
+        monkeypatch.setenv(bg.STARVED_ENV, starved_s)
+    net = _FakeBlocks(n = n, compile_s = compile_s)
+    job = bg.arm(net, logger = LOG)
+    with torch.no_grad(), bg.force_eager():
+        net(torch.randn(2, 4))
+    job.kick()
+    pipe = SimpleNamespace(_unsloth_loras = ())
+    return (
+        net,
+        job,
+        SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = "none", compile_cache_ctx = None),
+    )
+
+
+def test_back_to_back_renders_get_the_compiled_denoiser(monkeypatch):
+    """main: a queue without a second between two images never compiled, so every image of it ran eager."""
+    net, job, state = _fake_job(monkeypatch, "0.3")
+    got = _session(job, state, 12)
+    eager = [e for _, e in got]
+    assert eager[0] is True and eager[-1] is False
+    first = eager.index(False)
+    assert 5 <= first <= 7, eager  # 0.3 s of 0.05 s renders
+    assert not any(eager[first:]) and job.state == "done" and len(net.compiled_blocks) == 4
+    # only that one render waits, and it does not sit out the 5 s idle grace
+    assert got[first][0] < 3.0
+    assert max(w for i, (w, _) in enumerate(got) if i != first) < 0.05, got
+
+
+def test_a_starved_compile_never_waits_when_switched_off(monkeypatch):
+    net, job, state = _fake_job(monkeypatch, "0")
+    got = _session(job, state, 10)
+    assert all(e for _, e in got) and max(w for w, _ in got) < 0.05
+    job.close(timeout = 5.0)
+
+
+def test_a_cancelled_render_leaves_the_starved_compile_running(monkeypatch):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, "0.1", n = 6, compile_s = 0.2)
+    _session(job, state, 3)
+    cancel = threading.Event()
+    cancel.set()
+    t0 = time.perf_counter()
+    assert d._wait_or_pause_bg_compile(job, state, None, cancel) is None
+    assert time.perf_counter() - t0 < 0.3
+    _wait_for(lambda: job.state == "done")
+
+
+def test_starved_limits(monkeypatch):
+    whole = bg.BackgroundCompile(torch.nn.Linear(2, 2))
+    blocks = bg.BackgroundCompile(_FakeBlocks(n = 1, compile_s = 0.0))
+    assert not whole.yields() and blocks.yields()
+    whole.held_s = blocks.held_s = 30.0
+    assert whole.starved(warm = True) and not whole.starved() and not blocks.starved(warm = True)
+    whole.held_s = blocks.held_s = 100.0
+    assert whole.starved() and not blocks.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "junk")
+    assert whole.starved() and not blocks.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "0")
+    assert not whole.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "90")
+    assert whole.starved() and blocks.starved()
+    monkeypatch.setenv(bg.IDLE_ENV, "0")  # the slice behaviour starves nobody
+    assert not bg.BackgroundCompile(torch.nn.Linear(2, 2)).starved()

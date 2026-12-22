@@ -87,6 +87,9 @@ class _WholeModuleBg:
     def compiling(self):
         return True
 
+    def starved(self, warm = False):
+        return False
+
     def yields(self):
         return False
 
