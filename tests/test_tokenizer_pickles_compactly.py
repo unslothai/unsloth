@@ -67,6 +67,14 @@ def test_the_fingerprint_follows_the_content():
     assert datasets_dill.dumps(_tokenizer(last = "zq")) != first
 
 
+def test_the_fingerprint_ignores_the_order_of_the_vocabulary():
+    # A vocabulary taken from another tokenizer's get_vocab() has a new order in every process.
+    vocab = {token: i for i, token in enumerate("abcdef")}
+    other = dict(reversed(vocab.items()))
+    first = datasets_dill.dumps(Qwen2Tokenizer(vocab = vocab, merges = []))
+    assert datasets_dill.dumps(Qwen2Tokenizer(vocab = other, merges = [])) == first
+
+
 def test_a_worker_gets_the_same_tokenizer_without_unsloth():
     tokenizer = _tokenizer()
     data = dill.dumps(tokenizer)

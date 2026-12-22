@@ -15307,7 +15307,13 @@ class _CompactDict(dict):
     """A dict that pickles as one bytes object and unpickles as a plain dict."""
 
     def __reduce_ex__(self, protocol):
-        return _compact_reduce(dict(self), (list(self.items()),))
+        items = list(self.items())
+        try:
+            # get_vocab() has a random order in each process: datasets ignores the order of a dict, so must this.
+            items = sorted(items, key = lambda item: (item[1], item[0]))
+        except TypeError:
+            pass
+        return _compact_reduce(dict(items), (items,))
 
     def __deepcopy__(self, memo):
         load, args = self.__reduce_ex__(4)
