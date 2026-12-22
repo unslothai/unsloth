@@ -442,3 +442,98 @@ test("reopening unchanged bytes with a diff adds it to the open tab, keeping its
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(entry()?.diff, diff);
 });
+
+const urls = () => useBrowserStore.getState().tabs.map((tab) => { const entry = currentEntry(tab); return entry.kind === "web" ? entry.url : entry.kind; });
+function startWith(...pages: string[]) {
+  const store = useBrowserStore.getState();
+  for (const tab of store.tabs) store.closeTab(tab.id, true);
+  store.forgetClosedTabs();
+  for (const url of pages) store.openUrl(url, { newTab: true });
+}
+
+test("a closed tab comes back in its place, with its history and the address it had reached", () => {
+  startWith("https://a.example/", "https://b.example/", "https://c.example/");
+  const store = useBrowserStore.getState();
+  const middle = useBrowserStore.getState().tabs[1];
+  store.navigate(middle.id, { url: "https://b.example/next" });
+  store.updateTab(middle.id, { displayUrl: "https://b.example/routed", title: "Routed" });
+  store.closeTab(middle.id);
+  assert.deepEqual(urls(), ["https://a.example/", "https://c.example/"]);
+  store.reopenTab();
+  assert.deepEqual(urls(), ["https://a.example/", "https://b.example/routed", "https://c.example/"]);
+  const back = useBrowserStore.getState().tabs[1];
+  assert.equal(useBrowserStore.getState().activeTabId, back.id);
+  assert.equal(back.title, "Routed");
+  store.goBack(back.id);
+  assert.deepEqual(urls()[1], "https://b.example/");
+  // Nothing left to bring back.
+  store.reopenTab();
+  assert.equal(useBrowserStore.getState().tabs.length, 3);
+});
+
+test("tabs closed together come back one at a time, latest first, and the last one reopens the panel", () => {
+  startWith("https://a.example/", "https://b.example/");
+  const store = useBrowserStore.getState();
+  for (const tab of useBrowserStore.getState().tabs) store.closeTab(tab.id);
+  assert.equal(useBrowserStore.getState().open, false);
+  store.reopenTab();
+  assert.equal(useBrowserStore.getState().open, true);
+  assert.deepEqual(urls(), ["https://b.example/"]);
+  store.reopenTab();
+  assert.deepEqual(urls(), ["https://a.example/", "https://b.example/"]);
+});
+
+test("blank tabs, tabs closed by Studio and cleared ones can't be reopened; each chat reopens its own", () => {
+  startWith("https://a.example/");
+  const store = useBrowserStore.getState();
+  store.newTab();
+  store.closeTab(useBrowserStore.getState().activeTabId ?? "");
+  store.openUrl("https://b.example/", { newTab: true });
+  store.closeTab(useBrowserStore.getState().activeTabId ?? "", true);
+  assert.equal(useBrowserStore.getState().closed.length, 0);
+
+  const chat = useBrowserStore.getState().chat;
+  store.openUrl("https://c.example/", { newTab: true });
+  store.closeTab(useBrowserStore.getState().activeTabId ?? "");
+  store.showChat("single:other");
+  store.reopenTab();
+  assert.ok(!urls().includes("https://c.example/"));
+  store.showChat(chat);
+  store.forgetClosedTabs();
+  store.reopenTab();
+  assert.ok(!urls().includes("https://c.example/"));
+});
+
+test("a closed file keeps its bytes to reopen with; a big one is let go", async () => {
+  startWith();
+  const store = useBrowserStore.getState();
+  store.openFile({ blob: new Blob(["notes"]), name: "a.txt", key: "chat/a.txt" });
+  store.closeTab(useBrowserStore.getState().activeTabId ?? "");
+  store.reopenTab();
+  const tab = useBrowserStore.getState().tabs.at(-1);
+  const entry = tab && currentEntry(tab);
+  assert.ok(entry?.kind === "file");
+  assert.equal(await browserFile(entry.fileId)?.text(), "notes");
+  // Opening it from the chat again finds this tab.
+  store.openFile({ blob: new Blob(["notes"]), name: "a.txt", key: "chat/a.txt" });
+  assert.equal(useBrowserStore.getState().tabs.filter((other) => currentEntry(other).kind === "file").length, 1);
+
+  store.openFile({ blob: new Blob([new Uint8Array(11 * 1024 * 1024)]), name: "big.bin", key: "chat/big.bin" });
+  const big = useBrowserStore.getState().tabs.find((other) => other.title === "big.bin");
+  const bigEntry = big && currentEntry(big);
+  store.closeTab(big?.id ?? "");
+  assert.equal(useBrowserStore.getState().closed.length, 0);
+  assert.equal(browserFile(bigEntry?.kind === "file" ? bigEntry.fileId : ""), undefined);
+});
+
+test("the bookmark key does nothing on a file, rather than bookmarking the next page shown", () => {
+  startWith("https://a.example/");
+  const store = useBrowserStore.getState();
+  const before = store.bookmarkSequence;
+  store.openFile({ blob: new Blob(["x"]), name: "app.py", key: "chat/app.py" });
+  store.bookmarkPage();
+  assert.equal(useBrowserStore.getState().bookmarkSequence, before);
+  store.activateTab(useBrowserStore.getState().tabs[0].id);
+  store.bookmarkPage();
+  assert.equal(useBrowserStore.getState().bookmarkSequence, before + 1);
+});

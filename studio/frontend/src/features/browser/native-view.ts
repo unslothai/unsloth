@@ -267,9 +267,11 @@ function onNativeEvent(event: NativeEvent): void {
     case "title":
       store.updateTab(tab.id, { title: event.title });
       page(tab.id).title = event.title;
-      history.recordVisit(tab.displayUrl ?? currentEntryUrl(tab), event.title, temporary);
+      titleSettled(tab.id, event.title, temporary);
       break;
     case "url":
+      // A router's move. Its page may still be loading, which records it as it ends.
+      if (!tab.loading && event.url.split("#")[0] !== shownUrl(tab).split("#")[0]) history.recordVisit(event.url, tab.title, temporary);
       store.updateTab(tab.id, { displayUrl: event.url, ...leftOpenedPage(tab, event.url) });
       page(tab.id).url = event.url;
       remember(tab.id, event.url);
@@ -369,6 +371,26 @@ function prompt(message: string, action: { label: string; onClick: () => void })
 function remember(tabId: string, url: string): void {
   const entry = views.get(tabId);
   if (entry !== undefined && /^https?:/i.test(url)) resume.set(tabId, { entry, url });
+}
+
+// Longer than the app's address poll (URL_POLL in browser_webview.rs): a router's new title can arrive
+// before its new address, and would rename the page it left.
+const TITLE_SETTLE_MS = 1000;
+const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function titleSettled(tabId: string, title: string, temporary: boolean): void {
+  clearTimeout(titleTimers.get(tabId));
+  titleTimers.set(
+    tabId,
+    setTimeout(() => {
+      titleTimers.delete(tabId);
+      const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
+      if (!tab || tab.title !== title || currentEntry(tab).kind !== "web") return;
+      const history = useBrowserHistoryStore.getState();
+      const url = shownUrl(tab);
+      if (!history.retitleVisit(url, title, temporary)) history.recordVisit(url, title, temporary);
+    }, TITLE_SETTLE_MS),
+  );
 }
 
 function shownUrl(tab: BrowserTab): string {

@@ -11,7 +11,7 @@ test("the editor preview is a browser tab, opened once per chat", () => {
   assert.match(readSrc("features/browser/internal-pages.tsx"), /if \(page === "editor"\) return <EditorPage tabId=\{tabId\} \/>;/);
   assert.match(readSrc("features/browser/tab-session.ts"), /\["history", "downloads", "bookmarks", "editor"\] satisfies InternalPage\[\]/);
   const toggle = readSrc("features/browser/editor-preview-tab.ts");
-  assert.match(toggle, /if \(state\.open && front && isEditorPreviewTab\(front\)\) \{\s*state\.closeTab\(front\.id\);/);
+  assert.match(toggle, /if \(state\.open && front && isEditorPreviewTab\(front\)\) \{\s*state\.closeTab\(front\.id, true\);/);
   assert.match(toggle, /state\.openInternal\("editor"\);/);
   assert.match(toggle, /return entry\.kind === "internal" && entry\.page === "editor";/);
 });

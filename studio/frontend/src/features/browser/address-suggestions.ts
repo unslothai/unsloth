@@ -35,6 +35,11 @@ export function bareUrl(url: string): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^www\./i, "");
 }
 
+/** One key for the ways an address is written: its scheme, "www." and a trailing slash aside. */
+function sameAddress(url: string): string {
+  return bareUrl(url).replace(/\/$/, "").toLowerCase();
+}
+
 function tokens(query: string): string[] {
   return query.toLowerCase().split(/\s+/).filter(Boolean);
 }
@@ -92,12 +97,8 @@ export function addressSuggestions(
       url: item.url,
       icon: item.icon,
     });
-    seen.add(bareUrl(item.url));
+    seen.add(sameAddress(item.url));
   }
-  const resolved = resolveAddress(text, engine);
-  if (resolved && resolved !== SEARCH_ENGINES[engine].searchUrl(text))
-    out.push({ kind: "go", url: resolved });
-  else if (resolved) out.push({ kind: "search", query: text, url: resolved });
   const recent = [...history].sort(
     (a, b) => (b.visitedAt ?? 0) - (a.visitedAt ?? 0),
   );
@@ -108,9 +109,23 @@ export function addressSuggestions(
     ].map((page) => ({ ...page, title: page.title || bareUrl(page.url) })),
   );
   pages.sort((a, b) => b.value + b.item.bonus - (a.value + a.item.bonus));
+  const resolved = resolveAddress(text, engine);
+  if (resolved && resolved !== SEARCH_ENGINES[engine].searchUrl(text)) {
+    // A page already known by this address shows its name, in one row rather than two.
+    const key = sameAddress(resolved);
+    const known = seen.has(key)
+      ? undefined
+      : pages.find(({ item }) => sameAddress(item.url) === key && item.title !== bareUrl(item.url))?.item;
+    seen.add(key);
+    out.push(
+      known
+        ? { kind: "page", title: known.title, url: resolved, ...(known.icon ? { icon: known.icon } : {}) }
+        : { kind: "go", url: resolved },
+    );
+  } else if (resolved) out.push({ kind: "search", query: text, url: resolved });
   for (const { item } of pages) {
     if (out.length >= MAX_TOTAL) break;
-    const key = bareUrl(item.url);
+    const key = sameAddress(item.url);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({

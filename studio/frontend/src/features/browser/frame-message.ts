@@ -18,7 +18,8 @@ export type FrameMessage =
   | { type: "download"; name: string; url: string; askFirst?: true }
   | { type: "loaded"; title: string; favicon: string | null }
   | { type: "title"; title: string }
-  | { type: "url"; url: string }
+  /** `pushed`: the reader moved to it, so it is a visit; otherwise the page only rewrote its address. */
+  | { type: "url"; url: string; pushed?: true }
   | { type: "reload" | "back" | "forward" }
   | { type: "scroll"; x: number; y: number }
   | { type: "history"; back: boolean; forward: boolean }
@@ -218,7 +219,7 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
     case "external":
     case "url": {
       const url = text(message.url, MAX_URL_CHARS);
-      return url ? { type: message.type, url } : null;
+      return url ? { type: message.type, url, ...(message.pushed === true && { pushed: true }) } : null;
     }
     case "download": {
       const name = fileName(message.name);

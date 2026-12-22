@@ -48,3 +48,14 @@ test("matches split out for bolding, regex characters taken literally", () => {
   assert.deepEqual(splitMatches("Unsloth - unsloth.ai", "unsl"), ["", "Unsl", "oth - ", "unsl", "oth.ai"]);
   assert.deepEqual(splitMatches("a+b (c)", "+b ("), ["a", "+b", " ", "(", "c)"]);
 });
+
+test("a known page typed by its address is one row, with its name and the address Enter opens", () => {
+  const got = addressSuggestions("example.com", {
+    ...base,
+    history: [
+      { url: "https://example.com/", title: "Example Domain", visitedAt: 2 },
+      { url: "http://www.example.com", title: "Example Domain", visitedAt: 1 },
+    ],
+  });
+  assert.deepEqual(got, [{ kind: "page", title: "Example Domain", url: "https://example.com" }]);
+});

@@ -34,6 +34,7 @@ import {
   PinOffIcon,
   PlusSignIcon,
   Refresh01Icon,
+  UndoIcon,
   VolumeHighIcon,
   VolumeMute02Icon,
 } from "@hugeicons/core-free-icons";
@@ -189,6 +190,7 @@ export function TabMenuItems({
   const t = useT();
   const navigate = useNavigate();
   const tabs = useBrowserStore(useShallow(chatTabs));
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   const url = (tab && tabAddress(tab)) ?? pinned?.url ?? null;
   const pinnedId = pinned?.id ?? tab?.pinnedId ?? null;
   const index = tab ? tabs.findIndex((other) => other.id === tab.id) : -1;
@@ -292,6 +294,11 @@ export function TabMenuItems({
       strip && tab && index >= 0 && index < tabs.length - 1 ? (
         <Row key="closeRight" P={P} icon={Cancel01Icon} onSelect={() => store.closeTabsToRight(tab.id)}>
           {t("browser.tabMenu.closeRight")}
+        </Row>
+      ) : null,
+      strip && canReopen ? (
+        <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={() => store.reopenTab()}>
+          {t("browser.tabMenu.reopenClosed")}
         </Row>
       ) : null,
     ],

@@ -19,7 +19,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
-import { hostOf } from "./address";
+import { displayAddress, hostOf } from "./address";
 import { useBrowserAgentStore } from "./agent/agent-store";
 import { useBrowserAgentDisabled } from "./agent/composer-toggle";
 import { type HistoryItem, useBrowserHistoryStore } from "./history-store";
@@ -420,7 +420,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
                     {item.title || hostOf(item.url)}
                   </span>
                   <span className="block truncate text-ui-13 text-muted-foreground">
-                    {t("browser.website")}
+                    {displayAddress(item.url, true)}
                   </span>
                 </span>
                 <span className="shrink-0 text-ui-13 tabular-nums text-muted-foreground">

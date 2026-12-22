@@ -39,6 +39,7 @@ export type ShortcutId =
   | "switchToExport"
   | "findInPage"
   | "newBrowserTab"
+  | "reopenBrowserTab"
   | "toggleBrowserFullView"
   | "toggleEditorPreview"
   | "openSidePanelPlan"
@@ -188,6 +189,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("findInPage", "Mod+KeyF"),
   // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
+  // A web browser keeps this one for its own tabs; the desktop app and the tab menu reopen the panel's.
+  def("reopenBrowserTab", "Mod+Shift+KeyT"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),
   // macOS only: off macOS Ctrl+Alt is AltGr, which types characters on many layouts.
@@ -317,6 +320,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   ]),
   group("browsers", [
     "newBrowserTab",
+    "reopenBrowserTab",
     "toggleBrowserFullView",
     "toggleEditorPreview",
     "openSidePanelPlan",

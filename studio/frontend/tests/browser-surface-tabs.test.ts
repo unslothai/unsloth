@@ -78,7 +78,10 @@ test("a reload keeps Studio view tabs, a research tab with its run id; unknown v
 test("Studio views hide the address bar and bookmarks, which are for pages", () => {
   const panel = readFileSync(new URL("../src/features/browser/browser-panel.tsx", import.meta.url), "utf8");
   assert.match(panel, /\(floating \|\| surfaceShown\) && "!hidden"/);
-  assert.match(panel, /floatingFileControls \|\| floating \|\| surfaceShown \? null : \(\s*<BookmarksBar/);
+  // Not the new tab: the toolbar's default is to show there.
+  assert.match(panel, /floatingFileControls \|\| floating \|\| activeEntry\?\.kind === "surface" \? null : \(\s*<BookmarksBar/);
+  // With the toolbar hidden its Downloads button has nowhere to point, so a finished file is a toast.
+  assert.match(panel, /<WebToolbar tab=\{activeTab\} visible=\{active && !floating && !surfaceShown\} \/>/);
 });
 
 test("the header's corner button opens the side panel and run settings sit where the browser button was", () => {
@@ -161,7 +164,7 @@ test("the panel button keeps its place as the panel or run settings open", () =>
 test("To-dos live in Activity, Research opens from its run, and empty views stay off the grid", () => {
   assert.match(readSrc("features/browser/surfaces.ts"), /export const SURFACE_ORDER: readonly SurfaceId\[\] = \["activity", "files", "edits", "side"\];/);
   const activity = readSrc("features/chat/components/activity.tsx");
-  assert.match(activity, /\{plan \? <PlanSection items=\{plan\} \/> : null\}/);
+  assert.match(activity, /\{plan \? <PlanSection items=\{plan\} running=\{planRunning\} \/> : null\}/);
   const surfaces = readSrc("features/chat/workspace-surfaces.tsx");
   assert.match(surfaces, /return tools \|\| plan \|\| research \? ACTIVITY : null;/);
   assert.match(surfaces, /useShortcut\("openSidePanelPlan", openView\(ACTIVITY\), viewShortcut\(plan\)\);/);

@@ -34,7 +34,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
-  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "typedTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
+  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
   { currentEntry, isEditorPreviewTab },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
@@ -99,6 +99,7 @@ test("the editor preview tab stays mounted past the mounted tab limit, as its li
   assert.ok(mounted.includes(editor));
   assert.ok(liveTabIds(mounted, tabs(), pages[pages.length - 1]).has(editor));
   useBrowserStore.getState().navigate(editor, { url: "https://e.example/" });
+  useBrowserStore.getState().updateTab(editor, { loading: false });
   assert.ok(!visit([editor, ...pages]).includes(editor));
 });
 
@@ -318,4 +319,23 @@ test("scripted editing cannot claim typing but keyboard editors and paste can", 
   for (const timer of timers) timer();
   document.execCommand();
   assert.equal(notices.length, 4);
+});
+
+test("pages still loading stay behind the shown one, so switching tabs doesn't stop a download", () => {
+  const ids = openTabs(["https://file.example/", "https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/", "https://e.example/"]);
+  const [file, ...pages] = ids;
+  useBrowserStore.getState().updateTab(file, { loading: true });
+  const mounted = visit(ids);
+  const shown = pages.at(-1) ?? "";
+  assert.ok(liveTabIds(mounted, tabs(), shown).has(file));
+  // Loaded, it counts as an ordinary page again.
+  useBrowserStore.getState().updateTab(file, { loading: false });
+  assert.ok(!liveTabIds(mounted, tabs(), shown).has(file));
+});
+
+test("only the latest three loading pages stay", () => {
+  const ids = openTabs(["https://1.example/", "https://2.example/", "https://3.example/", "https://4.example/", "https://5.example/"]);
+  for (const id of ids.slice(0, 4)) useBrowserStore.getState().updateTab(id, { loading: true });
+  const live = liveTabIds(ids, tabs(), ids[4]);
+  assert.deepEqual(ids.slice(1, 4).map((id) => live.has(id)), [true, true, true]);
 });

@@ -657,3 +657,35 @@ test("the resource monitor raised over the dialog a layered page opens in is not
     Object.assign(section, { previousElementSibling: undefined });
   }
 });
+
+test("a router's page is a visit of its own, and its early title doesn't rename the page before it", async () => {
+  useBrowserStore.getState().openUrl("https://app.example/a");
+  const stop = startNativeViews();
+  try {
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId ?? "";
+    const seen = globalThis as {
+      nativeViewListener?: (event: { payload: unknown }) => void;
+      nativeViewVisits?: { url: string }[];
+      nativeViewTitles?: Map<string, string>;
+    };
+    const { nativeViewListener: listener } = seen;
+    const from = seen.nativeViewVisits?.length ?? 0;
+    const send = (payload: Record<string, unknown>) => listener?.({ payload: { tabId, ...payload } });
+    send({ kind: "load", url: "https://app.example/a", loading: true });
+    send({ kind: "title", title: "A" });
+    send({ kind: "load", url: "https://app.example/a", loading: false });
+    // The app polls the address, so the new title comes first.
+    send({ kind: "title", title: "B" });
+    send({ kind: "url", url: "https://app.example/b" });
+    send({ kind: "url", url: "https://app.example/b#part" });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.deepEqual(seen.nativeViewVisits?.slice(from).map(({ url }) => [url, seen.nativeViewTitles?.get(url)]), [
+      ["https://app.example/a", "A"],
+      ["https://app.example/b", "B"],
+    ]);
+  } finally {
+    stop();
+  }
+});

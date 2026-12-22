@@ -14,7 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -119,17 +119,18 @@ import {
   memo,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
+import { displayAddress, fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
 import { OtherSurfaceError, canPrintFrames, printPage, screenshotPage } from "./capture";
 import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -189,7 +190,7 @@ import {
   pageDownload,
   useBrowserStore,
 } from "./store";
-import { sendFrameCommand, useFrameAvailable } from "./page-frame";
+import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
 import { type SurfaceId, useSurfaceViews } from "./surfaces";
 import { NewTabSearchContext } from "./new-tab-search";
 import { TabView } from "./tab-view";
@@ -202,28 +203,6 @@ function tabAddress(tab: BrowserTab | undefined): string {
   if (entry.kind === "web") return tab.displayUrl ?? entry.url;
   if (entry.kind === "file") return entry.name;
   return "";
-}
-
-// Bidi controls can reverse the text after them, making one site's path read like another's.
-const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** Display address: no scheme/trailing slash, site+path unless full; punycode host, no credentials. */
-export function displayAddress(address: string, full: boolean): string {
-  if (!/^https?:\/\//i.test(address)) return address;
-  let shown: string;
-  try {
-    const url = new URL(address);
-    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
-  } catch {
-    shown = address.replace(/^https?:\/\//i, "");
-  }
-  shown = shown.replace(/\/$/, "");
-  try {
-    shown = decodeURI(shown);
-  } catch {
-    // Show it encoded.
-  }
-  return shown.replace(BIDI_CONTROLS, "");
 }
 
 /** "invoice_INV-6-1.pdf" -> "Invoice Inv 6 1", as the file button shows it. */
@@ -444,6 +423,8 @@ function useTabTitle() {
 function NewTabContextMenu({ children }: { children: ReactNode }) {
   const t = useT();
   const newTabShortcut = useShortcutLabel("newBrowserTab");
+  const reopenShortcut = useShortcutLabel("reopenBrowserTab");
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   return (
     <ContextMenu>
       {/* A box-less span: IconButton passes no handlers on, and the right-click bubbles to here. */}
@@ -458,6 +439,14 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         <SurfaceContextItem id="activity" />
         <SurfaceContextItem id="files" />
         <SurfaceContextItem id="edits" />
+        {canReopen ? (
+          <ContextMenuItem onSelect={() => useBrowserStore.getState().reopenTab()}>
+            <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
+            {t("browser.tabMenu.reopenClosed")}
+            {/* A web browser takes the key for its own tabs. */}
+            {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
+          </ContextMenuItem>
+        ) : null}
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -883,6 +872,10 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
+  // Suggestions wait for a change: focusing the bar only selects the page's own address.
+  const [typed, setTyped] = useState(false);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
   // Typing a local address is what lets it open: never a link, a redirect or the agent.
   function openTypedUrl(url: string) {
@@ -920,7 +913,7 @@ function AddressBar({
   // Read when the text changes, not subscribed: history writes on every page load.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the typed text is the trigger
   const suggestions = useMemo(() => {
-    if (!hero || !editing) return [];
+    if (!editing || !typed) return [];
     const state = useBrowserStore.getState();
     const tabs = chatTabs(state).flatMap((candidate) => {
       const entry = currentEntry(candidate);
@@ -934,7 +927,7 @@ function AddressBar({
       history: useBrowserHistoryStore.getState().history,
       engine,
     });
-  }, [hero, editing, value, engine]);
+  }, [editing, typed, value, engine]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new list starts unpicked
   useEffect(() => setPicked(-1), [suggestions]);
   const runSuggestion = (suggestion: AddressSuggestion) => {
@@ -947,6 +940,91 @@ function AddressBar({
     go(suggestion.url);
   };
 
+  const open = suggestions.length > 0;
+  const list = (
+    <AddressSuggestionList
+      id={listId}
+      query={value}
+      suggestions={suggestions}
+      picked={picked}
+      onPick={setPicked}
+      onRun={runSuggestion}
+    />
+  );
+  const pill = (
+    <div
+      ref={pillRef}
+      className={cn(
+        "flex items-center gap-0.5 rounded-full transition-colors",
+        hero ? "h-[calc(52px*var(--ui-space-scale,1))] px-4" : "h-8 pl-1 pr-1",
+        URLBAR,
+      )}
+    >
+      {/* Icons step aside while typing and come back after. */}
+      {hero ? (
+        <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} aria-hidden={true} className="me-1.5 size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground" />
+      ) : editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
+      <div className="relative min-w-0 flex-1">
+        <input
+          ref={inputRef}
+          value={shown}
+          onChange={(event) => {
+            setEditing(true);
+            setTyped(true);
+            setValue(event.target.value);
+          }}
+          onFocus={(event) => {
+            setValue(address);
+            setTyped(false);
+            setEditing(true);
+            event.currentTarget.select();
+          }}
+          onBlur={() => setEditing(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setValue(address);
+              event.currentTarget.blur();
+            }
+            if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestions.length > 0) {
+              event.preventDefault();
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setPicked((at) => {
+                const next = at + step;
+                return next < -1 ? suggestions.length - 1 : next >= suggestions.length ? -1 : next;
+              });
+            }
+          }}
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open && picked >= 0 ? `${listId}-${picked}` : undefined}
+          placeholder={t("browser.addressPlaceholder")}
+          aria-label={t("browser.addressPlaceholder")}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          className={cn(
+            // pb-px: the UI font's lowercase sits low in its line box.
+            "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
+            hero ? "h-10 ps-1 text-ui-16" : "h-8 text-ui-12p5",
+            !hero && (editing ? "ps-2.5" : "ps-0"),
+            // The input keeps the full URL, so focusing never changes its text or selection.
+            !editing && address && "text-transparent",
+          )}
+        />
+        {!editing && address ? (
+          <span
+            aria-hidden={true}
+            className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 pb-px text-ui-12p5 text-foreground"
+          >
+            <span className="truncate">{displayAddress(address, showFullUrl)}</span>
+          </span>
+        ) : null}
+      </div>
+      {editing || hero ? null : actions}
+    </div>
+  );
   return (
     <form
       className={hero ? "relative w-full" : "min-w-0 flex-1"}
@@ -961,82 +1039,34 @@ function AddressBar({
         if (url) go(url);
       }}
     >
-      <div
-        className={cn(
-          "flex items-center gap-0.5 rounded-full transition-colors",
-          hero ? "h-[calc(52px*var(--ui-space-scale,1))] px-4" : "h-8 pl-1 pr-1",
-          URLBAR,
-        )}
-      >
-        {/* Icons step aside while typing and come back after. */}
-        {hero ? (
-          <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} aria-hidden={true} className="me-1.5 size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground" />
-        ) : editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
-        <div className="relative min-w-0 flex-1">
-          <input
-            ref={inputRef}
-            value={shown}
-            onChange={(event) => {
-              setEditing(true);
-              setValue(event.target.value);
-            }}
-            onFocus={(event) => {
-              setValue(address);
-              setEditing(true);
-              event.currentTarget.select();
-            }}
-            onBlur={() => setEditing(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setValue(address);
-                event.currentTarget.blur();
-              }
-              if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestions.length > 0) {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                setPicked((at) => {
-                  const next = at + step;
-                  return next < -1 ? suggestions.length - 1 : next >= suggestions.length ? -1 : next;
-                });
-              }
-            }}
-            role={hero ? "combobox" : undefined}
-            aria-expanded={hero ? suggestions.length > 0 : undefined}
-            aria-autocomplete={hero ? "list" : undefined}
-            placeholder={t(hero ? "browser.surfaces.searchPlaceholder" : "browser.addressPlaceholder")}
-            aria-label={t("browser.addressPlaceholder")}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            className={cn(
-              // pb-px: the UI font's lowercase sits low in its line box.
-              "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
-              hero ? "h-10 ps-1 text-ui-16" : "h-8 text-ui-12p5",
-              !hero && (editing ? "ps-2.5" : "ps-0"),
-              // The input keeps the full URL, so focusing never changes its text or selection.
-              !editing && address && "text-transparent",
-            )}
-          />
-          {!editing && address ? (
-            <span
-              aria-hidden={true}
-              className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 pb-px text-ui-12p5 text-foreground"
-            >
-              <span className="truncate">{displayAddress(address, showFullUrl)}</span>
-            </span>
+      {hero ? (
+        <>
+          {pill}
+          {open ? (
+            <div className="absolute inset-x-0 top-[calc(100%+6px)] z-30 rounded-[calc(20px*var(--ui-space-scale,1))] border border-border/70 bg-popover p-1.5 text-popover-foreground shadow-lg">
+              {list}
+            </div>
           ) : null}
-        </div>
-        {editing || hero ? null : actions}
-      </div>
-      {suggestions.length > 0 ? (
-        <AddressSuggestionList
-          query={value}
-          suggestions={suggestions}
-          picked={picked}
-          onPick={setPicked}
-          onRun={runSuggestion}
-        />
-      ) : null}
+        </>
+      ) : (
+        <Popover open={open}>
+          <PopoverAnchor asChild={true}>{pill}</PopoverAnchor>
+          {/* Portaled like the toolbar's menus, so it clears the page below, a desktop view included. */}
+          <PopoverContent
+            role={undefined}
+            align="start"
+            sideOffset={6}
+            collisionBoundary={pillRef.current?.closest('[data-slot="browser-panel"]') ?? undefined}
+            collisionPadding={8}
+            // Focus stays in the bar, before and after.
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            className="browser-menu w-[max(var(--radix-popover-trigger-width),min(30rem,var(--radix-popover-content-available-width)))] gap-0 rounded-xl p-1.5"
+          >
+            {list}
+          </PopoverContent>
+        </Popover>
+      )}
       <AlertDialog open={pendingLanUrl !== null} onOpenChange={(open) => { if (!open) setPendingLanUrl(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1083,12 +1113,14 @@ function Matched({ text, query, className }: { text: string; query: string; clas
 }
 
 function AddressSuggestionList({
+  id,
   query,
   suggestions,
   picked,
   onPick,
   onRun,
 }: {
+  id: string;
   query: string;
   suggestions: AddressSuggestion[];
   picked: number;
@@ -1098,16 +1130,18 @@ function AddressSuggestionList({
   const t = useT();
   return (
     <div
+      id={id}
       role="listbox"
       aria-label={t("browser.surfaces.suggestions")}
       data-address-suggestions=""
-      className="absolute inset-x-0 top-[calc(100%+6px)] z-30 flex flex-col gap-px rounded-[calc(20px*var(--ui-space-scale,1))] border border-border/70 bg-popover p-1.5 text-popover-foreground shadow-lg"
+      className="flex flex-col gap-px"
     >
       {suggestions.map((suggestion, index) => {
         const key = suggestion.kind === "tab" ? `tab:${suggestion.tabId}` : `${suggestion.kind}:${suggestion.url}`;
         return (
           <div
             key={key}
+            id={`${id}-${index}`}
             role="option"
             tabIndex={-1}
             aria-selected={index === picked}
@@ -1506,6 +1540,17 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
+  // A desktop view's markup stays in its engine; a framed page hands over a copy, as for printing.
+  const savable = pageSave !== undefined || (showsWebPage(tab) && !tab?.pageError && !nativePage(tab));
+  const save = async () => {
+    if (pageSave) return saveBrowserDownload(pageSave);
+    const entry = tab && currentEntry(tab);
+    if (!tab || !webUrl || entry?.kind !== "web") return;
+    const page = cachedPage(entry);
+    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? page.html : null);
+    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary);
+    else toast.error(t("linkMenu.saveFailed"));
+  };
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
   const toolbarMode = useBrowserPrefsStore((state) => state.bookmarksToolbar);
   // The star's editor opens as the menu closes; focus going back to the menu button would shut it.
@@ -1602,8 +1647,8 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
             {t("browser.openExternal")}
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={!pageSave}
-            onSelect={() => pageSave && void saveBrowserDownload(pageSave)}
+            disabled={!savable}
+            onSelect={() => void save()}
           >
             {t("browser.downloads.savePage")}
           </DropdownMenuItem>
@@ -2688,10 +2733,18 @@ const MAX_MOUNTED_TABS = 4;
 // Hidden pages share the chat's thread; keep only one ordinary page and three drafts.
 const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
+// Put away mid-load, a page's request stops, and with it a download.
+const MAX_LOADING_PAGES = 3;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
+}
+
+/** The pages still loading behind the shown one, latest first. */
+function loadingTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
+  const loading = new Set(tabs.filter((tab) => tab.loading && tab.id !== activeTabId && currentEntry(tab).kind === "web").map((tab) => tab.id));
+  return new Set([...mounted].reverse().filter((id) => loading.has(id)).slice(0, MAX_LOADING_PAGES));
 }
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
@@ -2700,6 +2753,7 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
   const kept = new Set(
     tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
   );
+  for (const id of loadingTabIds(mounted, tabs, activeTabId)) kept.add(id);
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
   return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
@@ -2707,12 +2761,13 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
   const typed = typedTabIds(tabs, activeTabId);
+  const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
   for (const id of [...mounted].reverse()) {
     const tab = byId.get(id);
     if (!tab) continue;
-    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id)) {
+    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id) && !loading.has(id)) {
       if (hiddenWeb >= MAX_HIDDEN_WEB_PAGES) continue;
       hiddenWeb += 1;
     }
@@ -2891,15 +2946,16 @@ export const BrowserPanel = memo(function BrowserPanel({
         >
           {activeTab && activeEntry?.kind === "file" ? (
             floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             )
           ) : (
-            <WebToolbar tab={activeTab} visible={active} />
+            // Hidden, its Downloads button has no place to show a finished file: a toast says so instead.
+            <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
           )}
         </div>
-        {floatingFileControls || floating || surfaceShown ? null : (
+        {floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
           <BookmarksBar tab={activeTab} />
         )}
         {deviceWidth && !floating ? <DeviceBar /> : null}
