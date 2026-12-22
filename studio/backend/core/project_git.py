@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Optional
 
@@ -34,6 +34,8 @@ DRAFT_MAX_BYTES = 24 * 1024
 DRAFT_MAX_FILES = 40
 # merge --no-autostash.
 MIN_VERSION = (2, 27)
+# merge-tree --write-tree.
+MERGE_VERSION = (2, 38)
 # No local paths: a push to a folder runs that folder's hooks.
 PROTOCOLS = "https:http:ssh"
 DISCARD_NOTE = "Changes discarded in Unsloth"
@@ -471,6 +473,7 @@ class _Status:
     head: Optional[str]
     branch: Optional[str]
     upstream: Optional[str]
+    ahead: int
     behind: int
     files: dict
     new: set
@@ -487,7 +490,7 @@ def _status(repo: Repo) -> _Status:
         "--untracked-files=all",
         "--ignore-submodules=dirty",
     ).out.decode("utf-8", "surrogateescape")
-    found = _Status(None, None, None, 0, {}, set())
+    found = _Status(None, None, None, 0, 0, {}, set())
     for line in out.split("\0"):
         kind, _, rest = line.partition(" ")
         if kind == "#":
@@ -499,7 +502,7 @@ def _status(repo: Repo) -> _Status:
             elif key == "branch.upstream":
                 found.upstream = value
             elif key == "branch.ab":
-                found.behind = int(value.split(" -")[1])
+                found.ahead, found.behind = (int(part[1:]) for part in value.split())
         elif kind == "?":
             # A trailing slash is another repository inside this one.
             if not rest.endswith("/"):
@@ -664,10 +667,15 @@ def state(root: str) -> dict:
     branch = status.branch
     remote = _push_remote(repo, branch) if branch else None
     known = bool(remote) and _ref_exists(repo, f"refs/remotes/{remote}/{branch}")
-    ahead = 0
+    ahead = incoming = 0
     if remote and status.head:
         since = f"refs/remotes/{remote}/{branch}" if known else f"--remotes={remote}"
         ahead = _count(repo, "HEAD", "--not", since)
+        incoming = _count(repo, since, "--not", "HEAD") if known else 0
+    behind = status.behind
+    if status.ahead and status.upstream != f"{remote}/{branch}":
+        # It follows another branch and has work of its own, so a pull could not bring those in.
+        behind = 0
     default = _run(
         repo,
         "symbolic-ref",
@@ -692,7 +700,9 @@ def state(root: str) -> dict:
         "published": known,
         "upstream": status.upstream,
         "ahead": ahead,
-        "behind": status.behind,
+        "behind": behind,
+        "incoming": incoming,
+        "canUpdate": _version(repo.git) >= MERGE_VERSION,
         "mainBranch": bool(branch) and branch in {default, "main", "master"},
         "operation": operation(repo),
         "conflicts": sum(kind == "conflicted" for kind in status.files.values()),
@@ -777,17 +787,43 @@ def push(repo: Repo, branch: str, head: str, url: str) -> dict:
         # Git LFS uploads its files from a hook, and hooks do not run here.
         raise GitRefused("lfs_push")
     # The full name on both sides, so a branch that follows main is not pushed to main.
+    try:
+        _run(
+            repo,
+            "push",
+            "--no-follow-tags",
+            *([] if status.upstream else ["--set-upstream"]),
+            remote,
+            f"refs/heads/{branch}:refs/heads/{branch}",
+            timeout = NETWORK_SECONDS,
+            network = True,
+        )
+    except GitRefused as exc:
+        if exc.code == "rejected":
+            # So the panel can count what is there and offer to bring it in.
+            with suppress(GitRefused):
+                _fetch(repo, remote)
+        raise
+    return {"remote": remote}
+
+
+def _fetch(repo: Repo, remote: str) -> None:
+    _run(repo, "fetch", "-q", remote, timeout = NETWORK_SECONDS, network = True)
+
+
+def _move_to(repo: Repo, commit: str) -> None:
+    """Moves the branch ahead to `commit`. Git refuses before it would touch an uncommitted change."""
     _run(
         repo,
-        "push",
-        "--no-follow-tags",
-        *([] if status.upstream else ["--set-upstream"]),
-        remote,
-        f"refs/heads/{branch}:refs/heads/{branch}",
-        timeout = NETWORK_SECONDS,
+        "merge",
+        "-q",
+        "--ff-only",
+        "--no-autostash",
+        "--no-overwrite-ignore",
+        commit,
+        timeout = CHECKOUT_SECONDS,
         network = True,
     )
-    return {"remote": remote}
 
 
 def pull(repo: Repo, branch: str) -> dict:
@@ -800,20 +836,65 @@ def pull(repo: Repo, branch: str) -> dict:
     remote = repo.settings.get(f"branch.{branch}.remote", "")
     if not status.upstream or not _REMOTE_NAME.match(remote):
         raise GitRefused("no_remote")
-    _run(repo, "fetch", "-q", remote, timeout = NETWORK_SECONDS, network = True)
-    _run(
+    _fetch(repo, remote)
+    _move_to(repo, "@{upstream}")
+    return {"commits": _count(repo, "HEAD", "--not", status.head) if status.head else 0}
+
+
+def _merged(repo: Repo, ours: str, theirs: str, message: str) -> str:
+    """A commit that joins both, made without touching the folder, the index or the branch."""
+    done = _run(
         repo,
-        "merge",
-        "-q",
-        "--ff-only",
-        "--no-autostash",
-        "--no-overwrite-ignore",
-        "@{upstream}",
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        ours,
+        theirs,
         timeout = CHECKOUT_SECONDS,
+        check = False,
         network = True,
     )
-    after = _status(repo).head
-    return {"commits": _count(repo, after, "--not", status.head) if status.head and after else 0}
+    tree, *paths = done.out.decode("utf-8", "replace").rstrip("\0").split("\0")
+    if done.code == 1:
+        raise GitRefused("merge_conflicts", paths = paths)
+    if done.code != 0:
+        raise _refusal(done.err)
+    signed = _run(repo, "config", "--type=bool", "--get", "commit.gpgsign", check = False).text
+    return _run(
+        repo,
+        "commit-tree",
+        tree,
+        *("-p", ours, "-p", theirs),
+        *(["-S"] if signed == "true" else []),
+        *("-m", message),
+    ).text
+
+
+def update(repo: Repo, branch: str, head: str) -> dict:
+    """Joins the pushed copy of this branch with the commits made here. A conflict changes nothing."""
+    status = _status(repo)
+    if status.branch != branch:
+        raise GitRefused("changed")
+    _expect(repo, status, head)
+    if _version(repo.git) < MERGE_VERSION:
+        raise GitRefused("diverged")
+    _checkout_ready(repo)
+    remote = _push_remote(repo, branch)
+    ref = f"refs/remotes/{remote}/{branch}"
+    if remote:
+        _fetch(repo, remote)
+    if not remote or not _ref_exists(repo, ref):
+        raise GitRefused("no_remote")
+    theirs = _run(repo, "rev-parse", ref).text
+    brought = _count(repo, theirs, "--not", head)
+    if brought and _count(repo, head, "--not", theirs):
+        note = f"Merge remote-tracking branch '{remote}/{branch}' into {branch}"
+        _move_to(repo, _merged(repo, head, theirs, note))
+    elif brought:
+        _move_to(repo, theirs)
+    return {"commits": brought}
 
 
 def _real_file(

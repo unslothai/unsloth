@@ -8844,6 +8844,11 @@ export const en = {
       pulled: "New commits pulled: {count}",
       upToDate: "Already up to date",
       diverged: "Both sides have new commits. Merge them in a terminal.",
+      update: "Update branch",
+      updateTitle: "Update {branch}?",
+      updateBody:
+        "New commits on the remote: {count}. You have new commits too, so this merges the two. If they conflict, nothing changes.",
+      createPullRequest: "Create pull request",
       pushMainTitle: "Push to {branch}?",
       pushMainBody: "This is the main branch, so others may get these commits right away.",
       history: "Commit history",
@@ -8890,7 +8895,9 @@ export const en = {
         network: "Couldn't reach the remote",
         noRemote: "This branch has no remote yet",
         shared: "Only a commit that isn't pushed can be undone",
-        rejected: "The remote has commits you don't have. Pull first.",
+        rejected: "The remote has commits you don't have. Bring them in first.",
+        mergeConflicts:
+          "Both sides changed the same lines, so nothing was merged. Merge them in a terminal.",
         overwrite: "This would overwrite your changes. Commit or discard them first.",
         branchName: "Git doesn't allow that branch name",
         tooLarge: "These files are too large to undo later. Discard fewer at a time.",

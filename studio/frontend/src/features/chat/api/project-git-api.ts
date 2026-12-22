@@ -13,6 +13,10 @@ export type GitState = {
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** Commits the pushed copy of this branch has and this one lacks. */
+  incoming: number;
+  /** This Git can merge without touching the folder. */
+  canUpdate: boolean;
   mainBranch: boolean;
   operation: string | null;
   conflicts: number;
@@ -126,6 +130,12 @@ export const gitPush = (
 
 export const gitPull = (projectId: string, branch: string) =>
   request<{ commits: number }>(projectId, "/pull", { body: { branch } });
+
+/** Merges the pushed copy of the branch in. A conflict changes nothing. */
+export const gitUpdate = (projectId: string, branch: string, head: string) =>
+  request<{ commits: number }>(projectId, "/update", {
+    body: { branch, head },
+  });
 
 export const gitDiscard = (
   projectId: string,

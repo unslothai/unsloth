@@ -68,6 +68,11 @@ class PullRequest(_Body):
     branch: Name
 
 
+class UpdateRequest(_Body):
+    branch: Name
+    head: Sha
+
+
 class SwitchRequest(_Body):
     name: Name
     create: bool = False
@@ -163,6 +168,12 @@ def push(project_id: str, body: PushRequest):
 def pull(project_id: str, body: PullRequest):
     with _writing(project_id) as repo:
         return project_git.pull(repo, body.branch)
+
+
+@router.post("/update")
+def update(project_id: str, body: UpdateRequest):
+    with _writing(project_id) as repo:
+        return project_git.update(repo, body.branch, body.head)
 
 
 @router.post("/discard")

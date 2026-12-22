@@ -23,6 +23,10 @@ pytestmark = pytest.mark.skipif(
     or project_git._version(shutil.which("git")) < project_git.MIN_VERSION,
     reason = "needs a newer git",
 )
+needs_merge_tree = pytest.mark.skipif(
+    project_git._version(shutil.which("git") or "git") < project_git.MERGE_VERSION,
+    reason = "needs git merge-tree --write-tree",
+)
 posix_only = pytest.mark.skipif(platform.system() == "Windows", reason = "runs a shell script")
 
 
@@ -410,6 +414,99 @@ def test_pull_only_moves_forward(repo):
     repo.git("commit", "-q", "--allow-empty", "-m", "More", cwd = clone)
     repo.git("push", "-q", cwd = clone)
     _refused("diverged", _do, repo, project_git.pull, "main")
+
+
+def _both_sides(repo, theirs: dict, mine: dict):
+    """The pushed copy of main and this one each have a commit of their own."""
+    bare = _remote(repo)
+    repo.git("push", "-qu", "origin", "main")
+    clone = repo.tmp / "clone"
+    repo.git("clone", "-q", str(bare), str(clone))
+    for root, files, name in ((clone, theirs, "Theirs"), (repo.root, mine, "Mine")):
+        for path, text in files.items():
+            (root / path).write_text(text)
+        repo.git("add", ".", cwd = root)
+        repo.git("commit", "-qm", name, cwd = root)
+    repo.git("push", "-q", cwd = clone)
+    return bare
+
+
+@needs_merge_tree
+def test_update_joins_both_sides_and_keeps_uncommitted_work(repo):
+    bare = _both_sides(repo, {"a.txt": "theirs\n"}, {"c.txt": "mine\n"})
+    mine = _head(repo)
+    before = project_git.state(str(repo.root))
+    assert (before["ahead"], before["incoming"]) == (1, 0)
+    # A refused push finds out what the remote has.
+    _refused("rejected", _do, repo, project_git.push, "main", mine, _url(repo))
+    found = project_git.state(str(repo.root))
+    assert (found["ahead"], found["incoming"], found["behind"]) == (1, 1, 1)
+    (repo.root / "b.txt").write_text("not committed\n")
+    repo.git("add", "b.txt")
+    _refused("changed", _do, repo, project_git.update, "main", "0" * 40)
+    _refused("changed", _do, repo, project_git.update, "other", mine)
+    assert _do(repo, project_git.update, "main", mine) == {"commits": 1}
+    assert repo.git("log", "-1", "--format=%P|%an|%s") == (
+        f"{mine} {repo.git('rev-parse', 'origin/main')}|Ada"
+        "|Merge remote-tracking branch 'origin/main' into main"
+    )
+    assert (repo.root / "a.txt").read_text() == "theirs\n"
+    assert repo.git("status", "--porcelain") == "M  b.txt"
+    assert _do(repo, project_git.update, "main", _head(repo)) == {"commits": 0}
+    _do(repo, project_git.push, "main", _head(repo), _url(repo))
+    assert repo.git("--git-dir", str(bare), "rev-parse", "main") == _head(repo)
+
+
+@needs_merge_tree
+def test_an_update_that_cannot_finish_changes_nothing(repo):
+    _both_sides(repo, {"a.txt": "theirs\n", "b.txt": "theirs\n"}, {"a.txt": "mine\n"})
+    mine = _head(repo)
+
+    def unchanged(code):
+        folder = {path.name: path.read_text() for path in repo.root.glob("*.txt")}
+        staged = repo.git("ls-files", "-s")
+        found = _refused(code, _do, repo, project_git.update, "main", mine)
+        assert (_head(repo), repo.git("ls-files", "-s")) == (mine, staged)
+        assert folder == {path.name: path.read_text() for path in repo.root.glob("*.txt")}
+        assert project_git.state(str(repo.root))["operation"] is None
+        return found.paths
+
+    assert unchanged("merge_conflicts") == ["a.txt"]
+    repo.git("checkout", "-q", "origin/main", "--", "a.txt")
+    repo.git("commit", "-qm", "Same as theirs")
+    mine = _head(repo)
+    (repo.root / "b.txt").write_text("not committed\n")
+    assert unchanged("overwrite") == ["b.txt"]
+    repo.git("checkout", "-q", "b.txt")
+    repo.git("config", "--global", "--unset", "user.email")
+    unchanged("identity")
+
+
+def test_an_older_git_says_to_use_a_terminal(repo, monkeypatch):
+    _both_sides(repo, {"a.txt": "theirs\n"}, {"c.txt": "mine\n"})
+    monkeypatch.setattr(project_git, "_version", lambda git: project_git.MIN_VERSION)
+    assert project_git.state(str(repo.root))["canUpdate"] is False
+    _refused("diverged", _do, repo, project_git.update, "main", _head(repo))
+
+
+@needs_merge_tree
+def test_update_joins_the_branchs_own_copy_and_not_the_branch_it_follows(repo):
+    _both_sides(repo, {"a.txt": "main moved\n"}, {"c.txt": "mine\n"})
+    clone = repo.tmp / "clone"
+    repo.git("switch", "-qc", "topic", "--track", "origin/main")
+    _refused("no_remote", _do, repo, project_git.update, "topic", _head(repo))
+    repo.git("commit", "-q", "--allow-empty", "-m", "Topic")
+    _do(repo, project_git.push, "topic", _head(repo), _url(repo))
+    # Main has moved, but this branch cannot simply move to it.
+    found = project_git.state(str(repo.root))
+    assert (found["upstream"], found["ahead"], found["behind"]) == ("origin/main", 0, 0)
+    repo.git("fetch", "-q", cwd = clone)
+    repo.git("switch", "-q", "topic", cwd = clone)
+    repo.git("commit", "-q", "--allow-empty", "-m", "Theirs on topic", cwd = clone)
+    repo.git("push", "-q", cwd = clone)
+    assert _do(repo, project_git.update, "topic", _head(repo)) == {"commits": 1}
+    assert repo.git("log", "-1", "--format=%s") == "Theirs on topic"
+    assert (repo.root / "a.txt").read_text() == "one\n"
 
 
 def test_addresses_are_shown_without_a_password():

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, draftedMessage, gitErrorText, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { commitBlock, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 const state = (over: Partial<GitState>): GitState => ({
   branch: "topic",
@@ -16,6 +16,8 @@ const state = (over: Partial<GitState>): GitState => ({
   upstream: "origin/topic",
   ahead: 0,
   behind: 0,
+  incoming: 0,
+  canUpdate: true,
   mainBranch: false,
   operation: null,
   conflicts: 0,
@@ -36,7 +38,9 @@ test("the branch offers the one step its remote needs", () => {
     [{}, null],
     [{ ahead: 2 }, "push"],
     [{ behind: 1 }, "pull"],
-    [{ ahead: 1, behind: 1 }, "diverged"],
+    [{ ahead: 1, behind: 1, incoming: 1 }, "update"],
+    [{ ahead: 1, behind: 1, incoming: 1, canUpdate: false }, "diverged"],
+    [{ upstream: "origin/main", ahead: 1, incoming: 1 }, "update"],
     [{ published: false, upstream: null, ahead: 1 }, "publish"],
     // A branch that follows main is published as itself, however far main has moved.
     [{ published: false, upstream: "origin/main", ahead: 1, behind: 3 }, "publish"],
@@ -45,6 +49,25 @@ test("the branch offers the one step its remote needs", () => {
     [{ operation: "merge", ahead: 1 }, null],
   ] as const)
     assert.equal(syncStep(state(over)), step, JSON.stringify(over));
+});
+
+test("a pushed branch links to GitHub's new pull request page, and nothing else does", () => {
+  const page = "https://github.com/o/r.x/pull/new/topic";
+  for (const [over, url] of [
+    [{ remoteUrl: "github.com/o/r.x" }, page],
+    [{ remoteUrl: "ssh.github.com:443/o/r.x" }, page],
+    [{ branch: "fix/a#1" }, "https://github.com/o/r/pull/new/fix/a%231"],
+    [{ remoteUrl: "gitlab.com/o/r" }, null],
+    [{ remoteUrl: "evil.test/github.com/o/r" }, null],
+    [{ remoteUrl: "github.com/o/r, evil.test/o/r" }, null],
+    [{ remoteUrl: "github.com/o/r?x=/y" }, null],
+    [{ published: false }, null],
+    [{ mainBranch: true }, null],
+    [{ ahead: 1 }, null],
+    [{ incoming: 1 }, null],
+    [{ operation: "rebase" }, null],
+  ] as const)
+    assert.equal(pullRequestUrl(state(over)), url, JSON.stringify(over));
 });
 
 test("a commit says what it waits for", () => {

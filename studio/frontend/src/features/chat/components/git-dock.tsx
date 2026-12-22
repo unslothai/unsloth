@@ -12,12 +12,15 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   ArrowDown02Icon,
   ArrowUp02Icon,
   CloudUploadIcon,
+  GitMergeIcon,
+  GitPullRequestIcon,
   SparklesIcon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
@@ -30,8 +33,14 @@ import {
   gitPull,
   gitPush,
   gitSetIdentity,
+  gitUpdate,
 } from "../api/project-git-api";
-import { commitBlock, draftedMessage, syncStep } from "../lib/git-actions";
+import {
+  commitBlock,
+  draftedMessage,
+  pullRequestUrl,
+  syncStep,
+} from "../lib/git-actions";
 import { PromptEnhanceError, askChatModel } from "../prompt-enhance";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { BranchMenu } from "./branch-menu";
@@ -332,7 +341,27 @@ function SyncButton({
   const t = useT();
   const { busy, act } = useGitAction();
   const step = syncStep(state);
-  const { branch, head, ahead, behind } = state;
+  const { branch, head, ahead, behind, incoming } = state;
+  const pullRequest = step ? null : pullRequestUrl(state);
+  if (pullRequest)
+    return (
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        data-pull-request=""
+        title={pullRequest}
+        onClick={() => openExternalLink(pullRequest)}
+        className="gap-1"
+      >
+        <HugeiconsIcon
+          icon={GitPullRequestIcon}
+          strokeWidth={2}
+          className="size-3"
+        />
+        {t("chatExtras.git.createPullRequest")}
+      </Button>
+    );
   if (!step || !branch || !head) return null;
   if (step === "diverged")
     return (
@@ -351,9 +380,11 @@ function SyncButton({
         t("chatExtras.git.pushed", { remote: state.remoteUrl ?? "" }),
       );
     });
-  const pull = () =>
+  const bringIn = () =>
     act(async () => {
-      const { commits } = await gitPull(projectId, branch);
+      const { commits } = await (step === "update"
+        ? gitUpdate(projectId, branch, head)
+        : gitPull(projectId, branch));
       toast.success(
         commits
           ? t("chatExtras.git.pulled", { count: commits })
@@ -361,7 +392,14 @@ function SyncButton({
       );
     });
   const run = () => {
-    if (step === "pull") return void pull();
+    if (step === "pull") return void bringIn();
+    if (step === "update")
+      return onAsk({
+        title: t("chatExtras.git.updateTitle", { branch }),
+        body: t("chatExtras.git.updateBody", { count: incoming }),
+        action: t("chatExtras.git.update"),
+        run: () => void bringIn(),
+      });
     if (!state.mainBranch) return void push();
     onAsk({
       title: t("chatExtras.git.pushMainTitle", { branch }),
@@ -374,8 +412,11 @@ function SyncButton({
     pull: ArrowDown02Icon,
     push: ArrowUp02Icon,
     publish: CloudUploadIcon,
+    update: GitMergeIcon,
   }[step];
-  const count = step === "pull" ? behind : step === "push" ? ahead : 0;
+  const count = { pull: behind, push: ahead, publish: 0, update: incoming }[
+    step
+  ];
   return (
     <Button
       type="button"
@@ -392,13 +433,7 @@ function SyncButton({
       ) : (
         <HugeiconsIcon icon={icon} strokeWidth={2} className="size-3" />
       )}
-      {t(
-        step === "pull"
-          ? "chatExtras.git.pull"
-          : step === "push"
-            ? "chatExtras.git.push"
-            : "chatExtras.git.publish",
-      )}
+      {t(`chatExtras.git.${step}`)}
       {count ? <span className="tabular-nums">{count}</span> : null}
     </Button>
   );
@@ -450,36 +485,41 @@ export function GitDock({
           {notes.join(" · ")}
         </p>
       ) : null}
-      <div className="flex min-w-0 items-center gap-1.5 text-ui-13 text-muted-foreground">
-        <BranchMenu
-          projectId={projectId}
-          branch={state.branch}
-          className="shrink"
-        />
-        <span
-          data-push-url=""
-          title={state.remoteUrl ?? undefined}
-          className="min-w-0 flex-1 truncate text-end text-xs"
-        >
-          {["push", "publish"].includes(syncStep(state) ?? "")
-            ? state.remoteUrl
-            : null}
-        </span>
-        <SyncButton projectId={projectId} state={state} onAsk={setQuestion} />
-        {onShowChanges && state.changed ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            data-show-changes=""
-            onClick={onShowChanges}
+      {/* The buttons take a second line before the branch name gets too short to read. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-13 text-muted-foreground">
+        <div className="flex min-w-0 grow basis-[calc(120px*var(--ui-space-scale,1))] items-center gap-1.5">
+          <BranchMenu
+            projectId={projectId}
+            branch={state.branch}
+            className="shrink"
+          />
+          <span
+            data-push-url=""
+            title={state.remoteUrl ?? undefined}
+            className="min-w-0 flex-1 truncate text-end text-xs"
           >
-            {t("chatExtras.edits.uncommitted")}
-            <span className="tabular-nums text-muted-foreground">
-              {state.changed}
-            </span>
-          </Button>
-        ) : null}
+            {["push", "publish"].includes(syncStep(state) ?? "")
+              ? state.remoteUrl
+              : null}
+          </span>
+        </div>
+        <div className="ms-auto flex min-w-0 flex-wrap justify-end gap-1.5">
+          <SyncButton projectId={projectId} state={state} onAsk={setQuestion} />
+          {onShowChanges && state.changed ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              data-show-changes=""
+              onClick={onShowChanges}
+            >
+              {t("chatExtras.edits.uncommitted")}
+              <span className="tabular-nums text-muted-foreground">
+                {state.changed}
+              </span>
+            </Button>
+          ) : null}
+        </div>
       </div>
       <GitConfirm question={question} onClose={() => setQuestion(null)} />
     </div>

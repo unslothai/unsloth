@@ -7,17 +7,32 @@ import type { GitState } from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
 
-export type SyncStep = "push" | "publish" | "pull" | "diverged";
+export type SyncStep = "push" | "publish" | "pull" | "update" | "diverged";
 
 /** What the branch and its remote need next. */
 export function syncStep(state: GitState): SyncStep | null {
   const { branch, head, remote, operation, published, ahead, behind } = state;
   if (!branch || !head || !remote || operation) return null;
   const follows = state.upstream === `${remote}/${branch}`;
-  if (follows && ahead && behind) return "diverged";
+  if (ahead && state.incoming) return state.canUpdate ? "update" : "diverged";
   if (behind && (follows || !ahead)) return "pull";
   if (!published) return "publish";
   return ahead ? "push" : null;
+}
+
+// remoteUrl has no scheme or sign-in, and joins several addresses with a comma.
+const GITHUB =
+  /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
+
+/** GitHub's page for a new pull request, once all of a branch is there. GitHub picks the target. */
+export function pullRequestUrl(state: GitState): string | null {
+  const { branch, published, mainBranch, operation } = state;
+  const repository = GITHUB.exec(state.remoteUrl ?? "");
+  if (!branch || !repository || !published || mainBranch || operation)
+    return null;
+  if (state.ahead || state.incoming) return null;
+  const name = branch.split("/").map(encodeURIComponent).join("/");
+  return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
 /** Why a commit has to wait, as the text to show. */
@@ -46,6 +61,7 @@ const ERRORS: Record<string, TranslationKey> = {
   identity: "chatExtras.git.errors.identity",
   lfs: "chatExtras.git.errors.lfs",
   lfs_push: "chatExtras.git.errors.lfsPush",
+  merge_conflicts: "chatExtras.git.errors.mergeConflicts",
   network: "chatExtras.git.errors.network",
   no_remote: "chatExtras.git.errors.noRemote",
   nothing: "chatExtras.edits.noChanges",
