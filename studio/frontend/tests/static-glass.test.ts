@@ -288,6 +288,32 @@ function desktopFrame(w: ReturnType<typeof world>) {
   };
 }
 
+test("hidden Glass stops polling and checks display scale immediately on return", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  for (let i = 0; i < 50; i++) {
+    Object.assign(document, { hidden: true });
+    fire("visibilitychange", w.html);
+    assert.equal(intervals.length, 0);
+    dpr = 2;
+    advance(1000);
+    assert.ok(engaged(w));
+    Object.assign(document, { hidden: false });
+    fire("visibilitychange", w.html);
+    fire("visibilitychange", w.html);
+    assert.equal(intervals.length, 1);
+    assert.ok(!engaged(w));
+    dpr = 1;
+    advance(1000);
+    assert.ok(engaged(w));
+  }
+  stop();
+  assert.equal(listeners.get("visibilitychange")?.size, 0);
+  assert.equal(intervals.length, 0);
+});
+
 test("the copy replaces the live blur only once the layout has held still, under the sidebar, and stop() undoes it", () => {
   const w = world();
   const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
@@ -327,6 +353,26 @@ test("any change behind the sidebar hands it back to the live blur at once, and 
   w.host.rect = { left: 0, top: 0, width: 300, height: 1000 };
   advance(300);
   assert.ok(!engaged(w), "a resized sidebar drops the stale copy at the next look");
+  stop();
+});
+
+test("scaled windows skip sidebar queries and resume after zoom returns to 1x", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  dpr = 2;
+  const query = document.querySelector;
+  try {
+    document.querySelector = () => assert.fail("unnecessary sidebar search at 2x");
+    advance(1000);
+    assert.ok(!engaged(w));
+  } finally {
+    document.querySelector = query;
+  }
+  dpr = 1;
+  advance(1000);
+  assert.ok(engaged(w));
   stop();
 });
 

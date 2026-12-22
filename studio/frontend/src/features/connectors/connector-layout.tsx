@@ -8,6 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiProviderLogo } from "@/features/chat";
+import {
+  CUSTOM_ICON_SHAPE_CLASS,
+  appIconKey,
+  useProviderIcon,
+  useProviderIconShape,
+} from "@/features/chat/stores/provider-icons-store";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -254,7 +260,15 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
 
-export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
+export function AppIcon({ connectorId, name, serverId }: {
+  connectorId?: string | null;
+  name: string;
+  serverId?: string | null;
+}) {
+  const custom = useCustomAppIcon(serverId);
+  if (custom) {
+    return <img src={custom.src} alt="" title={name} draggable={false} className={cn("size-10 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
+  }
   return (
     <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
       <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
@@ -262,12 +276,32 @@ export function AppIcon({ connectorId, name }: { connectorId?: string | null; na
   );
 }
 
-export function ConnectorLogo({ connectorId, name, className }: {
+function useCustomAppIcon(serverId: string | null | undefined) {
+  const key = serverId ? appIconKey(serverId) : null;
+  const src = useProviderIcon(key);
+  const shape = useProviderIconShape(key);
+  return src ? { src, shape } : null;
+}
+
+export function ConnectorLogo({ connectorId, name, className, serverId }: {
   connectorId?: string | null;
   name: string;
   className?: string;
+  serverId?: string | null;
 }) {
+  const custom = useCustomAppIcon(serverId);
   const src = connectorLogoSrc(connectorId);
+  if (custom) {
+    return (
+      <img
+        src={custom.src}
+        alt=""
+        title={name}
+        draggable={false}
+        className={cn("size-5 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape], className)}
+      />
+    );
+  }
   if (!src) {
     return (
       <ApiProviderLogo

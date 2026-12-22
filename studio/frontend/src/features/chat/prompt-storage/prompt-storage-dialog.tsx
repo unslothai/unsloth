@@ -92,6 +92,7 @@ import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
+import { replyModel } from "../model-switch";
 import {
   settleThreadScopedSettingsForCopy,
   threadScopedDefault,
@@ -637,10 +638,7 @@ async function loadConversationForHtml(
     title === undefined || format === "pdf"
       ? await getStoredChatThread(threadId).catch(() => undefined)
       : undefined;
-  return {
-    title: title ?? (thread?.title?.trim() || "Conversation"),
-    model: format === "pdf" ? conversationModelLabel(thread?.modelId) || undefined : undefined,
-    messages: await Promise.all(messages.map(async (msg) => {
+  const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
         content: takeDataImages(await withSandboxImages(msg.content), images),
@@ -648,6 +646,11 @@ async function loadConversationForHtml(
           content: takeDataImages(attachment?.content, images),
         })),
       };
+      // Stored records hold what the live message keeps under metadata.custom.
+      const model =
+        msg.role === "assistant"
+          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+          : undefined;
       return {
         role: String(msg.role ?? ""),
         content: stripSearchImageTokens(
@@ -656,8 +659,21 @@ async function loadConversationForHtml(
             : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
         ),
         images,
+        model: model?.name,
+        quant: model?.quant,
       };
-    })),
+    }));
+  // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
+  const repliesNamed = converted.some(
+    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
+  );
+  return {
+    title: title ?? (thread?.title?.trim() || "Conversation"),
+    model:
+      format === "pdf" && !repliesNamed
+        ? conversationModelLabel(thread?.modelId) || undefined
+        : undefined,
+    messages: converted,
   };
 }
 

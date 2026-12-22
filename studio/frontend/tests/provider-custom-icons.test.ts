@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   PROVIDER_ICONS_STORAGE_KEY,
+  appIconKey,
   isStoredIcon,
   useProviderIconsStore,
 } from "../src/features/chat/stores/provider-icons-store.ts";
@@ -48,4 +49,13 @@ test("Reset all local preferences clears connection icons", () => {
       `"${PROVIDER_ICONS_STORAGE_KEY}"`,
     ),
   );
+});
+
+test("connected apps keep their icons apart from model connections with the same id", () => {
+  const store = useProviderIconsStore.getState();
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  store.setIcon(appIconKey("abc"), png);
+  assert.equal(useProviderIconsStore.getState().icons.abc, undefined);
+  assert.equal(useProviderIconsStore.getState().icons[appIconKey("abc")], png);
+  store.forget(appIconKey("abc"));
 });

@@ -58,11 +58,15 @@ test("the picker inventory lists partial snapshots instead of dropping them", ()
 });
 
 test("the flag survives the mapping, or no row downstream could tell", () => {
-  assert.equal(
-    INVENTORY.split("partial: row.partial,").length - 1,
-    2,
-    "carried onto both cached repo shapes",
-  );
+  for (const mapper of ["toCachedGgufRepo", "toCachedModelRepo", "toLocalModelInfo"]) {
+    const start = INVENTORY.indexOf(`function ${mapper}(`);
+    assert.ok(start >= 0, mapper);
+    assert.match(
+      INVENTORY.slice(start, INVENTORY.indexOf("\n}", start)),
+      /partial: row\.partial,/,
+      `${mapper} carries the partial flag`,
+    );
+  }
 });
 
 test("a partial is marked the way the Hub marks one", () => {

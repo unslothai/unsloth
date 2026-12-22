@@ -23,6 +23,7 @@ from core.inference.message_content import message_text_with_pastes
 from core.inference.web_access_policy import normalize_website_policy
 from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
+from core.inference.remote_unsloth import tools_only_there_refusal
 from models.providers import MAX_JSON_SAFE_INTEGER
 from state import run_subscribers, unattended_runs
 from state.tool_policy import get_tool_policy, tools_off_message
@@ -294,7 +295,47 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
+def _refuse_claude_agent_via_api_key(http_request: Request | None, provider_type: Any) -> None:
+    if provider_type != "claude_agent" or http_request is None:
+        return
+    from routes.inference import _request_has_api_key
+    if _request_has_api_key(http_request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+        )
+
+
+def _run_inference(run: dict) -> dict:
+    return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _run_provider_type(run: dict) -> Any:
+    return _run_inference(run).get("providerType")
+
+
+def _refuse_tools_only_on_peer(provider: dict | None) -> None:
+    if providers_db.runs_tools_only_on_peer(provider):
+        raise HTTPException(
+            status_code = 400,
+            detail = tools_only_there_refusal(
+                provider["display_name"],
+                "Deep research runs on this computer. Pick another model for it.",
+            ),
+        )
+
+
+def _refuse_run_tools_only_on_peer(run: dict) -> None:
+    provider_id = _run_inference(run).get("providerId")
+    if provider_id:
+        _refuse_tools_only_on_peer(providers_db.get_provider(provider_id))
+
+
+def _sanitize_inference_request(
+    raw: dict[str, Any],
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
     request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
@@ -348,6 +389,7 @@ def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
         if provider is None:
             raise HTTPException(status_code = 404, detail = "Provider config not found")
         account_access.require_connection_model_allowed(provider, external_model)
+        _refuse_tools_only_on_peer(provider)
         # The saved row is the source of truth for routing, so validate against it rather than the type the client
         # sent: a self-hosted connection is stored under the backend "openai" type but surfaced as "custom" / "vllm" /
         # "ollama" / "llama_cpp", so comparing the two for equality 400s exactly the connections this path serves.
@@ -361,6 +403,7 @@ def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
                 status_code = 400,
                 detail = "Durable research requires an enabled connection whose provider supports Unsloth tools",
             )
+        _refuse_claude_agent_via_api_key(http_request, saved_provider_type)
         request["providerType"] = saved_provider_type
 
     # "model" is stringified, so a nested dict would evade the sensitive-key scan.
@@ -427,7 +470,7 @@ def _sanitize_config(
     thread: dict,
     http_request: Request = None,
 ) -> dict:
-    request = _sanitize_inference_request(payload.inferenceRequest, thread)
+    request = _sanitize_inference_request(payload.inferenceRequest, thread, http_request)
     model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
@@ -610,7 +653,9 @@ def approve_research_plan(
     current_subject: str = Depends(get_current_subject),
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
+    _refuse_run_tools_only_on_peer(run)
     try:
         db.approve(run_id, payload.planRevision, payload.planHash)
     except (db.ResearchConflictError, KeyError) as exc:
@@ -679,6 +724,7 @@ def retry_research_run(
 ):
     _require_tools_enabled()
     run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
     model_timeout = None
     website_policy = None
     inference_request = None
@@ -702,8 +748,10 @@ def retry_research_run(
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
         if payload.inferenceRequest is not None:
             inference_request = _sanitize_inference_request(
-                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}, request
             )
+    if inference_request is None:
+        _refuse_run_tools_only_on_peer(run)
     try:
         db.retry(
             run_id,

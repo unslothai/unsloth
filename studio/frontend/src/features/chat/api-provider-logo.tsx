@@ -8,6 +8,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { isCustomProviderType } from "./external-providers";
 import { providerLogoPath } from "./provider-logo-path";
 import {
+  CUSTOM_ICON_SHAPE_CLASS,
   type ProviderIconShape,
   useProviderIcon,
   useProviderIconShape,
@@ -19,12 +20,6 @@ export function apiProviderLogoSrc(
   const path = providerLogoPath(providerType);
   return path ? `${import.meta.env.BASE_URL}${path.slice(1)}` : undefined;
 }
-
-const ICON_SHAPE: Record<ProviderIconShape, string> = {
-  circle: "rounded-full object-cover",
-  rounded: "rounded-[22%] object-cover",
-  none: "object-contain",
-};
 
 interface ApiProviderLogoProps {
   providerType: string | undefined | null;
@@ -211,7 +206,7 @@ export function ApiProviderLogo({
         aria-hidden
         className={cn(
           "shrink-0",
-          ICON_SHAPE[shape ?? storedShape],
+          CUSTOM_ICON_SHAPE_CLASS[shape ?? storedShape],
           className,
         )}
       />

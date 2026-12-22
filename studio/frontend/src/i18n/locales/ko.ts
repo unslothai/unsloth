@@ -646,6 +646,12 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
   },
+  askUser: {
+    label: "질문",
+    typeOwn: "또는 직접 답변 입력",
+    skip: "건너뛰기",
+    skipMessage: "건너뛰고 알아서 정해 줘",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",
@@ -705,7 +711,7 @@ export const ko = {
   },
   managedEngines: {
     strataFullInstall: "Strata를 사용하려면 Unsloth를 전체 설치해야 합니다.",
-    useLlamaCpp: "llama.cpp 사용",
+    useLlamaCpp: "Unsloth optimized llama.cpp 사용",
     gpu: "GPU",
     gpuHelp: "사용할 GPU를 선택하세요.",
     parallelism: "멀티 GPU 모드",
@@ -911,6 +917,19 @@ export const ko = {
     availableBeforeCompaction: "압축 전 여유 공간",
     deferredMcp: "나중에 불러올 MCP 도구",
     connectors: "MCP 연결",
+    autoCompact: {
+      title: "자동 압축 시점",
+      auto: "자동",
+      inherited: "기본값 · {value}",
+      help: "낮을수록 채팅이 가벼워집니다. 오래된 메시지가 더 빨리 압축됩니다.",
+      untilCompact: "자동 압축까지 {tokens}",
+      compactsNext: "다음 메시지에서 압축됩니다",
+      compact: "압축",
+      wouldCompactNow: "지금 압축됩니다",
+      appliesTo: "적용 대상",
+      thisChat: "이 채팅만",
+      useForNewChats: "이 모델에 항상",
+    },
     memoryTitle: "이 채팅의 메모리",
     memoryLabel: "메모리 사용",
     memoryThreadDisabled: "메모리가 꺼져 있습니다.",
@@ -1142,8 +1161,6 @@ export const ko = {
     },
     navigation: {
       newChat: "새 채팅",
-      returnToChat: "채팅으로 돌아가기",
-      returnToChats: "채팅 {count}개로 돌아가기",
       chatGenerating: "생성 중",
       chatAwaitingApproval: "승인 대기 중",
       chatUnread: "읽지 않음",
@@ -1438,6 +1455,7 @@ export const ko = {
       custom: "사용자 지정 앱",
       add: "추가",
       manageApps: "연결된 앱 관리",
+      moreAppsOn: "켜져 있는 다른 앱 ({count})",
       connect: "연결",
       signIn: "로그인",
       signOut: "로그아웃",
@@ -2567,6 +2585,9 @@ export const ko = {
         ramUnknown: "가장 작은 동영상 모델은 CPU에서 약 {min} GB의 RAM이 필요하며, 더 큰 모델은 훨씬 더 많이 필요합니다.",
         performanceEstimate: "노이즈 제거 단계마다 몇 분씩 걸립니다. Wan2.1 1.3B로 3단계, 5프레임 832x480 클립을 만드는 데 16개 CPU 스레드에서 약 4분이 걸렸으며, 기본 설정의 전체 길이 클립은 몇 시간이 걸릴 수 있습니다.",
         confirmAction: "그래도 활성화",
+        claudeAgent: "Claude Agent (실험적)",
+        claudeAgentForcedOnByEnv: "UNSLOTH_CLAUDE_AGENT로 켜졌습니다.",
+        claudeAgentForcedOffByEnv: "UNSLOTH_CLAUDE_AGENT로 꺼졌습니다.",
         loadError: "개발자 모드 설정을 불러오지 못했습니다.",
         saveError: "개발자 모드 설정을 저장하지 못했습니다.",
       },
@@ -2710,6 +2731,13 @@ export const ko = {
         menuBarIconDescription:
           "macOS 메뉴 막대에 Unsloth 아이콘을 표시합니다. 숨기면 로그인 시 시작된 경우를 포함해 Unsloth는 Dock에 남아 있습니다.",
         menuBarIconSaveError: "메뉴 막대 아이콘 설정을 업데이트하지 못했습니다.",
+        hideFromDock: "Dock에서 숨기기",
+        hideFromDockDescription:
+          "Unsloth 창이 닫혀 있는 동안 Dock 아이콘과 Cmd-Tab 항목을 없애 Unsloth를 메뉴 막대에서 실행합니다. 창이 열려 있는 동안에는 다시 나타납니다.",
+        hideFromDockNeedsMenuBar:
+          "먼저 메뉴 막대에 표시를 켜세요. 메뉴 막대 아이콘이 없으면 Dock 아이콘이 Unsloth로 돌아가는 유일한 방법입니다.",
+        hideFromDockSaveError:
+          "Dock에서 숨기기 설정을 업데이트하지 못했습니다.",
         loadError: "로그인 시 실행 설정을 불러오지 못했습니다.",
         saveError: "로그인 시 실행 설정을 업데이트하지 못했습니다.",
       },
@@ -2774,7 +2802,7 @@ export const ko = {
         speedLimitDescription:
           "값을 설정하지 않으면 제한이 없습니다. 제한된 다운로드는 HTTPS를 사용합니다.",
         speedLimitNoLimit: "제한 없음",
-        speedLimitInvalid: "Mbit/s 단위의 숫자를 입력하거나 비워 두세요.",
+        speedLimitInvalid: "{unit} 단위의 숫자를 입력하거나 비워 두세요.",
         speedLimitUsesHttps: "속도 제한이 설정되어 있는 동안 다운로드는 HTTPS를 사용합니다. 50GB를 넘는 파일은 여전히 Xet을 사용하며 제한이 적용되지 않습니다.",
       },
       uploads: {
@@ -3368,7 +3396,7 @@ export const ko = {
         sharedWithSystemRam: "시스템 RAM과 공유",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
-        llamaCppBuild: "llama.cpp {backend} 빌드",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",
         ggufInference: "GGUF 모델 메모리",
         unavailable: "사용할 수 없음",
         detecting: "GPU를 확인하는 중...",
@@ -3403,25 +3431,25 @@ export const ko = {
       llamaBackend: {
         title: "GGUF 추론 엔진",
         label: "연산 백엔드",
-        description: "llama.cpp가 GGUF 모델을 실행할 때 사용하는 백엔드입니다.",
-        runningOn: "llama.cpp가 현재 {backend}에서 실행 중입니다.",
-        hint: "이 백엔드용 llama.cpp 빌드를 설치하고 업데이트 후에도 유지합니다. 자동 선택이 충돌하거나 GPU 드라이버가 지원하지 않을 때 유용합니다. 이 컴퓨터용 빌드가 있는 백엔드만 표시되며 학습에는 영향이 없습니다.",
+        description: "Unsloth optimized llama.cpp가 GGUF 모델을 실행할 때 사용하는 백엔드입니다.",
+        runningOn: "Unsloth optimized llama.cpp가 현재 {backend}에서 실행 중입니다.",
+        hint: "이 백엔드용 Unsloth optimized llama.cpp 빌드를 설치하고 업데이트 후에도 유지합니다. 자동 선택이 충돌하거나 GPU 드라이버가 지원하지 않을 때 유용합니다. 이 컴퓨터용 빌드가 있는 백엔드만 표시되며 학습에는 영향이 없습니다.",
         autoWith: "자동 ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm이 설치되어 있지 않음",
           rocmNoAccess: "GPU에 액세스할 수 없음",
-          otherRelease: "llama.cpp 업데이트 필요",
+          otherRelease: "Unsloth optimized llama.cpp 업데이트 필요",
           checkFailed: "확인할 수 없음",
           noBuild: "이 컴퓨터용 빌드 없음",
         },
         apply: "적용",
         applying: "설치 중...",
-        applyHint: "새 빌드를 내려받고 llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
-        applyHintWithSize: "{size}를 내려받고 llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
-        switchedTo: "이제 llama.cpp가 {backend}에서 실행됩니다.",
-        switchFailed: "llama.cpp 백엔드를 변경하지 못했습니다.",
+        applyHint: "새 빌드를 내려받고 Unsloth optimized llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
+        applyHintWithSize: "{size}를 내려받고 Unsloth optimized llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
+        switchedTo: "이제 Unsloth optimized llama.cpp가 {backend}에서 실행됩니다.",
+        switchFailed: "Unsloth optimized llama.cpp 백엔드를 변경하지 못했습니다.",
         switchInterrupted: "전환이 완료되기 전에 중단되었습니다.",
         envLocked: "환경 변수 UNSLOTH_LLAMA_CPP_BACKEND가 {backend}(으)로 고정했으며, 이 설정보다 우선합니다.",
         customPath: {
@@ -3429,7 +3457,7 @@ export const ko = {
           description: "직접 빌드한 llama-server를 사용합니다.",
           hint: "llama-server가 들어 있는 llama.cpp 폴더 또는 build/bin 아래에 있는 빌드를 선택하세요. 사용자 지정 런타임은 GGUF 채팅, 임베딩, 지원되는 음성 모델에 사용됩니다. 환경 변수가 계속 우선합니다.",
           automatic: "자동(번들)",
-          bundled: "Unsloth가 설치한 llama.cpp 런타임을 사용합니다.",
+          bundled: "Unsloth가 설치한 Unsloth optimized llama.cpp 런타임을 사용합니다.",
           active: "다음 모델 로드부터 사용자 지정 llama-server를 사용합니다.",
           environmentManaged: "{variable} 환경 변수로 관리됩니다.",
           missingBinary: "이 폴더에서 llama-server를 더 이상 사용할 수 없습니다. 다른 폴더를 선택하거나 번들 런타임을 사용하세요.",
@@ -3451,7 +3479,7 @@ export const ko = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "관리되는 llama.cpp 설치를 찾을 수 없어 전환할 백엔드가 없습니다.",
+          notInstalled: "관리되는 Unsloth optimized llama.cpp 설치를 찾을 수 없어 전환할 백엔드가 없습니다.",
           localLink: "llama.cpp는 직접 연결한 로컬 디렉터리이므로 Unsloth가 교체하지 않습니다.",
           sourceBuild: "이 llama.cpp는 소스에서 빌드되어 여기서 백엔드를 전환할 수 없습니다.",
           customPath: "사용자 지정 llama.cpp 폴더가 선택되어 있습니다. 해당 빌드가 컴퓨팅 백엔드를 결정합니다.",
@@ -3460,7 +3488,7 @@ export const ko = {
             "업데이트 확인이 비활성화되어 있어(UNSLOTH_DISABLE_UPDATE_CHECK=1) 사용 가능한 백엔드를 조회하지 않습니다.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf 추론 cuda rocm hip vulkan metal cpu gpu 가속기 prebuilt 전환 엔진",
+          "Unsloth optimized llama.cpp backend gguf 추론 cuda rocm hip vulkan metal cpu gpu 가속기 prebuilt 전환 엔진",
       },
       modelMemory: {
         title: "모델 로딩",
@@ -3660,6 +3688,10 @@ export const ko = {
       configurationFlagsSuffix: "참고하세요.",
       modelNote:
         "Claude Code와 Codex에는 llama-server가 제공하는 GGUF 모델 또는 MLX 모델이 필요합니다. 다른 에이전트는 transformers 기반 모델도 사용할 수 있습니다. Unsloth에 이미 로드된 모델을 사용하려면 --model을 제거하세요.",
+      health: {
+        notDetected: "감지되지 않음",
+        terminal: "터미널에서 {agent} 설정을 확인하세요.",
+      },
       subagent: {
         title: "로컬 모델을 서브에이전트로 사용",
         description:
@@ -3668,7 +3700,7 @@ export const ko = {
         copySetupCommand: "서브에이전트 설정 명령 복사",
         usagePrompt: "그런 다음 {agent}에서 다음과 같이 입력하세요:",
         copyUsagePrompt: "서브에이전트 사용 프롬프트 복사",
-        defaultPrompt: "로컬 에이전트를 실행해 이 함수를 구현해 줘.",
+        defaultPrompt: "로컬 에이전트에게 이 함수가 어떻게 작동하는지 설명해 달라고 해 줘.",
         opencodePrompt: "@unsloth 이 테스트 실패의 원인을 찾아줘",
       },
       quickstart: {
@@ -3706,7 +3738,7 @@ export const ko = {
         persist:
           "Unsloth가 관리하는 에이전트 저장소를 실행 사이에 유지합니다.",
         asSubagent:
-          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenCode, Pi).",
+          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
         apiKey:
           "Unsloth API 키를 지정합니다(또는 UNSLOTH_API_KEY 환경 변수를 설정합니다).",
         reasoning:
@@ -3724,6 +3756,14 @@ export const ko = {
         title: "에이전트에 인자 전달",
         description:
           "Unsloth 플래그 뒤의 인자는 에이전트 자체로 전달되므로 resume 같은 기본 명령도 그대로 동작합니다:",
+      },
+      claudeDesktop: {
+        description:
+          "로드한 모델을 Claude Desktop 앱에서 사용합니다. 연결하면 Claude가 다시 시작됩니다.",
+        disconnect: "연결 해제",
+        quitBody:
+          "전환하려면 종료해야 합니다. 보내지 않은 내용은 사라집니다.",
+        quitTitle: "Claude Desktop이 열려 있습니다",
       },
       dryRun: {
         title: "실행하지 않고 미리 보기",
@@ -3891,6 +3931,9 @@ export const ko = {
         "채팅이 컨텍스트를 모두 채우면 오래된 턴은 검색 가능한 보관소로 옮겨집니다.",
       autoCompactKeywords:
         "압축 자동 컨텍스트 윈도우 자르기 슬라이딩 체크포인트 여유 보관 검색 회수 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "자동 압축 시점",
+      autoCompactAtDescription:
+        "자체 설정이 없는 모델과 채팅에 적용됩니다. 낮을수록 채팅이 가벼워집니다.",
       keepRunningWhenTabClosed: "탭을 닫은 후에도 계속 실행",
       keepRunningWhenTabClosedDescription:
         "탭을 닫은 후에도 응답, 웹 검색, Deep Research가 서버에서 계속됩니다. 끄면 대신 중지됩니다.",
@@ -3967,6 +4010,9 @@ export const ko = {
         visibility: "도구 호출",
         visibilityDescription:
           "도구 활동이 열리는 방식. 각 호출은 직접 펼치거나 접을 수 있습니다.",
+        followUpQuestions: "후속 질문",
+        followUpQuestionsDescription:
+          "요청이 불분명할 때 모델이 간단한 객관식 질문을 할 수 있게 합니다.",
         foldIntoThinking: "도구 호출을 사고 과정으로 묶기",
         foldIntoThinkingDescription:
           "해당 턴의 도구 호출을 별도 행 대신 사고 과정 블록 안에 표시합니다.",
@@ -4342,6 +4388,11 @@ export const ko = {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
       },
+      remoteToolsOnly: {
+        label: "이 컴퓨터에서 도구를 실행하지 않기",
+        description:
+          "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
+      },
       firstTokenWait: {
         useSettings: "설정 한도",
         description: "이 연결이 첫 토큰을 기다릴 수 있는 시간입니다. 설정 한도는 설정에서 지정한 앱 전체 대기 한도를 사용합니다.",
@@ -4540,7 +4591,7 @@ export const ko = {
       packageVersion: "패키지 버전",
       backendVersion: "백엔드 버전",
       desktopAppVersionUnavailable: "확인할 수 없음",
-      llamaCppVersion: "llama.cpp 버전",
+      llamaCppVersion: "Unsloth optimized llama.cpp 버전",
       audioCppVersion: "audio.cpp 버전",
       mlxVersion: "MLX 버전",
       fastflowlmVersion: "FastFlowLM 버전",
@@ -7195,7 +7246,7 @@ export const ko = {
     noItemisedNotes:
       "이 빌드는 항목별 릴리스 노트가 도입되기 전 버전이므로 변경 사항을 비교할 수 없습니다.",
     compareFailed: "이 릴리스들을 비교할 수 없습니다.",
-    llamaChangesLabel: "{from}에서 {to}까지의 새 llama.cpp 변경 사항",
+    llamaChangesLabel: "{from}에서 {to}까지의 새 Unsloth optimized llama.cpp 변경 사항",
     showingChanges: "변경 사항 {total}개 중 {shown}개 표시",
     noCarriedChanges: "이 빌드에 포함된 새 변경 사항이 없습니다.",
     notesFor: "{release} 릴리스 노트",
@@ -7362,8 +7413,48 @@ export const ko = {
     update: "업데이트",
     undo: "실행 취소",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "실험적",
+    intro: "API 키 또는 클라우드 제공업체로 Claude Code를 사용하세요.",
+    turnOn: "켜기",
+    turningOn: "켜는 중...",
+    forcedOff: "UNSLOTH_CLAUDE_AGENT로 꺼졌습니다.",
+    checking: "Claude Code 확인 중...",
+    ready: "준비됨",
+    notReady: "Claude Code가 준비되지 않음",
+    stepInstall: "Claude Code 설치",
+    stepInstallHelp: "터미널에서 실행하세요.",
+    stepInstallNpm: "또는 Node.js로:",
+    stepInstallOther: "다른 설치 방법",
+    stepSignIn: "제공업체 설정",
+    stepSignInHelp: "Studio를 시작하기 전에 인증 정보를 설정하세요.",
+    stepCheck: "다시 확인",
+    stepCheckHelp: "돌아오면 다시 확인합니다.",
+    sdkMissing: "Claude Agent SDK가 없습니다.",
+    sdkManual: "또는 직접 설치:",
+    install: "설치",
+    installing: "설치 중...",
+    checkFailed: "Claude Code를 확인할 수 없습니다.",
+    checkAgain: "다시 확인",
+    models: "모델",
+    modelsSelected: "{count}개 선택됨",
+    moreModels: "더 많은 모델",
+    advanced: "고급",
+    extraModels: "다른 모델 ID 추가",
+    extraModelsHelp: "한 줄에 하나씩.",
+    maxTokens: "Max Tokens 한도",
+    maxTokensHelp: "비워 두면 각 모델의 한도를 사용합니다.",
+    connect: "연결",
+    save: "연결 저장",
+    cancel: "취소",
+    pickModel: "모델을 하나 이상 선택하세요.",
+    copy: "복사",
+    copied: "복사됨",
+  },
   generationStats: {
     working: "처리 중...",
+    startingClaude: "Claude 시작 중...",
     processingPrompt: "프롬프트 처리 중 {percent}%",
     compactingContext: "컨텍스트 압축 중...",
     timeLeft: "{eta} 남음",
@@ -7720,9 +7811,9 @@ export const ko = {
       information: "정보",
     },
     llama: {
-      update: "llama.cpp 업데이트",
+      update: "Unsloth optimized llama.cpp 업데이트",
       updating: "업데이트 중...",
-      updated: "llama.cpp를 {tag}(으)로 업데이트했습니다.",
+      updated: "Unsloth optimized llama.cpp를 {tag}(으)로 업데이트했습니다.",
       latestBuild: "최신 빌드",
       modelReloaded: "모델을 다시 로드했습니다.",
       reloadToEnable: "{drafter}을(를) 사용하려면 모델을 다시 로드하세요.",
@@ -7753,9 +7844,9 @@ export const ko = {
       mtpNotFoundLocal:
         "이 로컬 모델은 MTP를 지원하지만 일치하는 드래프터 파일을 찾지 못했습니다. mtp-*.gguf를 모델 옆이나 MTP 폴더에 넣은 다음 모델을 다시 로드하세요.",
       mtpNotFoundRemote:
-        "이 모델은 MTP를 지원하지만 드래프터 파일을 다운로드하지 못해 MTP가 꺼졌으며, llama.cpp 빌드가 지원하는 경우 n-gram 추측 디코딩으로 대체됩니다. 네트워크 연결 또는 Hugging Face 접근 권한을 확인한 다음 모델을 다시 로드해 드래프터를 다시 시도하세요.",
-      notInBuild: "설치된 llama.cpp 빌드에서는 {drafter}을(를) 사용할 수 없어 이 모델은 해당 기능 없이 실행 중입니다.",
-      updateToEnable: "사용하려면 llama.cpp를 업데이트하세요.",
+        "이 모델은 MTP를 지원하지만 드래프터 파일을 다운로드하지 못해 MTP가 꺼졌으며, Unsloth optimized llama.cpp 빌드가 지원하는 경우 n-gram 추측 디코딩으로 대체됩니다. 네트워크 연결 또는 Hugging Face 접근 권한을 확인한 다음 모델을 다시 로드해 드래프터를 다시 시도하세요.",
+      notInBuild: "설치된 Unsloth optimized llama.cpp 빌드에서는 {drafter}을(를) 사용할 수 없어 이 모델은 해당 기능 없이 실행 중입니다.",
+      updateToEnable: "사용하려면 Unsloth optimized llama.cpp를 업데이트하세요.",
     },
     context: {
       aboveFreeMemory:
@@ -7877,6 +7968,8 @@ export const ko = {
     previous: "이전",
     next: "다음",
     scrollToBottom: "맨 아래로 스크롤",
+    newRepliesOne: "새 답변 1개",
+    newRepliesMany: "새 답변 {count}개",
     cancelled: "취소되었습니다.",
     continuingAutomatically: "자동으로 계속하는 중입니다.",
     forkedFrom: "{title}에서 포크됨",
@@ -8312,8 +8405,8 @@ export const ko = {
       anePrefillHint: "각 레이어의 일부를 GPU와 함께 Neural Engine에서 실행해 긴 프롬프트를 더 빨리 읽습니다. 답변이 약간 달라질 수 있습니다. 처음에는 이 Mac을 측정하느라 로드가 더 오래 걸립니다.",
     },
     engram: {
-      unsupportedSwapped: "이 llama.cpp 빌드는 별도 테이블을 로드할 수 없어 다음 로드가 실패합니다. llama.cpp를 업데이트하거나 기본 제공 테이블을 선택하세요.",
-      unsupported: "테이블을 바꾸려면 더 최신 llama.cpp가 필요합니다. 다른 정밀도를 선택하려면 업데이트하세요.",
+      unsupportedSwapped: "이 Unsloth optimized llama.cpp 빌드는 별도 테이블을 로드할 수 없어 다음 로드가 실패합니다. Unsloth optimized llama.cpp를 업데이트하거나 기본 제공 테이블을 선택하세요.",
+      unsupported: "테이블을 바꾸려면 더 최신 Unsloth optimized llama.cpp가 필요합니다. 다른 정밀도를 선택하려면 업데이트하세요.",
       downloadsTable: "다음 로드 때 {precision} 테이블({size})을 다운로드합니다.",
       builtInNotNeeded: "기본 제공 {precision} 테이블({size})은 필요하지 않습니다.",
       downloadsBuiltIn: "다음 로드 때 기본 제공 {precision} 테이블({size})을 다운로드합니다.",

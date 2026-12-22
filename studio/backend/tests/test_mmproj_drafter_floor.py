@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
         sys.path.insert(0, _p)
 
 import core.inference.llama_cpp as lc  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("mmproj_drafter_floor")
 
 SWITCH = lc._MMPROJ_DRAFTER_FLOOR_ENV
 BF16 = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
@@ -66,7 +69,7 @@ def test_q8_modes():
 
 def _kind(**kw):
     base = dict(
-        auto_drafter = True,
+        studio_drafter = True,
         effective = None,
         draft_file = False,
         embedded_mtp = False,
@@ -85,8 +88,7 @@ def test_drafter_kind():
     assert _kind(embedded_mtp = True) == "embedded MTP head"
     assert _kind(embedded_mtp = True, mla = True, fast_mla = True) == "embedded MLA MTP head"
     assert _kind(embedded_mtp = True, mla = True) is None
-    # No Auto drafter (forced spec type, CPU drafter, none at all): the projector never moves.
-    assert _kind(auto_drafter = False, effective = "dflash") is None
+    assert _kind(studio_drafter = False, effective = "dflash") is None
     assert _kind() is None
 
 
@@ -153,11 +155,27 @@ def muse_plans(tmp_path_factory):
         )
 
     out = {}
+    # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+    _prev_env = os.environ.get("LAUNCH_PLAN_ENV")
+    os.environ["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
+    try:
+        out = _muse_plans(H, argv, tmp_path_factory)
+    finally:
+        if _prev_env is None:
+            os.environ.pop("LAUNCH_PLAN_ENV", None)
+        else:
+            os.environ["LAUNCH_PLAN_ENV"] = _prev_env
+    return out
+
+
+def _muse_plans(H, argv, tmp_path_factory):
+    out = {}
     for only in (
         "muse_glimmer_q4kxl|v24|g4|r64",
         "muse_glimmer_q4kxl|v32|g4|r64",
         "dspark|v24|g4|r64|x4_used512",
         "gemma4_26b_a4b_q4kxl|v23|g4|r64|x4_used512",
+        "gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj",
     ):
         data = H.run_matrix(
             jobs = 4,
@@ -177,12 +195,30 @@ def _plan(plans, group, vram, profile):
     return plans[f"{group}|muse_glimmer_q4kxl|v{vram}|g4|r64|{profile}"]
 
 
-def test_default_is_q8_projector_with_dflash_on_24gb_linux(muse_plans):
+def test_default_is_smaller_projector_with_dflash_on_24gb_linux(muse_plans):
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (default on) takes the Q4_K_M projector before the Q8_0 one.
     argv, summ, reason = _plan(muse_plans, "cuda-linux", 24, "auto")
-    assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf" in summ
+    assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf" in summ
     assert "spec=dflash" in summ and reason is None
     assert "--no-mmproj-offload" not in argv
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor_q8")[0]
+
+
+def _ctx(argv):
+    return int(argv[argv.index("-c") + 1])
+
+
+def test_a_picked_dflash_launches_like_auto(muse_plans):
+    picked = _plan(muse_plans, "cuda-linux", 24, "dflash")[0]
+    assert picked == _plan(muse_plans, "cuda-linux", 24, "auto")[0]
+    assert _ctx(picked) > 2 * _ctx(_plan(muse_plans, "cuda-linux", 24, "dflash_mmoff")[0])
+
+
+def test_a_picked_dflash_keeps_the_projector_that_already_fits(muse_plans):
+    assert (
+        _plan(muse_plans, "cuda-linux", 32, "dflash")[0]
+        == _plan(muse_plans, "cuda-linux", 32, "dflash_mmoff")[0]
+    )
 
 
 def test_kill_switch_is_stock(muse_plans):
@@ -207,7 +243,8 @@ def test_no_q8_file_or_user_mmproj_pins_projector_to_cpu(muse_plans, profile):
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor")[0]
 
 
-@pytest.mark.parametrize("group, vram", [("cuda-linux", 32), ("cuda-win", 24), ("cuda-win", 32)])
+# cuda-win 24 GB: the BF16 projector misses the 8K floor there, see test_mmproj_small_sibling.py.
+@pytest.mark.parametrize("group, vram", [("cuda-linux", 32), ("cuda-win", 32)])
 @pytest.mark.parametrize(
     "profile", ["auto", "mmfloor", "mmfloor_noq8", "mmfloor_user", "mmfloor_q8"]
 )
@@ -232,3 +269,9 @@ def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     assert "--no-mmproj-offload" not in argv and "spec=mtp" in summ and reason is None
     assert argv == muse_plans[cid + "x4_used512_mmoff"][0]
+
+
+def test_a_picked_mtp_drafter_does_not_wait_for_a_slot_rescue(muse_plans):
+    argv, summ, _ = muse_plans["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj"]
+    assert "mmproj=mmproj-Q8_0.gguf" in summ and "np=4" in summ
+    assert _ctx(argv) > 100_000
