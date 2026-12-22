@@ -161,10 +161,14 @@ export function pastedTextOf(file: File | undefined): string | undefined {
 
 const MAX_DRAFT_PASTE_CHARS = 250_000;
 
-/** Undefined for a paste too big for localStorage, which draft-files.ts keeps instead. */
-export function draftPasteOf(file: File | undefined): string | undefined {
+/** Undefined for a paste too big for localStorage, which draft-files.ts keeps instead, except for a query link's chat. */
+export function draftPasteOf(
+  file: File | undefined,
+  queryChat = false,
+): string | undefined {
   const text = pastedTextOf(file);
-  return text !== undefined && text.length <= MAX_DRAFT_PASTE_CHARS
+  return text !== undefined &&
+    (queryChat || text.length <= MAX_DRAFT_PASTE_CHARS)
     ? text
     : undefined;
 }

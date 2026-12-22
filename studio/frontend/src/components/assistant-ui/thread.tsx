@@ -4695,7 +4695,7 @@ const Composer: FC<{
         .attachments.filter(
           (attachment) =>
             leftTemporary ||
-            draftPasteOf((attachment as { file?: File }).file) !== undefined,
+            draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
         // Removing them changes the attachments, which runs this again.
@@ -4715,7 +4715,7 @@ const Composer: FC<{
     const shown = composer
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     const missing = latestPasteDraft(pasteDraftKey).filter((text) => {
@@ -4765,7 +4765,7 @@ const Composer: FC<{
       .composer()
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);

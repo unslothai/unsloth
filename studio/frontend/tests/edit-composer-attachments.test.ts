@@ -65,3 +65,7 @@ test("a paste opens like any attachment, and can go back in the box even once se
   assert.match(attachment, /<AttachmentPreviewDialog redactFromReload=\{isComposer\}>\{chip\}</);
   assert.match(attachment, /pastedTextOf\(file\) \?\? pastedTextContentBody\(sentText \?\? ""\)/);
 });
+
+test("a sent file opens in the panel whole, not cut to the preview's length", () => {
+  assert.match(readSrc("components/assistant-ui/attachment-browser-open.tsx"), /new Blob\(\[attachmentBodyText\(text\)\], \{ type: label/);
+});

@@ -59,10 +59,10 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
     default: {
       if (text === undefined) return null;
       return () => {
-        const parsed = parseAttachmentText(text);
+        const { label } = parseAttachmentText(text);
         return Promise.resolve({
-          blob: new Blob([parsed.text], { type: parsed.label ? "text/plain" : source.contentType || "text/plain" }),
-          plainText: Boolean(parsed.label),
+          blob: new Blob([attachmentBodyText(text)], { type: label ? "text/plain" : source.contentType || "text/plain" }),
+          plainText: Boolean(label),
         });
       };
     }
