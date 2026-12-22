@@ -172,7 +172,7 @@ import {
   startNativeViews,
   useNativeBrowser,
 } from "./native-view";
-import { grantLocalOrigin, localOriginGranted } from "./native-support";
+import { grantLocalOrigin, localOriginGranted, reopenClosedTab } from "./native-support";
 import { type BookmarksToolbarMode, useBrowserPrefsStore } from "./prefs-store";
 import {
   type BrowserEntry,
@@ -440,7 +440,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         <SurfaceContextItem id="files" />
         <SurfaceContextItem id="edits" />
         {canReopen ? (
-          <ContextMenuItem onSelect={() => useBrowserStore.getState().reopenTab()}>
+          <ContextMenuItem onSelect={reopenClosedTab}>
             <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
             {t("browser.tabMenu.reopenClosed")}
             {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}

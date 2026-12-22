@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
@@ -135,4 +136,11 @@ test("a reopened tab may open the local address it was closed on, before its pag
   assert.equal(localOriginGranted(again, "http://192.168.1.9:7860/app"), true);
   assert.equal(localOriginGranted(again, "http://192.168.1.9:9999/"), false);
   store.closeTab(again, true);
+});
+
+test("every way to reopen a closed tab restores its local permission", () => {
+  const dir = new URL("../src/features/browser/", import.meta.url);
+  const direct = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((name) => /\.tsx?$/.test(name) && readFileSync(new URL(name, dir), "utf8").includes(".reopenTab("));
+  assert.deepEqual(direct, []);
 });
