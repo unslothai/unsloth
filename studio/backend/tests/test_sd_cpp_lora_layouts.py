@@ -194,6 +194,21 @@ def test_the_alpha_of_a_rank_one_layer_is_stored_as_a_scale(tmp_path, dtype, raw
         assert struct.unpack("<f", f.read()[8 + header_len + start :][: end - start]) == (0.5,)
 
 
+@pytest.mark.parametrize(
+    "key, staged",
+    [
+        ("transformer.context_embedder", "diffusion_model.txt_in"),
+        ("proj_out", "diffusion_model.final_layer.image.linear"),
+        ("mode_blocks.image.0.attn.to_q", "transformer.mode_blocks.image.0.attn.to_q"),
+    ],
+)
+def test_a_per_layer_alpha_is_found_under_the_name_the_file_uses(tmp_path, key, staged):
+    name = key.removeprefix("transformer.")
+    metadata = _config(lora_alpha = 8, r = RANK, alpha_pattern = {name: 1})
+    _linked, tensors = _staged(tmp_path, _pair(key), "flux.3-klein", metadata)
+    assert tensors[f"{staged}.scale"] == pytest.approx(0.5)
+
+
 @pytest.mark.parametrize("extra", [{"alpha": "4"}, {"baked_scale": "1"}])
 def test_a_scale_sdcpp_reads_itself_is_left_alone(tmp_path, extra):
     metadata = {**_config(lora_alpha = 8, r = RANK), **extra}

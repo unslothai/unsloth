@@ -1090,7 +1090,7 @@ def write_native_lora_copy(
             _check_native_lora(original, family, name)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
         scales = {
-            **_metadata_scales(header),
+            **{native_lora_key(k, family): v for k, v in _metadata_scales(original).items()},
             **_rank_one_scales(src, 8 + header_len, header),
         }
         scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())
