@@ -20,7 +20,6 @@ import sqlite3
 import sys
 import tempfile
 from typing import Any, Optional
-from urllib.parse import urlsplit
 
 import typer
 
@@ -121,11 +120,14 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Portable when they name a Hub model, machine-specific when they hold a path on this machine.
+# Portable when they name a Hub model, machine-specific when they name something only this one has.
 _MODEL_REFERENCE_KEYS: frozenset[str] = frozenset(
     {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model", "systemone_model"}
 )
-_LOCAL_PATH = re.compile(r"(?:[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
+# Fine-tunes in this machine's outputs folder, and provider connections saved in its database.
+_LOCAL_MODEL = re.compile(
+    r"(?:(?:laya|clef)-ft:|laya-local$|connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])"
+)
 
 _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
@@ -137,6 +139,7 @@ _TOKEN_PATTERN = re.compile(
     r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|xox[abp]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
+    r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
 
 _PREVIEW_CHARS = 500
@@ -171,16 +174,7 @@ def resolve_studio_home(studio_home: Optional[Path] = None) -> Path:
 def _find_secret(value: Any, path: str) -> Optional[str]:
     """Return the path of the first token-shaped string or credential-bearing URL in `value`."""
     if isinstance(value, str):
-        if _TOKEN_PATTERN.search(value):
-            return path
-        if "://" in value:
-            try:
-                parts = urlsplit(value.strip())
-                if parts.username or parts.password:
-                    return path
-            except ValueError:
-                pass
-        return None
+        return path if _TOKEN_PATTERN.search(value) else None
     if isinstance(value, dict):
         items = value.items()
     elif isinstance(value, list):
@@ -246,7 +240,7 @@ def read_studio_settings(studio_home: Path) -> dict[str, Any]:
 def _section_of(key: str, value: Any) -> str:
     if key in _MODEL_REFERENCE_KEYS:
         model = value.get("model") if isinstance(value, dict) else value
-        local = isinstance(model, str) and _LOCAL_PATH.match(model)
+        local = isinstance(model, str) and _LOCAL_MODEL.match(model)
         return "machine_specific" if local else "portable"
     return "portable" if key in PORTABLE_SETTING_KEYS else "machine_specific"
 
@@ -401,6 +395,13 @@ def _fail(message: Any) -> typer.Exit:
     return typer.Exit(code = 1)
 
 
+def _is_database_file(output: Path, home: Path) -> bool:
+    database = (home / "studio.db").resolve()
+    target = output.resolve()
+    names = {database.name + suffix for suffix in ("", "-wal", "-shm", "-journal")}
+    return target.parent == database.parent and target.name.lower() in names
+
+
 _STUDIO_HOME_OPTION = typer.Option(
     None, "--studio-home", help = "Studio home directory containing studio.db."
 )
@@ -419,7 +420,7 @@ def export_settings_cmd(
     """Write Studio settings to a file. Secrets and auth state are never included."""
     try:
         home = resolve_studio_home(studio_home)
-        if output is not None and output.resolve() == (home / "studio.db").resolve():
+        if output is not None and _is_database_file(output, home):
             raise _fail("the output would overwrite Studio's own database.")
         document = build_export_document(read_studio_settings(home), portable_only = portable_only)
     except (OSError, sqlite3.Error) as exc:

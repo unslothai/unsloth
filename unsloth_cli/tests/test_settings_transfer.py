@@ -111,13 +111,16 @@ def test_export_omits_values_holding_credentials(tmp_path):
         {
             "hub_hf_endpoint": "https://user:pw@mirror.example.com",
             "personalization": {"note": "hf_" + "a" * 30},
+            "client_preferences": {"prompt": "Use https://alice:pw@service.example/v1 for calls."},
             "hub_source": "huggingface",
+            # An @ outside the host part is not a credential.
+            "model_picker_pinned": ["mail me@example.com or see https://h.example/@org/model"],
         },
     )
     result = runner.invoke(app, ["export", "--studio-home", str(home)])
     assert result.exit_code == 0
     portable = yaml.safe_load(result.stdout)["portable"]
-    assert portable == {"hub_source": "huggingface"}
+    assert sorted(portable) == ["hub_source", "model_picker_pinned"]
 
 
 def test_round_trip_applies_portable_and_skips_machine_by_default(tmp_path):
@@ -274,18 +277,28 @@ def test_export_clears_the_pending_download_marker(tmp_path):
     }
 
 
-def test_export_refuses_to_overwrite_the_database(tmp_path):
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_export_refuses_to_overwrite_the_database(tmp_path, suffix):
     home = tmp_path / "studio"
     _seed(home, SOURCE_ROWS)
     result = runner.invoke(
-        app, ["export", "-o", str(home / "studio.db"), "--studio-home", str(home)]
+        app, ["export", "-o", str(home / f"studio.db{suffix}"), "--studio-home", str(home)]
     )
     assert result.exit_code == 1 and "own database" in result.output
     assert _rows(home) == SOURCE_ROWS
 
 
 @pytest.mark.parametrize(
-    "path", ["/models/embed", "~/embed", "./embed", r"C:\embed", r"\\nas\embed"]
+    "path",
+    [
+        "/models/embed",
+        "~/embed",
+        "./embed",
+        "laya-ft:run",
+        "clef-ft:run",
+        r"C:\embed",
+        r"\\nas\embed",
+    ],
 )
 def test_local_model_paths_are_machine_specific(tmp_path, path):
     source, dest = tmp_path / "a", tmp_path / "b"
