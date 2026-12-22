@@ -241,6 +241,37 @@ def _training_state(model):
     return checkpointing, None if training else [(m, m.training) for m in model.modules()]
 
 
+def _runs_on_host(model):
+    """Every weight is on the CPU and stays there: device_map = "cpu", or a load too large for the GPU.
+    Offloaded layers wait there too, but run on the GPU."""
+    if getattr(model, "_unsloth_block_swap", None) is not None:
+        return False
+    param = None
+    for param in model.parameters():
+        if param.device.type != "cpu":
+            return False
+    return param is not None
+
+
+def _generate_on_host(model, generate, args, kwargs):
+    """The inputs follow the model (notebooks send them to "cuda"), and autocast is the CPU's: the GPU's
+    casts nothing here, so 32-bit LoRA weights would meet 16-bit hidden states."""
+
+    def move(value):
+        if isinstance(value, torch.Tensor) or (hasattr(value, "items") and hasattr(value, "to")):
+            return value.to("cpu")
+        return value
+
+    from unsloth_zoo.hf_utils import dtype_from_config
+    from unsloth_zoo.utils import _get_dtype
+
+    dtype = _get_dtype(dtype_from_config(model.config))
+    with torch.autocast("cpu", dtype = dtype, enabled = dtype in (torch.float16, torch.bfloat16)):
+        return generate(
+            model, *[move(x) for x in args], **{key: move(x) for key, x in kwargs.items()}
+        )
+
+
 def generate_with_decode_promote(generate, for_training = None):
     """Wrap an Unsloth generate (keeps its name); `for_training` restores training state before an out-of-memory retry."""
 
@@ -248,6 +279,8 @@ def generate_with_decode_promote(generate, for_training = None):
     def promoting(self, *args, **kwargs):
         swapper = _swapper(self) if torch.cuda.is_available() else None
         if swapper is None:
+            if torch.cuda.is_available() and _runs_on_host(self):
+                return _generate_on_host(self, generate, args, kwargs)
             return generate(self, *args, **kwargs)
         ids = _input_ids(args, kwargs) if _enabled() else None
         batch = prompt_len = new_tokens = None

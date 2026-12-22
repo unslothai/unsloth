@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""generate() on a model whose weights are on the CPU while the machine has a GPU (device_map = "cpu", or a
+load that did not fit): the fused kernels cannot read host memory, so every part must run on the CPU.
+
+One subprocess with a fake GPU loads tiny models on the CPU; any Triton or bitsandbytes CUDA launch raises.
+"""
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+TESTS = pathlib.Path(__file__).resolve().parent
+ARCHS = ("llama", "qwen2", "qwen3", "gemma", "gemma2", "cohere")
+KINDS = ("16bit", "lora") + (
+    ("4bit", "4bit_lora") if importlib.util.find_spec("bitsandbytes") is not None else ()
+)
+
+SCRIPT = r"""
+import json, os, sys, tempfile
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/_shared", os.path.dirname(sys.argv[1])]
+result = {}
+try:
+    import bitsandbytes.functional as bnb_functional
+except Exception:
+    bnb_functional = None
+if bnb_functional is not None:
+    class CudaKernel:
+        restype = None
+        def __call__(self, *args, **kwargs):
+            raise RuntimeError("a CUDA kernel of bitsandbytes got a host pointer")
+    for name in ("cdequantize_blockwise_fp32", "cdequantize_blockwise_fp16_nf4", "cdequantize_blockwise_bf16_nf4",
+                 "cdequantize_blockwise_fp32_nf4", "cgemm_4bit_inference_naive_fp16", "cgemm_4bit_inference_naive_bf16"):
+        setattr(bnb_functional.lib, name, CudaKernel())
+import _zoo_aggressive_cuda_spoof as spoof
+spoof.apply()
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+import triton
+from fake_gpu import FakeGPU
+from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
+from tokenizers import Tokenizer, models, pre_tokenizers
+
+def launch(self, *args, **kwargs):
+    raise ValueError("Pointer argument cannot be accessed from Triton (cpu tensor?)")
+triton.runtime.jit.JITFunction.run = launch
+
+vocab = {"<unk>": 0, "<s>": 1, "</s>": 2, **{f"w{i}": i for i in range(3, 256)}}
+prompt = [[1, 5, 9, 33, 7, 21, 44]]
+new = dict(max_new_tokens = 6, min_new_tokens = 6, do_sample = False)
+
+def save(arch, folder):
+    config = AutoConfig.for_model(
+        arch, vocab_size = 256, hidden_size = 64, intermediate_size = 128, num_hidden_layers = 2,
+        num_attention_heads = 4, num_key_value_heads = 2, head_dim = 16, max_position_embeddings = 256,
+        bos_token_id = 1, eos_token_id = 2, pad_token_id = 0,
+    )
+    torch.manual_seed(3407)
+    AutoModelForCausalLM.from_config(config).to(torch.bfloat16).save_pretrained(folder)
+    words = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>", pad_token = "<unk>"
+    ).save_pretrained(folder)
+
+def run(folder, kind):
+    model, _ = FastLanguageModel.from_pretrained(
+        folder, max_seq_length = 128, dtype = torch.bfloat16, load_in_4bit = "4bit" in kind, device_map = "cpu"
+    )
+    quantized = any("4bit" in type(m).__name__ for m in model.modules())
+    if "lora" in kind:
+        model = FastLanguageModel.get_peft_model(
+            model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "down_proj"]
+        )
+        torch.manual_seed(3407)
+        for name, param in model.named_parameters():
+            if "lora_B" in name:
+                param.data.normal_(std = 0.02)
+    FastLanguageModel.for_inference(model)
+    ids = torch.tensor(prompt)
+    assert next(model.parameters()).is_cpu
+    out = model.generate(
+        input_ids = ids, attention_mask = torch.ones_like(ids), output_logits = True,
+        return_dict_in_generate = True, **new
+    )
+    with torch.no_grad():  # the same positions in one forward: no cache, none of the decode kernels
+        full = model(out.sequences[:, :-1].clone(), use_cache = False).logits[0, len(prompt[0]) - 1 :]
+    error = (torch.cat(out.logits).float() - full.float()).abs().max().item()
+    ids = ids.to("cuda")  # where the notebooks put the inputs
+    assert ids.is_cuda
+    moved = model.generate(input_ids = ids, attention_mask = torch.ones_like(ids), **new)
+    return dict(
+        logit_error = error, same = moved.tolist() == out.sequences.tolist(), device = str(moved.device),
+        quantized = quantized, spread = full.float().std().item(),
+    )
+
+with FakeGPU():
+    for arch in sys.argv[3].split(","):
+        folder = tempfile.mkdtemp(dir = sys.argv[2])
+        save(arch, folder)
+        for kind in sys.argv[4].split(","):
+            try:
+                result[f"{arch}-{kind}"] = run(folder, kind)
+            except Exception as error:
+                result[f"{arch}-{kind}"] = dict(error = f"{type(error).__name__}: {error}"[:300])
+with open(sys.argv[2] + "/result.json", "w") as file:
+    json.dump(result, file)
+os._exit(0)
+"""
+
+
+@pytest.fixture(scope = "module")
+def result(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("cpu_model")
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TORCHDYNAMO_DISABLE = "1", HF_HUB_OFFLINE = "1")
+    done = subprocess.run(
+        [sys.executable, "-c", SCRIPT, str(TESTS), str(folder), ",".join(ARCHS), ",".join(KINDS)],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    path = folder / "result.json"
+    assert path.is_file(), done.stdout[-1500:] + done.stderr[-3000:]
+    return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("arch", ARCHS)
+def test_generate_runs_on_the_cpu(result, arch, kind):
+    got = result[f"{arch}-{kind}"]
+    assert "error" not in got, got
+    assert got["quantized"] == ("4bit" in kind)
+    assert got["logit_error"] < 0.1 * got["spread"], got  # bfloat16 rounding
+    assert got["same"] and got["device"] == "cpu"
