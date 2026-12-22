@@ -792,7 +792,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             ) as planned,
         ):
             need = self._need()
-            for scheme in (None, "__declined__", "fp8"):
+            for scheme in (None, "__declined__"):
                 planned.return_value = scheme
                 # The loader fetches the 12.3 GB bf16 denoiser: priced at that, not at the seed.
                 self.assertEqual(self._need().weights_mib, 8000 + 100 + 11730, scheme)
@@ -977,6 +977,55 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             self._need(local_files_only = True)
             self._need(local_files_only = False)
         self.assertEqual(seen, [(True, True), (False, False)])
+
+    def test_an_automatic_fp8_plan_is_priced_at_its_cached_seed(self):
+        repo = "unsloth/flux-3-image-klein-FP8"
+        fam, int8 = self._fp8_repo_with_only_the_int8_denoiser(repo, 6000, 8000, 100)
+        name = "flux-3-image-klein-FP8.safetensors"
+        fp8 = SimpleNamespace(kind = "repo", location = str(self.root), candidate_filenames = (name,))
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                side_effect = lambda _fam, scheme, **_kw: {"int8": int8, "fp8": fp8}[scheme],
+            ),
+            patch.object(DiffusionBackend, "_pipeline_planned_denoiser_scheme", return_value = "fp8"),
+        ):
+            # Not on disk: the loader may read bf16 instead.
+            self.assertEqual(self._need().weights_mib, 10585 + 8000 + 100)
+            _sparse(self.root / name, 6200)
+            self.assertEqual(self._need().weights_mib, 6200 + 8000 + 100)
+
+    def test_an_uncached_bf16_encoder_budget_leaves_out_the_dense_sibling(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        fam.name, fam.te_quant_auto = "hunyuanimage-2.1", "int8"
+        (self.root / "text_encoder_2").mkdir()
+        _sparse(self.root / "text_encoder_2" / "model.safetensors", 763)
+        hosted = {
+            "text_encoder": SimpleNamespace(
+                filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                fallback_filenames = (),
+            )
+        }
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch.object(
+                gr, "_pipeline_complete", side_effect = lambda *a, **k: "root_text_encoder_files" in k
+            ),
+            patch.object(gr, "_auto_te_may_keep_bf16", return_value = True),
+            patch("core.inference.diffusion_prequant.hub_offline", return_value = False),
+            patch(
+                "core.inference.diffusion_auto_policy.family_bf16_components_gb",
+                return_value = (34.9, 16.3, 0.5),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = hosted,
+            ),
+        ):
+            need = self._need()
+        # 16.3 GB covers both encoders, 763 MiB of it already on disk.
+        self.assertEqual(need.weights_mib, 6000 + 100 + int(16.3e9 / 2**20))
 
     def test_speed_off_is_never_priced_below_the_bf16_denoiser_the_loader_reads(self):
         import json

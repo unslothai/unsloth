@@ -454,7 +454,12 @@ def _auto_te_may_keep_bf16(
         return True
 
 
-def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
+def _prequant_transformer_bytes(
+    fam: Any,
+    request: Any,
+    dirs: list,
+    auto_scheme: str = "int8",
+) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
     from core.inference.diffusion import DiffusionBackend as DB, _transformer_folder_complete
@@ -467,7 +472,7 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
         return None
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
-    scheme = "int8" if quant == "auto" else quant
+    scheme = auto_scheme if quant == "auto" else quant
     try:
         source = resolve_prequant_source(
             fam, scheme, base_repo = getattr(request, "model_path", None)
@@ -531,12 +536,13 @@ def _mac_computes_in_fp32(gpu_ordinal: Optional[int]) -> bool:
     )
 
 
-def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool:
-    """Whether an automatic denoiser precision reads the int8 seed here, by the loader's own plan; else it fetches
-    bf16 (Speed off, ROCm families without an int8 row). An explicit scheme is True."""
+def _planned_seed_scheme(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> Optional[str]:
+    """The pre-cast denoiser scheme the loader's own plan reads here (int8 or fp8); None when it fetches bf16
+    (Speed off, ROCm families without an int8 row)."""
     raw = getattr(request, "transformer_quant", None)
-    if str(raw or "auto").strip().lower() != "auto":
-        return True
+    explicit = str(raw or "auto").strip().lower()
+    if explicit != "auto":
+        return explicit
     from core.inference.diffusion import get_diffusion_backend
     from core.inference.diffusion_precision import resolve_te_quant_request
     from core.inference.diffusion_te_prequant import _cache_only_scope
@@ -560,7 +566,7 @@ def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool
             text_encoder_quant = te_quant,
             local_files_only = local_files_only,
         )
-    return scheme == "int8"
+    return scheme if scheme in ("int8", "fp8") else None
 
 
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
@@ -639,7 +645,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
-            if not _auto_seeds_int8(fam, request, gpu_ordinal):
+            scheme = _planned_seed_scheme(fam, request, gpu_ordinal)
+            if scheme == "fp8":
+                fp8 = _prequant_transformer_bytes(fam, request, dirs, "fp8")
+                prequant = max(prequant, fp8 or 0)
+                scheme = scheme if fp8 else None
+            if scheme is None:
                 bf16 = _bf16_component_bytes(fam, repo, 0)
                 if bf16 is None:
                     logger.info(
@@ -675,6 +686,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                         resolve_te_quant_request,
                         te_bf16_auto_can_fetch,
                     )
+                    from core.inference.diffusion_te_prequant import te_dense_sibling_gb
 
                     _planned, _auto = resolve_te_quant_request(
                         _te_quant_request(request),
@@ -706,6 +718,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                             repo,
                         )
                         return None
+                    # The table counts every encoder; the dense siblings are still in ``files``.
+                    bf16 -= int(te_dense_sibling_gb(fam, "int8") * 1e9)
                     encoder_bytes = max(te_root, bf16)
                 prequant += encoder_bytes
         elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
