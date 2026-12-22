@@ -1857,7 +1857,8 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
-                # Taken whole first, so a finalizer that writes from here on lands in the next batch.
+                # Busy and taken whole first, so a finalizer that writes from here on lands in the next batch.
+                self._busy = True
                 queue, self._queue = self._queue, type(self._queue)()
                 self._queued_chars = 0
                 try:
@@ -1869,7 +1870,6 @@ class _AsyncLogFile:
                     self._dropped += len(queue) - len(text)
                     self._dropped_total += len(queue) - len(text)
                 dropped, self._dropped = self._dropped, 0
-                self._busy = True
             try:
                 if dropped:
                     self._fh.write(
@@ -1893,6 +1893,8 @@ class _AsyncLogFile:
         with self._cond:
             if self._closed or not self._worker.is_alive():
                 return not self._queue
+            # A finalizer's write as the writer began to wait had nobody to notify.
+            self._cond.notify_all()
             return self._cond.wait_for(lambda: not self._queue and not self._busy, timeout)
 
     def close(self, timeout = 10.0):

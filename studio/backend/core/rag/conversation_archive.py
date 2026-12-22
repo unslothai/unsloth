@@ -551,7 +551,8 @@ def _embed_pending_chunks(
     return prefix, identity or embeddings.embedding_identity(model_name), cancelled, error
 
 
-# Reentrant: the finalizer of an unclosed gated_async_client takes it, on whichever thread collects.
+# Reentrant: the finalizer of an unclosed gated_async_client takes it, on whichever thread collects, and can
+# empty _noted_branches under a holder.
 _gap = threading.RLock()
 _inference_depth = 0
 _noted_branches: dict = {}
@@ -575,11 +576,11 @@ def note_branch(
         # A stopped request whose stream never opened would otherwise keep its transcript here indefinitely.
         for key, job in list(_noted_branches.items()):
             if job[3] is not None and job[3]():
-                del _noted_branches[key]
+                _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
-            del _noted_branches[next(iter(_noted_branches))]
+            _noted_branches.pop(next(iter(_noted_branches), None), None)
         _noted_branches[key] = (
             account,
             thread_id,

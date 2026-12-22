@@ -122,6 +122,75 @@ sys.stdout.write(out.getvalue())
 sys.stdout.flush()
 """
 
+# The collection falls between the writer finding its queue empty and waiting: nobody hears that write's notify.
+_WAIT = """
+import run as studio_run
+
+out = io.StringIO()
+writer = studio_run._AsyncLogFile(out)
+wait = writer._cond.wait
+reached = threading.Event()
+
+
+def collecting_wait(timeout = None):
+    if threading.current_thread() is writer._worker and gc.garbage_pending:
+        collect_once()
+        reached.set()
+    return wait(timeout)
+
+
+writer._cond.wait = collecting_wait
+leave(lambda: writer.write('{"event": "finalizer"}\\n'))
+
+
+def work():
+    writer.write('{"event": "first"}\\n')
+    assert reached.wait(8)
+    assert writer.drain(8), "the write was never picked up"
+    writer.write('{"event": "second"}\\n')
+    assert writer.drain(8)
+    os.write(1, out.getvalue().encode())
+    os._exit(0)
+
+
+run(work)
+"""
+
+# The last batch after a close() that timed out on a stuck disk.
+_CLOSED = """
+import run as studio_run
+
+entered, disk = threading.Event(), threading.Event()
+
+
+class Stuck(io.StringIO):
+    def write(self, text):
+        entered.set()
+        disk.wait()
+        return super().write(text)
+
+
+class Queue(collections.deque):
+    def __iter__(self):
+        collect_once()
+        return super().__iter__()
+
+
+out = Stuck()
+writer = studio_run._AsyncLogFile(out)
+writer.write('{"event": "first"}\\n')
+assert entered.wait(8)
+with writer._cond:
+    writer._queue = Queue()
+leave(lambda: writer.write('{"event": "finalizer"}\\n'))
+writer.write('{"event": "second"}\\n')
+assert not writer.close(0.1)
+disk.set()
+run(lambda: writer._worker.join())
+sys.stdout.write(out.getvalue())
+sys.stdout.flush()
+"""
+
 _GATED_CLIENT = """
 from core.inference.inference_gate import gated_async_client
 from core.rag import conversation_archive as archive
@@ -143,6 +212,28 @@ assert archive._inference_depth == 0
 log.info("first")
 log.info("finalizer")
 log.info("second")
+"""
+
+# The collected client starts the idle worker, which takes every noted chat while note_branch walks them.
+_NOTED = """
+from core.inference.inference_gate import gated_async_client
+from core.rag import conversation_archive as archive
+
+archive.enabled = lambda: True
+archive._prewarm_jobs = lambda jobs: None
+client = gated_async_client()
+client.me = client
+del client
+
+
+def stopped():
+    gc.collect()
+    return True
+
+
+archive._noted_branches[("", "old")] = (None, "old", [], stopped)
+run(lambda: archive.note_branch("new", [{"role": "user", "content": "x"}]))
+assert [key[1] for key in archive._noted_branches] == ["new"]
 """
 
 
@@ -168,14 +259,22 @@ def _events(script):
         _REDACTION,
         'WHERE = "caller"\n' + _FILE,
         'WHERE = "writer"\n' + _FILE,
+        _WAIT,
+        _CLOSED,
         _GATED_CLIENT,
     ],
-    ids = ["stdout", "redaction", "file_caller", "file_writer", "gated_client"],
+    ids = ["stdout", "redaction", "file_caller", "file_writer", "wait", "closed", "gated_client"],
 )
 def test_a_finalizer_that_logs_inside_the_lock_does_not_hang(script):
     events = [event.replace(" <native_path>", "") for event in _events(script)]
     assert sorted(events) == ["finalizer", "first", "second"]
     assert events.index("first") < events.index("second")
+    if script is _CLOSED:
+        assert events[-1] == "finalizer"
+
+
+def test_noting_a_chat_survives_a_finalizer_that_takes_the_noted_ones():
+    assert _events(_NOTED) == []
 
 
 _THREADS = """
