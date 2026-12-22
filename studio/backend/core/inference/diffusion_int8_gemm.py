@@ -1813,10 +1813,7 @@ def _lost_defer(index: Any) -> bool:
 
 
 def _won_defer(index: Any) -> bool:
-    """An RTX 30 card (sm_86) whose fused-dequant Triton tile won its latency check against cuBLAS: its image load starts
-    the CUTLASS race once the load returns (``defer.hold(..., give_way = True)``), not after the first image. Every
-    other card, force mode, ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_WON=0`` and the switches that turn the eager race off
-    (``defer.eager``) keep the race after the first image."""
+    """sm_86 card whose Triton GEMM won its latency check: CUTLASS races after the load, not after the first image."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1889,7 +1886,6 @@ def _plan_or_defer(
 
         # an RTX 30 card whose Triton GEMM lost its latency check: cuBLAS serves the shapes until the race ran
         lost = bool(recs and not triton_gemm and not f16_card and _lost_defer(index))
-        # one whose Triton GEMM won it: the Triton kernel serves them until the race ran
         won = bool(recs and triton_gemm and not f16_card and _won_defer(index))
         image_load = bool(
             recs
@@ -1983,8 +1979,7 @@ def _plan_or_defer(
                 defer.LOST_ENV,
             )
     elif units and won:
-        # no render check (``defer.verify``): with idle time after the load the winners land before any render ran on
-        # the Triton kernel. The idle whole-step check still runs
+        # no ``defer.verify``: after an idle load the winners land before any render ran on the Triton kernel
         defer.hold(
             index,
             units,

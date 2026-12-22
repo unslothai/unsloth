@@ -39,11 +39,8 @@ renders keep the schedule above unchanged: a render's own quota unit still runs 
 An RTX 30 card (sm_86) whose Triton int8 GEMM lost its latency check to cuBLAS has no Triton kernel to serve the
 shapes, so its load used to race them inside the load (22-25 s on an RTX 3060). It now races them right after the load
 returns (``hold``, ``LOST_ENV``): the race runs to the end on an idle card, only a render that arrives before it ended
-waits for the rest, and later renders never wait on it. Its verdicts persist as a load-time race's. One whose Triton
-GEMM won that check races right after the load too (``WON_ENV``), the Triton kernel serving the shapes until then: a
-first render that arrives sooner does not wait (the unit in flight gives way), the next one waits once for the rest.
-The eager schedule above made two or three of an RTX 3060's first five H3-Image renders at 2048x2048 wait (3.7 s, 0.6 s,
-2.2 s) and still left three of its four weight shapes unraced.
+waits for the rest. A card whose Triton GEMM won its check races right after the load too (``WON_ENV``): its Triton
+kernel serves the shapes until then; the first render does not wait (eager schedule: RTX 3060 renders waited 0.6-3.7 s).
 
 Only image loads arm it (``allow``); each arm is an owner, and its queued shapes and finalizer belong to it
 (``cancel(owner = ...)`` on a failed load, ``cancel()`` on unload). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` races at
@@ -70,7 +67,6 @@ HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
 # RTX 30 (sm_86) whose Triton int8 GEMM lost its latency check to cuBLAS: race right after the load, not inside it
 LOST_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST"
-# the same card when its Triton int8 GEMM won that check: 0 = the eager schedule after the first image
 WON_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_WON"
 # ski rental: pace only once the renders missed would have paid for the race's waits (A100-40: ~340; L4: never)
 _HUGE_PACE_AFTER = 320
@@ -330,7 +326,7 @@ _STATE: dict = {
     "waiting": 0,  # renders inside a first or paced wait (not yet active)
     "began": None,  # perf_counter the outermost render began, after its waits
     "priced_now": False,  # the running unit stopped at its price (``_UnitStop.price``)
-    "lead": False,  # idle-spell units may run before the first render (``hold(give_way = True)``)
+    "lead": False,  # units may run before the first render (``hold(give_way = True)``)
     "lead_next": False,  # a held race released during a render: it drains once that render ends (``hold``)
 }
 _STATUS: dict = {
@@ -432,7 +428,7 @@ def hold(
     """Queue ``units`` to race right after the load of ``owner`` (default: this context's) returns (``disarm``), before
     any render: nothing of it runs inside the load, it runs to the end without giving way, and only a render that
     arrives before it ended waits for the rest (a drain, as ``render_begin`` waits for one). Later renders never wait
-    on it. ``give_way``: they give way to the first render instead, and the next one waits for the rest.
+    on it. ``give_way``: they yield to the first render, and the next one waits for the rest.
     ``cancel(owner = ...)`` drops it like a queued job."""
     if owner is None:
         owner = current_owner() or 0

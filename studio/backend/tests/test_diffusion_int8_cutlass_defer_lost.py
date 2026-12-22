@@ -324,8 +324,8 @@ def test_a_won_check_races_right_after_the_load_and_later_renders_never_wait(
     _rtx3060(lost = False)
     plan, inside = _image_load(0, [_rec()], triton = True)
     assert inside == 0 and plan == {}
-    assert started.wait(5)  # with no render yet
-    assert g8._cutlass_tile(0, *_call(4096)) is None  # the Triton kernel serves the shape meanwhile
+    assert started.wait(5)
+    assert g8._cutlass_tile(0, *_call(4096)) is None
     go.set()
     st = _wait_state("done")
     assert st["won"] == 1 and _key() in g8._CUT_PLAN[0] and not g8._CUT_DEFER_KEYS.get(0)
@@ -344,7 +344,7 @@ def test_a_won_check_s_race_gives_way_to_the_first_render_and_only_the_next_wait
 
     def gate(n, m):
         started.set()
-        while not first.is_set():  # a timing check stops the unit once the first render begins
+        while not first.is_set():
             cut._race_check()
             time.sleep(0.005)
         assert go.wait(10)
@@ -355,20 +355,20 @@ def test_a_won_check_s_race_gives_way_to_the_first_render_and_only_the_next_wait
     assert started.wait(5)
     t0 = time.perf_counter()
     defer.render_begin()
-    assert time.perf_counter() - t0 < 0.5  # the first image does not wait for the race, as before
+    assert time.perf_counter() - t0 < 0.5
     assert raced == [] and g8._cutlass_tile(0, *_call(4096)) is None
     first.set()
     time.sleep(0.1)
-    assert raced == [] and not defer.status()["running"]  # nothing races under it
+    assert raced == [] and not defer.status()["running"]
     defer.render_end()
     out = {}
     th = threading.Thread(target = lambda: out.update(refresh = defer.render_begin()))
     th.start()
     time.sleep(0.3)
-    assert th.is_alive()  # the second render waits for all that is left
+    assert th.is_alive()
     go.set()
     th.join(5)
-    assert not th.is_alive() and out["refresh"] is True  # and re-records on the winners
+    assert not th.is_alive() and out["refresh"] is True
     assert {_key(), _key(96)} <= set(g8._CUT_PLAN[0]) and not defer.pending()
     defer.render_end()
     waits = defer.status()["waits"]
@@ -423,9 +423,7 @@ def test_a_won_check_s_finished_race_leaves_no_drain_for_later_races():
     defer._release_held(1)
     defer.render_end(busy = lambda: compiling[0])
     compiling[0] = False
-    assert checking.wait(5) and ran == [
-        "race"
-    ]  # an idle spell ran it; its whole-step check is still queued
+    assert checking.wait(5) and ran == ["race"]
     defer.render_begin()
     defer.schedule(0, [lambda: ran.append("live")] * 2, None, nop, nop, owner = 2)
     defer.render_end(busy = lambda: compiling[0])
