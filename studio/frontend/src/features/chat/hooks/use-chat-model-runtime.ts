@@ -155,6 +155,7 @@ import {
   forgetNewChatModel,
   isLocalModelPath,
   loadedGpuMemoryFields,
+  noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
   persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
@@ -716,6 +717,8 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
+  /** The model switched away from, when the selection moved before this read. */
+  previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;
   const downWhenIssued = isBackendDownForDesktopUpdate();
@@ -841,8 +844,8 @@ export async function syncInferenceStatusToStore(options?: {
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
-          previousCheckpoint: selectedCheckpoint,
-          previousGgufVariant,
+          previousCheckpoint: options?.previous?.checkpoint ?? selectedCheckpoint,
+          previousGgufVariant: options?.previous ? options.previous.ggufVariant : previousGgufVariant,
           adoptingExistingServerModel: selectedCheckpoint === "",
         });
         // Re-apply live status: catalog data omits audio capability.
@@ -1085,6 +1088,7 @@ export function useChatModelRuntime() {
       includeLoras?: boolean;
       preserveIdleUnloaded?: boolean;
       externalChatSlotLoad?: boolean;
+      previous?: { checkpoint: string; ggufVariant: string | null };
     }) => {
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
@@ -1323,6 +1327,7 @@ export function useChatModelRuntime() {
 
   const selectModel = useCallback(
     async (selection: string | SelectedModelInput) => {
+      const pickedInChat = useChatRuntimeStore.getState().chatOwnsModel;
       const modelId = typeof selection === "string" ? selection : selection.id;
       const loadPath =
         (typeof selection === "string" ? null : selection.loadId) || modelId;
@@ -3016,6 +3021,16 @@ export function useChatModelRuntime() {
                 ? nativePathExpiresAtMs
                 : null,
             });
+            noteLoadedModelForNewChat(
+              {
+                modelId,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
+                loadId: loadedPath === modelId ? null : loadedPath,
+                nativePathToken: nativePathToken ?? null,
+                nativePathExpiresAtMs: nativePathToken ? nativePathExpiresAtMs : null,
+              },
+              pickedInChat,
+            );
             noteLoadedModelReasoningMode(modelId, nextReasoningEnabled, true);
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();

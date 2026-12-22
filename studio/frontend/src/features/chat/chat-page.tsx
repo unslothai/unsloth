@@ -5353,7 +5353,8 @@ export function ChatPage({
   // Never loads: the status read drops a local model that is gone, for whichever is loaded now.
   const restoreNewChatModel = useCallback(() => {
     const store = useChatRuntimeStore.getState();
-    const { modelId, ggufVariant } = store.newChatModel;
+    const { modelId, ggufVariant, loadId, nativePathToken, nativePathExpiresAtMs } =
+      store.newChatModel;
     if (
       store.params.checkpoint === modelId &&
       (ggufVariant === null || ggufVariant === store.activeGgufVariant)
@@ -5364,11 +5365,14 @@ export function ChatPage({
       handleCheckpointChange(modelId, { source: "external", adoptOnly: true });
       return;
     }
-    // The outgoing model's load pin and file grant must not follow.
+    const previous = {
+      checkpoint: store.params.checkpoint,
+      ggufVariant: store.activeGgufVariant,
+    };
     useChatRuntimeStore.setState({
-      activeLoadId: null,
-      activeNativePathToken: null,
-      activeNativePathExpiresAtMs: null,
+      activeLoadId: loadId,
+      activeNativePathToken: nativePathToken,
+      activeNativePathExpiresAtMs: nativePathExpiresAtMs,
       lastOpenRouterChosenModel: null,
     });
     if (modelId && !isExternalModelId(modelId)) {
@@ -5377,7 +5381,7 @@ export function ChatPage({
       forgetNewChatModel();
       store.clearCheckpoint({ persist: false, preserveChatRuns: true });
     }
-    void refresh({ includeLoras: false, preserveIdleUnloaded: true });
+    void refresh({ includeLoras: false, preserveIdleUnloaded: true, previous });
   }, [handleCheckpointChange, refresh, selectableModelIds]);
   // Once per new chat, after the last chat's settings are off and any load in flight has settled.
   const newChatModelKey =

@@ -3119,6 +3119,23 @@ export type FailedModelLoad = {
   meta: ModelSelectorChangeMeta;
 };
 
+/** With what a reload of it needs: its load pin and dropped-file grant. */
+type NewChatModel = {
+  modelId: string;
+  ggufVariant: string | null;
+  loadId: string | null;
+  nativePathToken: string | null;
+  nativePathExpiresAtMs: number | null;
+};
+
+const NO_NEW_CHAT_MODEL: NewChatModel = {
+  modelId: "",
+  ggufVariant: null,
+  loadId: null,
+  nativePathToken: null,
+  nativePathExpiresAtMs: null,
+};
+
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
   threadScopedSettingsPending: boolean;
@@ -3150,7 +3167,7 @@ type ChatRuntimeStore = {
   failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
   /** What New chat opens on; a saved chat's own model never changes it. */
-  newChatModel: { modelId: string; ggufVariant: string | null };
+  newChatModel: NewChatModel;
   /** A saved chat or Compare is on screen, so a model change belongs to it alone. */
   chatOwnsModel: boolean;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
@@ -5350,7 +5367,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   lastModelLoadError: null,
   failedModelLoad: null,
   activeGgufVariant: null,
-  newChatModel: { modelId: loadLastExternalCheckpoint() ?? "", ggufVariant: null },
+  newChatModel: { ...NO_NEW_CHAT_MODEL, modelId: loadLastExternalCheckpoint() ?? "" },
   chatOwnsModel: false,
   residentCheckpoint: undefined,
   loadedModels: [],
@@ -6304,8 +6321,28 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             : state.loadingModelPick,
         ...getReplayStatePatch(state, nextParams, outgoing, baseParams),
         activeGgufVariant: nextGgufVariant,
+        // Provider-hosted tools: no local load or status read resets them.
+        ...(isExternalModelId(modelId)
+          ? {}
+          : {
+              supportsBuiltinWebSearch: false,
+              supportsBuiltinCodeExecution: false,
+              supportsBuiltinImageGeneration: false,
+              supportsBuiltinWebFetch: false,
+            }),
         ...(setsNewChatModel
-          ? { newChatModel: { modelId, ggufVariant: nextGgufVariant } }
+          ? {
+              newChatModel: {
+                ...(newChatModelId === modelId
+                  ? state.newChatModel
+                  : {
+                      ...NO_NEW_CHAT_MODEL,
+                      loadId: isExternalModelId(modelId) ? null : state.activeLoadId,
+                    }),
+                modelId,
+                ggufVariant: nextGgufVariant,
+              },
+            }
           : {}),
         ...(queuedSettingsChanged
           ? { queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }
@@ -8606,12 +8643,22 @@ export function syncKeepModelsLoaded(mode: unknown): void {
   }
 }
 
+/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first.
+ *  `pickedInChat` is read at the pick, as another chat may be open by the time it loads. */
+export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {
+  const current = useChatRuntimeStore.getState().newChatModel;
+  const same = current.modelId === model.modelId && current.ggufVariant === model.ggufVariant;
+  if (pickedInChat && current.modelId !== "" && !same) return;
+  saveLastExternalCheckpoint(null);
+  useChatRuntimeStore.setState({ newChatModel: model });
+}
+
 /** New chat has no model to go back to once that model is gone. */
 export function forgetNewChatModel(gone: (modelId: string) => boolean = () => true): void {
   const { modelId } = useChatRuntimeStore.getState().newChatModel;
   if (!(modelId && gone(modelId))) return;
   if (isExternalModelId(modelId)) saveLastExternalCheckpoint(null);
-  useChatRuntimeStore.setState({ newChatModel: { modelId: "", ggufVariant: null } });
+  useChatRuntimeStore.setState({ newChatModel: NO_NEW_CHAT_MODEL });
 }
 
 /** Forget the live and remembered picker selections when their connection was removed. */
@@ -8622,7 +8669,7 @@ export function clearDeletedProviderSelection(providerId: string): void {
   }
   const runtime = useChatRuntimeStore.getState();
   if (parseExternalModelId(runtime.newChatModel.modelId)?.providerId === providerId) {
-    useChatRuntimeStore.setState({ newChatModel: { modelId: "", ggufVariant: null } });
+    useChatRuntimeStore.setState({ newChatModel: NO_NEW_CHAT_MODEL });
   }
   if (parseExternalModelId(runtime.params.checkpoint)?.providerId === providerId) {
     runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });

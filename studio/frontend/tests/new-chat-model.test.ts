@@ -16,6 +16,7 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const {
   clearDeletedProviderSelection,
   forgetNewChatModel,
+  noteLoadedModelForNewChat,
   useChatRuntimeStore,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
@@ -24,7 +25,14 @@ const OTHER_LOCAL = "unsloth/gemma-3-270m-it-GGUF";
 const CLOUD = "external::openai::gpt-6-luna";
 const OTHER_CLOUD = "external::anthropic::claude-haiku-5-5";
 const REMEMBERED = "unsloth_chat_last_external_checkpoint";
-const NONE = { modelId: "", ggufVariant: null };
+const model = (modelId: string, ggufVariant: string | null = null) => ({
+  modelId,
+  ggufVariant,
+  loadId: null,
+  nativePathToken: null,
+  nativePathExpiresAtMs: null,
+});
+const NONE = model("");
 
 const store = () => useChatRuntimeStore.getState();
 const openSavedChat = () =>
@@ -45,10 +53,7 @@ test("opening a cloud chat leaves New chat on the loaded local model", () => {
   store().setCheckpoint(CLOUD, null);
 
   assert.equal(store().params.checkpoint, CLOUD);
-  assert.deepEqual(store().newChatModel, {
-    modelId: LOCAL,
-    ggufVariant: "Q4_K_M",
-  });
+  assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
   // Reloading the page must not bring the cloud model back into New chat either.
   assert.equal(storage.has(REMEMBERED), false);
 });
@@ -57,7 +62,7 @@ test("a pick in New chat is what the next New chat opens on", () => {
   store().setCheckpoint(LOCAL, "Q4_K_M");
   store().setCheckpoint(CLOUD, null);
 
-  assert.deepEqual(store().newChatModel, { modelId: CLOUD, ggufVariant: null });
+  assert.deepEqual(store().newChatModel, model(CLOUD));
   assert.equal(storage.get(REMEMBERED), CLOUD);
 });
 
@@ -79,12 +84,42 @@ test("with no model of its own, New chat takes a local one but never a cloud one
   assert.deepEqual(store().newChatModel, NONE);
 
   store().setCheckpoint(LOCAL, "Q4_K_M");
-  assert.deepEqual(store().newChatModel, {
-    modelId: LOCAL,
-    ggufVariant: "Q4_K_M",
-  });
+  assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
   store().setCheckpoint(OTHER_LOCAL, "Q8_0");
   assert.equal(store().newChatModel.modelId, LOCAL);
+});
+
+/** A real load moves the checkpoint through setParams; the status read then repeats it. */
+function finishLoad(pickedInChat: boolean) {
+  const loaded = {
+    ...model(LOCAL, "Q4_K_M"),
+    nativePathToken: "grant",
+    nativePathExpiresAtMs: 9,
+  };
+  store().setParams(
+    { ...store().params, checkpoint: LOCAL },
+    { fromModelDefaults: true },
+  );
+  noteLoadedModelForNewChat(loaded, pickedInChat);
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  return loaded;
+}
+
+test("a model loaded from New chat replaces its cloud model, even if a chat was opened meanwhile", () => {
+  store().setCheckpoint(CLOUD, null);
+  openSavedChat();
+  const loaded = finishLoad(false);
+
+  assert.deepEqual(store().newChatModel, loaded);
+  assert.equal(storage.has(REMEMBERED), false);
+});
+
+test("a model loaded from a saved chat stays there, even if New chat was opened meanwhile", () => {
+  store().setCheckpoint(CLOUD, null);
+  finishLoad(true);
+
+  assert.deepEqual(store().newChatModel, model(CLOUD));
+  assert.equal(storage.get(REMEMBERED), CLOUD);
 });
 
 test("ejecting drops New chat's model only when it is the one ejected", () => {
@@ -110,6 +145,22 @@ test("removing a connection drops New chat's model while another chat is open", 
   assert.deepEqual(store().newChatModel, NONE);
   assert.equal(storage.has(REMEMBERED), false);
   assert.equal(store().params.checkpoint, OTHER_CLOUD);
+});
+
+test("a local model does not keep the cloud model's hosted tools", () => {
+  const hosted = {
+    supportsBuiltinWebSearch: true,
+    supportsBuiltinCodeExecution: true,
+    supportsBuiltinImageGeneration: true,
+    supportsBuiltinWebFetch: true,
+  };
+  store().setCheckpoint(CLOUD, null);
+  useChatRuntimeStore.setState(hosted);
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+
+  for (const key of Object.keys(hosted) as (keyof typeof hosted)[]) {
+    assert.equal(store()[key], false, key);
+  }
 });
 
 test("the chat page scopes the model before any effect and restores without loading", () => {
