@@ -1166,8 +1166,6 @@ export const hi = {
     },
     navigation: {
       newChat: "नई चैट",
-      returnToChat: "चैट पर लौटें",
-      returnToChats: "{count} चैट पर लौटें",
       chatGenerating: "जनरेट हो रहा है",
       chatAwaitingApproval: "अनुमति की प्रतीक्षा में",
       chatUnread: "अपठित",
@@ -1462,6 +1460,7 @@ export const hi = {
       custom: "कस्टम ऐप",
       add: "जोड़ें",
       manageApps: "कनेक्टेड ऐप्स प्रबंधित करें",
+      moreAppsOn: "और चालू ऐप्स ({count})",
       connect: "कनेक्ट करें",
       signIn: "साइन इन करें",
       signOut: "साइन आउट करें",
@@ -2751,6 +2750,13 @@ export const hi = {
         menuBarIconDescription:
           "macOS मेनू बार में Unsloth आइकन दिखाएं। छिपाने पर, Unsloth इसके बजाय Dock में बना रहता है, यहां तक कि लॉगिन पर शुरू होने पर भी।",
         menuBarIconSaveError: "मेनू बार आइकन सेटिंग अपडेट नहीं हो सकी।",
+        hideFromDock: "Dock से छिपाएं",
+        hideFromDockDescription:
+          "Unsloth विंडो बंद रहने पर Dock आइकन और Cmd-Tab प्रविष्टि हटा दें, ताकि Unsloth मेनू बार से चले। विंडो खुली होने पर वे वापस आ जाते हैं।",
+        hideFromDockNeedsMenuBar:
+          "पहले मेनू बार में दिखाएं चालू करें: मेनू बार आइकन के बिना, Dock आइकन ही Unsloth पर लौटने का एकमात्र तरीका है।",
+        hideFromDockSaveError:
+          "Dock से छिपाने की सेटिंग अपडेट नहीं हो सकी।",
         loadError: "लॉगिन पर चलाने की सेटिंग लोड नहीं हो सकी।",
         saveError: "लॉगिन पर चलाने की सेटिंग अपडेट नहीं हो सकी।",
       },
@@ -4417,6 +4423,11 @@ export const hi = {
       requestUsage: {
         label: "टोकन उपयोग रिपोर्ट करें",
         description: "एंडपॉइंट से सटीक टोकन गिनती मांगता है ताकि कॉन्टेक्स्ट बार असली उपयोग दिखाए। अगर एंडपॉइंट अनुरोध अस्वीकार करे तो इसे बंद करें।",
+      },
+      remoteToolsOnly: {
+        label: "इस कंप्यूटर पर टूल कभी न चलाएँ",
+        description:
+          "अगर रिमोट Unsloth कोई टूल नहीं चला सकता, तो आपका संदेश नहीं भेजा जाता।",
       },
       firstTokenWait: {
         useSettings: "सेटिंग्स सीमा",
@@ -8019,6 +8030,8 @@ export const hi = {
     previous: "पिछला",
     next: "आगे",
     scrollToBottom: "सबसे नीचे जाएँ",
+    newRepliesOne: "1 नया जवाब",
+    newRepliesMany: "{count} नए जवाब",
     cancelled: "रद्द किया गया।",
     continuingAutomatically: "अपने आप जारी है।",
     forkedFrom: "{title} से फ़ोर्क किया गया",

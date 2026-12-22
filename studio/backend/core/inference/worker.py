@@ -950,6 +950,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "is_audio",
                         "audio_type",
                         "has_audio_input",
+                        "chat_audio",
                         "has_video_input",
                         "speaks",
                         "audio_family",
@@ -1323,6 +1324,10 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
         if not _backend_declares(backend, "videos"):
             raise RuntimeError("The loaded backend does not read video.")
         gen_kwargs["videos"] = cmd["videos_base64"]
+    if cmd.get("audio_clips"):
+        if not _backend_declares(backend, "audios"):
+            raise RuntimeError("The loaded backend does not read audio in chat.")
+        gen_kwargs["audios"] = _audio_clips(cmd)
     # Only a raw completion carries these; its batch rows are planned from them.
     for raw in ("prompt_ids", "penalty_window", "grammar", "n_probs"):
         if raw in cmd:
@@ -1480,6 +1485,13 @@ def _handle_prompt_cache_resume(
     _send_response(resp_queue, reply)
 
 
+def _audio_clips(cmd: dict) -> list:
+    import numpy as np
+
+    # Copy: frombuffer views are read-only.
+    return [np.frombuffer(clip, dtype = np.float32).copy() for clip in cmd["audio_clips"]]
+
+
 def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     """Count prompt tokens for the loaded model and reply with the total."""
     try:
@@ -1493,6 +1505,7 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
             preserve_thinking = cmd.get("preserve_thinking"),
             images = _decoded_images(backend, cmd.get("images_base64"), screenshots),
             **({"computer_use": True} if screenshots else {}),
+            **({"audios": _audio_clips(cmd)} if cmd.get("audio_clips") else {}),
         )
     except Exception as exc:
         _send_response(
@@ -2123,8 +2136,7 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
 
         # "audio_data" is the older single-clip list form.
         if "audio_clips" in cmd:
-            # Copy: frombuffer views are read-only.
-            clips = [np.frombuffer(clip, dtype = np.float32).copy() for clip in cmd["audio_clips"]]
+            clips = _audio_clips(cmd)
         else:
             clips = [np.array(cmd["audio_data"], dtype = np.float32)]
         audio_array = clips[0]

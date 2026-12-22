@@ -1161,8 +1161,6 @@ export const ko = {
     },
     navigation: {
       newChat: "새 채팅",
-      returnToChat: "채팅으로 돌아가기",
-      returnToChats: "채팅 {count}개로 돌아가기",
       chatGenerating: "생성 중",
       chatAwaitingApproval: "승인 대기 중",
       chatUnread: "읽지 않음",
@@ -1457,6 +1455,7 @@ export const ko = {
       custom: "사용자 지정 앱",
       add: "추가",
       manageApps: "연결된 앱 관리",
+      moreAppsOn: "켜져 있는 다른 앱 ({count})",
       connect: "연결",
       signIn: "로그인",
       signOut: "로그아웃",
@@ -2732,6 +2731,13 @@ export const ko = {
         menuBarIconDescription:
           "macOS 메뉴 막대에 Unsloth 아이콘을 표시합니다. 숨기면 로그인 시 시작된 경우를 포함해 Unsloth는 Dock에 남아 있습니다.",
         menuBarIconSaveError: "메뉴 막대 아이콘 설정을 업데이트하지 못했습니다.",
+        hideFromDock: "Dock에서 숨기기",
+        hideFromDockDescription:
+          "Unsloth 창이 닫혀 있는 동안 Dock 아이콘과 Cmd-Tab 항목을 없애 Unsloth를 메뉴 막대에서 실행합니다. 창이 열려 있는 동안에는 다시 나타납니다.",
+        hideFromDockNeedsMenuBar:
+          "먼저 메뉴 막대에 표시를 켜세요. 메뉴 막대 아이콘이 없으면 Dock 아이콘이 Unsloth로 돌아가는 유일한 방법입니다.",
+        hideFromDockSaveError:
+          "Dock에서 숨기기 설정을 업데이트하지 못했습니다.",
         loadError: "로그인 시 실행 설정을 불러오지 못했습니다.",
         saveError: "로그인 시 실행 설정을 업데이트하지 못했습니다.",
       },
@@ -4381,6 +4387,11 @@ export const ko = {
       requestUsage: {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
+      },
+      remoteToolsOnly: {
+        label: "이 컴퓨터에서 도구를 실행하지 않기",
+        description:
+          "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",
@@ -7957,6 +7968,8 @@ export const ko = {
     previous: "이전",
     next: "다음",
     scrollToBottom: "맨 아래로 스크롤",
+    newRepliesOne: "새 답변 1개",
+    newRepliesMany: "새 답변 {count}개",
     cancelled: "취소되었습니다.",
     continuingAutomatically: "자동으로 계속하는 중입니다.",
     forkedFrom: "{title}에서 포크됨",

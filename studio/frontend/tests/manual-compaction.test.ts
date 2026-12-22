@@ -119,10 +119,7 @@ test("a compaction inside a tool loop is drawn after the call it followed", () =
   ];
 
   assert.equal(compactionDividerRows(messages).size, 0);
-  assert.deepEqual(compactionToolCallDividers(messages).get("a1"), {
-    afterToolCallId: "call-2",
-    truncation: midLoop,
-  });
+  assert.deepEqual(compactionToolCallDividers(messages).get("a1")?.get("call-2"), [midLoop]);
   assert.equal(compactionDividerCount(messages), 1);
 });
 
@@ -150,10 +147,7 @@ test("a request that compacted before replying keeps its divider above the promp
   ];
 
   assert.deepEqual([...compactionDividerRows(messages)], [["u2", atStart]]);
-  assert.deepEqual(
-    [...compactionToolCallDividers(messages)].map(([id, m]) => [id, m.afterToolCallId, m.truncation]),
-    [["a2", "call-9", inLoop]],
-  );
+  assert.deepEqual(compactionToolCallDividers(messages).get("a2")?.get("call-9"), [inLoop]);
   assert.equal(compactionDividerCount(messages), 2);
 });
 
@@ -223,10 +217,11 @@ test("a fit that recalled anchors before the recall it already emitted", () => {
   assert.equal(compactionAnchorToolCallId([], fit(4)), null);
 });
 
-test("a reply that reset on many tool rounds draws only its last reset", () => {
+test("a reply keeps each checkpoint at its tool during streaming and after reload", () => {
   const reset = (dropped: number) =>
     fit(0, { dropped_messages: dropped, checkpoint_started: true });
   const first = reset(4);
+  const second = reset(3);
   const last = reset(2);
   const messages = [
     { id: "u1", role: "user" },
@@ -239,7 +234,7 @@ test("a reply that reset on many tool rounds draws only its last reset", () => {
           contextTruncation: last,
           compactionMarkers: [
             { afterToolCallId: "c1", truncation: first },
-            { afterToolCallId: "c2", truncation: reset(3) },
+            { afterToolCallId: "c2", truncation: second },
             { afterToolCallId: "c3", truncation: last },
           ],
         },
@@ -247,11 +242,43 @@ test("a reply that reset on many tool rounds draws only its last reset", () => {
     },
   ];
 
-  assert.deepEqual(
-    [...compactionToolCallDividers(messages)].map(([id, m]) => [id, m.afterToolCallId, m.truncation]),
-    [["a1", "c3", last]],
+  const { parts, ...saved } = messages[1];
+  const restored = [messages[0], { ...saved, content: parts }];
+  assert.equal(
+    compactionToolCallDividers(messages).get("a1"),
+    compactionToolCallDividers([...messages]).get("a1"),
   );
-  assert.equal(compactionDividerCount(messages), 1);
+  const missing = [messages[0], { ...saved, parts: parts?.slice(1) }];
+  assert.equal(compactionDividerRows(missing).get("u1"), first);
+  assert.equal(compactionToolCallDividers(missing).get("a1")?.has("c1"), false);
+  for (const thread of [messages, restored]) {
+    const dividers = compactionToolCallDividers(thread);
+    assert.deepEqual(dividers.get("a1"), new Map([
+      ["c1", [first]], ["c2", [second]], ["c3", [last]],
+    ]));
+    assert.equal(compactionToolCallDividers(thread), dividers);
+    assert.equal(compactionDividerCount(thread), 3);
+  }
+});
+
+test("two checkpoints at one call retain their order and a replay adds nothing", () => {
+  const first = fit(4);
+  const second = fit(4, { checkpoint_started: true });
+  const messages = [{
+    id: "a1",
+    role: "assistant",
+    parts: [toolCall("c1")],
+    metadata: {
+      custom: {
+        contextTruncation: second,
+        compactionMarkers: [first, fit(4), second].map((truncation) => ({
+          afterToolCallId: "c1", truncation,
+        })),
+      },
+    },
+  }];
+  assert.deepEqual(compactionToolCallDividers(messages).get("a1")?.get("c1"), [first, second]);
+  assert.equal(compactionDividerCount(messages), 2);
 });
 
 test("two replies reusing a tool call id keep their own dividers", () => {
@@ -278,8 +305,8 @@ test("two replies reusing a tool call id keep their own dividers", () => {
   ];
 
   const dividers = compactionToolCallDividers(messages);
-  assert.equal(dividers.get("a1")?.truncation, first);
-  assert.equal(dividers.get("a2")?.truncation, second);
+  assert.equal(dividers.get("a1")?.get("tool_call_0")?.[0], first);
+  assert.equal(dividers.get("a2")?.get("tool_call_0")?.[0], second);
   assert.equal(compactionDividerCount(messages), 2);
 });
 

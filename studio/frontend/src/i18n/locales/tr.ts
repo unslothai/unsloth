@@ -1258,8 +1258,6 @@ export const tr = {
     },
     navigation: {
       newChat: "Yeni sohbet",
-      returnToChat: "Sohbete dön",
-      returnToChats: "{count} sohbete dön",
       chatGenerating: "Oluşturuluyor",
       chatAwaitingApproval: "Onay bekleniyor",
       chatUnread: "Okunmadı",
@@ -1558,6 +1556,7 @@ export const tr = {
       custom: "Özel uygulama",
       add: "Ekle",
       manageApps: "Bağlı uygulamaları yönet",
+      moreAppsOn: "Açık diğer uygulamalar ({count})",
       connect: "Bağlan",
       signIn: "Oturum aç",
       signOut: "Oturumu kapat",
@@ -2936,6 +2935,13 @@ export const tr = {
         menuBarIconDescription:
           "Unsloth simgesini macOS menü çubuğunda gösterin. Gizlendiğinde Unsloth, oturum açılışında başladığında da dahil olmak üzere bunun yerine Dock'ta kalır.",
         menuBarIconSaveError: "Menü çubuğu simgesi ayarı güncellenemedi.",
+        hideFromDock: "Dock'ta gizle",
+        hideFromDockDescription:
+          "Unsloth penceresi kapalıyken Dock simgesini ve Cmd-Tab girişini kaldırır; böylece Unsloth menü çubuğundan çalışır. Pencere açıkken geri gelirler.",
+        hideFromDockNeedsMenuBar:
+          "Önce Menü çubuğunda göster'i açın: menü çubuğu simgesi olmadan Unsloth'a dönmenin tek yolu Dock simgesidir.",
+        hideFromDockSaveError:
+          "Dock'ta gizleme ayarı güncellenemedi.",
         loadError: "Oturum açıldığında başlatma ayarı yüklenemedi.",
         saveError: "Oturum açıldığında başlatma ayarı güncellenemedi.",
       },
@@ -4597,6 +4603,11 @@ export const tr = {
       requestUsage: {
         label: "Token kullanımını bildir",
         description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
+      remoteToolsOnly: {
+        label: "Araçları bu bilgisayarda asla çalıştırma",
+        description:
+          "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
@@ -8413,6 +8424,8 @@ export const tr = {
     previous: "Önceki",
     next: "Sonraki",
     scrollToBottom: "En alta kaydır",
+    newRepliesOne: "1 yeni yanıt",
+    newRepliesMany: "{count} yeni yanıt",
     cancelled: "İptal edildi.",
     continuingAutomatically: "Otomatik olarak devam ediliyor.",
     forkedFrom: "Çatallandığı sohbet: {title}",

@@ -948,8 +948,6 @@ export const it = {
     },
     navigation: {
       newChat: "Nuova chat",
-      returnToChat: "Torna alla chat",
-      returnToChats: "Torna alle {count} chat",
       chatGenerating: "Generazione in corso",
       chatAwaitingApproval: "In attesa di approvazione",
       chatUnread: "Non letta",
@@ -1245,6 +1243,7 @@ export const it = {
       custom: "App personalizzata",
       add: "Aggiungi",
       manageApps: "Gestisci app collegate",
+      moreAppsOn: "Altre app attive ({count})",
       connect: "Connetti",
       signIn: "Accedi",
       signOut: "Esci",
@@ -2575,6 +2574,13 @@ export const it = {
           "Mostra l'icona di Unsloth nella barra dei menu di macOS. Se nascosta, Unsloth rimane nel Dock, anche quando si avvia all'accesso.",
         menuBarIconSaveError:
           "Impossibile aggiornare l'impostazione dell'icona nella barra dei menu.",
+        hideFromDock: "Nascondi dal Dock",
+        hideFromDockDescription:
+          "Rimuove l'icona dal Dock e la voce da Cmd-Tab mentre la finestra di Unsloth è chiusa, così Unsloth funziona dalla barra dei menu. Tornano quando la finestra è aperta.",
+        hideFromDockNeedsMenuBar:
+          "Attiva prima Mostra nella barra dei menu: senza l'icona nella barra dei menu, l'icona nel Dock è l'unico modo per tornare a Unsloth.",
+        hideFromDockSaveError:
+          "Impossibile aggiornare l'impostazione Nascondi dal Dock.",
         loadError: "Impossibile caricare l'impostazione di avvio all'accesso.",
         saveError:
           "Impossibile aggiornare l'impostazione di avvio all'accesso.",
@@ -4234,6 +4240,11 @@ export const it = {
       requestUsage: {
         label: "Segnala l'uso dei token",
         description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
+      remoteToolsOnly: {
+        label: "Non eseguire mai strumenti su questo computer",
+        description:
+          "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
       },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",
@@ -8092,6 +8103,8 @@ export const it = {
     previous: "Precedente",
     next: "Successivo",
     scrollToBottom: "Scorri in fondo",
+    newRepliesOne: "1 nuova risposta",
+    newRepliesMany: "{count} nuove risposte",
     cancelled: "Annullato.",
     continuingAutomatically: "Continuazione automatica.",
     forkedFrom: "Diramata da {title}",

@@ -1015,24 +1015,30 @@ def test_image_swap_gate_is_not_a_chat_load_for_its_own_admission():
 def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from core.inference import gpu_arbiter
+    from core.inference import gpu_arbiter, llama_keepwarm
     from models.inference import LoadRequest, LoadResponse
     from routes import inference
     from utils.account_context import AccountContext, arun_as
 
     backend = SimpleNamespace(active_model_name = "text", models = {"text": {}}, _proc = object())
+    backend.models["text"].update(
+        is_mlx = True, mlx_preserve_dtype = True, max_seq_length_requested = 4096
+    )
+    backend.save_prompt_cache_for_resume = lambda abort: {"engine": "mlx"}
+    monkeypatch.setattr(llama_keepwarm, "_set_kv_resume", (stashed := []).append)
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
     monkeypatch.setattr(
         inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
     )
     monkeypatch.setattr(swap, "_transformers_load", None)
     monkeypatch.setattr(gpu_arbiter, "owner_account", lambda owner: None)
-    reload = AsyncMock()
+    reload = AsyncMock(side_effect = lambda *a, **k: stashed.append("load"))
     monkeypatch.setattr(inference, "load_model_gated", reload)
     token = "one-off-test-token"
     replacement = "replacement-test-token"
-    request = LoadRequest(model_path = "text", hf_token = token)
+    request = LoadRequest(model_path = "text", hf_token = token, n_parallel = 2)
     response = LoadResponse(status = "loaded", model = "text", display_name = "Text", inference = {})
+    response.is_mlx = True
     swap.remember_transformers_load(request, response, True)
     already_loaded = response.model_copy(update = {"status": "already_loaded"})
     chat = swap.StudioChat(OWNER.username)
@@ -1042,7 +1048,10 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
         snap = await chat.snapshot()
         assert snap.launch.hf_token is None
         assert token not in repr(snap)
-        await chat.reload(snap, None)
+        await chat.reload(snap, await chat.save_kv(snap, lambda: False))
+        assert stashed == [{"engine": "mlx", "origin": "swap"}, "load"]
+        assert reload.await_args.args[0].mlx_preserve_dtype
+        assert reload.await_args.args[0].max_seq_length == 4096
         assert reload.await_args.args[0].hf_token == token
         assert await arun_as(other, chat.snapshot()) is None
         with pytest.raises(swap.SwapUnavailable):

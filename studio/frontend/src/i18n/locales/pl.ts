@@ -1271,8 +1271,6 @@ export const pl = {
     },
     navigation: {
       newChat: "Nowy czat",
-      returnToChat: "Wróć do czatu",
-      returnToChats: "Wróć do czatów ({count})",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",
       chatUnread: "Nieprzeczytane",
@@ -1572,6 +1570,7 @@ export const pl = {
       custom: "Własna aplikacja",
       add: "Dodaj",
       manageApps: "Zarządzaj połączonymi aplikacjami",
+      moreAppsOn: "Więcej włączonych aplikacji ({count})",
       connect: "Połącz",
       signIn: "Zaloguj się",
       signOut: "Wyloguj się",
@@ -2970,6 +2969,13 @@ export const pl = {
           "Pokazuj ikonę Unsloth na pasku menu macOS. Gdy jest ukryta, Unsloth pozostaje w Docku, także przy uruchamianiu po zalogowaniu.",
         menuBarIconSaveError:
           "Nie udało się zaktualizować ustawienia ikony na pasku menu.",
+        hideFromDock: "Ukryj w Docku",
+        hideFromDockDescription:
+          "Usuwa ikonę z Docka i pozycję z Cmd-Tab, gdy okno Unsloth jest zamknięte, aby Unsloth działał z paska menu. Wracają, gdy okno jest otwarte.",
+        hideFromDockNeedsMenuBar:
+          "Najpierw włącz Pokazuj na pasku menu: bez ikony na pasku menu ikona w Docku jest jedyną drogą powrotu do Unsloth.",
+        hideFromDockSaveError:
+          "Nie udało się zaktualizować ustawienia ukrywania w Docku.",
         loadError:
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:
@@ -4645,6 +4651,11 @@ export const pl = {
       requestUsage: {
         label: "Raportuj użycie tokenów",
         description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
+      },
+      remoteToolsOnly: {
+        label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
+        description:
+          "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
       },
       firstTokenWait: {
         useSettings: "Limit z ustawień",
@@ -8472,6 +8483,8 @@ export const pl = {
     previous: "Wstecz",
     next: "Dalej",
     scrollToBottom: "Przewiń na dół",
+    newRepliesOne: "1 nowa odpowiedź",
+    newRepliesMany: "Nowe odpowiedzi: {count}",
     cancelled: "Anulowano.",
     continuingAutomatically: "Kontynuowanie automatyczne.",
     forkedFrom: "Rozgałęziono z czatu „{title}”",

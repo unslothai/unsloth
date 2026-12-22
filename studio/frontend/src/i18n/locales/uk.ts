@@ -1270,8 +1270,6 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
-      returnToChat: "Повернутися до чату",
-      returnToChats: "Повернутися до чатів ({count})",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
       chatUnread: "Непрочитане",
@@ -1570,6 +1568,7 @@ export const uk = {
       custom: "Власний застосунок",
       add: "Додати",
       manageApps: "Керувати підключеними застосунками",
+      moreAppsOn: "Інші увімкнені застосунки ({count})",
       connect: "Підключити",
       signIn: "Увійти",
       signOut: "Вийти",
@@ -2963,6 +2962,13 @@ export const uk = {
           "Показувати піктограму Unsloth у рядку меню macOS. Якщо її приховано, Unsloth натомість залишається в Dock, зокрема коли запускається під час входу.",
         menuBarIconSaveError:
           "Не вдалося оновити параметр піктограми в рядку меню.",
+        hideFromDock: "Сховати з Dock",
+        hideFromDockDescription:
+          "Прибирає піктограму з Dock і з Cmd-Tab, поки вікно Unsloth закрите, щоб Unsloth працював із рядка меню. Поки вікно відкрите, вони повертаються.",
+        hideFromDockNeedsMenuBar:
+          "Спершу увімкніть «Показувати в рядку меню»: без піктограми в рядку меню піктограма в Dock — єдиний спосіб повернутися до Unsloth.",
+        hideFromDockSaveError:
+          "Не вдалося оновити параметр приховування з Dock.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
       },
@@ -4628,6 +4634,11 @@ export const uk = {
       requestUsage: {
         label: "Повідомляти про використання токенів",
         description: "Запитує в ендпоінта точну кількість токенів, щоб панель контексту показувала реальне використання. Вимкніть, якщо ендпоінт відхиляє запити.",
+      },
+      remoteToolsOnly: {
+        label: "Ніколи не запускати інструменти на цьому комп’ютері",
+        description:
+          "Якщо віддалений Unsloth не може запустити інструмент, повідомлення не надсилається.",
       },
       firstTokenWait: {
         useSettings: "Ліміт із налаштувань",
@@ -8459,6 +8470,8 @@ export const uk = {
     previous: "Попередній",
     next: "Наступний",
     scrollToBottom: "Прокрутити донизу",
+    newRepliesOne: "1 нова відповідь",
+    newRepliesMany: "Нових відповідей: {count}",
     cancelled: "Скасовано.",
     continuingAutomatically: "Продовжується автоматично.",
     forkedFrom: "Відгалужено від чату «{title}»",

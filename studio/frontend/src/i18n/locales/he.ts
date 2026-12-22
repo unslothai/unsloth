@@ -1197,8 +1197,6 @@ export const he = {
     },
     navigation: {
       newChat: "צ'אט חדש",
-      returnToChat: "חזרה לצ'אט",
-      returnToChats: "חזרה ל-{count} צ'אטים",
       chatGenerating: "מייצר תשובה",
       chatAwaitingApproval: "ממתין לאישור",
       chatUnread: "לא נקרא",
@@ -1493,6 +1491,7 @@ export const he = {
       custom: "אפליקציה מותאמת אישית",
       add: "הוסף",
       manageApps: "ניהול אפליקציות מחוברות",
+      moreAppsOn: "אפליקציות פעילות נוספות ({count})",
       connect: "חיבור",
       signIn: "כניסה",
       signOut: "יציאה",
@@ -2810,6 +2809,13 @@ export const he = {
         menuBarIconDescription:
           "הצג את סמל Unsloth בשורת התפריטים של macOS. כשהוא מוסתר, Unsloth נשאר ב-Dock במקום זאת, גם כשהוא מופעל בכניסה למערכת.",
         menuBarIconSaveError: "עדכון הגדרת סמל שורת התפריטים נכשל.",
+        hideFromDock: "הסתר מה-Dock",
+        hideFromDockDescription:
+          "הסרת הסמל מה-Dock ומ-Cmd-Tab כל עוד חלון Unsloth סגור, כך ש-Unsloth פועל משורת התפריטים. הם חוזרים כשהחלון פתוח.",
+        hideFromDockNeedsMenuBar:
+          "הפעל קודם את „הצג בשורת התפריטים”: ללא סמל שורת התפריטים, סמל ה-Dock הוא הדרך היחידה לחזור ל-Unsloth.",
+        hideFromDockSaveError:
+          "עדכון הגדרת ההסתרה מה-Dock נכשל.",
         loadError: "טעינת הגדרת ההפעלה בכניסה למערכת נכשלה.",
         saveError: "עדכון הגדרת ההפעלה בכניסה למערכת נכשל.",
       },
@@ -4482,6 +4488,11 @@ export const he = {
       requestUsage: {
         label: "דיווח על שימוש בטוקנים",
         description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
+      remoteToolsOnly: {
+        label: "לעולם לא להפעיל כלים במחשב הזה",
+        description:
+          "אם ה-Unsloth המרוחק לא יכול להפעיל כלי, ההודעה שלך לא תישלח.",
       },
       firstTokenWait: {
         useSettings: "מגבלת ההגדרות",
@@ -8088,6 +8099,8 @@ export const he = {
     previous: "הקודם",
     next: "הבא",
     scrollToBottom: "גלול לתחתית",
+    newRepliesOne: "תשובה חדשה אחת",
+    newRepliesMany: "{count} תשובות חדשות",
     cancelled: "בוטל.",
     continuingAutomatically: "ממשיך אוטומטית.",
     forkedFrom: "פוצל מתוך {title}",

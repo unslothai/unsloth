@@ -1166,8 +1166,6 @@ export const ptBR = {
     },
     navigation: {
       newChat: "Novo chat",
-      returnToChat: "Voltar ao chat",
-      returnToChats: "Voltar aos {count} chats",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
       chatUnread: "Não lida",
@@ -1462,6 +1460,7 @@ export const ptBR = {
       custom: "App personalizado",
       add: "Adicionar",
       manageApps: "Gerenciar apps conectados",
+      moreAppsOn: "Mais apps ativados ({count})",
       connect: "Conectar",
       signIn: "Entrar",
       signOut: "Sair",
@@ -2759,6 +2758,13 @@ export const ptBR = {
           "Mostra o ícone do Unsloth na barra de menus do macOS. Quando oculto, o Unsloth permanece no Dock, inclusive quando é iniciado no login.",
         menuBarIconSaveError:
           "Não foi possível atualizar a configuração do ícone da barra de menus.",
+        hideFromDock: "Ocultar do Dock",
+        hideFromDockDescription:
+          "Remove o ícone do Dock e a entrada do Cmd-Tab enquanto a janela do Unsloth está fechada, para que o Unsloth funcione pela barra de menus. Eles voltam enquanto a janela está aberta.",
+        hideFromDockNeedsMenuBar:
+          "Ative primeiro Mostrar na barra de menus: sem o ícone da barra de menus, o ícone do Dock é a única forma de voltar ao Unsloth.",
+        hideFromDockSaveError:
+          "Não foi possível atualizar a configuração de ocultar do Dock.",
         loadError:
           "Não foi possível carregar a configuração de inicialização no login.",
         saveError:
@@ -4423,6 +4429,11 @@ export const ptBR = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
+      remoteToolsOnly: {
+        label: "Nunca executar ferramentas neste computador",
+        description:
+          "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
       },
       firstTokenWait: {
         useSettings: "Limite das configurações",
@@ -8047,6 +8058,8 @@ export const ptBR = {
     previous: "Anterior",
     next: "Próximo",
     scrollToBottom: "Rolar até o fim",
+    newRepliesOne: "1 nova resposta",
+    newRepliesMany: "{count} novas respostas",
     cancelled: "Cancelado.",
     continuingAutomatically: "Continuando automaticamente.",
     forkedFrom: "Bifurcado de {title}",

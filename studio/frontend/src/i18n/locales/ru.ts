@@ -1166,8 +1166,6 @@ export const ru = {
     },
     navigation: {
       newChat: "Новый чат",
-      returnToChat: "Вернуться к чату",
-      returnToChats: "Вернуться к чатам ({count})",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
       chatUnread: "Непрочитанное",
@@ -1462,6 +1460,7 @@ export const ru = {
       custom: "Своё приложение",
       add: "Добавить",
       manageApps: "Управление подключёнными приложениями",
+      moreAppsOn: "Ещё включённые приложения ({count})",
       connect: "Подключить",
       signIn: "Войти",
       signOut: "Выйти",
@@ -2757,6 +2756,13 @@ export const ru = {
           "Показывать значок Unsloth в строке меню macOS. Если он скрыт, Unsloth остаётся в Dock, в том числе при запуске при входе в систему.",
         menuBarIconSaveError:
           "Не удалось обновить настройку значка в строке меню.",
+        hideFromDock: "Скрыть из Dock",
+        hideFromDockDescription:
+          "Убирает значок из Dock и из Cmd-Tab, пока окно Unsloth закрыто, чтобы Unsloth работал из строки меню. Пока окно открыто, они возвращаются.",
+        hideFromDockNeedsMenuBar:
+          "Сначала включите «Показывать в строке меню»: без значка в строке меню значок в Dock — единственный способ вернуться в Unsloth.",
+        hideFromDockSaveError:
+          "Не удалось обновить настройку скрытия из Dock.",
         loadError: "Не удалось загрузить настройку автозапуска.",
         saveError: "Не удалось обновить настройку автозапуска.",
       },
@@ -4422,6 +4428,11 @@ export const ru = {
       requestUsage: {
         label: "Сообщать об использовании токенов",
         description: "Запрашивает у эндпоинта точное число токенов, чтобы панель контекста показывала реальное использование. Отключите, если эндпоинт отклоняет запросы.",
+      },
+      remoteToolsOnly: {
+        label: "Никогда не запускать инструменты на этом компьютере",
+        description:
+          "Если удалённый Unsloth не может запустить инструмент, сообщение не отправляется.",
       },
       firstTokenWait: {
         useSettings: "Лимит из настроек",
@@ -8044,6 +8055,8 @@ export const ru = {
     previous: "Предыдущий",
     next: "Следующий",
     scrollToBottom: "Прокрутить вниз",
+    newRepliesOne: "1 новый ответ",
+    newRepliesMany: "Новых ответов: {count}",
     cancelled: "Отменено.",
     continuingAutomatically: "Продолжается автоматически.",
     forkedFrom: "Ответвлено от чата «{title}»",

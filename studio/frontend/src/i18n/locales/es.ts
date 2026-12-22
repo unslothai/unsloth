@@ -1167,8 +1167,6 @@ export const es = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -1464,6 +1462,7 @@ export const es = {
       custom: "Aplicación personalizada",
       add: "Añadir",
       manageApps: "Gestionar aplicaciones conectadas",
+      moreAppsOn: "Más aplicaciones activadas ({count})",
       connect: "Conectar",
       signIn: "Iniciar sesión",
       signOut: "Cerrar sesión",
@@ -2770,6 +2769,13 @@ export const es = {
           "Muestra el icono de Unsloth en la barra de menús de macOS. Cuando está oculto, Unsloth permanece en el Dock, incluso al iniciarse con el inicio de sesión.",
         menuBarIconSaveError:
           "No se pudo actualizar el ajuste del icono de la barra de menús.",
+        hideFromDock: "Ocultar del Dock",
+        hideFromDockDescription:
+          "Quita el icono del Dock y la entrada de Cmd-Tab mientras la ventana de Unsloth está cerrada, para que Unsloth funcione desde la barra de menús. Vuelven mientras la ventana está abierta.",
+        hideFromDockNeedsMenuBar:
+          "Activa primero Mostrar en la barra de menús: sin el icono de la barra de menús, el icono del Dock es la única forma de volver a Unsloth.",
+        hideFromDockSaveError:
+          "No se pudo actualizar el ajuste de ocultar del Dock.",
         loadError: "No se pudo cargar el ajuste de inicio automático.",
         saveError: "No se pudo actualizar el ajuste de inicio automático.",
       },
@@ -4451,6 +4457,11 @@ export const es = {
       requestUsage: {
         label: "Informar del uso de tokens",
         description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
+      remoteToolsOnly: {
+        label: "No ejecutar nunca herramientas en este ordenador",
+        description:
+          "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
       },
       firstTokenWait: {
         useSettings: "Límite de Ajustes",
@@ -8092,6 +8103,8 @@ export const es = {
     previous: "Anterior",
     next: "Siguiente",
     scrollToBottom: "Ir al final",
+    newRepliesOne: "1 respuesta nueva",
+    newRepliesMany: "{count} respuestas nuevas",
     cancelled: "Cancelado.",
     continuingAutomatically: "Continuando automáticamente.",
     forkedFrom: "Bifurcado de {title}",

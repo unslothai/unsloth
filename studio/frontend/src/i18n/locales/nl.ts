@@ -1275,8 +1275,6 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
-      returnToChat: "Terug naar chat",
-      returnToChats: "Terug naar {count} chats",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatUnread: "Ongelezen",
@@ -1576,6 +1574,7 @@ export const nl = {
       custom: "Eigen app",
       add: "Toevoegen",
       manageApps: "Gekoppelde apps beheren",
+      moreAppsOn: "Meer ingeschakelde apps ({count})",
       connect: "Verbinden",
       signIn: "Aanmelden",
       signOut: "Afmelden",
@@ -2977,6 +2976,13 @@ export const nl = {
           "Het Unsloth-symbool tonen in de menubalk van macOS. Wanneer het verborgen is, blijft Unsloth in plaats daarvan in het Dock staan, ook wanneer het bij inloggen start.",
         menuBarIconSaveError:
           "Kan de instelling voor het menubalksymbool niet bijwerken.",
+        hideFromDock: "Verbergen in Dock",
+        hideFromDockDescription:
+          "Verwijdert het Dock-symbool en de Cmd-Tab-vermelding zolang het Unsloth-venster gesloten is, zodat Unsloth vanuit de menubalk draait. Ze komen terug zolang het venster open is.",
+        hideFromDockNeedsMenuBar:
+          "Schakel eerst Tonen in menubalk in: zonder het menubalksymbool is het Dock-symbool de enige weg terug naar Unsloth.",
+        hideFromDockSaveError:
+          "Kan de instelling Verbergen in Dock niet bijwerken.",
         loadError: "Kan de instelling voor starten bij inloggen niet laden.",
         saveError:
           "Kan de instelling voor starten bij inloggen niet bijwerken.",
@@ -4641,6 +4647,11 @@ export const nl = {
       requestUsage: {
         label: "Tokengebruik rapporteren",
         description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
+      remoteToolsOnly: {
+        label: "Tools nooit op deze computer uitvoeren",
+        description:
+          "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
@@ -8484,6 +8495,8 @@ export const nl = {
     previous: "Vorige",
     next: "Volgende",
     scrollToBottom: "Naar beneden scrollen",
+    newRepliesOne: "1 nieuw antwoord",
+    newRepliesMany: "{count} nieuwe antwoorden",
     cancelled: "Geannuleerd.",
     continuingAutomatically: "Gaat automatisch verder.",
     forkedFrom: "Afgesplitst van {title}",

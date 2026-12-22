@@ -184,31 +184,36 @@ def test_a_picture_without_its_marker_leaves_the_prompt_unfitted():
     assert result["messages"] == messages and result["events"] == []
 
 
-def test_the_tool_loop_stops_sending_a_picture_once_its_turn_is_dropped(monkeypatch, archive_calls):
+@pytest.mark.parametrize("kind", ["image", "audio"])
+def test_the_tool_loop_stops_sending_media_once_its_turn_is_dropped(
+    monkeypatch, archive_calls, kind
+):
     backend, sent = _backend(), []
     backend.models["mlx-test"]["is_vision"] = True
-    backend.count_chat_tokens = _count_pictures
+    backend.count_chat_tokens = _count_pictures if kind == "image" else _count
 
     def _generate(**call):
-        sent.append((count_image_parts(call["messages"], "image"), call["images"]))
+        sent.append((count_image_parts(call["messages"], kind), call.get(f"{kind}s")))
         yield CALL % len(sent) if len(sent) < 3 else "done"
 
     monkeypatch.setattr(backend, "generate_chat_response", _generate)
     monkeypatch.setattr(tools_mod, "execute_tool", lambda *_a, **_k: "r" * 2400)
+    turn, media = _pictured("o" * 400), {"images": [PICTURE], "caller_image_indexes": (0,)}
+    if kind == "audio":
+        turn["content"][0], media = {"type": "audio"}, {"audios": [[0.0]]}
     events = list(
         backend.generate_chat_completion_with_tools(
-            messages = [_pictured("o" * 400), ANSWERED, QUESTION],
+            messages = [turn, ANSWERED, QUESTION],
             tools = [WEB],
-            images = [PICTURE],
-            caller_image_indexes = (0,),
             max_tokens = 200,
             context_overflow = "truncate_oldest",
             thread_id = "thread-1",
+            **media,
         )
     )
 
     assert any(event.get("dropped_messages") for event in events)
-    assert sent[0] == (1, [PICTURE]) and sent[-1] == (0, None)
+    assert sent[0] == (1, media[f"{kind}s"]) and sent[-1] == (0, None)
 
 
 def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered_tool(
@@ -540,3 +545,34 @@ def test_a_prefilled_thought_is_read_as_open(monkeypatch, prefilled, reply, cut,
         )
     )
     assert holder["stats"]["thought_cut"] is cut
+
+
+def test_a_clip_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls):
+    def _count_clips(
+        messages,
+        *_args,
+        audios = (),
+        **_kwargs,
+    ):
+        assert len(audios) == count_image_parts(messages, "audio")
+        return _count(messages)[0] + sum(100 * len(clip) for clip in audios), "mlx-test"
+
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_clips
+    for at in (2, -1):
+        messages[at] = {
+            **messages[at],
+            "content": [_text(messages[at]["content"]), {"type": "audio"}],
+        }
+
+    assert _fit(backend, messages, thread_id = "thread-1")["messages"] == messages
+    result = _fit(backend, messages, thread_id = "thread-1", audios = ["old", "newest"])
+
+    [truncation] = result["events"]
+    assert truncation["fits"] and result["dropped_audio"] == [0]
+    assert result["messages"][-1] is messages[-1]
+    assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 600
+
+
+def _text(value):
+    return {"type": "text", "text": value}

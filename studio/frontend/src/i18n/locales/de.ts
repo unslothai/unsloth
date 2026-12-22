@@ -1168,8 +1168,6 @@ export const de = {
     },
     navigation: {
       newChat: "Neuer Chat",
-      returnToChat: "Zurück zum Chat",
-      returnToChats: "Zurück zu {count} Chats",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
       chatUnread: "Ungelesen",
@@ -1465,6 +1463,7 @@ export const de = {
       custom: "Eigene App",
       add: "Hinzufügen",
       manageApps: "Verbundene Apps verwalten",
+      moreAppsOn: "Weitere aktive Apps ({count})",
       connect: "Verbinden",
       signIn: "Anmelden",
       signOut: "Abmelden",
@@ -2776,6 +2775,13 @@ export const de = {
           "Zeigt das Unsloth-Symbol in der macOS-Menüleiste an. Wenn es ausgeblendet ist, bleibt Unsloth stattdessen im Dock – auch wenn es bei der Anmeldung startet.",
         menuBarIconSaveError:
           "Die Einstellung für das Menüleistensymbol konnte nicht aktualisiert werden.",
+        hideFromDock: "Im Dock ausblenden",
+        hideFromDockDescription:
+          "Entfernt das Dock-Symbol und den Cmd-Tab-Eintrag, solange das Unsloth-Fenster geschlossen ist, sodass Unsloth aus der Menüleiste läuft. Bei geöffnetem Fenster sind sie wieder da.",
+        hideFromDockNeedsMenuBar:
+          "Aktiviere zuerst „In der Menüleiste anzeigen“: Ohne Menüleistensymbol ist das Dock-Symbol der einzige Weg zurück zu Unsloth.",
+        hideFromDockSaveError:
+          "Die Einstellung „Im Dock ausblenden“ konnte nicht aktualisiert werden.",
         loadError: "Die Autostart-Einstellung konnte nicht geladen werden.",
         saveError:
           "Die Autostart-Einstellung konnte nicht aktualisiert werden.",
@@ -4460,6 +4466,11 @@ export const de = {
       requestUsage: {
         label: "Token-Verbrauch melden",
         description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
+      },
+      remoteToolsOnly: {
+        label: "Tools nie auf diesem Computer ausführen",
+        description:
+          "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
@@ -8105,6 +8116,8 @@ export const de = {
     previous: "Zurück",
     next: "Weiter",
     scrollToBottom: "Nach unten scrollen",
+    newRepliesOne: "1 neue Antwort",
+    newRepliesMany: "{count} neue Antworten",
     cancelled: "Abgebrochen.",
     continuingAutomatically: "Wird automatisch fortgesetzt.",
     forkedFrom: "Abgezweigt von {title}",

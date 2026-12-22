@@ -1256,8 +1256,6 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
-      returnToChat: "بازگشت به گفتگو",
-      returnToChats: "بازگشت به {count} گفتگو",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
       chatUnread: "خوانده‌نشده",
@@ -1554,6 +1552,7 @@ export const fa = {
       custom: "برنامه سفارشی",
       add: "افزودن",
       manageApps: "مدیریت برنامه‌های متصل",
+      moreAppsOn: "برنامه‌های روشن دیگر ({count})",
       connect: "اتصال",
       signIn: "ورود",
       signOut: "خروج",
@@ -2928,6 +2927,13 @@ export const fa = {
         menuBarIconDescription:
           "نماد Unsloth در نوار منوی macOS نمایش داده می‌شود. وقتی پنهان باشد، Unsloth به‌جای آن در Dock می‌ماند، از جمله وقتی هنگام ورود به سیستم شروع می‌شود.",
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
+        hideFromDock: "پنهان کردن از Dock",
+        hideFromDockDescription:
+          "وقتی پنجرهٔ Unsloth بسته است، نماد Dock و مورد Cmd-Tab حذف می‌شوند تا Unsloth از نوار منو اجرا شود. وقتی پنجره باز است برمی‌گردند.",
+        hideFromDockNeedsMenuBar:
+          "ابتدا «نمایش در نوار منو» را روشن کنید: بدون نماد نوار منو، نماد Dock تنها راه بازگشت به Unsloth است.",
+        hideFromDockSaveError:
+          "به‌روزرسانی تنظیم پنهان کردن از Dock ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
       },
@@ -4583,6 +4589,11 @@ export const fa = {
       requestUsage: {
         label: "گزارش مصرف توکن",
         description: "تعداد دقیق توکن‌ها را از نقطهٔ پایانی می‌خواهد تا نوار زمینه مصرف واقعی را نشان دهد. اگر نقطهٔ پایانی درخواست‌ها را رد کرد، آن را خاموش کنید.",
+      },
+      remoteToolsOnly: {
+        label: "ابزارها هرگز روی این رایانه اجرا نشوند",
+        description:
+          "اگر Unsloth راه دور نتواند ابزاری را اجرا کند، پیام شما ارسال نمی‌شود.",
       },
       firstTokenWait: {
         useSettings: "محدودیت تنظیمات",
@@ -8385,6 +8396,8 @@ export const fa = {
     previous: "قبلی",
     next: "بعدی",
     scrollToBottom: "رفتن به پایین",
+    newRepliesOne: "1 پاسخ جدید",
+    newRepliesMany: "{count} پاسخ جدید",
     cancelled: "لغو شد.",
     continuingAutomatically: "به‌طور خودکار ادامه می‌یابد.",
     forkedFrom: "منشعب‌شده از {title}",

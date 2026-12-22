@@ -2251,7 +2251,7 @@ export function findLatestUserAudioBase64(
   return pendingAudio ?? undefined;
 }
 
-/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF. */
+/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF or MLX model. */
 export function hasUncountableChatAudio(
   messages: RunMessages,
   includePendingAudio = true,
@@ -2259,14 +2259,18 @@ export function hasUncountableChatAudio(
   if (findLatestUserAudioBase64(messages, includePendingAudio)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  const model = state.models?.find((entry) => entry.id === checkpoint);
   if (
-    !isServedByLlamaCpp({
-      loadedIsGguf: state.loadedIsGguf,
-      activeGgufVariant: state.activeGgufVariant,
-      activeNativePathToken: state.activeNativePathToken,
-      checkpoint,
-    }) ||
-    !state.models?.find((model) => model.id === checkpoint)?.hasAudioInput
+    !(
+      isServedByLlamaCpp({
+        loadedIsGguf: state.loadedIsGguf,
+        activeGgufVariant: state.activeGgufVariant,
+        activeNativePathToken: state.activeNativePathToken,
+        checkpoint,
+      }) ||
+      (!isExternalModelId(checkpoint) && state.loadedIsMlx === true && model?.chatAudio === true)
+    ) ||
+    !model?.hasAudioInput
   ) return false;
   return previousAudioTurn(pruneOutboundHistory(messages, true), false) !== undefined;
 }
@@ -3197,6 +3201,7 @@ function restoreVisibleModelState(snapshot: VisibleModelStateSnapshot): void {
     trackQueuedSettings: false,
     // The model being stepped off is the one the background load put there.
     persist: false,
+    pickedInChat: true,
   });
   useChatRuntimeStore.setState({
     ...snapshot.runtime,
@@ -3256,6 +3261,7 @@ function queuedResolvedModelFromStore(
           hasAudioInput: activeModel.hasAudioInput,
           hasVideoInput: activeModel.hasVideoInput,
           speaks: activeModel.speaks,
+          chatAudio: activeModel.chatAudio,
         }
       : null,
   };
@@ -3929,6 +3935,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   /** A load failure was already toasted, so callers must not replace it with generic advice. */
   loadFailureReported?: boolean;
 }> {
+  const pickedInChat =
+    options?.preserveVisibleSettings === true || useChatRuntimeStore.getState().chatOwnsModel;
   options?.abortSignal?.throwIfAborted();
   if (!options?.skipAdoptServerModel) {
     const adoption = await adoptInFlightServerLoad(options?.abortSignal);
@@ -4361,6 +4369,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       useChatRuntimeStore
         .getState()
         .setCheckpoint(loadedModelId, candidate.ggufVariant ?? undefined, {
+          pickedInChat,
           trackQueuedSettings: !options?.preserveVisibleSettings,
         });
       const store = useChatRuntimeStore.getState();
@@ -4815,6 +4824,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
+            pickedInChat,
             trackQueuedSettings: !options?.preserveVisibleSettings,
           });
         const store = useChatRuntimeStore.getState();
@@ -4995,6 +5005,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
               hasAudioInput: status.has_audio_input ?? false,
               hasVideoInput: status.has_video_input ?? false,
               speaks: status.speaks ?? false,
+              chatAudio: status.chat_audio ?? false,
             },
           },
         };
@@ -6042,8 +6053,13 @@ export function createOpenAIStreamAdapter(
         checkpoint: params.checkpoint,
       });
       const activeModel = runtime.models.find((m) => m.id === params.checkpoint);
+      // MLX replays only where its chat hears clips; the server drops the clip elsewhere.
+      const servedByMlx =
+        !isExternalModelId(params.checkpoint) &&
+        runtime.loadedIsMlx === true &&
+        activeModel?.chatAudio === true;
       const replayAudio =
-        isGgufForCompaction && activeModel?.hasAudioInput
+        (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
       const replayVideo =
@@ -6800,6 +6816,7 @@ export function createOpenAIStreamAdapter(
         backendToolCallId?: string;
         generationToolCallId?: string;
         toolApprovalId?: string;
+        mcpConnection?: string;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8272,6 +8289,7 @@ export function createOpenAIStreamAdapter(
                   contextTruncation,
                   chunk.context_truncated,
                 );
+                const previousMarkers = compactionMarkers;
                 compactionMarkers = appendCompactionMarker(
                   compactionMarkers,
                   chunk.context_truncated,
@@ -8280,14 +8298,21 @@ export function createOpenAIStreamAdapter(
                     chunk.context_truncated,
                   ),
                 );
+                if (compactionMarkers !== previousMarkers && toolCallParts.length > 0) {
+                  canPublish.published();
+                  yield {
+                    content: liveAssistantContent(),
+                    metadata: {
+                      timing: buildTiming(streamStartTime, totalChunks, firstTokenTime),
+                      custom: liveCustom(),
+                    },
+                  };
+                }
                 const activeThreadId = useChatRuntimeStore.getState().activeThreadId;
-                // Stay silent when the fit returned the ORIGINAL messages; not `fits`, which is also false for
-                // a shortened prompt.
                 const reallyCompacted = promptWasShortened(chunk.context_truncated);
                 const noticeKind = reallyCompacted
                   ? compactionNoticeKind(chunk.context_truncated)
                   : null;
-                // The divider records every compaction; only dropped history also toasts.
                 if (
                   (noticeKind === "dropped" || noticeKind === "dropped-after-failed-summary") &&
                   resolvedThreadId &&
@@ -8731,6 +8756,8 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const mcpConnection =
+                    typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8738,7 +8765,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8786,6 +8813,7 @@ export function createOpenAIStreamAdapter(
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
+                        mcpConnection,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

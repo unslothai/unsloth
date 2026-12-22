@@ -9,11 +9,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
@@ -64,7 +65,7 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             spec["headers"] = headers
         oauth = {key: table[key] for key in ("scopes", "oauth_resource") if key in table}
         # Codex sends a configured token instead of signing in, so its OAuth settings go unused.
-        if oauth and not any(key.strip().lower() in CREDENTIAL_HEADERS for key in headers):
+        if oauth and not any(map(is_credential_header, headers)):
             registration = spec.get("oauth", {})
             if not isinstance(registration, dict) or any(
                 registration.get(key, value) != value for key, value in oauth.items()
@@ -209,15 +210,30 @@ def same_endpoint(url: str, canonical: str) -> bool:
         return False
 
 
-CREDENTIAL_HEADERS = frozenset(
-    {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "x-auth-token"}
+_CREDENTIAL_HEADER = re.compile(
+    r"authorization|token|secret|cookie|password|credential|key(?![a-z])|(?<![a-z])auth(?![a-z])",
+    re.IGNORECASE,
 )
+
+
+def is_credential_header(name: str) -> bool:
+    return bool(_CREDENTIAL_HEADER.search(name))
+
+
+def url_has_credential(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.username is not None or any(
+        is_credential_header(name) for name, _ in parse_qsl(parts.query)
+    )
 
 
 def uses_oauth(entry: ParsedMcpEntry) -> bool:
     if entry.is_stdio:
         return False
-    return entry.use_oauth or not any(k.lower() in CREDENTIAL_HEADERS for k in entry.headers or {})
+    return entry.use_oauth or not any(map(is_credential_header, entry.headers or {}))
 
 
 def connector(entry: ParsedMcpEntry):
@@ -230,6 +246,11 @@ def connector(entry: ParsedMcpEntry):
         ),
         None,
     )
+
+
+def is_token_app(url: str) -> bool:
+    from core.inference.mcp_connectors import CONNECTORS
+    return any(item.auth == "token" and same_endpoint(url, item.url) for item in CONNECTORS)
 
 
 def revision(source: str, entry: ParsedMcpEntry) -> str:
