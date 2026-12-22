@@ -45984,12 +45984,80 @@ class LlamaCppBackend:
                             _kept = set(_gi_slots or ())
                             _plan_gpus = [g for g in gpus if g[0] in _kept]
                             _refit = _largest_ctx(_plan_gpus)
-                            if (
+                            _under_floor = bool(
                                 _walk_floor_spill_mib is not None
                                 and self._supports_reasoning
                                 and not explicit_ctx
                                 and (_refit is None or _refit[0] < _REASONING_SLOT_CTX_FLOOR)
+                            )
+                            if (
+                                _under_floor
+                                and intent.n_parallel_from_default
+                                and _extra_args_n_parallel(extra_args, env = {}) is None
                             ):
+                                # Spilled, the per-slot floor drops these default slots anyway: first try the
+                                # slots it would leave (KV stepped as for a hand-set count) fully on the GPU.
+                                _pre_floor_cut = (
+                                    n_parallel,
+                                    _effective_ubatch,
+                                    planned_kv_unified,
+                                    cache_type_kv,
+                                    _scratch_cache_type_kv,
+                                )
+                                _floor_types = (
+                                    _KV_STEP_TYPES
+                                    if _kv_step_chosen is None and _kv_can_step()
+                                    else ()
+                                )
+                                _floor_fit = None
+                                for _s in _reasoning_floor_slot_steps(_slots_asked):
+                                    n_parallel = _s  # allow-slot-clamp: a reasoning model's per-slot context floor
+                                    _effective_ubatch = _ubatch_for_slots(_s)
+                                    planned_kv_unified = _kv_unified_from_args(
+                                        extra_args,
+                                        default = _s > 1
+                                        and server_caps.get("supports_kv_unified", False),
+                                    )
+                                    for _t in (None, *_floor_types):
+                                        cache_type_kv, _scratch_cache_type_kv = (
+                                            (_t, _t) if _t else _pre_floor_cut[3:]
+                                        )
+                                        _held = _largest_ctx(_plan_gpus)
+                                        if (
+                                            _held is not None
+                                            and _held[0] // _s >= _REASONING_SLOT_CTX_FLOOR
+                                            and (_floor_fit is None or _held[0] > _floor_fit[0][0])
+                                            and _cut_pin_splits(_s, list(_held[1]))
+                                        ):
+                                            _floor_fit = (_held, _s, _t)
+                                        if _held is not None and _held[0] >= _kv_step_target:
+                                            break
+                                    if _floor_fit is not None:
+                                        break
+                                if _floor_fit is None:
+                                    (
+                                        n_parallel,
+                                        _effective_ubatch,
+                                        planned_kv_unified,
+                                        cache_type_kv,
+                                        _scratch_cache_type_kv,
+                                    ) = _pre_floor_cut
+                                else:
+                                    _under_floor = False
+                                    _refit, _slots, _t = _floor_fit
+                                    if _host_ram_slots_asked is None:
+                                        _host_ram_slots_asked = _slots_asked
+                                    cache_type_kv, _scratch_cache_type_kv = (
+                                        (_t, _t) if _t else _pre_floor_cut[3:]
+                                    )
+                                    if _t:
+                                        _kv_step_chosen = _t
+                                        logger.info(
+                                            f"KV cache stepped to {_t} (K and V): with it this reasoning "
+                                            f"model keeps {_refit[0]:,} tokens fully on the GPU at "
+                                            f"{_slots} serving slot(s) ({_KV_STEP_ENV}=off keeps f16)."
+                                        )
+                            if _under_floor:
                                 gpu_indices, use_fit, n_parallel, _effective_ubatch = _pre_slot_cut
                                 logger.info(
                                     "Keeping --fit on at context %d: fully on the GPU this reasoning "
