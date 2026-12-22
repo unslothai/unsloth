@@ -8,7 +8,7 @@ import type {
   ExportedMessageRepository,
   ThreadMessage,
 } from "@assistant-ui/react";
-import { listChatMessages } from "../api/chat-api";
+import { ChatMessagesMissingError, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
@@ -112,6 +112,22 @@ async function withStoredResearchMessages(
   return reconcileServerManagedMessages(records, stored);
 }
 
+/** The chat and parent each message was last saved under. A message object is replaced, never changed
+ *  in place, so one found here does not need to be uploaded again. */
+const savedUnder = new WeakMap<ThreadMessage, string>();
+/** Chats the backend lost messages of: saved whole for the rest of this session. */
+const saveWhole = new Set<string>();
+
+const place = (remoteId: string, parentId: string | null) => JSON.stringify([remoteId, parentId]);
+
+/** Call for messages the backend holds as given, so autosaves leave them out until they change. */
+export function noteMessagesStored(
+  remoteId: string,
+  items: ExportedMessageRepository["messages"],
+): void {
+  for (const { message, parentId } of items) savedUnder.set(message, place(remoteId, parentId));
+}
+
 export async function syncExportedRepositoryToBackend(
   remoteId: string,
   exp: ExportedMessageRepository,
@@ -132,21 +148,44 @@ export async function syncExportedRepositoryToBackend(
     );
     return;
   }
-  // syncStoredChatMessages ensures the row itself.
-  const records = exp.messages.map(({ message, parentId }) =>
-    exportedItemToRecord(remoteId, parentId, message),
-  );
-  await syncStoredChatMessages(
-    remoteId,
-    await withStoredResearchMessages(remoteId, records),
-    {
-      pruneMissing: options.pruneMissing,
-      deletedMessageIds: options.deletedMessageIds,
-      echo:
-        options.pruneMissing === true ||
-        (options.deletedMessageIds?.length ?? 0) > 0,
-    },
-  );
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const save = async (items: ExportedMessageRepository["messages"]): Promise<void> => {
+    // syncStoredChatMessages ensures the row itself.
+    const records = items.map(({ message, parentId }) =>
+      exportedItemToRecord(remoteId, parentId, message),
+    );
+    const sent = new Set(items);
+    await syncStoredChatMessages(
+      remoteId,
+      await withStoredResearchMessages(remoteId, records),
+      {
+        pruneMissing: options.pruneMissing,
+        deletedMessageIds: options.deletedMessageIds,
+        echo: deletes,
+        storedMessageIds: exp.messages
+          .filter((item) => !sent.has(item))
+          .map(({ message }) => message.id),
+      },
+    );
+    noteMessagesStored(remoteId, items);
+  };
+  const whole =
+    deletes ||
+    saveWhole.has(remoteId) ||
+    exp.messages.some(({ message }) => hasResearchMetadata(message.metadata?.custom));
+  if (whole) return save(exp.messages);
+  try {
+    await save(
+      exp.messages.filter(
+        ({ message, parentId }) => savedUnder.get(message) !== place(remoteId, parentId),
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof ChatMessagesMissingError)) throw error;
+    saveWhole.add(remoteId);
+    await save(exp.messages);
+  }
 }
 
 type ThreadImportExport = {
