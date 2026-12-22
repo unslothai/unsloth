@@ -4603,6 +4603,7 @@ def update(
             launcher_transaction.enabled = False
         with launcher_transaction as launcher_update:
             _run_setup_script(verbose = verbose, repo_root = repo_root)
+            _drop_version_pin()
             # Runs even with --no-verify: a successful update must leave its own launcher usable.
             launcher_update.validate_launcher()
             if verify:
@@ -4613,6 +4614,15 @@ def update(
             typer.echo("  refresh-launcher  skipped (Tauri update)")
         return
     _refresh_desktop_shortcuts(verbose = verbose)
+
+
+def _drop_version_pin() -> None:
+    """An update ends the installers' `--version X` pin. When X is still the newest release nothing
+    moves, and a leftover marker would stop a later Desktop from updating this backend."""
+    try:
+        (STUDIO_HOME / "unsloth_studio" / "unsloth_version_pin.json").unlink()
+    except OSError:
+        pass
 
 
 def _discard_orphaned_stage() -> None:

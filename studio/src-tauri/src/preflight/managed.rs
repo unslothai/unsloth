@@ -1066,9 +1066,17 @@ fn version_pin_holds(bin: &Path, version: Option<&str>) -> bool {
 fn managed_capability_stale_reason(bin: &Path, capability: &DesktopCapability) -> Option<String> {
     let reason = desktop_capability_stale_reason(capability)?;
     let version = capability.version.as_deref();
-    if reason == "desktop_backend_version_outdated"
-        && feed_ceiling_holds(bin, version, expected_backend_version())
-    {
+    unless_outdated_on_purpose(bin, version, expected_backend_version(), reason)
+}
+
+// `expected` is a parameter because CI builds expect only the floor, where nothing is ever "outdated".
+fn unless_outdated_on_purpose(
+    bin: &Path,
+    version: Option<&str>,
+    expected: &str,
+    reason: String,
+) -> Option<String> {
+    if reason == "desktop_backend_version_outdated" && feed_ceiling_holds(bin, version, expected) {
         info!("Managed preflight: backend {version:?} is the newest the package index has; not repairing");
         return None;
     }
@@ -1446,7 +1454,7 @@ fn not_ready_reason(probe: ManagedProbe) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::version::MIN_DESKTOP_BACKEND_VERSION;
+    use super::super::version::{backend_version_outdated_reason, MIN_DESKTOP_BACKEND_VERSION};
     use super::*;
 
     #[test]
@@ -1548,9 +1556,12 @@ mod tests {
 
         fs::write(venv.join(VERSION_PIN_MARKER), r#"{"version": "2026.10.3"}"#).unwrap();
         assert!(version_pin_holds(&bin, Some("2026.10.3")));
-        let mut pinned = healthy_capability();
-        pinned.version = Some("2026.10.3".to_string());
-        assert!(managed_capability_ready(&bin, &pinned));
+        let gate = |version: &str| {
+            let reason = backend_version_outdated_reason(Some(version), "2026.10.6")?;
+            unless_outdated_on_purpose(&bin, Some(version), "2026.10.6", reason)
+        };
+        assert_eq!(gate("2026.10.3"), None);
+        assert_eq!(gate("2026.10.4").as_deref(), Some("desktop_backend_version_outdated"));
         // Updated past the pin (or moved off it): the marker no longer speaks for the backend.
         assert!(!version_pin_holds(&bin, Some("2026.10.4")));
         assert!(!version_pin_holds(&bin, Some("2026.10.2")));
