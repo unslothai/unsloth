@@ -803,24 +803,10 @@ def _is_image_value(value) -> bool:
         return _has_image_header(value)
 
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".svg")
-    _IMAGE_QUERY_KEYS = (
-        "file",
-        "filename",
-        "image",
-        "img",
-        "src",
-        "path",
-        "media",
-        "asset",
-        "photo",
-        "picture",
-        "attachment",
-        "name",
-        "key",
-        "object",
-        "blob",
-        "url",
-        "id",
+    # A file name under these keys names another page, not the image this URL serves.
+    _PAGE_QUERY_KEYS = (
+        r"(next|redirect|return|callback|continue|goto|back|dest|destination)([_-]?(to|url|uri|path))?"
+        r"|ref|referr?er|from|to|q|query|search|utm_\w+"
     )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
@@ -833,13 +819,12 @@ def _is_image_value(value) -> bool:
         path, _, query = lower.partition("#")[0].partition("?")
         if path.endswith(_IMAGE_EXTS):
             return True
-        from urllib.parse import parse_qs
+        from urllib.parse import parse_qsl
 
-        query_params = parse_qs(query)
         return any(
-            val.partition("#")[0].partition("?")[0].endswith(_IMAGE_EXTS)
-            for key in _IMAGE_QUERY_KEYS
-            for val in query_params.get(key, ())
+            (val or key).endswith(_IMAGE_EXTS) or val.partition("?")[0].endswith(_IMAGE_EXTS)
+            for key, val in parse_qsl(query, keep_blank_values = True)
+            if not re.fullmatch(_PAGE_QUERY_KEYS, key)
         )
 
     return False
