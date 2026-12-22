@@ -111,7 +111,6 @@ def test_kill_switches(host, monkeypatch, env):
 
 
 def test_the_download_plan_stages_the_hosted_file_on_a_small_host(host, monkeypatch):
-    # The T4 default for this model plans the same file on any host; without it only the small host does.
     from core.inference import diffusion_transformer_quant as TQ
 
     monkeypatch.setattr(TQ, "_FAMILY_TURING_AUTO_INT8_VARIANTS", {})
@@ -156,7 +155,6 @@ def test_other_bases_are_not_moved_to_the_small_host_route(host, base):
 
 
 def _auto_pick(**names):
-    """Runs the loader's own AUTO statements, from the Turing pick to the small-host pick."""
     import ast
 
     from core.inference import diffusion as D
@@ -183,7 +181,6 @@ def _auto_pick(**names):
     ],
 )
 def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached, picked):
-    """Without the small-host mark a 12.7 GB T4 streams the hosted DiT unprefetched."""
     host["now"] = ram
     monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
     turing, small = _auto_pick(
