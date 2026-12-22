@@ -108,6 +108,9 @@ def _planner(room):
     [
         (24, False, None),
         (12, False, None),
+        # The weights fit, a step does not: main loads it and moves the table afterwards.
+        (11.5, False, None),
+        (11, True, None),
         (7, True, None),
         (6, True, 'offload_layers = "auto"'),
         (4, False, 'offload_layers = "auto"'),

@@ -1498,10 +1498,15 @@ def load_needs_host_tables(device_map, model_name, **plan_kwargs):
     return needed
 
 
+# bitsandbytes loads in transformers keep this share of the free memory for quantization buffers: above it they refuse the model.
+_BNB_LOAD_SPARE = 0.1
+
+
 def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
-    """True when the model fits its card only with the token tables in host RAM: with a training step's reserve, or at
-    least its weights (then training may still need offload_layers = "auto"). False leaves the load as it was, without
-    a word when the planner cannot size the model at all (a missing package, a config it cannot rebuild)."""
+    """True when the load would be refused with the token tables on the GPU and its weights fit with them in host RAM
+    (training may still need offload_layers = "auto"). False leaves the load as it was: a card that holds the weights
+    keeps today's load, which moves the tables afterwards when a step is short of room. Also False, without a word,
+    when the planner cannot size the model at all (a missing package, a config it cannot rebuild)."""
 
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible
 
@@ -1514,15 +1519,17 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
             return None
 
     try:
+        spare = int(_BNB_LOAD_SPARE * max(max_memory.values()))
+        whole = plan(reserve_bytes = spare)
+        if whole is not None and not whole.layers and not whole.offload_embedding:
+            return False
         full = plan()
-        weights = None if full is not None and not full.layers else plan(reserve_bytes = 0)
+        if full is not None and not full.layers:
+            return True
+        weights = plan(reserve_bytes = 0)
     except Exception:
         return False
-    if full is not None and not full.layers:
-        return bool(full.offload_embedding)
     fits = weights is not None and not weights.layers
-    if fits and not weights.offload_embedding:
-        return False
     if full is None:
         hint = (
             "Lower max_seq_length, load a smaller model, or free GPU memory held by other programs."
