@@ -8866,7 +8866,7 @@ _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm"})
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 # Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
 # 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
-# ROCm follows the same steps (R9700, W6800).
+# ROCm: also 0 at 571904 (R9700, W6800).
 _DFLASH_NGRAM_CHAIN_COST_ARCH = "muse-glimmer"
 _DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE = 1.36
 _DFLASH_NGRAM_CHAIN_MID_CTX = (200_192, 232_192)
