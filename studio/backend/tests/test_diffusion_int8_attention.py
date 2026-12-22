@@ -2994,3 +2994,81 @@ def test_gfx1151_solo_win_needs_its_own_exact_batch_verdict(monkeypatch):
     assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
     setattr(state.pipe, H.ATTENTION_SAVED_ATTR, None)
     assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
+
+
+def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
+    """Every (query rows, keys, heads, config) the check launches is compiled first, on build threads, never run."""
+    from core.inference import diffusion_int8_attention_triton as kernel
+    from core.inference import diffusion_native_w8a8_rdna as rdna
+
+    config = I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
+    built, launched = [], []
+
+    def call(q, k, config):
+        config = config or I.select_config(I.ROCM_KERNEL_CONFIGS["gfx1151"][128], 0)
+        return (q.shape[1], k.shape[1], q.shape[2], tuple(sorted(map(str, config.items()))))
+
+    def run(
+        q,
+        k,
+        v,
+        impl,
+        config = None,
+        **_,
+    ):
+        assert kernel.BUILD.on
+        built.append(call(q, k, config))
+
+    def attend(
+        q,
+        k,
+        v,
+        config = None,
+    ):
+        assert built and not getattr(kernel.BUILD, "on", False)
+        launched.append(call(q, k, config))
+        return I.reference_attention(q, k, v)
+
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_device_index", lambda d: 0)
+    monkeypatch.setattr(I, "device_config", lambda *a: config)
+    monkeypatch.setattr(I, "_run", run)
+    monkeypatch.setattr(I, "int8_attention", attend)
+    monkeypatch.setattr(I, "native_attention", lambda q, k, v: q)
+    monkeypatch.setattr(
+        I, "_median_ms", lambda fns: {n: fn() is None or 1.0 for n, fn in fns.items()}
+    )
+    monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
+    for name in ("_VERIFIED", "_LONG_VERIFIED", "_VBLK_VERIFIED"):
+        monkeypatch.setattr(I, name, set())
+    monkeypatch.setattr(I, "_LONG_CHECKS", {})
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
+    assert I._check("cpu", torch.float32, 32, 128, None, True, "triton")["ok"]
+    assert len(built) == len(set(built)) and set(built) == set(launched)
+
+    built.clear()
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "0")
+    I._prebuild("cpu", torch.float32, 32, 128, True)
+    assert not built
+
+
+def test_a_build_thread_compiles_and_never_launches():
+    from core.inference import diffusion_int8_attention_triton as kernel
+
+    calls = []
+
+    class Kernel:
+        def warmup(self, *args, grid, **meta):
+            calls.append((args, grid, meta))
+
+    kernel.BUILD.on = True
+    try:
+        kernel._launch(
+            Kernel(),
+            {"attn_grid": (2, 3), "attn_args": (7,), "attn_meta": {"D": 128}},
+            "attn",
+            ("t",),
+        )
+    finally:
+        kernel.BUILD.on = False
+    assert calls == [(("t", 7), (2, 3), {"D": 128})]
