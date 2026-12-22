@@ -375,6 +375,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
+from .stop_pacing import image_stop_scope
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -21170,14 +21171,14 @@ class DiffusionBackend:
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
-                        te_stop = nullcontext()
-                        if (
-                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
-                            and not batch_idle_race.racing()
-                        ):
-                            from .diffusion_minimax_h3_image import deferred_te_stop_scope
-                            te_stop = deferred_te_stop_scope(cancel)
+                        image_stop = te_stop = nullcontext()
+                        if not batch_idle_race.racing():
+                            image_stop = image_stop_scope(pipe, cancel)
+                            if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                                from .diffusion_minimax_h3_image import deferred_te_stop_scope
+                                te_stop = deferred_te_stop_scope(cancel)
                         with (
+                            image_stop,
                             te_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
