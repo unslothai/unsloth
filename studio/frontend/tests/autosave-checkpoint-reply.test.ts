@@ -31,11 +31,23 @@ function harness() {
   const leftOut: string[][] = [];
   const fail: Error[] = [];
   const temporary = new Set<string>();
+  const stored = new Map<string, Record<string, unknown>>();
+  const reads: string[] = [];
   const module = loadWithStubs<{ syncExportedRepositoryToBackend: Sync; noteMessagesStored: Note }>(
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
       "@assistant-ui/core/internal": { MessageRepository },
-      "../api/chat-api": { ChatMessagesMissingError, listChatMessages: async () => [] },
+      "../api/chat-api": {
+        ChatMessagesMissingError,
+        listChatMessages: async () => {
+          reads.push("all");
+          return [...stored.values()];
+        },
+        getChatMessage: async (_thread: string, id: string) => {
+          reads.push(id);
+          return stored.get(id) ?? null;
+        },
+      },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
         isThreadIncognito: (id: string) => temporary.has(id),
@@ -61,7 +73,7 @@ function harness() {
   );
   const sent = () => synced.map((records) => records.map((record) => record.id));
   const { syncExportedRepositoryToBackend: sync, noteMessagesStored: note } = module;
-  return { sync, note, saved, synced, sent, leftOut, fail, temporary };
+  return { sync, note, saved, synced, sent, leftOut, fail, temporary, stored, reads };
 }
 
 const image = { type: "image", image: `data:image/png;base64,${"A".repeat(400_000)}` };
@@ -199,6 +211,32 @@ test("a temporary chat's messages are all sent once it is kept", async () => {
   await during;
   await h.sync("remote-1", exp);
   assert.deepEqual(h.sent()[1], ["u0", "a0", "u1", "a1"]);
+});
+
+test("a reply the server ran is read back alone, with the rest of the chat left out", async () => {
+  const h = harness();
+  const exp = chat("assistant");
+  for (const id of ["a0", "a1"]) {
+    const item = exp.messages.find(({ message }) => message.id === id)!;
+    (item.message as { metadata?: unknown }).metadata = { custom: { generationRunId: id, serverManaged: true } };
+  }
+  for (const { message, parentId } of exp.messages) {
+    const metadata = message.role === "assistant" ? { serverManaged: true } : undefined;
+    h.stored.set(message.id, { id: message.id, role: message.role, parentId, content: `stored ${message.id}`, metadata });
+  }
+  h.note("remote-1", exp.messages.slice(0, 3));
+  await h.sync("remote-1", exp);
+  assert.deepEqual(h.reads, ["a1", "u1"]);
+  assert.deepEqual([h.sent()[0], h.synced[0][0].content, h.leftOut[0]], [["a1"], "stored a1", ["u0", "a0", "u1"]]);
+
+  // An edited prompt of an older reply is the server's too.
+  const prompt = { ...exp.messages[0].message };
+  await h.sync("remote-1", { ...exp, messages: [{ parentId: null, message: prompt }, ...exp.messages.slice(1)] });
+  assert.deepEqual(h.reads.slice(2), ["a0", "u0"]);
+  assert.deepEqual([h.sent()[1], h.synced[1][0].content], [["u0"], "stored u0"]);
+
+  await h.sync("remote-1", exp, { pruneMissing: true });
+  assert.deepEqual(h.reads.slice(4), ["all"]);
 });
 
 test("a save that prunes still sends the whole chat", async () => {

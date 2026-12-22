@@ -8,7 +8,7 @@ import type {
   ExportedMessageRepository,
   ThreadMessage,
 } from "@assistant-ui/react";
-import { ChatMessagesMissingError, listChatMessages } from "../api/chat-api";
+import { ChatMessagesMissingError, getChatMessage, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
@@ -95,16 +95,30 @@ export function exportedItemToRecord(
   };
 }
 
+const SINGLE_READS = 8;
+
 async function withStoredResearchMessages(
   remoteId: string,
   records: MessageRecord[],
+  all: ExportedMessageRepository["messages"],
 ): Promise<MessageRecord[]> {
-  if (!records.some((record) => hasResearchMetadata(record.metadata))) {
-    return records;
+  const sent = new Set(records.map(({ id }) => id));
+  const managed = new Set<string>();
+  for (const { message, parentId } of all) {
+    if (!hasResearchMetadata(message.metadata?.custom)) continue;
+    if (!sent.has(message.id) && !(parentId && sent.has(parentId))) continue;
+    managed.add(message.id);
+    if (parentId) managed.add(parentId);
   }
+  if (managed.size === 0) return records;
   await ensureStoredChatThread(remoteId);
+  const read = async (): Promise<MessageRecord[]> => {
+    if (records.length === all.length || managed.size > SINGLE_READS) return listChatMessages(remoteId);
+    const rows = await Promise.all([...managed].map((id) => getChatMessage(remoteId, id)));
+    return rows.filter((row) => row !== null);
+  };
   // Use the backend copy and surface read failures; an unreconciled payload is rejected wholesale.
-  const stored = await listChatMessages(remoteId).catch((error: unknown) => {
+  const stored = await read().catch((error: unknown) => {
     throw new Error(
       `Could not read the stored research messages for thread ${remoteId} before syncing`,
       { cause: error },
@@ -153,7 +167,7 @@ export async function syncExportedRepositoryToBackend(
       exportedItemToRecord(remoteId, parentId, message),
     );
     const sent = new Set(items);
-    const reconciled = await withStoredResearchMessages(remoteId, records);
+    const reconciled = await withStoredResearchMessages(remoteId, records, exp.messages);
     // A temporary chat's save writes nothing.
     const written = !isThreadIncognito(remoteId);
     await syncStoredChatMessages(
@@ -170,11 +184,7 @@ export async function syncExportedRepositoryToBackend(
     );
     if (written) noteMessagesStored(remoteId, items);
   };
-  const whole =
-    deletes ||
-    saveWhole.has(remoteId) ||
-    exp.messages.some(({ message }) => hasResearchMetadata(message.metadata?.custom));
-  if (whole) return save(exp.messages);
+  if (deletes || saveWhole.has(remoteId)) return save(exp.messages);
   try {
     await save(
       exp.messages.filter(

@@ -8,6 +8,7 @@ const unexpected = (name) => () => {
 };
 
 export const listChatMessages = unexpected("listChatMessages");
+export const getChatMessage = unexpected("getChatMessage");
 export const ensureStoredChatThread = unexpected("ensureStoredChatThread");
 export const isThreadIncognito = unexpected("isThreadIncognito");
 export const syncStoredChatMessages = unexpected("syncStoredChatMessages");
