@@ -42,11 +42,9 @@ export function setLocalViewCloser(close: (tabId: string) => void): void {
   closeLocalView = close;
 }
 
-// The local origin a closed tab was allowed, while it can still be reopened.
 const closedOrigins = new Map<string, string>();
 const reopening = new Map<string, Promise<void>>();
 
-/** Reopens the last closed tab, allowed again the local address it was closed on. */
 export function reopenClosedTab(): void {
   const { closed, chat, reopenTab } = useBrowserStore.getState();
   const origin = closedOrigins.get([...closed].reverse().find((item) => item.tab.chat === chat)?.tab.id ?? "");

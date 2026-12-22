@@ -120,7 +120,6 @@ test("a reopened tab may open the local address it was closed on, before its pag
   const active = () => useBrowserStore.getState().activeTabId ?? "";
   const local = store.openTabIn(store.chat, "http://192.168.1.9:7860/")!;
   await grantLocalOrigin(local, "http://192.168.1.9:7860/");
-  // Never allowed: a page can't gain it by being closed and reopened.
   const refused = store.openTabIn(store.chat, "http://192.168.1.9:9999/")!;
   store.closeTab(refused);
   reopenClosedTab();

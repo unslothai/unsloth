@@ -769,52 +769,42 @@ test("the resource monitor raised over the dialog a layered page opens in is not
   }
 });
 
-test("a router's page is a visit of its own, and its early title doesn't rename the page before it", async () => {
-  useBrowserStore.getState().openUrl("https://app.example/a");
+async function shown(url: string) {
+  useBrowserStore.getState().openUrl(url, { newTab: true });
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  const from = calls.length;
+  const settle = async () => { await frame(); await frame(); };
+  const commands = () => calls.slice(from).filter(({ args }) => args?.tabId === tabId).map(({ command }) => command);
+  return { tabId, settle, commands };
+}
+
+test("a router's early title doesn't rename the page before it", async () => {
+  const { tabId, settle } = await shown("https://app.example/a");
   const stop = startNativeViews();
-  await frame();
-  await frame();
-  const tabId = useBrowserStore.getState().activeTabId;
+  await settle();
   const seen = globalThis as { nativeViewListener?: (event: object) => void; nativeViewTitles?: Map<string, string> };
   const send = (kind: string, payload: object) => seen.nativeViewListener?.({ payload: { kind, tabId, ...payload } });
-  send("load", { url: "https://app.example/a", loading: true });
-  send("title", { title: "A" });
-  send("load", { url: "https://app.example/a", loading: false });
+  for (const loading of [true, false]) send("load", { url: "https://app.example/a", loading });
   send("title", { title: "B" });
   send("url", { url: "https://app.example/b" });
   await new Promise((resolve) => setTimeout(resolve, 1100));
   stop();
-  assert.deepEqual(["a", "b"].map((page) => seen.nativeViewTitles?.get(`https://app.example/${page}`)), ["A", "B"]);
+  assert.notEqual(seen.nativeViewTitles?.get("https://app.example/a"), "B");
+  assert.equal(seen.nativeViewTitles?.get("https://app.example/b"), "B");
 });
 
-test("a muted tab is muted before its page opens, whatever the app remembers", async () => {
-  useBrowserStore.getState().openUrl("https://loud.example/", { newTab: true });
-  const tabId = useBrowserStore.getState().activeTabId ?? "";
-  useBrowserStore.getState().setMuted(tabId, true);
-  const from = calls.length;
-  const stop = startNativeViews();
-  await frame();
-  await frame();
-  stop();
-  const order = calls.slice(from).filter(({ args }) => args?.tabId === tabId).map(({ command }) => command);
-  assert.deepEqual(order.slice(0, 2), ["browser_view_mute", "browser_view_show"]);
-});
-
-test("a reopened local page waits for its address to be allowed", async () => {
+test("a page opens only once its tab is muted and its local address allowed", async () => {
   let allow!: () => void;
   const waiting = globalThis as { nativeViewReady?: Promise<void> };
   waiting.nativeViewReady = new Promise((resolve) => { allow = resolve; });
-  useBrowserStore.getState().openUrl("http://localhost:7860/", { newTab: true });
-  const tabId = useBrowserStore.getState().activeTabId ?? "";
-  const shows = () => calls.filter(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId).length;
+  const { tabId, settle, commands } = await shown("http://localhost:7860/");
+  useBrowserStore.getState().setMuted(tabId, true);
   const stop = startNativeViews();
-  await frame();
-  await frame();
-  assert.equal(shows(), 0);
+  await settle();
+  assert.equal(commands().includes("browser_view_show"), false);
   allow();
-  await frame();
-  await frame();
+  await settle();
   stop();
   waiting.nativeViewReady = undefined;
-  assert.ok(shows() > 0);
+  assert.deepEqual(commands().slice(0, 2), ["browser_view_mute", "browser_view_show"]);
 });

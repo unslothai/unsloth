@@ -415,7 +415,6 @@ type BrowserState = {
   /** `forget`: Unsloth closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
-  /** The reopened tab; null when none, or its page was already open. */
   reopenTab: () => BrowserTab | null;
   forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;

@@ -282,7 +282,6 @@ const announceMove = () => window.dispatchEvent(new Event(FLOATING_MOVE_EVENT));
 export const announceGrab = () => window.dispatchEvent(new Event(FLOATING_PRESS_EVENT));
 
 let dragged = false;
-/** The last press moved the window, so the click that ends it is not one. */
 export const lastPressDragged = () => dragged;
 
 /** A move rides a transform and a resize only rescales, once per frame; a sheet keeps the page's frame off the pointer. */

@@ -943,7 +943,6 @@ function AddressBar({
                 autoCapitalize="off"
                 autoCorrect="off"
                 className={cn(
-                  // pb-px: the UI font's lowercase sits low in its line box.
                   onLeave ? "h-6 text-ui-11" : "h-8 text-ui-12p5",
                   "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
                   editing ? "ps-2.5" : "ps-0",
