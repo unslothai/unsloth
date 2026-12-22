@@ -16,7 +16,6 @@ interface ReplyMessage {
   }[];
 }
 
-/** Where the conversation ended when the reader left the bottom. */
 export interface ReadMark {
   readonly threadId: string;
   readonly at: number;
@@ -24,7 +23,6 @@ export interface ReadMark {
   readonly lastAnswers: number;
 }
 
-/** Stretches of answer in a reply: thinking and tool steps are not answers, they only separate them. */
 export function answerCount(message: ReplyMessage): number {
   let answers = 0;
   let inAnswer = false;
@@ -42,7 +40,6 @@ export function answerCount(message: ReplyMessage): number {
       answers += 1;
     }
   }
-  // A finished reply that is only a tool's output, such as a generated image, is still a reply.
   if (
     answers === 0 &&
     message.content.length > 0 &&
@@ -66,7 +63,6 @@ export function markRead(
   };
 }
 
-/** Replies with an answer that began after the mark. Runs per streamed token, so it stops at the marked message. */
 export function newReplyCount(
   mark: ReadMark,
   messages: readonly ReplyMessage[],
@@ -75,7 +71,7 @@ export function newReplyCount(
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     const marked = message.id === mark.lastId;
-    // An older message past the mark came from switching branches, not from the model.
+    // Older than the mark: a branch switch, not a new reply.
     if (!marked && (message.createdAt?.getTime() ?? 0) < mark.at) break;
     if (
       message.role === "assistant" &&

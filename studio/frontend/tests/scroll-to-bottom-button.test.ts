@@ -45,9 +45,10 @@ test("a smaller button with a larger arrow, lifted off the dark background", () 
   const source = button();
   assert.match(source, /p-0 size-\[calc\(28px\*var\(--ui-space-scale,1\)\)\]/);
   assert.match(
-    source,
-    /className="size-\[calc\(var\(--ui-icon-size\)\*1\.125\)\]"/,
+    BUTTON,
+    /ICON_SIZE = "size-\[calc\(var\(--ui-icon-size\)\*1\.125\)\]"/,
   );
+  assert.equal(source.match(/ICON_SIZE/g)?.length, 2);
   assert.match(source, /dark:bg-muted dark:hover:bg-accent/);
   assert.doesNotMatch(source, /dark:bg-background/);
 });

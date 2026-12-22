@@ -8,7 +8,7 @@ import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { ArrowDownIcon } from "lucide-react";
+import { ArrowDownIcon, EllipsisIcon } from "lucide-react";
 import { type FC, useEffect, useLayoutEffect, useState } from "react";
 import { type ReadMark, markRead, newReplyCount } from "./new-replies";
 import { TooltipIconButton } from "./tooltip-icon-button";
@@ -17,11 +17,11 @@ import {
   useScrollThreadToBottom,
 } from "./use-intent-aware-autoscroll";
 
-// The queue sends its next prompt 100-200 ms after a reply ends; the dots stay through that.
+// Keeps the dots through the gap between queued replies.
 const QUEUE_GAP_MS = 400;
+const ICON_SIZE = "size-[calc(var(--ui-icon-size)*1.125)]";
 
-/** Our own scroll provider, not ThreadPrimitive.ScrollToBottom. Hidden with CSS, and a plain arrow while hidden:
- *  unmounting, or changing at the bottom, would trip the hook's MutationObserver as a content change. */
+// Hidden with CSS: unmounting would read as a content change to the autoscroll observer.
 export const ThreadScrollToBottom: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -35,7 +35,6 @@ export const ThreadScrollToBottom: FC = () => {
     );
   }, [aui, isAtBottom, threadId]);
 
-  // Each selector returns a primitive, so a streamed token does not render the button.
   const away = !isAtBottom && mark?.threadId === threadId;
   const running = useAuiState(({ thread }) => away && thread.isRunning);
   const [ranJustNow, setRanJustNow] = useState(false);
@@ -51,7 +50,6 @@ export const ThreadScrollToBottom: FC = () => {
     away && mark ? newReplyCount(mark, thread.messages) : 0,
   );
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
-  // Stopped on Allow / Deny: the status row says so, and dots would claim otherwise.
   const waiting = useApprovalWaitingStore(
     (s) => away && remoteId !== undefined && s.threadIds.has(remoteId),
   );
@@ -75,19 +73,14 @@ export const ThreadScrollToBottom: FC = () => {
       )}
     >
       {generating ? (
-        <span className="reply-dots">
+        <>
           <span className="sr-only">
             {t("shell.navigation.chatGenerating")}
           </span>
-          <span aria-hidden={true} />
-          <span aria-hidden={true} />
-          <span aria-hidden={true} />
-        </span>
+          <EllipsisIcon className={cn(ICON_SIZE, "text-primary")} />
+        </>
       ) : (
-        <ArrowDownIcon
-          strokeWidth={1.75}
-          className="size-[calc(var(--ui-icon-size)*1.125)]"
-        />
+        <ArrowDownIcon strokeWidth={1.75} className={ICON_SIZE} />
       )}
       {label !== null && <span className="min-w-0 truncate">{label}</span>}
     </TooltipIconButton>

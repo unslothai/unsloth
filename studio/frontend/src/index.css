@@ -2082,10 +2082,6 @@ html.force-reduced-motion .generated-image-loading-dot {
 	animation-duration: 1850ms !important;
 	animation-iteration-count: infinite !important;
 }
-html.force-reduced-motion .reply-dots > [aria-hidden] {
-	animation-duration: 1.4s !important;
-	animation-iteration-count: infinite !important;
-}
 html.force-reduced-motion .loading-bar-slide {
 	animation-duration: 1.3s !important;
 	animation-iteration-count: infinite !important;
@@ -4863,40 +4859,6 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	/* The scroll button while a reply generates. Fades only, so it holds up under reduced motion. */
-	.reply-dots {
-		display: inline-flex;
-		flex-shrink: 0;
-		gap: 3px;
-	}
-
-	.reply-dots > [aria-hidden] {
-		width: 4px;
-		height: 4px;
-		border-radius: 9999px;
-		background: var(--primary);
-		animation: reply-dot 1.4s ease-in-out infinite;
-	}
-
-	.reply-dots > [aria-hidden]:nth-of-type(3) {
-		animation-delay: 0.18s;
-	}
-
-	.reply-dots > [aria-hidden]:nth-of-type(4) {
-		animation-delay: 0.36s;
-	}
-
-	@keyframes reply-dot {
-		0%,
-		70%,
-		100% {
-			opacity: 0.4;
-		}
-		30% {
-			opacity: 1;
-		}
-	}
-
 	/* Indeterminate loading bar: a 1/3-width segment sweeping the track. */
 	.loading-bar-slide {
 		animation: loading-bar-slide 1.3s ease-in-out infinite;
@@ -6930,11 +6892,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 
 	html:not(.force-motion) .generated-image-loading-dot {
 		animation-duration: 1850ms !important;
-		animation-iteration-count: infinite !important;
-	}
-
-	html:not(.force-motion) .reply-dots > [aria-hidden] {
-		animation-duration: 1.4s !important;
 		animation-iteration-count: infinite !important;
 	}
 

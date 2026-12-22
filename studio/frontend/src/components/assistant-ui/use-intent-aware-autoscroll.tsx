@@ -114,7 +114,6 @@ export function useIntentAwareAutoScroll(): {
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const userDetachedRef = useRef(false);
-  // Detached by the manual auto-scroll hold, not by the reader.
   const parkedRef = useRef(false);
   const followUntilRef = useRef(0);
   const runStartedHereRef = useRef(false);
@@ -747,7 +746,6 @@ export function useIntentAwareAutoScroll(): {
 
   useAuiEvent("thread.runStart", () => {
     runEndAtRef.current = Number.NEGATIVE_INFINITY;
-    // The queue moved on by itself: whoever scrolled up to read stays there.
     if (
       userDetachedRef.current &&
       !parkedRef.current &&
