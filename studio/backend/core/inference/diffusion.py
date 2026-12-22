@@ -360,6 +360,8 @@ from .diffusion_memory import (
     keeps_denoiser_streamed,
     _torchao_stream_pinnable,
     pipeline_host_mib,
+    plan_pins_streamed_part,
+    streamed_denoiser_mib,
     torchao_offload_plan,
     torchao_scheme_streams,
     torchao_streaming_plan,
@@ -5104,6 +5106,10 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     if mode in (MEMORY_MODE_BALANCED, MEMORY_MODE_LOW_VRAM):
         return True
     return mode is None and bool(cpu_offload)
+
+
+# VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
+_PLAN_VRAM_MARGIN_MIB = 1024
 
 
 def _native_build_act_int8(
@@ -9977,7 +9983,15 @@ class DiffusionBackend:
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
                     if not torchao_survives_plan(
-                        planned, rung, reclaimable_host_mib = reclaimable_host_mib
+                        planned,
+                        rung,
+                        reclaimable_host_mib = reclaimable_host_mib,
+                        streamed_mib = streamed_denoiser_mib(
+                            planned,
+                            getattr(fam, "name", None),
+                            speed_mode,
+                            margin_mib = _PLAN_VRAM_MARGIN_MIB,
+                        ),
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12453,7 +12467,18 @@ class DiffusionBackend:
                     seeded_placement = (
                         None
                         if seeded_plan is None
-                        else torchao_offload_plan(seeded_plan, pipeline_seed_scheme)
+                        else torchao_offload_plan(
+                            seeded_plan,
+                            pipeline_seed_scheme,
+                            # The int8 file is staged and the released shards are not: what the host cannot pin
+                            # stages through each onload, still less to move than the released bf16 blocks.
+                            streamed_mib = None
+                            if streamed_denoiser_mib(
+                                seeded_plan, getattr(fam, "name", None), speed_mode
+                            )
+                            is None
+                            else 0,
+                        )
                     )
                     if (
                         seeded_placement is not None
@@ -13759,6 +13784,8 @@ class DiffusionBackend:
                                             placement_device = prequant_seed_device(
                                                 plan, device, pipeline_seed_scheme
                                             ),
+                                            # a RAM-short host keeps the file mapping instead of a read copy
+                                            host_copy_follows = plan_pins_streamed_part(plan),
                                             hf_token = hf_token,
                                             target = target,
                                             path_override = transformer_prequant_path,
