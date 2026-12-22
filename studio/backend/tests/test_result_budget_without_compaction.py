@@ -204,10 +204,10 @@ def test_a_parallel_batch_prices_its_pending_calls_exactly(monkeypatch):
         if roles[-2:] == ["assistant", "assistant"]:
             rejected.append(roles)
             raise RuntimeError("Cannot have 2 or more assistant messages at the end of the list.")
-        return _SPENT if tools is not None else 100
+        return _SPENT if tools is not None else 100 * messages[-1]["content"].count("call_")
 
     budgets, _ = _run_batch(monkeypatch, context_overflow = None, count = _count, calls = 3)
 
     assert rejected == []
     room = int((_CTX - _reply_floor(_CTX)) * 0.99)
-    assert budgets == [(room - _SPENT - 100) // 3, (room - _SPENT - 100) // 2, room - _SPENT]
+    assert budgets == [(room - _SPENT - 200) // 3, (room - _SPENT - 100) // 2, room - _SPENT]
