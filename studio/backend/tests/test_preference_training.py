@@ -298,6 +298,24 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
     assert build(labelled, "kto")[0][0]["completion"] == good
 
 
+@pytest.mark.parametrize("system", [[_SYSTEM], []])
+def test_reply_that_starts_like_the_prompt_keeps_its_first_turn(system):
+    reply = [
+        dict(_GREETING, content = "Hi "),
+        {"role": "user", "content": "Book a flight"},
+        {"role": "assistant", "content": "Where to?"},
+    ]
+    ds = _dataset([{"prompt": system + [_GREETING, _QUESTION], "chosen": reply, "rejected": "5"}])
+    assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_greeting_before_the_question_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "4"}
+    chosen = [_SYSTEM, _GREETING, _QUESTION, answer]
+    ds = _dataset([{"prompt": "2+2?", "chosen": chosen, "rejected": "5"}])
+    assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == [answer]
+
+
 def test_unrelated_conversation_with_a_system_turn_keeps_its_last_reply():
     turns = [_SYSTEM, _QUESTION, {"role": "assistant", "content": "4"}, _QUESTION]
     reply = {"role": "assistant", "content": "8"}
