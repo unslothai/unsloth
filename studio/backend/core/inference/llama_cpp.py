@@ -9045,6 +9045,81 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
+# Pictures: r14 builds cap a Muse Glimmer picture at 1,024 tokens (about 0.8 megapixels) to keep the encoder
+# buffer small, and small print is lost. The publisher's processor allows 4,096. =0 keeps the build's cap.
+_IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
+_IMAGE_DETAIL_PROJECTORS = frozenset({"muse-glimmer", "muse-glimmer-1.5"})
+# (tokens per picture, encoder buffer in MiB beside the projector file), from llama-server's own
+# worst-case estimate; it does not depend on the projector's quant.
+_IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
+# Shared-memory GPUs stop here. Largest page on a Radeon 8060S: 11.6 s at 2,048 tokens, 29 s at 4,096.
+_IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
+# A picture may take at most this share of one chat's context.
+_IMAGE_DETAIL_CTX_SHARE = 4
+# Builds with a lower default cap warn about it; older ones already allow the publisher's size.
+_IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
+_MTMD_LIB_NAMES = (
+    "libmtmd.so.0",
+    "libmtmd.so.1",
+    "libmtmd.so",
+    "libmtmd.0.dylib",
+    "libmtmd.1.dylib",
+    "libmtmd.dylib",
+    "mtmd.dll",
+)
+
+
+def _build_caps_image_tokens(binary: Optional[str]) -> bool:
+    """Whether the server's picture library (libmtmd, or the server itself when static) has the cap."""
+    if _fitter_has_marker(binary, _IMAGE_CAP_MARKERS):
+        return True
+    front, _core = _llama_link_set(binary)
+    for path in front:
+        try:
+            named = _binary_scan.contains_each(path, [n.encode() for n in _MTMD_LIB_NAMES])
+            for name, hit in zip(_MTMD_LIB_NAMES, named):
+                lib = path.parent / name
+                if hit and lib.is_file():
+                    lib = lib.resolve()
+                    st = lib.stat()
+                    return _binary_has_any_marker(
+                        str(lib), st.st_mtime_ns, st.st_size, _IMAGE_CAP_MARKERS
+                    )
+        except OSError:
+            continue
+    return False
+
+
+def _image_detail_tokens(
+    projector_type: Optional[str],
+    mmproj_bytes: int,
+    slot_ctx: int,
+    *,
+    reserve_share: float,
+    shared_memory: bool = False,
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """--image-max-tokens for a planned GPU projector, or None for the build's default: the largest
+    step whose encoder buffer fits the reserve the plan already holds, so the plan never changes."""
+    source = os.environ if env is None else env
+    raw = str(source.get(_IMAGE_DETAIL_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no", "none"):
+        return None
+    if (projector_type or "").strip().lower() not in _IMAGE_DETAIL_PROJECTORS:
+        return None
+    # The user's own limit, either end, wins.
+    if extra_args_image_max_tokens(extra_args, env) or extra_args_image_min_tokens(extra_args, env):
+        return None
+    reserve_mib = max(0, int(mmproj_bytes)) * reserve_share / (1024 * 1024)
+    for tokens, buffer_mib in _IMAGE_DETAIL_STEPS:
+        if shared_memory and tokens > _IMAGE_DETAIL_SHARED_MEMORY_MAX:
+            continue
+        if buffer_mib <= reserve_mib and tokens * _IMAGE_DETAIL_CTX_SHARE <= slot_ctx:
+            return tokens
+    return None
+
+
 def _mmproj_sibling_stem(name: str) -> str:
     stem = Path(name).name.lower()
     if stem.endswith(".gguf"):
@@ -51232,9 +51307,48 @@ class LlamaCppBackend:
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
 
+                _image_tokens: Optional[int] = None
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
+                    # Only a fully planned GPU load: --fit would take a larger encoder buffer from the
+                    # model's layers, and without flash attention the buffer grows by gigabytes.
+                    _image_tokens = (
+                        _image_detail_tokens(
+                            self._mmproj_projector_type,
+                            mmproj_size,
+                            effective_ctx // max(1, n_parallel or 1),
+                            reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
+                            shared_memory = any(
+                                _idx in _integrated_gpus
+                                or _idx in _shared_pool_gpus
+                                or _idx in _shared_gpu_ids
+                                or _idx in self._integrated_cuda_gpu_ids()
+                                or self._amd_apu_wants_unified_memory([_idx])
+                                for _idx, _free in gpus
+                                if gpu_indices is None or _idx in gpu_indices
+                            ),
+                            extra_args = extra_args,
+                        )
+                        if gpus
+                        and not use_fit
+                        and not _mmproj_cpu_pinned
+                        and planned_flash_attn
+                        and gpu_memory_mode != "manual"
+                        and not is_vulkan_backend
+                        and _resolved_mmproj_offload(extra_args, os.environ) is not False
+                        else None
+                    )
+                    if _image_tokens and not _build_caps_image_tokens(binary):
+                        _image_tokens = None
+                    if _image_tokens:
+                        cmd.extend(["--image-max-tokens", str(_image_tokens)])
+                        logger.info(
+                            "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
+                            "llama.cpp's lower default).",
+                            _image_tokens,
+                            _IMAGE_DETAIL_ENV,
+                        )
                     # Projector ignores --gpu-layers: pin to CPU; emit after extras, last wins.
                     if _mmproj_cpu_pinned:
                         _pv_mmproj_cpu_pin = ["--no-mmproj-offload"]
@@ -56158,6 +56272,11 @@ class LlamaCppBackend:
                             )
 
                         if _cpu_projector_cmd is not None:
+                            if _image_tokens:
+                                # Large pictures take minutes on the CPU: back to the build's own cap.
+                                _cpu_projector_cmd = _without_subsequence(
+                                    _cpu_projector_cmd, ["--image-max-tokens", str(_image_tokens)]
+                                )
                             # The fit priced the projector as GPU-eligible, but this retry moves it
                             # to host RAM, so neither the VRAM-only nor VRAM-plus-RAM proof covers
                             # this launch; only Unsloth's own tokens are stripped (a user's
@@ -68194,12 +68313,16 @@ _FITTER_MARKERS = (
     *_FIT_MEASURES_BORROWED_DRAFT_MARKERS,
     *_INKLING_LOOP_FIT_MARKERS,
     b"draft shares compute buffers with target",
+    *_IMAGE_CAP_MARKERS,
 )
 _LINKED_LIB_MARKERS = tuple(
-    n.encode() for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES) for n in names
+    n.encode()
+    for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES, _MTMD_LIB_NAMES)
+    for n in names
 )
 for _globs in (("llama-server", "llama-server.exe"), _LLAMA_SERVER_IMPL_LIB_NAMES):
     _binary_scan.register(_globs, *_FITTER_MARKERS, *_LINKED_LIB_MARKERS)
+_binary_scan.register(_MTMD_LIB_NAMES, *_IMAGE_CAP_MARKERS)
 # A static build carries libllama's code in the server itself.
 _binary_scan.register(
     ("llama-server", "llama-server.exe"),
