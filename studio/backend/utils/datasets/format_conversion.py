@@ -65,8 +65,8 @@ _INPUT_OUTPUT = {"input", "output"}
 
 
 def _conversation_roles(roles) -> list:
-    """The role each turn of one conversation trains as; other names stay as written. Beside a user or
-    assistant turn, "input" and "output" can be a tool's, so there they stay too."""
+    """The role each turn of one conversation trains as; other names stay as written. "input" beside a
+    user turn and "output" beside an assistant turn can be a tool's, so those stay too."""
     names = [_normalize_role_alias(role) for role in roles]
     taken = {_ROLE_ALIASES.get(name) for name in names if name not in _INPUT_OUTPUT}
     return [
