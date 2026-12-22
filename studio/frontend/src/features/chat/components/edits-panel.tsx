@@ -289,7 +289,6 @@ function FileDiff({
           : t("chatExtras.edits.noChanges")}
       </Message>
     );
-  const hidden = file.added + file.removed - MAX_INLINE_LINES;
   return (
     <div data-edits-diff="">
       <div className="overflow-x-auto">
@@ -299,21 +298,13 @@ function FileDiff({
           source={source?.of === diff ? source.text : undefined}
           onSource={file.status === "deleted" ? undefined : readSource}
           maxRows={MAX_INLINE_LINES}
+          onMore={onOpen}
           wrap={wrap}
           split={split}
           hideWhitespace={hideWhitespace}
           className="py-0"
         />
       </div>
-      {hidden > 0 ? (
-        <button
-          type="button"
-          onClick={onOpen}
-          className="m-1.5 cursor-pointer rounded-full px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          {t("chatExtras.edits.more", { count: hidden })}
-        </button>
-      ) : null}
     </div>
   );
 }

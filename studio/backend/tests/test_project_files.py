@@ -441,7 +441,7 @@ def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
     ]
     assert project_files.git_file_diff(root, "edit.py")["diff"] == ""
     diff = project_files.git_file_diff(root, "edit.py", scope = "branch")["diff"]
-    assert "-edit.py\n+one\n+two\n" in diff
+    assert "-edit.py\n+one\n+two\n" in diff.replace("\r\n", "\n")
     _git(repo, "update-ref", "refs/remotes/origin/trunk", "topic")
     _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     out = project_files.git_changes(root, "branch", counts = True)
