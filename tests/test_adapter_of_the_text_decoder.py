@@ -80,7 +80,7 @@ def test_the_lora_of_the_text_decoder_works_in_the_full_model(full_and_text, tmp
     names = _run_loader_block(model = full, old_model_name = str(tmp_path), peft_load_kwargs = {})
     with names["_report_unplaced"]:
         model = peft.PeftModel.from_pretrained(
-            full, str(tmp_path), **names["peft_load_kwargs"]
+            full, str(tmp_path), torch_device = "cpu", **names["peft_load_kwargs"]
         ).eval()
     with torch.no_grad():
         torch.testing.assert_close(
