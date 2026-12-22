@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells only for the spilled MoE cache launches whose
-decode gain earns the growth back: Gemma 4 on one 12 or 16 GB class CUDA card, Inkling 2 on one 16 GB class CUDA card, NemoChonk on one 24 GB class CUDA card and
-Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
+decode gain earns the growth back: Gemma 4 on one 12 or 16 GB class CUDA card, Inkling 2 on one 16 GB class CUDA card,
+NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
 
 from __future__ import annotations
 

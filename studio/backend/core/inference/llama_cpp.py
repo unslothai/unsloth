@@ -14796,8 +14796,8 @@ _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 # 24 GB class (RTX 4090 at 24100 MiB free)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-# The build of unslothai/llama.cpp#796 whose KV growth holds on a full card and with an MTP draft; earlier ones can
-# fail every later request or abort there, so every lending row asks for this log text.
+# Logged only by builds of unslothai/llama.cpp#796 with the growth fix; earlier ones can abort or fail every later request
+# when the KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 # unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
@@ -14993,11 +14993,9 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
-    # KV starts small, the unreached tail goes to the MoE cache and grows back in place. The first time a chat passes 20480
-    # tokens it pays once: the growth, then the experts it uploads again into the empty cache. A plan lends if that costs at
-    # most 0.3 s, or if the decode gain past the growth earns it back within 10 replies of 300 tokens. Off: Qwen4 on CUDA
-    # (+2.1 s on a 64K prompt at 24 GB, +1.2 s on 32K at 16 GB, no gain past it), Gemma 4 on ROCm (+3.2 s, 23 replies).
-    # Inkling 2 is off on 12 GB cards until it is measured there on the build with the growth fix.
+    # KV starts small and lends its tail to the MoE cache; the first growth refills that cache once. A plan lends only if
+    # that costs <= 0.3 s or decode earns it back within 10 replies of 300 tokens (#25009). Not Qwen4 on CUDA or Gemma 4 on
+    # ROCm (too slow to earn back), nor Inkling 2 on 12 GB (unmeasured with the growth fix).
     # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
     # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
     _PinOptIn(
