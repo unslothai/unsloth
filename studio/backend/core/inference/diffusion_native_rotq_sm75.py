@@ -26,8 +26,10 @@ from .triton_closure_globals import publishes_closure_globals
 
 ENV = "UNSLOTH_NATIVE_INT8_ROTQ_T4"
 _GROUP = 256
-# (widest K, group rows per program, warps), first match
-_TILES = ((8192, 32, 4),)
+# (widest K, group rows per program, warps), first match. T4, 4096 float32 rows: 0.61 ms at K 3072 to 0.93 ms at 8192
+# and 1.8 to 1.9 ms at 9216 to 12288. One compile per tile and input dtype serves every width; a compile per width was
+# no faster and cost about 1 s each.
+_TILES = ((8192, 32, 16), (16384, 64, 16))
 _INV_127 = 0.007874015718698502
 _FP16_MAX = 65504.0
 _LOCK = threading.Lock()
@@ -64,8 +66,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         y = tl.join(tl.join(p + r, m + q), tl.join(p - r, q - m))
         return tl.reshape(tl.permute(tl.reshape(y, (TM, 64, 4)), (0, 2, 1)), (TM, 256))
 
-    @triton.jit
-    def _rotq(x_ptr, q_ptr, s_ptr, M, NG, ROWS, TM: tl.constexpr, RP: tl.constexpr):
+    @triton.jit(do_not_specialize = ["M", "NG", "ROWS"])
+    def rotq(x_ptr, q_ptr, s_ptr, M, NG, ROWS, TM: tl.constexpr):
         # one program = ROWS whole activation rows, so each row's amax closes inside the tile
         pid = tl.program_id(0)
         t = tl.arange(0, TM)
@@ -73,7 +75,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         row = pid * ROWS + lr
         live = (lr < ROWS) & (row < M)
         base = tl.where(live, row * NG + t % NG, 0)[:, None] * 256 + tl.arange(0, 256)[None, :]
-        j = tl.arange(0, RP)
+        j = tl.arange(0, TM)
         sel = lr[:, None] == j[None, :]
         z = tl.load(x_ptr + base, mask = live[:, None], other = 0.0).to(tl.float32)
         z = _digit(z, TM)
@@ -88,25 +90,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(q_ptr + base, p.to(tl.int8), mask = live[:, None])
         tl.store(s_ptr + pid * ROWS + j, s, mask = (j < ROWS) & (pid * ROWS + j < M))
 
-    @triton.jit(do_not_specialize = ["M"])
-    def rotq(
-        x_ptr,
-        q_ptr,
-        s_ptr,
-        M,
-        NG: tl.constexpr,
-        ROWS: tl.constexpr,
-        TM: tl.constexpr,
-        RP: tl.constexpr,
-    ):
-        _rotq(x_ptr, q_ptr, s_ptr, M, NG, ROWS, TM, RP)
-
-    @triton.jit(do_not_specialize = ["M", "NG", "ROWS"])
-    def rotq_any(x_ptr, q_ptr, s_ptr, M, NG, ROWS, TM: tl.constexpr, RP: tl.constexpr):
-        # one compile for every width
-        _rotq(x_ptr, q_ptr, s_ptr, M, NG, ROWS, TM, RP)
-
-    return types.SimpleNamespace(rotq = rotq, rotq_any = rotq_any, triton = triton)
+    return types.SimpleNamespace(rotq = rotq, triton = triton)
 
 
 def tile_for(k: int) -> Optional[tuple]:
@@ -116,15 +100,10 @@ def tile_for(k: int) -> Optional[tuple]:
     return next(((tm, warps) for widest, tm, warps in _TILES if k <= widest), None)
 
 
-def _launch(
-    x2: Any,
-    tile: tuple,
-    any_width: bool = False,
-) -> tuple:
+def _launch(x2: Any, tile: tuple) -> tuple:
     import torch
 
     kern = _kernels()
-    triton = kern.triton
     x2 = x2 if x2.is_contiguous() else x2.contiguous()
     m, k = x2.shape
     ng = k // _GROUP
@@ -133,19 +112,8 @@ def _launch(
     q = torch.empty((m, k), device = x2.device, dtype = torch.int8)
     s = torch.empty((m,), device = x2.device, dtype = torch.float32)
     if m:
-        fn = kern.rotq_any if any_width else kern.rotq
         with torch.cuda.device(x2.device):
-            fn[(triton.cdiv(m, rows),)](
-                x2,
-                q,
-                s,
-                m,
-                NG = ng,
-                ROWS = rows,
-                TM = tm,
-                RP = tm if any_width else max(2, triton.next_power_of_2(rows)),
-                num_warps = warps,
-            )
+            kern.rotq[(kern.triton.cdiv(m, rows),)](x2, q, s, m, ng, rows, TM = tm, num_warps = warps)
     return q, s.view(-1, 1)
 
 
@@ -178,7 +146,7 @@ def _probe(index: int) -> Optional[str]:
     dev = torch.device("cuda", index)
     gen = torch.Generator(device = dev).manual_seed(0)
     for dtype in (torch.float16, torch.float32):
-        for m, k in ((67, 3072), (33, 8192), (130, 1792)):
+        for m, k in ((67, 3072), (33, 8192), (130, 1792), (17, 12288)):
             x = torch.randn(m, k, device = dev, generator = gen)
             x[:, ::211] *= 40.0
             x[3] = 0

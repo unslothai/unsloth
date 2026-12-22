@@ -35,16 +35,15 @@ from core.inference import diffusion_native_rotq_sm75 as r
 
 torch.manual_seed(0)
 for dtype in (torch.float32, torch.float16):
-    for m, k in ((3, 3072), (2, 8192), (5, 1792)):
+    for m, k in ((3, 3072), (2, 8192), (5, 1792), (2, 12288)):
         x = torch.randn(m, k)
         x[:, ::211] *= 40.0
         x[-1] = 0
         x = x.to(dtype)
         want = r.reference(x)
-        for any_width in (False, True):
-            got = r._launch(x, r.tile_for(k), any_width)
-            assert got[0].dtype == torch.int8 and got[1].shape == (m, 1)
-            assert r.close(got, want), (dtype, m, k, any_width)
+        got = r._launch(x, r.tile_for(k))
+        assert got[0].dtype == torch.int8 and got[1].shape == (m, 1)
+        assert r.close(got, want), (dtype, m, k)
         assert not r.close((got[0], got[1] * 1.001), want)
         off = got[0].clone()
         off[0, 0] += 2 if off[0, 0] < 0 else -2
@@ -73,7 +72,16 @@ def test_the_kernel_matches_float64_in_the_interpreter():
 
 
 @pytest.mark.parametrize(
-    "k, takes", [(3072, True), (8192, True), (8448, False), (3000, False), (128, False)]
+    "k, takes",
+    [
+        (3072, True),
+        (8192, True),
+        (12288, True),
+        (16384, True),
+        (16640, False),
+        (3000, False),
+        (128, False),
+    ],
 )
 def test_widths_the_kernel_takes(k, takes):
     assert (rotq75.tile_for(k) is not None) is takes
@@ -84,11 +92,7 @@ def card(monkeypatch):
     """The CPU stands in for a T4: real layer maths, the two kernels replaced by their float64 / exact forms."""
     seen = types.SimpleNamespace(codes = 0, gemm = 0)
 
-    def launch(
-        x2,
-        tile,
-        any_width = False,
-    ):
+    def launch(x2, tile):
         seen.codes += 1
         q, s = rotq75.reference(x2)
         return q, s.float()
