@@ -653,7 +653,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                         _te_quant_request(request),
                         getattr(fam, "te_quant_auto", None),
                     )
-                    dense_cached = _auto and any(
+                    # The loader can fall back to a cached dense encoder for any request.
+                    dense_cached = any(
                         _pipeline_complete(fam, d, without_transformer = True) for d in dirs
                     )
                     keep_bf16 = (

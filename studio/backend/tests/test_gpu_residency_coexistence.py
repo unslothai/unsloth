@@ -1085,6 +1085,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             ),
         ):
             need = self._need()
+            self.assertEqual(self._need(text_encoder_quant = "int8"), need)
         self.assertIsNotNone(need)
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000, need.weights_mib)
