@@ -13,6 +13,7 @@ import {
   scenePatchOf,
   takeTemporaryCharacterChat,
 } from "../src/features/characters/temporary-chat.ts";
+import { mergeCharacters } from "../src/features/characters/meta.ts";
 import type { ChatScene } from "../src/features/characters/types.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -68,8 +69,39 @@ test("a retried save drops members, order and settings an earlier attempt stored
   }
 });
 
+test("a retried save resets the parts of the author's note that are no longer set", () => {
+  const stored = scene(["ann"], { settings: { authorsNote: { text: "Old.", depth: 2 } } });
+  const saved = (authorsNote: object) =>
+    applyScenePatch(stored, scenePatchOf(scene(["ann"], { settings: { authorsNote } }), stored)).settings.authorsNote;
+  assert.deepEqual(saved({ depth: 3 }), { text: "", depth: 3 });
+  assert.deepEqual(saved({ text: "New." }), { text: "New.", depth: 4 });
+});
+
+test("a character deleted in another tab leaves an open temporary chat", async () => {
+  let list = [{ id: "ann", name: "Ann" }, { id: "bo", name: "Bo" }];
+  const { useCharactersStore } = loadWithStubs<{ useCharactersStore: Store }>(
+    new URL("../src/features/characters/store.ts", import.meta.url),
+    {
+      zustand,
+      "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "cleared" },
+      "./api": { listCharacters: () => Promise.resolve(list) },
+      "./meta": { mergeCharacters },
+      "./temporary-chat": { applyScenePatch },
+    },
+  );
+  const store = () => useCharactersStore.getState();
+  await store().refresh();
+  store().setTemporaryScene(scene(["ann", "bo"]), {});
+  await store().refresh();
+  assert.deepEqual(store().scenes.t, scene(["ann", "bo"]));
+  list = list.slice(1);
+  await store().refresh();
+  assert.deepEqual(store().scenes.t?.cast.map((m) => m.characterId), ["bo"]);
+});
+
 type Store = {
   getState: () => {
+    refresh: () => Promise<void>;
     scenes: Record<string, ChatScene | null>;
     chatIndex: Record<string, string[]>;
     temporaryChats: Record<string, unknown>;

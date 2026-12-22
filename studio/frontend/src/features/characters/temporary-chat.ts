@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ScenePatch, TemporaryCharacterChat } from "./api";
+import { DEFAULT_NOTE_DEPTH } from "./prompt/defaults.ts";
 import type { ChatScene, SceneSettings } from "./types";
 
 // MAX_CAST in backend/storage/characters_db.py: a larger cast could not be saved later.
@@ -56,6 +57,7 @@ export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene 
 /** The edit that makes the stored scene match this one; `stored` is what a save that failed later left behind.
  *  Removals apply first, so a member in both lists is put back in this scene's order. */
 export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null): ScenePatch {
+  const { authorsNote } = scene.settings;
   return {
     add: scene.cast.map((m) => m.characterId),
     remove: stored?.cast.map((m) => m.characterId),
@@ -64,6 +66,10 @@ export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null):
     settings: {
       ...Object.fromEntries(Object.keys(stored?.settings ?? {}).map((key) => [key, null])),
       ...scene.settings,
+      // The note merges field by field, so what the stored one also set is put back to its default.
+      ...(stored?.settings.authorsNote && authorsNote && {
+        authorsNote: { text: "", depth: DEFAULT_NOTE_DEPTH, ...authorsNote },
+      }),
     },
   };
 }

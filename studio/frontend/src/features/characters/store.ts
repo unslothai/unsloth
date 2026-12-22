@@ -81,8 +81,11 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     refreshPromise = listCharacters()
       .then((list) => {
         if (started !== epoch) return;
-        const characters = mergeCharacters(get().characters, list);
-        if (characters === get().characters) set({ status: "ready" });
+        const known = get().characters;
+        const characters = mergeCharacters(known, list);
+        // Deleted in another tab: a temporary chat still holding one could never be saved.
+        for (const id of Object.keys(known)) if (!(id in characters)) get().remove(id);
+        if (characters === known) set({ status: "ready" });
         else set({ characters, order: sortIds(characters), status: "ready" });
       })
       .catch((error) => {
@@ -184,7 +187,8 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
   },
   setScene: (scene) =>
     set((state) => {
-      const { [scene.threadId]: _saved, ...temporaryChats } = state.temporaryChats;
+      const temporaryChats = { ...state.temporaryChats };
+      delete temporaryChats[scene.threadId];
       return {
         scenes: { ...state.scenes, [scene.threadId]: scene },
         chatIndex: { ...state.chatIndex, [scene.threadId]: scene.cast.map((m) => m.characterId) },
