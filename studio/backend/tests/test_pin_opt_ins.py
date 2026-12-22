@@ -50,6 +50,7 @@ ALL = (
     "GGML_CPU_FA_V4",
     "GGML_CPU_REPACK_Q51",
     "GGML_CPU_REPACK_MMID_GEMM",
+    "LLAMA_MOE_CACHE_SEED",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -1109,3 +1110,116 @@ def test_cpu_repack_mmid_gemm_cpu_only_gpt_oss_mxfp4(tmp_path, x86, monkeypatch)
     monkeypatch.setattr(lc, "_gguf_weight_types", lambda path: asked.append(path))
     assert run_mmid(mxfp4_moe, on_cpu = True, binary = old_bin) == ([], {})
     assert asked == []
+
+
+LOOP_SEED = "LLAMA_MOE_CACHE_SEED"
+LOOP_GUARD = "UNSLOTH_INKLING_CACHE_REFILL_GUARD"
+
+
+def _loop_gguf(
+    path: Path,
+    layouts,
+    start = 1,
+    end = 4,
+    count = 3,
+    scale = 128,
+) -> str:
+    def s(text):
+        raw = text.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    kvs = [s("general.architecture") + struct.pack("<I", 8) + s("inkling2_loop")]
+    kvs += [
+        s(f"inkling2_loop.loop.{key}") + struct.pack("<II", 4, value)
+        for key, value in (("start", start), ("end", end), ("count", count))
+    ]
+    kvs.append(s("inkling2_loop.loop.varying") + struct.pack("<I?", 7, False))
+    tensors = []
+    for il, layout in enumerate(layouts):
+        if layout is None:
+            continue
+        ggml_type, rows = layout if isinstance(layout, tuple) else (layout, scale)
+        tensors.append(
+            s(f"blk.{il}.ffn_down_exps.weight")
+            + struct.pack("<I3QIQ", 3, 64, 64, 128, ggml_type, 0)
+        )
+        tensors.append(s(f"blk.{il}.ffn_down_exps.scale") + struct.pack("<IQIQ", 1, rows, 0, 0))
+        tensors.append(s(f"blk.{il}.attn_q.weight") + struct.pack("<I2QIQ", 2, 64, 64, il, 0))
+    path.write_bytes(
+        b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs)) + b"".join(kvs + tensors)
+    )
+    return str(path)
+
+
+def _lone(path: str) -> tuple:
+    return lc._gguf_lone_loop_layers(lc._gguf_shard_stats(path))
+
+
+def test_lone_loop_layers_from_the_header(tmp_path):
+    assert _lone(_loop_gguf(tmp_path / "a.gguf", (40, 16, 40, 16, 40))) == (2,)
+    assert _lone(_loop_gguf(tmp_path / "b.gguf", (16, 40, 40, 40, 16))) == ()
+    assert _lone(_loop_gguf(tmp_path / "c.gguf", (40, 40, 40, 40), count = 1)) == ()
+    assert _lone(_loop_gguf(tmp_path / "d.gguf", (40, 16, 17, 18), count = 1)) == ()
+    assert _lone(_loop_gguf(tmp_path / "e.gguf", (40, 40, (40, 64), 40))) == (2,)
+
+
+def test_lone_loop_layers_over_every_shard(tmp_path):
+    def split(name, first, second):
+        paths = [tmp_path / f"{name}-{i:05d}-of-00002.gguf" for i in (1, 2)]
+        for path, layouts in zip(paths, (first, second)):
+            _loop_gguf(path, layouts)
+        return paths
+
+    paths = split("lone", (40, 40, 40, None), (None, None, None, 16))
+    assert _lone(str(paths[0])) == (3,)
+    assert _lone(str(split("even", (16, 40, None, None), (None, None, 40, 40))[0])) == ()
+    paths[1].unlink()
+    with pytest.raises(FileNotFoundError):
+        _lone(str(paths[0]))
+
+
+def test_looped_layer_alone_in_its_cache_group_turns_the_refill_off(tmp_path, monkeypatch):
+    lone = _loop_gguf(tmp_path / "lone.gguf", (40, 16, 40, 16))
+    even = _loop_gguf(tmp_path / "even.gguf", (16, 40, 40, 40))
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    binary = _build(old, {"libllama.so.1.1.1": (LOOP_SEED,)})
+    fixed = _build(new, {"libllama.so.1.1.1": (LOOP_SEED, lc._MOE_CACHE_LOOP_FIX_MARKER.decode())})
+
+    def run(
+        model = lone,
+        args = CACHE,
+        env = None,
+        arch = "inkling2_loop",
+        binary = binary,
+        **kw,
+    ):
+        out = dict(env or {})
+        kw = {"backend": "cuda", "n_gpus": 1, **kw}
+        done = lc._pin_opt_in_env([binary, "-m", model, *args], out, architecture = arch, **kw)
+        return done, out
+
+    on = ([LOOP_SEED], {LOOP_SEED: "0"})
+    for backend in ("cuda", "rocm", "vulkan", "unknown"):
+        assert run(backend = backend) == on, backend
+    assert run(n_gpus = 2) == on
+    assert run(args = ("--moe-cache-mib", "1500")) == on
+    env = {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}
+    assert run(args = (), env = env) == ([LOOP_SEED], {**env, LOOP_SEED: "0"})
+    for args in ((), ("--moe-cache-mib", "0")):
+        assert run(args = args) == ([], {}), args
+    assert run(model = even) == ([], {})
+    assert run(arch = "qwen4exp") == ([], {})
+    assert run(model = str(tmp_path / "missing.gguf")) == ([], {})
+    assert run(binary = fixed) == ([], {})
+    early = tmp_path / "early"
+    early.mkdir()
+    shared = "a looped layer reads the slots of its first visit"
+    assert run(binary = _build(early, {"libllama.so.1.1.1": (LOOP_SEED, shared)})) == on
+    assert run(env = {LOOP_SEED: "1"}) == ([], {LOOP_SEED: "1"})
+    monkeypatch.setenv(LOOP_GUARD, "on")
+    assert run(binary = fixed) == ([], {})
+    assert run() == on
+    monkeypatch.setenv(LOOP_GUARD, "off")
+    assert run() == ([], {})
