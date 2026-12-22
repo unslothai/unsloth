@@ -484,7 +484,8 @@ def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
 
 
 def listing(name, lines = 24):
-    return "\n".join(f"    {name}_{index} = compute({name!r}, {index})" for index in range(lines))
+    letters = [f"{chr(97 + index % 26)}{index // 26}" for index in range(lines)]
+    return "\n".join(f"    {name}_{letter} = compute({name!r}, {letter!r})" for letter in letters)
 
 
 def test_the_newest_dropped_result_is_kept_as_text_not_only_as_a_match():
@@ -500,7 +501,7 @@ def test_the_newest_dropped_result_is_kept_as_text_not_only_as_a_match():
 
     text = shown(record, prompts[-1])[0]
     assert "The newest removed results" in text
-    assert text.index("rates_0 = ") < text.index("rates_12 = ")
+    assert text.index("rates_a0 = ") < text.index("rates_m0 = ")
 
 
 def test_a_result_shown_again_below_is_not_repeated_in_the_record():
@@ -515,18 +516,18 @@ def test_a_result_shown_again_below_is_not_repeated_in_the_record():
     )
 
     prompt = prompts[-1]
-    assert "rates_12 = " in prompt[-1]["content"]
-    assert "rates_12 = " not in shown(record, prompt)[0]
+    assert "rates_m0 = " in prompt[-1]["content"]
+    assert "rates_m0 = " not in shown(record, prompt)[0]
 
 
 def test_a_cut_result_keeps_the_part_the_running_step_is_about():
     body = "\n".join(listing(name) for name in ("alpha", "beta", "gamma", "delta"))
     exchange = turn_record._exchanges(call(1, "terminal", body, command = "cat rates.py"))
-    focus = turn_record._features("rewrite gamma_7 = compute")
+    focus = turn_record._features("rewrite gamma_h0 = compute")
 
     (part,) = turn_record._recent(exchange, [0], 700, focus, frozenset())
 
-    assert part.cut and "gamma_7 = " in part.text and "alpha_0 = " not in part.text
+    assert part.cut and "gamma_h0 = " in part.text and "alpha_a0 = " not in part.text
     assert len(part.text) <= 700 and set(part.text.split("\n")) <= set(body.split("\n"))
 
 
@@ -558,3 +559,82 @@ def test_a_result_quotes_before_the_models_own_note_about_it():
         turn_record._items("the harbour fee"),
     )
     assert not ranked[0].own
+
+
+def log(index, shown = 88):
+    """One of several long logs, cut the way Studio cuts a long output."""
+    lines = [
+        f"log {index} line {n}: worker finished step {n * 7} without errors" for n in range(110)
+    ]
+    lines.insert(41, f"ALERT disk Q{index * 791 + 2234} is failing")
+    notice = (
+        f"\n\n... (truncated to 4900 chars for the model; showing lines 1-{shown} of 111, 6004 chars "
+        f"total. Full output saved to .unsloth_tool_output/{index}.txt, and any files the code wrote "
+        f"persist in the working directory -- continue with:\n  sed -n '{shown + 1},{shown * 2}p' "
+        f".unsloth_tool_output/{index}.txt)"
+    )
+    return call(index, "terminal", "\n".join(lines[:shown]) + notice, command = f"cat log {index}")
+
+
+@pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
+def test_the_one_line_that_matters_in_each_of_many_logs_is_quoted(logs, context_length):
+    """Lines worded like hundreds of others must not take the room of the few that are not."""
+    record, prompts, resets = loop(
+        f"Read logs 0 to {logs - 1} one by one and report the id of every disk an ALERT line names.",
+        [log(index) for index in range(logs)],
+        context_length = context_length,
+    )
+
+    assert resets
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [n for n in range(logs) if f"Q{n * 791 + 2234} is failing" not in everything] == []
+
+
+def test_a_list_of_calls_too_long_for_the_room_is_shortened_not_the_whole_record_dropped():
+    record, prompts, _ = loop(
+        "Say when the build is ready.",
+        [
+            call(i, "terminal", f"build {i} pending\n" * 90, command = f"make status-{i} " + "x" * 90)
+            for i in range(30)
+        ],
+    )
+
+    text = shown(record, prompts[-1])[0]
+    assert "make status-25" in text and "older calls are not listed" in text
+
+
+def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
+    (exchange,) = turn_record._exchanges(log(3))
+
+    assert turn_record._status(exchange) == (
+        "finished, lines 1-88 of 111 were shown, all of it is in .unsloth_tool_output/3.txt"
+    )
+    (part,) = turn_record._recent([exchange], [0], 9000, frozenset(), frozenset())
+    assert "sed -n" not in part.text and "truncated" not in part.text
+
+
+def test_a_run_of_lines_alike_is_folded_only_in_a_result_that_must_be_cut():
+    (exchange,) = turn_record._exchanges(log(3))
+    focus = turn_record._features("report the disk an ALERT names")
+
+    (whole,) = turn_record._recent([exchange], [0], 9000, focus, frozenset())
+    (cut,) = turn_record._recent([exchange], [0], 900, focus, frozenset())
+
+    assert not whole.cut and whole.text.count("worker finished") == 87
+    assert cut.cut and "ALERT disk Q4607 is failing" in cut.text
+    assert "[39 similar lines]" in cut.text and cut.text.count("worker finished") == 4
+
+
+def test_a_row_of_a_long_table_of_numbers_is_still_found():
+    rows = "\n".join(
+        f"Year {year}: revenue {year * 37 % 1000} million" for year in range(1900, 2020)
+    )
+    record, prompts, _ = loop(
+        "What was the revenue in 1951 and in 1987?",
+        [call(0, "terminal", rows, command = "cat revenue.txt"), *(log(n) for n in range(1, 9))],
+        context_length = 8192,
+    )
+
+    text = shown(record, prompts[-1])[0]
+    assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
+    assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
