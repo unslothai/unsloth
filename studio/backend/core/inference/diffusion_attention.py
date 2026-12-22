@@ -462,13 +462,15 @@ def _mps_sdpa_kernels() -> tuple[str, ...]:
 def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     """Probe execution; ROCm runs in fresh children so launch errors stay isolated."""
     import torch
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.nn.attention import SDPBackend
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     candidates = (
-        (SDPA_FLASH, getattr(SDPBackend, "FLASH_ATTENTION", None)),
-        (SDPA_MEM_EFFICIENT, getattr(SDPBackend, "EFFICIENT_ATTENTION", None)),
-        (SDPA_CUDNN, getattr(SDPBackend, "CUDNN_ATTENTION", None)),
-        (SDPA_MATH, getattr(SDPBackend, "MATH", None)),
+        (SDPA_FLASH, FLASH, "FLASH_ATTENTION"),
+        (SDPA_MEM_EFFICIENT, EFFICIENT, "EFFICIENT_ATTENTION"),
+        (SDPA_CUDNN, CUDNN, "CUDNN_ATTENTION"),
+        (SDPA_MATH, MATH, "MATH"),
     )
     from core._torchao_stub import _module_is_rocm
 
@@ -479,12 +481,11 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     # Cheap, yet realistic: fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
-    for name, backend in candidates:
-        if backend is None:
+    for name, kind, backend in candidates:
+        if not hasattr(SDPBackend, backend):
             continue
         try:
-            with sdpa_kernel([backend]):
-                out = torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            out = pinned_sdpa(kind, q, q, q)
             # Windows ROCm raises a failed fused launch only at the next checked kernel: take it here.
             out.float().sum().item()
             available.append(name)
@@ -4234,14 +4235,13 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
         # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
         # makes the bare op safe to ask (alone it accepts head_dim 256).
         direct = torch._scaled_dot_product_cudnn_attention
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     try:
         if direct is not None:
             direct(q, q, q, None, False)
         else:
-            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            pinned_sdpa(CUDNN, q, q, q)
     except (torch.cuda.OutOfMemoryError, TypeError):
         raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
@@ -4614,6 +4614,8 @@ def _apply_attention_backend_impl(
     target: Any = None,
     strided_processors: bool = False,
 ) -> Optional[str]:
+    from .diffusion_sdpa_pin import install as install_sdpa_pin
+
     native_kernel = False
     if target is not None:
         try:
@@ -4626,6 +4628,7 @@ def _apply_attention_backend_impl(
             install_mps_large_attention_guard(logger)
     from .diffusion_tp2 import is_installed as _tp_installed
 
+    install_sdpa_pin()
     tp = [t for t in _attention_dits(pipe) if _tp_installed(t)]
     if tp:
         # diffusers' setter walks modules(), which cannot reach the TP shards' processors: the shards keep the

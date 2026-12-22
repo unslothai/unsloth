@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Pinned attention leaves torch's process-wide kernel setting alone, whatever other threads do."""
+
+from __future__ import annotations
+
+import ast
+import re
+import threading
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+import torch.nn.attention as torch_attention  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+from torch.nn.attention import SDPBackend, sdpa_kernel  # noqa: E402
+
+from core.inference import diffusion_sdpa_pin as pin  # noqa: E402
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+dispatch = pytest.importorskip("diffusers.models.attention_dispatch")
+
+
+def _setting() -> tuple:
+    b = torch.backends.cuda
+    return (
+        b.flash_sdp_enabled(),
+        b.mem_efficient_sdp_enabled(),
+        b.math_sdp_enabled(),
+        b.cudnn_sdp_enabled(),
+    )
+
+
+@pytest.fixture(autouse = True)
+def _restore():
+    registry = dict(dispatch._AttentionBackendRegistry._backends)
+    before = torch_attention._cur_sdpa_kernel_backends()
+    yield
+    torch_attention._sdpa_kernel(before)
+    dispatch._AttentionBackendRegistry._backends.clear()
+    dispatch._AttentionBackendRegistry._backends.update(registry)
+
+
+def _attention(
+    q,
+    k,
+    v,
+    name = "NATIVE_MATH",
+    **kwargs,
+):
+    return dispatch.dispatch_attention_fn(
+        q, k, v, backend = getattr(dispatch.AttentionBackendName, "_" + name), **kwargs
+    )
+
+
+def _entry(name = "NATIVE_MATH"):
+    """What the dispatcher runs: older torch versions cannot trace the dispatcher's own enum lookup."""
+    return dispatch._AttentionBackendRegistry._backends[
+        getattr(dispatch.AttentionBackendName, "_" + name)
+    ]
+
+
+def _two_threads(call, calls = 1500) -> list:
+    """Two threads at once, as the two halves of a guidance pair run; what went wrong in them."""
+    errors: list = []
+    start = threading.Barrier(2)
+
+    def work():
+        start.wait()
+        try:
+            for _ in range(calls):
+                call()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target = work) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return errors
+
+
+def test_two_threads_leave_the_setting_as_it_was():
+    assert pin.install() >= 1
+    before = _setting()
+    q = torch.randn(1, 64, 4, 16)
+    want = _attention(q, q, q)
+    wrong = []
+
+    def call():
+        if not torch.equal(_attention(q, q, q), want):
+            wrong.append(1)
+
+    assert _two_threads(call) == []
+    assert not wrong
+    assert _setting() == before
+
+
+def test_a_pinned_call_never_switches(monkeypatch):
+    pin.install()
+    switched = []
+    monkeypatch.setattr(torch_attention, "_sdpa_kernel", lambda *a, **k: switched.append(a))
+    q = torch.randn(1, 8, 2, 16)
+    _attention(q, q, q)
+    assert switched == []
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("mask", [None, "bool", "float"])
+@pytest.mark.parametrize("scale", [None, 0.5])
+def test_math_is_bitwise_torchs(monkeypatch, mask, scale, dtype):
+    """Batch of two, cross attention (more keys than queries)."""
+    q = torch.randn(2, 3, 12, 16, dtype = dtype)
+    k, v = (torch.randn(2, 3, 20, 16, dtype = dtype) for _ in range(2))
+    if mask is not None:
+        mask = (
+            torch.rand(2, 1, 12, 20) > 0.3
+            if mask == "bool"
+            else torch.randn(2, 1, 12, 20).to(dtype)
+        )
+    monkeypatch.setattr(pin, "_switched", lambda *a: pytest.fail("the switch ran"))
+    with sdpa_kernel(SDPBackend.MATH):
+        want = F.scaled_dot_product_attention(q, k, v, attn_mask = mask, scale = scale)
+    assert torch.equal(pin.pinned_sdpa(pin.MATH, q, k, v, attn_mask = mask, scale = scale), want)
+
+
+def test_compiled_block_holds_no_switch():
+    """A compile's trace must not switch the setting either: another thread's attention reads it."""
+    pin.install()
+    seen = []
+
+    def backend(gm, _example):
+        seen.extend(str(n.target) for n in gm.graph.nodes if n.op == "call_function")
+        return gm
+
+    q = torch.randn(1, 8, 2, 16)
+    entry = _entry()
+    fn = torch.compile(lambda x: entry(x, x, x) + 1, backend = backend, fullgraph = True)
+    assert torch.equal(fn(q), _attention(q, q, q) + 1)
+    assert seen and not [t for t in seen if "_sdpa_kernel" in t]
+
+
+def test_switch_kept_when_turned_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    assert pin.install() == 0
+    q = torch.randn(1, 2, 8, 16)
+    assert torch.isfinite(pin.pinned_sdpa(pin.MATH, q, q, q)).all()
+
+
+def test_calls_that_must_switch_take_turns():
+    """A call with a gradient still switches: two of them at once must leave the setting as it was."""
+    before = _setting()
+    q = torch.randn(1, 2, 32, 16, requires_grad = True)
+    assert _two_threads(lambda: pin.pinned_sdpa(pin.MATH, q, q, q), calls = 500) == []
+    assert _setting() == before
+
+
+def test_install_is_idempotent_and_keeps_arguments():
+    first = pin.install()
+    entries = dict(dispatch._AttentionBackendRegistry._backends)
+    assert pin.install() == first
+    assert dispatch._AttentionBackendRegistry._backends == entries
+    q = torch.randn(1, 8, 2, 16)
+    with pytest.raises(ValueError, match = "return_lse"):
+        entries[dispatch.AttentionBackendName._NATIVE_MATH](q, q, q, return_lse = True)
+
+
+def test_cudnn_and_flash_arguments(monkeypatch):
+    """What the operator is given: no card here, so the operator itself is recorded."""
+    calls = {}
+
+    def record(name):
+        def op(*a, **k):
+            calls[name] = (a[3:], k)
+            return (a[0],)
+
+        return op
+
+    monkeypatch.setattr(torch, "_scaled_dot_product_cudnn_attention", record("cudnn"))
+    monkeypatch.setattr(torch, "_scaled_dot_product_flash_attention", record("flash"))
+    q = torch.zeros(1, 2, 8, 16, dtype = torch.bfloat16)
+    mask = torch.eye(8, dtype = torch.bool)
+    for version, low in (((2, 11), -65504.0), ((2, 12), float("-inf"))):
+        monkeypatch.setattr(pin, "_torch_version", lambda v = version: v)
+        pin._direct(pin.CUDNN, q, q, q, mask, False, None)
+        sent = calls["cudnn"][0][0]
+        assert sent.dtype == torch.bfloat16 and sent[0, 0] == 0
+        assert sent[0, 1] == torch.tensor(low, dtype = torch.bfloat16)
+    pin._direct(pin.FLASH, q, q, q, None, False, 0.25)
+    assert calls["flash"] == ((0.0, False, False), {"scale": 0.25})
+
+
+def test_an_unknown_operator_keeps_the_switch_one_thread_at_a_time(monkeypatch):
+    """A torch that lacks an operator, or whose operator takes other arguments."""
+    before = _setting()
+    monkeypatch.setattr(pin, "_KNOWN", {})
+    monkeypatch.setattr(pin, "_direct", lambda *a: pytest.fail("the operator ran"))
+    name, arguments = pin._OPERATORS[pin.MATH]
+    q = torch.randn(1, 2, 32, 16)
+    for entry in ((name + "_gone", arguments), (name, arguments + " another")):
+        pin._KNOWN.clear()
+        monkeypatch.setitem(pin._OPERATORS, pin.MATH, entry)
+        assert _two_threads(lambda: pin.pinned_sdpa(pin.MATH, q, q, q), calls = 500) == []
+        assert pin._KNOWN == {pin.MATH: False}
+        assert _setting() == before
+
+
+def test_this_torch_has_the_operators():
+    assert all(pin._known(kind) for kind in pin._OPERATORS) or pin._is_rocm()
+
+
+@pytest.mark.parametrize("name", ["NATIVE_CUDNN", "NATIVE_FLASH"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_call_the_kernel_cannot_run_ends_as_before(monkeypatch, name, dtype):
+    """No card here, so neither kernel can: the error or result is the one of diffusers' own entry."""
+
+    def outcome():
+        q = torch.ones(1, 8, 2, 16, dtype = dtype)
+        try:
+            return _attention(q, q, q, name).tolist()
+        except Exception as exc:  # noqa: BLE001
+            return type(exc), str(exc)
+
+    want = outcome()
+    pin.install()
+    assert outcome() == want
+
+
+def test_a_grouped_or_unusual_call_is_left_to_torch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pin, "_switched", lambda kind, q, k, v, kwargs: seen.append(kwargs) or q)
+    monkeypatch.setattr(pin, "_direct", lambda *a: pytest.fail("the operator ran"))
+    q, k = torch.randn(1, 4, 8, 16), torch.randn(1, 2, 8, 16)
+    pin.pinned_sdpa(pin.MATH, q, k, k, enable_gqa = True)
+    pin.pinned_sdpa(pin.MATH, q, q, q, dropout_p = 0.1)
+    pin.pinned_sdpa(pin.MATH, q[0], q[0], q[0])
+    pin.pinned_sdpa(pin.MATH, q, q.double(), q)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        pin.pinned_sdpa(pin.CUDNN, q, q, q)
+    assert [s["enable_gqa"] for s in seen] == [True, False, False, False, False]
+    assert seen[1]["dropout_p"] == 0.1
+
+
+def test_compiled_blocks_do_not_break_or_recompile_more():
+    """Same graph breaks (none) and as many compiles over three lengths as diffusers' own entry."""
+
+    def compiles():
+        count = []
+        torch._dynamo.reset()
+
+        def backend(gm, _example):
+            count.append(1)
+            return gm
+
+        entry = _entry()
+        fn = torch.compile(
+            lambda x: entry(x, x, x) * 2, backend = backend, fullgraph = True, dynamic = True
+        )
+        out = [fn(torch.ones(1, n, 2, 16)) for n in (8, 12, 20)]
+        return len(count), out
+
+    n_old, old = compiles()
+    pin.install()
+    n_new, new = compiles()
+    assert n_new == n_old
+    assert all(torch.equal(a, b) for a, b in zip(old, new))
+
+
+# Files that may still touch the process-wide setting, and why no render can meet it there.
+_MAY_SWITCH = {
+    "core/inference/diffusion_sdpa_pin.py": "the calls no operator serves, one thread at a time",
+    "core/inference/diffusion_attention.py": "ROCm guard: turns a broken kernel off for good at load",
+    "core/inference/rocm_sdpa_probe.py": "ROCm probe, runs in a child process",
+    "core/_rocm_windows_sdpa.py": "Windows ROCm guard with its own lock and count",
+    "core/inference/native_audio.py": "audio models, in the chat worker's process",
+    "core/training/diffusion_train_common.py": "training, in its own process",
+}
+_SWITCHES = re.compile(r"_?sdpa_kernel|sdp_kernel|enable_\w*_?sdp|_set_sdp_\w+")
+
+
+def _switches(path) -> list:
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
+        name = getattr(node, "attr", None) or getattr(node, "id", None)
+        if isinstance(name, str) and _SWITCHES.fullmatch(name):
+            found.append(f"{name}:{node.lineno}")
+    return found
+
+
+def test_no_render_path_switches_the_setting():
+    """``sdpa_kernel`` and ``enable_*_sdp`` act on every thread: use ``diffusion_sdpa_pin.pinned_sdpa`` instead."""
+    using = {}
+    for path in [*(BACKEND / "core").rglob("*.py"), *(BACKEND / "routes").rglob("*.py")]:
+        found = _switches(path)
+        if found:
+            using[path.relative_to(BACKEND).as_posix()] = found
+    assert set(using) == set(_MAY_SWITCH), {k: v for k, v in using.items() if k not in _MAY_SWITCH}
+    assert not [f for f in using["core/inference/diffusion_attention.py"] if "sdpa_kernel" in f]
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "name", ["NATIVE_CUDNN", "NATIVE_FLASH", "NATIVE_EFFICIENT", "NATIVE_MATH"]
+)
+def test_on_a_card_two_threads_match_diffusers_alone(name):
+    if not torch.cuda.is_available() or pin._is_rocm():
+        pytest.skip("needs an NVIDIA card")
+    if name == "NATIVE_CUDNN" and torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("cuDNN attention needs an RTX 30 or newer")
+    before = _setting()
+    q = torch.randn(2, 1024, 12, 64, device = "cuda", dtype = torch.bfloat16)
+    with torch.no_grad():
+        want = _attention(q, q, q, name)
+    pin.install()
+    wrong = []
+
+    def call():
+        with torch.no_grad():
+            if not torch.equal(_attention(q, q, q, name), want):
+                wrong.append(1)
+
+    assert _two_threads(call, calls = 300) == []
+    assert not wrong
+    assert _setting() == before
