@@ -431,7 +431,9 @@ def test_a_changed_file_diffs_against_the_last_commit(tmp_path):
         ("keep.py", ""),
     ):
         out = project_files.git_file_diff(str(tmp_path), path)
-        assert out["diff"].endswith(tail) and bool(out["diff"]) == bool(tail), path
+        # write_text ends lines with CRLF on Windows.
+        diff = out["diff"].replace("\r\n", "\n")
+        assert diff.endswith(tail) and bool(diff) == bool(tail), path
         assert not out["binary"] and not out["truncated"], path
     binary = project_files.git_file_diff(str(tmp_path), "logo.bin")
     assert binary == {"diff": "", "binary": True, "truncated": False}
