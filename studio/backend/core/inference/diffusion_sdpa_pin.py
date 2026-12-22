@@ -71,7 +71,7 @@ def _known(kind: str) -> bool:
 
     if kind not in _KNOWN and not torch.compiler.is_dynamo_compiling():
         name, arguments = _OPERATORS[kind]
-        ok = not _is_rocm() and hasattr(torch, name)
+        ok = enabled() and not _is_rocm() and hasattr(torch, name)
         if ok:
             try:
                 schema = getattr(torch.ops.aten, name).default._schema
@@ -97,9 +97,18 @@ def _direct_shapes(kind: str, q: Any, k: Any, v: Any, mask: Any, dropout_p: floa
         return False
     if k.dtype != q.dtype or v.dtype != q.dtype:
         return False
-    if q.dtype not in low and (kind in (CUDNN, FLASH) or torch.is_autocast_enabled()):
+    if q.dtype not in low and kind in (CUDNN, FLASH):
         return False
-    if mask is not None and (kind in (FLASH, EFFICIENT) or torch.is_autocast_enabled()):
+    autocast = torch.is_autocast_enabled(q.device.type)
+    if autocast and (
+        kind == MATH  # autocast would reach inside the math operator
+        or mask is not None
+        or torch.get_autocast_dtype(q.device.type) != q.dtype
+    ):
+        return False
+    if mask is not None and (
+        kind in (FLASH, EFFICIENT) or mask.dtype not in (torch.bool, torch.float32, q.dtype)
+    ):
         return False
     if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad):
         return False
@@ -206,7 +215,12 @@ def pinned_sdpa(
     import torch
 
     tracing = torch.compiler.is_dynamo_compiling()
-    if enabled() and _known(kind) and _direct_shapes(kind, q, k, v, attn_mask, dropout_p):
+    # a trace that reads os.environ compiles again after any change of it (torch 2.6)
+    if (
+        (tracing or enabled())
+        and _known(kind)
+        and _direct_shapes(kind, q, k, v, attn_mask, dropout_p)
+    ):
         takes = (
             _traceable(kind, q, k, v)
             if tracing

@@ -161,9 +161,16 @@ def test_every_operator_can_be_compiled(kind, dynamic):
 
 def test_switch_kept_when_turned_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(pin, "_KNOWN", {})
+    monkeypatch.setattr(pin, "_direct", lambda *a: pytest.fail("the operator ran"))
+    entries = dict(dispatch._AttentionBackendRegistry._backends)
     assert pin.install() == 0
+    assert dispatch._AttentionBackendRegistry._backends == entries
     q = torch.randn(1, 2, 8, 16)
     assert torch.isfinite(pin.pinned_sdpa(pin.MATH, q, q, q)).all()
+    torch._dynamo.reset()
+    fn = torch.compile(lambda x: pin.pinned_sdpa(pin.MATH, x, x, x), backend = "eager")
+    assert torch.isfinite(fn(q)).all()
 
 
 def test_calls_that_must_switch_take_turns():
@@ -255,13 +262,31 @@ def test_a_grouped_or_unusual_call_is_left_to_torch(monkeypatch):
     pin.pinned_sdpa(pin.MATH, q[0], q[0], q[0])
     pin.pinned_sdpa(pin.MATH, q, q.double(), q)
     with torch.autocast("cpu", dtype = torch.bfloat16):
-        pin.pinned_sdpa(pin.CUDNN, q, q, q)
+        pin.pinned_sdpa(pin.MATH, q, q, q)
     assert [s["enable_gqa"] for s in seen] == [True, False, False, False, False]
     assert seen[1]["dropout_p"] == 0.1
 
 
-def test_compiled_blocks_do_not_break_or_recompile_more():
-    """Same graph breaks (none) and as many compiles over three lengths as diffusers' own entry."""
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("autocast", [torch.bfloat16, torch.float16])
+def test_autocast_answers_as_torch(dtype, autocast):
+    q = torch.randn(1, 2, 8, 16, dtype = dtype)
+    with torch.autocast("cpu", dtype = autocast):
+        with sdpa_kernel(SDPBackend.MATH):
+            want = F.scaled_dot_product_attention(q, q, q)
+        got = pin.pinned_sdpa(pin.MATH, q, q, q)
+    assert got.dtype == want.dtype and torch.equal(got, want)
+
+
+@pytest.mark.parametrize("dtype", [torch.int32, torch.float64])
+def test_a_mask_torch_refuses_is_still_refused(dtype):
+    q = torch.randn(1, 2, 8, 16)
+    with pytest.raises(RuntimeError, match = "Expected attn_mask dtype"):
+        pin.pinned_sdpa(pin.MATH, q, q, q, attn_mask = torch.ones(8, 8, dtype = dtype))
+
+
+def test_compiled_blocks_do_not_break_or_recompile_more(monkeypatch):
+    """Same graph breaks (none) and as many compiles over three lengths and a changed environment as diffusers' own."""
 
     def compiles():
         count = []
@@ -276,6 +301,9 @@ def test_compiled_blocks_do_not_break_or_recompile_more():
             lambda x: entry(x, x, x) * 2, backend = backend, fullgraph = True, dynamic = True
         )
         out = [fn(torch.ones(1, n, 2, 16)) for n in (8, 12, 20)]
+        monkeypatch.setenv("UNSLOTH_TEST_UNRELATED", str(len(out)))
+        fn(torch.ones(1, 8, 2, 16))
+        monkeypatch.delenv("UNSLOTH_TEST_UNRELATED")
         return len(count), out
 
     n_old, old = compiles()
@@ -298,11 +326,16 @@ _SWITCHES = re.compile(r"_?sdpa_kernel|sdp_kernel|enable_\w*_?sdp|_set_sdp_\w+")
 
 
 def _switches(path) -> list:
+    """Calls and imports only: a variable that happens to have such a name is no switch."""
     found = []
     for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
-        name = getattr(node, "attr", None) or getattr(node, "id", None)
-        if isinstance(name, str) and _SWITCHES.fullmatch(name):
-            found.append(f"{name}:{node.lineno}")
+        if isinstance(node, ast.Call):
+            names = [getattr(node.func, "attr", None) or getattr(node.func, "id", None)]
+        elif isinstance(node, ast.ImportFrom):
+            names = [a.name for a in node.names]
+        else:
+            continue
+        found += [f"{n}:{node.lineno}" for n in names if n and _SWITCHES.fullmatch(n)]
     return found
 
 
@@ -313,8 +346,11 @@ def test_no_render_path_switches_the_setting():
         found = _switches(path)
         if found:
             using[path.relative_to(BACKEND).as_posix()] = found
-    assert set(using) == set(_MAY_SWITCH), {k: v for k, v in using.items() if k not in _MAY_SWITCH}
-    assert not [f for f in using["core/inference/diffusion_attention.py"] if "sdpa_kernel" in f]
+    assert not {k: v for k, v in using.items() if k not in _MAY_SWITCH}
+    assert "core/inference/diffusion_sdpa_pin.py" in using
+    assert not [
+        f for f in using.get("core/inference/diffusion_attention.py", ()) if "sdpa_kernel" in f
+    ]
 
 
 @pytest.mark.gpu
