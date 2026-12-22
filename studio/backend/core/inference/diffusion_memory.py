@@ -9232,6 +9232,42 @@ def _install_qwen3vl_text_prefetch(module: Any) -> None:
     model._unsloth_text_prefetch = True
 
 
+# Smaller tables (CLIP, 75 MiB: its textual inversion extends the table in place) stream as before.
+TOKEN_TABLE_HOST_MIN_MIB = 256
+
+
+def _keep_token_table_on_host(module: Any, logger: Any = None) -> bool:
+    """Take a streamed text encoder's token table out of its offload groups: the prompt's rows are gathered in RAM and
+    only they go to the card, so the table's share of the resident room (or of the per-encode upload) goes to decoder
+    layers. The rows are the same bytes. Run right after ``apply_group_offloading``, before the groups are pinned.
+    ``UNSLOTH_DIFFUSION_TE_EMBED_HOST=0`` streams the table like every other leaf. Never raises."""
+    try:
+        from .diffusion_te_embed_host import enabled
+        from .video_minimax_h3_te import keep_h3_embedding_on_host
+
+        if not enabled():
+            return False
+        emb = module.get_input_embeddings()
+        weight = emb.weight
+        users = [m for m in module.modules() if m._parameters.get("weight") is weight]
+        if weight.numel() * weight.element_size() < TOKEN_TABLE_HOST_MIN_MIB << 20:
+            return False
+        if users != [emb]:
+            return False  # tied (T5's shared table, an lm_head): the other user still needs it on the card
+        weight.requires_grad_(False)
+        if not keep_h3_embedding_on_host(module):
+            return False
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: %s keeps its token table (%d MiB) in RAM; only the prompt's rows go to the card",
+                type(module).__name__,
+                (weight.numel() * weight.element_size()) >> 20,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - the table streams like every other leaf
+        return False
+
+
 def _pin_vision_embedding_device(module: Any) -> int:
     import types
 
@@ -12003,9 +12039,11 @@ def _apply_group_offload(
                 whole = not ekwargs.get("low_cpu_mem_usage", False)
                 if defer and whole:
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     _defer_pinning(pipe, module, onload, logger)
                 elif late_prefix and use_stream and not _torchao_weight_classes(module):
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     _defer_pinning(
                         pipe,
                         module,
@@ -12016,6 +12054,7 @@ def _apply_group_offload(
                     )
                 elif _encoder_defers(module) and (whole or late_image or encoder_left_mib > 0):
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     if whole:
                         cap = None
                     elif late_image:
@@ -12034,6 +12073,7 @@ def _apply_group_offload(
                         encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
                 else:
                     _apply_group_offloading_packed(apply_group_offloading, module, ekwargs, logger)
+                    _keep_token_table_on_host(module, logger)
                 installed += 1
                 _pin_vision_embedding_device(module)
                 if te_room > 0:
@@ -12920,6 +12960,8 @@ def _apply_streaming_offload(
                 kwargs["low_cpu_mem_usage"] = not (pin and not defer and not enc_defer)
             kwargs = _torchao_group_offload_kwargs(module, kwargs, pinned_mib)
             _apply_group_offloading_packed(apply_group_offloading, module, kwargs, logger)
+            if offload_type == "leaf_level" and str(comp_name).startswith("text_encoder"):
+                _keep_token_table_on_host(module, logger)
             if pin and defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
                 _defer_pinning(pipe, module, onload, logger)
             elif (
