@@ -55,6 +55,17 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
+def _answer_text(value: Any) -> str:
+    """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(value, dict) and "content" not in value:
+        value = value.get("value", value.get("text"))
+    if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
+        value = next((v for v in value if v is not None and str(v).strip()), None)
+    if value is None:
+        return ""
+    return str(value) if isinstance(value, (int, float)) else _completion_text(value)
+
+
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -153,9 +164,10 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 
 # A fraction is one number: grade it by its value, not by its denominator.
+_INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
 # A number may touch these: \approx3 \times 10^8.
@@ -188,7 +200,9 @@ def _power_of_ten_value(match) -> Optional[float]:
         if fraction is None:
             return float(f"{mantissa.replace(',', '')}e{exponent}")
         top, bottom, sign, latex_top, latex_bottom = fraction.groups()
-        value = Fraction(int(top or latex_top), int(bottom or latex_bottom))
+        value = Fraction(
+            *(int(part.replace(",", "")) for part in (top or latex_top, bottom or latex_bottom))
+        )
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
@@ -218,10 +232,11 @@ def _trailing_fraction(text: str, number_end: int):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
             continue
+        if top is None:
+            top, bottom = latex_top, latex_bottom
         try:
-            if top is not None:
-                return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
+            return -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False
@@ -247,8 +262,11 @@ def parse_number(value: Any) -> Optional[float]:
             start, number = power.start(), _power_of_ten_value(power)
             if number is None:
                 return None
-    if number is None and ("/" in text or "frac" in text):
-        fraction = _trailing_fraction(text, last.end())
+    # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
+    if number is None and text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
+        # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
+        number_end = last.start() + len(last.group().rstrip(","))
+        fraction = _trailing_fraction(text, number_end)
         if fraction is not False:
             return fraction
     if number is None:
@@ -532,6 +550,9 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
+    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
+    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
+        answer = "expected_answer"
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -600,6 +621,7 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 
 _ALPACA_PROMPT = ("instruction", "input")
+_CONTEXT_QA = ("context", "question")
 
 
 def build_prompt_dataset(
@@ -614,19 +636,23 @@ def build_prompt_dataset(
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
-    alpaca = prompt_column == _ALPACA_PROMPT
+    pair = prompt_column if prompt_column in (_ALPACA_PROMPT, _CONTEXT_QA) else None
     prompt_col, answer_col = resolve_columns(
-        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
+        columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
     )
-    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
-        text_pair = "instruction" in columns and all(
-            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
-        )
-        if alpaca and not text_pair:
+    if not prompt_column:
+        if prompt_col == "input" and answer_col == "output":
+            pair = _ALPACA_PROMPT
+        elif prompt_col == "question" and answer_col == "answer":
+            pair = _CONTEXT_QA
+    if pair and not all(
+        key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
+    ):
+        if prompt_column:
             raise GRPOConfigError(
-                "Expected text instruction and input columns in the eval dataset."
+                f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
-        alpaca = text_pair
+        pair = None
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -637,27 +663,21 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        if alpaca:
-            instruction = _content_text(example["instruction"]).strip()
-            context = _content_text(prompt).strip()
-            prompt = f"{instruction}\n\n{context}".strip()
+        if pair:
+            prefix = _content_text(example[pair[0]]).strip()
+            body = _content_text(prompt).strip()
+            if body or pair == _ALPACA_PROMPT:
+                prompt = f"{prefix}\n\n{body}".strip()
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            value = example[answer_col]
-            out["answer"] = (
-                ""
-                if value is None
-                else _completion_text(value)
-                if not isinstance(value, (int, float))
-                else str(value)
-            )
+            out["answer"] = _answer_text(example[answer_col])
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
     mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
-    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    selector = pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 

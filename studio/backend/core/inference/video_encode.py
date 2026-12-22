@@ -3,6 +3,10 @@
 
 """Frame-threaded x264 encode (SLICE stalls each frame); UNSLOTH_STUDIO_VIDEO_FRAME_THREADS=0 reverts.
 
+Every family's clip is converted with the BT.709 matrix and tagged BT.709 with an sRGB transfer. Untagged BT.601, as
+swscale writes by default, is a guess for the player: Firefox and Safari read it as BT.709 at any size, Chrome and Edge
+from 720 px of height. UNSLOTH_STUDIO_VIDEO_BT709=0 writes untagged BT.601 again (MiniMax-H3 excepted).
+
 ``reference=True`` (MiniMax-H3) writes the file the way the reference workflow's video save does: H.264 at CRF 18,
 RGB converted with the BT.709 matrix and tagged BT.709 / sRGB transfer / limited range, and the soundtrack as float
 AAC."""
@@ -17,6 +21,11 @@ from typing import Any
 FRAME_THREADS_ENV = "UNSLOTH_STUDIO_VIDEO_FRAME_THREADS"
 # Kill switch: "0" lets libx264 use its AVX-512 kernels again (output then depends on uninitialised heap memory).
 X264_ASM_CAP_ENV = "UNSLOTH_STUDIO_VIDEO_X264_ASM_CAP"
+BT709_ENV = "UNSLOTH_STUDIO_VIDEO_BT709"
+
+
+def bt709_export_enabled() -> bool:
+    return os.environ.get(BT709_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def frame_threads_enabled() -> bool:
@@ -88,7 +97,7 @@ def add_x264_stream(
 
 
 def x264_reformatter(av: Any, *, reference: bool = False) -> Any:
-    """One reformatter for a whole encode (``reference`` only): a per-frame ``frame.reformat`` with a colorspace
+    """One reformatter for a whole encode (BT.709 frames only): a per-frame ``frame.reformat`` with a colorspace
     rebuilds the swscale context every frame, 2.2x the conversion the encoder does on its own."""
     if not reference:
         return None
@@ -163,6 +172,7 @@ def encode_x264(
         return False
     if audio is not None and audio_sample_rate is None:
         return False
+    color = reference or bt709_export_enabled()
     try:
         import av
         from diffusers.utils.export_utils import _prepare_audio_stream, _write_audio
@@ -175,15 +185,16 @@ def encode_x264(
                 fps,
                 frames.shape[2],
                 frames.shape[1],
-                **({"reference": True} if reference else {}),
+                reference = reference,
+                reference_color = color,
             )
             audio_stream = (
                 _prepare_audio_stream(container, audio_sample_rate) if audio is not None else None
             )
-            reformatter = x264_reformatter(av, reference = reference)
+            reformatter = x264_reformatter(av, reference = color)
             for frame in frames:
                 for packet in stream.encode(
-                    x264_frame(av, frame, reference = reference, reformatter = reformatter)
+                    x264_frame(av, frame, reference = color, reformatter = reformatter)
                 ):
                     container.mux(packet)
             for packet in stream.encode():

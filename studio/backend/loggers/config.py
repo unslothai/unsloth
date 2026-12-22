@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+from collections import deque
 from typing import Optional
 
 import structlog
@@ -355,7 +356,37 @@ def quiet_third_party_progress_bars() -> None:
     _redirect_every_bar_output()
 
 
-_STDOUT_LOCK = threading.Lock()
+# Reentrant: a collection inside the write can run a finalizer that logs on this thread.
+_STDOUT_LOCK = threading.RLock()
+# Writer locks are taken under _STDOUT_LOCK: a finalizer logging while holding one must queue, not wait.
+stdout_file_writers: list = []
+_left_lines: deque = deque()
+
+
+def _print_left_lines() -> None:
+    """Called by the holder of _STDOUT_LOCK."""
+    while _left_lines:
+        try:
+            stream, message = _left_lines.popleft()
+        except IndexError:
+            return
+        try:
+            _print_line(stream, message)
+        except Exception:  # noqa: BLE001 -- the line's own caller has moved on
+            pass
+
+
+def _print_line(stream, message: str) -> None:
+    try:
+        stream.write(message + "\n")
+    except UnicodeEncodeError:
+        from .stream_encoding import encodable
+        try:
+            stream.write(encodable(message, stream) + "\n")
+        except UnicodeEncodeError:
+            # Wrapper reports a wider encoding than the stream beneath it: plain ASCII.
+            stream.write(message.encode("ascii", "backslashreplace").decode("ascii") + "\n")
+    stream.flush()
 
 
 class _CurrentStdoutLogger:
@@ -365,18 +396,23 @@ class _CurrentStdoutLogger:
         stream = sys.stdout
         if stream is None:
             return
-        with _STDOUT_LOCK:
+        owned = _STDOUT_LOCK.acquire(blocking = False)
+        if not owned and not any(writer.holds_lock() for writer in stdout_file_writers):
+            owned = _STDOUT_LOCK.acquire()
+        if owned:
             try:
-                stream.write(message + "\n")
-            except UnicodeEncodeError:
-                # A stream that kept the strict handler (no reconfigure) on a non-UTF console: escape, do not raise.
-                from .stream_encoding import encodable
-                try:
-                    stream.write(encodable(message, stream) + "\n")
-                except UnicodeEncodeError:
-                    # A wrapper reporting a wider encoding than the stream that failed underneath: plain ASCII.
-                    stream.write(message.encode("ascii", "backslashreplace").decode("ascii") + "\n")
-            stream.flush()
+                _print_left_lines()
+                _print_line(stream, message)
+            finally:
+                _STDOUT_LOCK.release()
+        else:
+            _left_lines.append((stream, message))
+        # Again after the release: a line can be left just before it.
+        while _left_lines and _STDOUT_LOCK.acquire(blocking = False):
+            try:
+                _print_left_lines()
+            finally:
+                _STDOUT_LOCK.release()
 
     log = debug = info = warn = warning = msg
     fatal = failure = err = error = critical = exception = msg

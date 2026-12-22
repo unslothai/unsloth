@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from .host_pinning import host_pinning_allowed
+from .video_encode import bt709_export_enabled
 
 STREAM_ENCODE_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE"
 # Kill switch: "0" hides the decode below the session's wrapper from chain walkers again (as before).
@@ -128,6 +129,8 @@ class StreamEncode:
         self.audio_sample_rate = int(audio_sample_rate) if audio_sample_rate else None
         # encode_x264's reference=True file (MiniMax-H3): CRF 18, BT.709, float AAC
         self.reference = False
+        # every family's frames are BT.709 and tagged, as encode_x264 writes them
+        self.color = bt709_export_enabled()
         # the last frames may come from the final clip at take() (H3 finishes its tail only when the decode ends)
         self._tail_ok = False
         self._container = None
@@ -308,15 +311,15 @@ class StreamEncode:
                     container = av.open(self.path, mode = "w", format = "mp4")
                     from .video_encode import add_x264_stream, x264_frame, x264_reformatter
 
-                    reformatter = x264_reformatter(av, reference = self.reference)
-
-                    # the flag only for H3, so every other family opens the stream exactly as encode_x264 does
+                    color = self.reference or self.color
+                    reformatter = x264_reformatter(av, reference = color)
                     stream = add_x264_stream(
                         container,
                         self.fps,
                         frames.shape[2],
                         frames.shape[1],
-                        **({"reference": True} if self.reference else {}),
+                        reference = self.reference,
+                        reference_color = color,
                     )
                     if self.audio_sample_rate is not None:
                         from diffusers.utils.export_utils import _prepare_audio_stream
@@ -325,7 +328,7 @@ class StreamEncode:
                         )
                 for frame in frames:
                     for packet in stream.encode(
-                        x264_frame(av, frame, reference = self.reference, reformatter = reformatter)
+                        x264_frame(av, frame, reference = color, reformatter = reformatter)
                     ):
                         container.mux(packet)
                 # the last ``frame`` is a view that would pin the whole chunk

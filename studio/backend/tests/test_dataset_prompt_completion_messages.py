@@ -213,3 +213,37 @@ def test_text_part_messages_train_as_their_text(row, conversation, mapping):
     result = format_dataset(Dataset.from_list([parts_row]), custom_format_mapping = mapping)
 
     assert result["dataset"][0]["conversations"] == conversation
+
+
+def test_auto_pair_supplies_two_message_lists_to_trl():
+    for row in (
+        {"prompt": [_user("Sky?")], "completion": "Blue"},
+        {"prompt": "Sky?", "completion": [_assistant("Blue")]},
+        {
+            "prompt": [{"from": "human", "value": "Sky?"}],
+            "completion": [{"from": "gpt", "value": "Blue"}],
+        },
+    ):
+        result = format_dataset(Dataset.from_list([row]))["dataset"][0]
+        assert result["prompt"] == [_user("Sky?")]
+        assert result["completion"] == [_assistant("Blue")]
+        assert result["prompt"] + result["completion"] == result["conversations"]
+
+    history = [_user("Hi"), _assistant(""), _user("Sky?")]
+    chat = {"prompt": history, "completion": [_assistant("Blue")]}
+    result = format_dataset(Dataset.from_list([chat]))["dataset"][0]
+    assert result["prompt"] == history
+    assert result["completion"] == chat["completion"]
+
+    flat = {"prompt": "Sky?", "completion": "Blue"}
+    result = format_dataset(Dataset.from_list([flat]))["dataset"][0]
+    assert all(result[key] == value for key, value in flat.items())
+
+
+@pytest.mark.parametrize("completion", ["Blue", [_assistant("Blue")]], ids = ["text", "messages"])
+def test_auto_pair_prompt_starts_with_the_system_column(completion):
+    row = {"system": _SYSTEM["content"], "prompt": [_user("Sky?")], "completion": completion}
+    result = format_dataset(Dataset.from_list([row]))["dataset"][0]
+
+    assert result["prompt"] == [_SYSTEM, _user("Sky?")]
+    assert result["completion"] == [_assistant("Blue")]

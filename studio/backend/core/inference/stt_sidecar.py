@@ -1245,7 +1245,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             write_frame(resampled)
 
     try:
-        with _av_open(av, io.BytesIO(audio), options = NO_PROTOCOLS) as container:
+        with _av_open(av, io.BytesIO(audio), container_options = NO_PROTOCOLS) as container:
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
             try:
