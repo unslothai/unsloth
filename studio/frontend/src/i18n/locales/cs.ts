@@ -247,7 +247,6 @@ export const cs = {
       openInPanel: "Otevřít v postranním panelu",
       openPanel: "Otevřít postranní panel",
       closePanel: "Zavřít postranní panel",
-      searchPlaceholder: "Hledat soubory nebo zadat URL",
       runSettings: "Nastavení spuštění",
       runSettingsDescription: "Model, vzorkování a systémový prompt",
       suggestions: "Návrhy",
@@ -269,11 +268,14 @@ export const cs = {
       openResearchDescription: "Zobrazit běh hloubkového výzkumu v tomto panelu, jakmile začne",
       side: "Vedlejší chat",
       sideDescription: "Zeptejte se na tento chat, aniž byste do něj něco přidali",
+      sideNew: "Nový vedlejší chat",
+      sideEarlier: "Dřívější vedlejší chaty",
       sideReopen: "Znovu otevřít „{title}“",
       activity: "Aktivita",
       activityDescription: "Co asistent v tomto chatu spustil",
       activityEmpty: "V tomto chatu zatím nebyla žádná aktivita nástrojů",
       activityRunning: "Probíhá",
+      activityFailed: "Selhalo: {count}",
       activityFinished: "Dokončeno: {count}",
       activityClear: "Vymazat dokončené",
       edits: "Úpravy",
@@ -319,6 +321,7 @@ export const cs = {
       unmute: "Zrušit ztlumení karty",
       close: "Zavřít",
       closeRight: "Zavřít karty vpravo",
+      reopenClosed: "Znovu otevřít zavřenou kartu",
       pageOptions: "Možnosti stránky",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const cs = {
     },
     tools: "Nástroje",
     recents: "Nedávné",
-    website: "Web",
     recentNewer: "Novější",
     recentOlder: "Starší",
     openExternal: "Otevřít v systémovém prohlížeči",
@@ -718,6 +720,8 @@ export const cs = {
         "Web {host} žádá návštěvníky o ověření, že jsou lidé, což zobrazení v aplikaci zde nedokáže. Otevřete ho raději ve svém prohlížeči.",
       botCheckDescriptionWeb:
         "Web {host} žádá návštěvníky o ověření, že jsou lidé, což zobrazení v aplikaci zde nedokáže. Otevřete ho ve svém prohlížeči nebo v aplikaci {app}, která ho otevřít dokáže.",
+      tooLargeTitle: "Příliš velké na otevření zde",
+      tooLargeDescription: "{host} poslal více než {limit}, což je maximum, které lze v tomto zobrazení otevřít. Otevřete to raději ve svém prohlížeči.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Tato stránka vznikla odesláním formuláře. Opětovným načtením se formulář odešle znovu, což může zopakovat provedenou akci.",
@@ -2112,6 +2116,10 @@ export const cs = {
         newBrowserTab: {
           label: "Nová karta prohlížeče",
           description: "Otevřít novou kartu v prohlížeči vedle chatu",
+        },
+        reopenBrowserTab: {
+          label: "Znovu otevřít zavřenou kartu",
+          description: "Vrátit poslední kartu, kterou jste zavřeli v prohlížeči vedle chatu",
         },
         toggleBrowserFullView: {
           label: "Přepnout zobrazení prohlížeče přes celé okno",
@@ -8132,6 +8140,7 @@ export const cs = {
       workIn: "Pracovat v",
       searchProjects: "Hledat projekty…",
       noMatches: "Žádné shody",
+      folderMissing: "Složka nenalezena",
       chooseProject: "Vybrat projekt",
     },
     placeholder: "Zeptejte se na cokoli",
@@ -9538,6 +9547,10 @@ export const cs = {
       everywhere: "každá shoda",
       more: "Další řádky: {count}. Celý rozdíl uvidíte po otevření souboru.",
       openFile: "Otevřít soubor",
+      allEdits: "Všechny úpravy",
+      latestReply: "Poslední odpověď",
+      expandAll: "Rozbalit vše",
+      collapseAll: "Sbalit vše",
       showInChat: "Zobrazit v chatu",
     },
     activity: {
@@ -9606,6 +9619,7 @@ export const cs = {
         group: "Úlohy na pozadí zkontrolovány {count}×",
       },
       tool: { done: "Použito: {subject}", running: "Používám {subject}…", group: "{subject} použito {count}×" },
+      stopped: "zastaveno",
       side: "Odpovídám v postranním chatu…",
       failed: {
         open: "Nelze otevřít {subject}",

@@ -244,7 +244,6 @@ export const th = {
       openInPanel: "เปิดในแผงด้านข้าง",
       openPanel: "เปิดแผงด้านข้าง",
       closePanel: "ปิดแผงด้านข้าง",
-      searchPlaceholder: "ค้นหาไฟล์หรือป้อน URL",
       runSettings: "การตั้งค่าการรัน",
       runSettingsDescription: "โมเดล การสุ่มตัวอย่าง และพรอมต์ระบบ",
       suggestions: "คำแนะนำ",
@@ -266,11 +265,14 @@ export const th = {
       openResearchDescription: "แสดงการค้นคว้าเชิงลึกในแผงนี้เมื่อเริ่ม",
       side: "แชตข้าง",
       sideDescription: "ถามเกี่ยวกับแชตนี้โดยไม่เพิ่มอะไรลงไป",
+      sideNew: "แชตข้างใหม่",
+      sideEarlier: "แชตข้างก่อนหน้า",
       sideReopen: "เปิด “{title}” อีกครั้ง",
       activity: "กิจกรรม",
       activityDescription: "สิ่งที่ผู้ช่วยเรียกใช้ในแชตนี้",
       activityEmpty: "ยังไม่มีกิจกรรมของเครื่องมือในแชตนี้",
       activityRunning: "กำลังทำงาน",
+      activityFailed: "ล้มเหลว {count} รายการ",
       activityFinished: "เสร็จแล้ว {count} รายการ",
       activityClear: "ล้างรายการที่เสร็จ",
       edits: "การแก้ไข",
@@ -315,6 +317,7 @@ export const th = {
       unmute: "เปิดเสียงแท็บ",
       close: "ปิด",
       closeRight: "ปิดแท็บทางขวา",
+      reopenClosed: "เปิดแท็บที่ปิดไปอีกครั้ง",
       pageOptions: "ตัวเลือกหน้า",
     },
     siteInfo: {
@@ -335,7 +338,6 @@ export const th = {
     },
     tools: "เครื่องมือ",
     recents: "ล่าสุด",
-    website: "เว็บไซต์",
     recentNewer: "ใหม่กว่า",
     recentOlder: "เก่ากว่า",
     openExternal: "เปิดในเบราว์เซอร์ของระบบ",
@@ -696,6 +698,8 @@ export const th = {
         "{host} ขอให้ผู้เข้าชมพิสูจน์ว่าเป็นมนุษย์ ซึ่งมุมมองในแอปไม่สามารถทำได้ที่นี่ เปิดในเบราว์เซอร์ของคุณแทน",
       botCheckDescriptionWeb:
         "{host} ขอให้ผู้เข้าชมพิสูจน์ว่าเป็นมนุษย์ ซึ่งมุมมองในแอปไม่สามารถทำได้ที่นี่ เปิดในเบราว์เซอร์ของคุณ หรือใน {app} ซึ่งเปิดหน้านี้ได้",
+      tooLargeTitle: "ใหญ่เกินกว่าจะเปิดที่นี่",
+      tooLargeDescription: "{host} ส่งข้อมูลมากกว่า {limit} ซึ่งเป็นขนาดสูงสุดที่มุมมองนี้เปิดได้ โปรดเปิดในเบราว์เซอร์ของคุณแทน",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "หน้านี้มาจากแบบฟอร์ม การโหลดอีกครั้งจะส่งแบบฟอร์มซ้ำ ซึ่งอาจทำให้การดำเนินการเดิมเกิดขึ้นซ้ำ",
@@ -2040,6 +2044,10 @@ export const th = {
         newBrowserTab: {
           label: "แท็บเบราว์เซอร์ใหม่",
           description: "เปิดแท็บใหม่ในเบราว์เซอร์ข้างแชท",
+        },
+        reopenBrowserTab: {
+          label: "เปิดแท็บที่ปิดไปอีกครั้ง",
+          description: "นำแท็บล่าสุดที่คุณปิดในเบราว์เซอร์ข้างแชทกลับมา",
         },
         toggleBrowserFullView: {
           label: "สลับมุมมองเต็มของเบราว์เซอร์",
@@ -7829,6 +7837,7 @@ export const th = {
       workIn: "ทำงานใน",
       searchProjects: "ค้นหาโปรเจกต์…",
       noMatches: "ไม่พบรายการที่ตรงกัน",
+      folderMissing: "ไม่พบโฟลเดอร์",
       chooseProject: "เลือกโปรเจกต์",
     },
     placeholder: "ถามอะไรก็ได้",
@@ -9225,6 +9234,10 @@ export const th = {
       everywhere: "ทุกตำแหน่งที่ตรงกัน",
       more: "อีก {count} บรรทัด เปิดไฟล์เพื่อดูความแตกต่างทั้งหมด",
       openFile: "เปิดไฟล์",
+      allEdits: "การแก้ไขทั้งหมด",
+      latestReply: "คำตอบล่าสุด",
+      expandAll: "ขยายทั้งหมด",
+      collapseAll: "ยุบทั้งหมด",
       showInChat: "แสดงในแชต",
     },
     activity: {
@@ -9293,6 +9306,7 @@ export const th = {
         group: "ตรวจสอบงานเบื้องหลัง {count} ครั้งแล้ว",
       },
       tool: { done: "ใช้ {subject} แล้ว", running: "กำลังใช้ {subject}…", group: "ใช้ {subject} {count} ครั้งแล้ว" },
+      stopped: "หยุดแล้ว",
       side: "กำลังตอบในแชทด้านข้าง…",
       failed: {
         open: "ไม่สามารถเปิด {subject}",

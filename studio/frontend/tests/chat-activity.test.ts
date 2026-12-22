@@ -11,6 +11,7 @@ import {
   describeActivity,
   describeGroup,
   groupActivity,
+  toolDetail,
 } from "../src/features/chat/lib/activity.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
@@ -164,25 +165,30 @@ test("failures say what went wrong in plain words, never the raw error", () => {
   );
 });
 
-test("a call runs only while its turn streams, in the present tense; one left without a result is dropped", () => {
+test("a call runs only while its turn streams, in the present tense; one left without a result was stopped", () => {
   const turn = (id: string, call: ReturnType<typeof tool>) => ({
     id,
     content: [call],
   });
-  for (const [call, line] of [
+  for (const [call, line, stopped] of [
     [
       tool("c1", "python", { code: "import matplotlib.pyplot as plt" }),
       "Making a chart in Python…",
+      "Ran Python · stopped",
     ],
     [
       tool("c2", "web_search", { query: "llama sizes" }),
       "Searching the web for llama sizes…",
+      "Searched the web for llama sizes · stopped",
     ],
+    // The arguments are still streaming, so there is no subject to name yet.
+    [tool("c3", "web_search", {}), "Using web search…", "Used web search · stopped"],
   ] as const) {
     const live = turn("m1", call);
     assert.deepEqual(say([live], live), [line]);
     assert.equal(chatToolActivity([live], live)[0]?.state, "running");
-    assert.deepEqual(chatToolActivity([live]), []);
+    assert.deepEqual(say([live]), [stopped]);
+    assert.equal(chatToolActivity([live])[0]?.state, "stopped");
   }
   assert.equal(
     chatToolActivity([turn("m5", tool("c6", "x", {}, "r", true))])[0]?.state,
@@ -245,7 +251,7 @@ test("grouped runs of code name their files, and different tools never merge", (
 });
 
 test("running work leads, finished work follows newest first, and cleared entries stay hidden", () => {
-  const { running, finished } = arrangeActivity(
+  const { running, finished, failed } = arrangeActivity(
     [
       { id: "a", state: "done" as const },
       { id: "b", state: "running" as const },
@@ -258,6 +264,7 @@ test("running work leads, finished work follows newest first, and cleared entrie
     [running, finished].map((list) => list.map((item) => item.id)),
     [["b"], ["d", "c"]],
   );
+  assert.equal(failed, 1);
   // A tool id the next turn reuses is a new entry, so clearing the old one does not hide it.
   const items = chatToolActivity(
     ["m1", "m2"].map((id) => ({
@@ -275,4 +282,41 @@ test("running work leads, finished work follows newest first, and cleared entrie
     ),
     ["m2:call_0"],
   );
+});
+
+test("edits of one file count once, with the lines they changed in all", () => {
+  const edit = (id: string, path: string, delta: [number, number]) => ({
+    id,
+    kind: "edit" as const,
+    subject: path.split("/").at(-1) ?? path,
+    path,
+    delta,
+    state: "done" as const,
+  });
+  assert.equal(
+    describeGroup([edit("1", "src/app.py", [2, 1]), edit("2", "src/app.py", [3, 0])], tr),
+    "Edited app.py (+5 −1)",
+  );
+  // Two folders can hold files of one name.
+  assert.equal(
+    describeGroup([edit("1", "a/index.ts", [1, 0]), edit("2", "b/index.ts", [0, 2])], tr),
+    "Edited 2 files (+1 −2) · index.ts",
+  );
+  const [call] = chatToolActivity([
+    { id: "m1", content: [tool("c1", "edit_file", { path: ".\\src\\app.py", edits: [] }, "Edited")] },
+  ]);
+  assert.deepEqual([call?.subject, call?.path], ["app.py", "src/app.py"]);
+});
+
+test("an opened step shows its command and plain output, whatever the terminal added", () => {
+  assert.deepEqual(
+    toolDetail(tool("c1", "terminal", { command: "npm test" }, { text: "\u001b[32mok\u001b[0m\r\ndone\r\n", sessionId: "s", images: [] })),
+    { input: { text: "npm test", language: "bash" }, output: "ok\ndone" },
+  );
+  assert.deepEqual(toolDetail(tool("c2", "python", { code: "print(1)" })), {
+    input: { text: "print(1)", language: "python" },
+    output: "",
+  });
+  assert.equal(toolDetail(tool("c3", "x", {}, "y".repeat(50_000)))?.output.length, 20_002);
+  assert.equal(toolDetail({ type: "text", text: "hi" }), null);
 });

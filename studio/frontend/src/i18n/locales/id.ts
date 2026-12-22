@@ -247,7 +247,6 @@ export const id = {
       openInPanel: "Buka di panel samping",
       openPanel: "Buka panel samping",
       closePanel: "Tutup panel samping",
-      searchPlaceholder: "Cari file atau masukkan URL",
       runSettings: "Pengaturan jalankan",
       runSettingsDescription: "Model, sampling, dan prompt sistem",
       suggestions: "Saran",
@@ -269,11 +268,14 @@ export const id = {
       openResearchDescription: "Tampilkan riset mendalam di panel ini saat dimulai",
       side: "Chat samping",
       sideDescription: "Tanyakan tentang chat ini tanpa menambahkannya",
+      sideNew: "Chat samping baru",
+      sideEarlier: "Chat samping sebelumnya",
       sideReopen: "Buka lagi “{title}”",
       activity: "Aktivitas",
       activityDescription: "Yang dijalankan asisten di chat ini",
       activityEmpty: "Belum ada aktivitas alat di chat ini",
       activityRunning: "Berjalan",
+      activityFailed: "{count} gagal",
       activityFinished: "{count} selesai",
       activityClear: "Hapus yang selesai",
       edits: "Editan",
@@ -319,6 +321,7 @@ export const id = {
       unmute: "Bunyikan tab",
       close: "Tutup",
       closeRight: "Tutup tab di sebelah kanan",
+      reopenClosed: "Buka kembali tab yang ditutup",
       pageOptions: "Opsi halaman",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const id = {
     },
     tools: "Alat",
     recents: "Terbaru",
-    website: "Situs web",
     recentNewer: "Lebih baru",
     recentOlder: "Lebih lama",
     openExternal: "Buka di browser sistem",
@@ -718,6 +720,8 @@ export const id = {
         "{host} meminta pengunjung membuktikan bahwa mereka manusia, yang tidak dapat dilakukan tampilan dalam aplikasi di sini. Buka di browser Anda.",
       botCheckDescriptionWeb:
         "{host} meminta pengunjung membuktikan bahwa mereka manusia, yang tidak dapat dilakukan tampilan dalam aplikasi di sini. Buka di browser Anda, atau di {app}, yang dapat membukanya.",
+      tooLargeTitle: "Terlalu besar untuk dibuka di sini",
+      tooLargeDescription: "{host} mengirim lebih dari {limit}, batas maksimum yang dapat dibuka tampilan ini. Buka di browser Anda.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Halaman ini berasal dari formulir. Memuatnya lagi akan mengirim formulir lagi, yang dapat mengulangi tindakannya.",
@@ -2109,6 +2113,10 @@ export const id = {
         newBrowserTab: {
           label: "Tab browser baru",
           description: "Buka tab baru di browser di samping chat",
+        },
+        reopenBrowserTab: {
+          label: "Buka kembali tab yang ditutup",
+          description: "Kembalikan tab terakhir yang Anda tutup di browser di samping chat",
         },
         toggleBrowserFullView: {
           label: "Alihkan tampilan penuh browser",
@@ -8113,6 +8121,7 @@ export const id = {
       workIn: "Bekerja di",
       searchProjects: "Cari proyek…",
       noMatches: "Tidak ada hasil",
+      folderMissing: "Folder tidak ditemukan",
       chooseProject: "Pilih proyek",
     },
     placeholder: "Tanyakan apa saja",
@@ -9525,6 +9534,10 @@ export const id = {
       everywhere: "setiap kecocokan",
       more: "{count} baris lagi. Buka file untuk melihat seluruh diff.",
       openFile: "Buka file",
+      allEdits: "Semua editan",
+      latestReply: "Balasan terbaru",
+      expandAll: "Luaskan semua",
+      collapseAll: "Ciutkan semua",
       showInChat: "Tampilkan di chat",
     },
     activity: {
@@ -9593,6 +9606,7 @@ export const id = {
         group: "Memeriksa tugas latar belakang {count} kali",
       },
       tool: { done: "Menggunakan {subject}", running: "Sedang menggunakan {subject}…", group: "Menggunakan {subject} {count} kali" },
+      stopped: "dihentikan",
       side: "Menjawab di obrolan samping…",
       failed: {
         open: "Tidak dapat membuka {subject}",

@@ -1,21 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { formatBytes } from "@/features/hub";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { ContractArrowsIcon } from "@/lib/expand-icons";
 import { Folder02Icon, FolderOpenIcon } from "@/lib/folder-icons";
 import { toast } from "@/lib/toast";
+import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
 import {
-  File01Icon,
+  MoreHorizontalIcon,
   PlusSignIcon,
   Refresh01Icon,
   Search01Icon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
   type ReactElement,
@@ -48,6 +59,8 @@ import {
   splitProjectPath,
   toggleOpenPath,
 } from "../utils/project-files";
+import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
+import { RowAction } from "./edits";
 
 type Loadable<T> =
   | { status: "loading" }
@@ -64,40 +77,17 @@ const TONE_CLASS: Record<ChangeTone, string> = {
 };
 
 const ROW_CLASS =
-  "group flex min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-muted focus-within:bg-muted";
+  "group relative flex min-h-menu-row min-w-0 items-center rounded-full transition-colors hover:bg-accent";
+
+const STATUS_TEXT: Record<ChangeTone, string> = {
+  amber: "text-amber-700 dark:text-amber-400",
+  green: "text-emerald-700 dark:text-emerald-400",
+  red: "text-red-700 dark:text-red-400",
+  neutral: "text-muted-foreground",
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function IconButton({
-  label,
-  icon,
-  onClick,
-  className,
-}: {
-  label: string;
-  icon: IconSvgElement;
-  onClick: () => void;
-  className?: string;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={(event) => {
-        event.stopPropagation();
-        onClick();
-      }}
-      className={cn(
-        "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        className,
-      )}
-    >
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-3.5" />
-    </button>
-  );
 }
 
 function RowActions({
@@ -112,15 +102,15 @@ function RowActions({
   onAdd: (path: string) => void;
 }): ReactElement {
   return (
-    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+    <div className="absolute inset-y-0 end-1.5 flex items-center rounded-full bg-accent opacity-0 transition-opacity peer-focus-visible:opacity-100 focus-within:opacity-100 group-hover:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:bg-transparent [@media(any-pointer:coarse)]:opacity-100">
       {file && (
-        <IconButton
+        <RowAction
           label="Add to chat"
           icon={PlusSignIcon}
           onClick={() => onAdd(path)}
         />
       )}
-      <IconButton
+      <RowAction
         label="Copy path"
         icon={Copy01Icon}
         onClick={() => onCopy(path)}
@@ -165,10 +155,19 @@ function RetryButton({ onClick }: { onClick: () => void }): ReactElement {
   );
 }
 
+function FileIcon({ path }: { path: string }): ReactElement {
+  const { name } = splitProjectPath(path);
+  return (
+    <ChatFileIcon
+      file={{ id: path, name, kind: "file", messageId: null, prompt: null }}
+    />
+  );
+}
+
 function PathLabel({ path }: { path: string }): ReactElement {
   const { dir, name } = splitProjectPath(path);
   return (
-    <span className="min-w-0 flex-1 truncate" title={path}>
+    <span className="min-w-0 flex-1 truncate">
       <span className="text-foreground">{name}</span>
       {dir && <span className="ml-2 text-muted-foreground">{dir}</span>}
     </span>
@@ -199,9 +198,10 @@ function FileBody({
     <button
       type="button"
       onClick={() => onOpen(path)}
+      onMouseEnter={titleWhenCut(path)}
       className={cn(
         className,
-        "cursor-pointer rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group/open peer cursor-pointer self-stretch rounded-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       )}
       style={style}
     >
@@ -217,7 +217,7 @@ function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
       title={mark === "A" ? "Created by this chat" : "Changed by this chat"}
       data-changed-by-chat={mark}
       className={cn(
-        "shrink-0 rounded-full px-1.5 py-0.5 text-ui-10 font-medium",
+        "shrink-0 rounded-full px-1.5 py-0.5 text-ui-10 font-medium [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden",
         TONE_CLASS[mark === "A" ? "green" : "amber"],
       )}
     >
@@ -246,16 +246,12 @@ function FlatFileRow({
       <FileBody
         path={path}
         onOpen={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
+        className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-1.5 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]"
       >
         {leading}
-        <HugeiconsIcon
-          icon={File01Icon}
-          strokeWidth={1.75}
-          className="size-4 shrink-0 text-muted-foreground"
-        />
+        <FileIcon path={path} />
         <PathLabel path={path} />
-        <ChatMark mark={mark} />
+        {leading ? null : <ChatMark mark={mark} />}
       </FileBody>
       <RowActions path={path} file={true} onCopy={onCopy} onAdd={onAdd} />
     </div>
@@ -267,14 +263,17 @@ function ChangeStatusLabel({
 }: {
   status: ProjectChangeStatus;
 }): ReactElement {
+  const label = CHANGE_STATUS_LABELS[status] ?? status;
   return (
     <span
+      title={label}
       className={cn(
-        "w-[calc(5.5rem*var(--ui-space-scale,1))] shrink-0 rounded-full px-1.5 py-0.5 text-center text-ui-10 font-medium",
-        TONE_CLASS[changeStatusTone(status)],
+        "w-4 shrink-0 text-center text-ui-12 font-medium",
+        STATUS_TEXT[changeStatusTone(status)],
       )}
     >
-      {CHANGE_STATUS_LABELS[status] ?? status}
+      <span aria-hidden={true}>{label[0]}</span>
+      <span className="sr-only">{label}</span>
     </span>
   );
 }
@@ -283,12 +282,18 @@ export function ProjectFilesPanel({
   projectId,
   className,
   changedByChat,
+  refreshKey = 0,
   onOpenFile,
+  onOpenChange,
 }: {
   projectId: string;
   className?: string;
   changedByChat?: ReadonlyMap<string, "A" | "M">;
+  /** A new value re-reads the folder in place, keeping what is open and shown. */
+  refreshKey?: number | string;
   onOpenFile?: (path: string) => void;
+  /** Opens a changed file's diff; without it a change opens as the file. */
+  onOpenChange?: (path: string, status: ProjectChangeStatus) => void;
 }): ReactElement {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -301,6 +306,7 @@ export function ProjectFilesPanel({
     null,
   );
   const [searchNonce, setSearchNonce] = useState(0);
+  const [showHidden, setShowHidden] = useState(false);
   const dirControllers = useRef(new Map<string, AbortController>());
   const changesController = useRef<AbortController | null>(null);
 
@@ -309,8 +315,13 @@ export function ProjectFilesPanel({
       dirControllers.current.get(path)?.abort();
       const controller = new AbortController();
       dirControllers.current.set(path, controller);
-      setDirs((prev) => ({ ...prev, [path]: { status: "loading" } }));
-      listProjectFiles(projectId, path, false, controller.signal)
+      // A folder already on screen stays there until its new listing arrives.
+      setDirs((prev) =>
+        dirStateAt(prev, path)?.status === "ready"
+          ? prev
+          : { ...prev, [path]: { status: "loading" } },
+      );
+      listProjectFiles(projectId, path, showHidden, controller.signal)
         .then(
           (listing) => {
             if (controller.signal.aborted) return;
@@ -333,7 +344,7 @@ export function ProjectFilesPanel({
           }
         });
     },
-    [projectId],
+    [projectId, showHidden],
   );
 
   const loadChanges = useCallback(() => {
@@ -406,10 +417,30 @@ export function ProjectFilesPanel({
       controller.abort();
     }
     dirControllers.current.clear();
-    setDirs({});
+    const shown = ["", ...open];
+    // Folded folders are read again when next opened.
+    setDirs((prev) =>
+      Object.fromEntries(
+        shown.flatMap((path) => {
+          const state = dirStateAt(prev, path);
+          return state ? [[path, state]] : [];
+        }),
+      ),
+    );
+    for (const path of shown) loadDir(path);
     loadChanges();
     setSearchNonce((n) => n + 1);
-  }, [loadChanges]);
+  }, [loadChanges, loadDir, open]);
+
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const refreshedFor = useRef(`${refreshKey}:${showHidden}`);
+  useEffect(() => {
+    const next = `${refreshKey}:${showHidden}`;
+    if (refreshedFor.current === next) return;
+    refreshedFor.current = next;
+    refreshRef.current();
+  }, [refreshKey, showHidden]);
 
   const toggleDir = useCallback((path: string) => {
     setOpen((prev) =>
@@ -492,7 +523,13 @@ export function ProjectFilesPanel({
               mark={changedByChat?.get(change.path)}
               onCopy={copyPath}
               onAdd={addToChat}
-              onOpen={change.status === "deleted" ? undefined : onOpenFile}
+              onOpen={
+                onOpenChange
+                  ? (path) => onOpenChange(path, change.status)
+                  : change.status === "deleted"
+                    ? undefined
+                    : onOpenFile
+              }
             />
           ))
         )}
@@ -536,10 +573,11 @@ export function ProjectFilesPanel({
       }
       const { entry, path, depth } = row;
       const indent = {
-        paddingLeft: `calc((${depth} * 1rem + 0.625rem) * var(--ui-space-scale, 1))`,
+        paddingLeft: `calc((${depth} * 1rem + 0.75rem) * var(--ui-space-scale, 1))`,
       };
       if (entry.kind === "dir") {
-        const loading = row.open && dirStateAt(dirs, path)?.status === "loading";
+        const loading =
+          row.open && dirStateAt(dirs, path)?.status === "loading";
         return (
           <div key={key} className={ROW_CLASS}>
             <button
@@ -547,7 +585,7 @@ export function ProjectFilesPanel({
               aria-expanded={row.open}
               onClick={() => toggleDir(path)}
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pr-2.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "peer flex min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-full py-1.5 pe-3 [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))] text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 entry.hidden && "text-muted-foreground",
               )}
               style={indent}
@@ -582,22 +620,16 @@ export function ProjectFilesPanel({
             path={path}
             onOpen={onOpenFile}
             className={cn(
-              "flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2.5 text-sm",
+              "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pe-3 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]",
               entry.hidden && "text-muted-foreground",
             )}
             style={indent}
           >
             <span className="size-3.5 shrink-0" />
-            <HugeiconsIcon
-              icon={File01Icon}
-              strokeWidth={1.75}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <span className="min-w-0 flex-1 truncate" title={path}>
-              {entry.name}
-            </span>
+            <FileIcon path={path} />
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
             <ChatMark mark={changedByChat?.get(path)} />
-            <span className="shrink-0 text-ui-11 text-muted-foreground">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden">
               {entry.size == null ? "" : formatBytes(entry.size)}
             </span>
           </FileBody>
@@ -615,7 +647,7 @@ export function ProjectFilesPanel({
   return (
     <div className={cn("mt-8 rounded-2xl bg-muted/30 px-4 py-4", className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex h-9 min-w-0 flex-1 basis-48 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+        <div className="flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 basis-36 items-center gap-2 rounded-full bg-muted ps-3 pe-2">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={1.75}
@@ -637,48 +669,99 @@ export function ProjectFilesPanel({
                 setQuery("");
               }
             }}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground"
           />
         </div>
         {repo && (
-          <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-muted p-0.5">
-            {(["all", "changes"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={view === value}
-                data-active={view === value}
-                onClick={() => setMode(value)}
-                className="flex h-8 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium transition-colors data-[active=false]:text-muted-foreground data-[active=false]:hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:shadow-sm"
-              >
-                {value === "all" ? "All files" : "Changes"}
-                {value === "changes" && changeCount > 0 && (
-                  <span className="rounded-full bg-wash-10 px-1.5 text-ui-11 tabular-nums">
-                    {changes.status === "ready" && changes.data.truncated
-                      ? `${changeCount}+`
-                      : changeCount}
+          <SegmentedControl
+            value={view}
+            options={[
+              { value: "all", label: "All files" },
+              {
+                value: "changes",
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    Changes
+                    {changeCount > 0 && (
+                      <span className="rounded-full bg-wash-10 px-1.5 text-ui-11 tabular-nums">
+                        {changes.status === "ready" && changes.data.truncated
+                          ? `${changeCount}+`
+                          : changeCount}
+                      </span>
+                    )}
                   </span>
-                )}
-              </button>
-            ))}
-          </div>
+                ),
+              },
+            ]}
+            onValueChange={setMode}
+            ariaLabel="Files shown"
+            size="compact"
+            className="w-auto shrink-0 [&>label]:flex-auto"
+          />
         )}
-        <IconButton
-          label="Refresh"
-          icon={Refresh01Icon}
-          onClick={refresh}
-          className="size-9 rounded-full"
-        />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label="More"
+              className={CHAT_FILE_ICON_BUTTON}
+            >
+              <HugeiconsIcon
+                icon={MoreHorizontalIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            sideOffset={4}
+            className="browser-menu library-actions-menu w-52"
+          >
+            <DropdownMenuItem onSelect={refresh}>
+              <HugeiconsIcon
+                icon={Refresh01Icon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+              Refresh
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setShowHidden(!showHidden)}>
+              <HugeiconsIcon
+                icon={showHidden ? ViewOffSlashIcon : ViewIcon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+              {showHidden ? "Hide hidden files" : "Show hidden files"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={open.size === 0}
+              onSelect={() => setOpen(new Set())}
+            >
+              <HugeiconsIcon
+                icon={ContractArrowsIcon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+              Collapse all
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       {rootListing && (
         <p
-          className="mt-3 truncate px-2.5 text-ui-12 text-muted-foreground"
+          className="mt-3 truncate px-3 text-ui-12 text-muted-foreground"
           title={rootListing.root}
         >
-          {rootListing.root}
+          {/* The folder's own name; the whole path is its tooltip. */}
+          {rootListing.root.split(/[\\/]/).filter(Boolean).pop() ??
+            rootListing.root}
           {!rootListing.chosen && (
             <span className="text-muted-foreground/70"> · Managed folder</span>
           )}
+          {repo && changes.data.branch ? (
+            <span> · {changes.data.branch}</span>
+          ) : null}
         </p>
       )}
       <div className="mt-2 flex flex-col">{body}</div>

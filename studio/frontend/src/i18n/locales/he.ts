@@ -240,7 +240,6 @@ export const he = {
       openInPanel: "פתיחה בחלונית הצד",
       openPanel: "פתיחת חלונית הצד",
       closePanel: "סגירת חלונית הצד",
-      searchPlaceholder: "חיפוש קבצים או הזנת כתובת URL",
       runSettings: "הגדרות הרצה",
       runSettingsDescription: "מודל, דגימה והנחיית מערכת",
       suggestions: "הצעות",
@@ -262,11 +261,14 @@ export const he = {
       openResearchDescription: "הצג מחקר מעמיק בחלונית זו כשהוא מתחיל",
       side: "צ'אט צדדי",
       sideDescription: "שאלו על הצ'אט הזה בלי להוסיף לו",
+      sideNew: "צ'אט צדדי חדש",
+      sideEarlier: "צ'אטים צדדיים קודמים",
       sideReopen: "פתיחה מחדש של „{title}”",
       activity: "פעילות",
       activityDescription: "מה שהעוזר הריץ בצ'אט הזה",
       activityEmpty: "עדיין אין פעילות כלים בצ'אט הזה",
       activityRunning: "פועל",
+      activityFailed: "{count} נכשלו",
       activityFinished: "{count} הסתיימו",
       activityClear: "ניקוי שהסתיימו",
       edits: "עריכות",
@@ -311,6 +313,7 @@ export const he = {
       unmute: "בטל השתקת כרטיסייה",
       close: "סגירה",
       closeRight: "סגור כרטיסיות מימין",
+      reopenClosed: "פתח מחדש כרטיסייה שנסגרה",
       pageOptions: "אפשרויות דף",
     },
     siteInfo: {
@@ -331,7 +334,6 @@ export const he = {
     },
     tools: "כלים",
     recents: "אחרונים",
-    website: "אתר",
     recentNewer: "חדשים יותר",
     recentOlder: "ישנים יותר",
     openExternal: "פתח בדפדפן המערכת",
@@ -679,6 +681,8 @@ export const he = {
         "{host} מבקש מהמבקרים להוכיח שהם בני אדם, דבר שהתצוגה המובנית לא יכולה לעשות כאן. פתח אותו בדפדפן שלך במקום זאת.",
       botCheckDescriptionWeb:
         "{host} מבקש מהמבקרים להוכיח שהם בני אדם, דבר שהתצוגה המובנית לא יכולה לעשות כאן. פתח אותו בדפדפן שלך, או ב{app}, שיכולה לפתוח אותו.",
+      tooLargeTitle: "גדול מכדי להיפתח כאן",
+      tooLargeDescription: "{host} שלח יותר מ-{limit}, המקסימום שתצוגה זו יכולה לפתוח. פתח אותו בדפדפן שלך במקום זאת.",
       desktopApp: "אפליקציית Unsloth לשולחן העבודה",
       resubmit:
         "דף זה התקבל מטופס. טעינה חוזרת תשלח את הטופס שוב, מה שעלול לחזור על הפעולה שביצע.",
@@ -2020,6 +2024,10 @@ export const he = {
         newBrowserTab: {
           label: "לשונית דפדפן חדשה",
           description: "פתח לשונית חדשה בדפדפן שליד הצ'אט",
+        },
+        reopenBrowserTab: {
+          label: "פתח מחדש כרטיסייה שנסגרה",
+          description: "החזר את הכרטיסייה האחרונה שסגרת בדפדפן שליד הצ'אט",
         },
         toggleBrowserFullView: {
           label: "החלפת תצוגה מלאה של הדפדפן",
@@ -7797,6 +7805,7 @@ export const he = {
       workIn: "עבודה ב",
       searchProjects: "חיפוש פרויקטים…",
       noMatches: "אין התאמות",
+      folderMissing: "התיקייה לא נמצאה",
       chooseProject: "בחירת פרויקט",
     },
     placeholder: "שאל כל דבר",
@@ -9190,6 +9199,10 @@ export const he = {
       everywhere: "כל התאמה",
       more: "עוד {count} שורות. פתחו את הקובץ כדי לראות את כל ההבדלים.",
       openFile: "פתיחת הקובץ",
+      allEdits: "כל העריכות",
+      latestReply: "התשובה האחרונה",
+      expandAll: "הרחבת הכול",
+      collapseAll: "כיווץ הכול",
       showInChat: "הצגה בצ'אט",
     },
     activity: {
@@ -9258,6 +9271,7 @@ export const he = {
         group: "בדק משימות רקע {count} פעמים",
       },
       tool: { done: "השתמש ב-{subject}", running: "משתמש ב-{subject}…", group: "השתמש ב-{subject} {count} פעמים" },
+      stopped: "נעצר",
       side: "עונה בצ'אט הצדדי…",
       failed: {
         open: "לא ניתן לפתוח את {subject}",

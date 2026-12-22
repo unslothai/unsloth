@@ -22,7 +22,7 @@ import {
   Mark,
   SURFACE,
 } from "@/features/browser/annotate-parts";
-import { browserPanelAvailable, useBrowserStore } from "@/features/browser";
+import { panelViewsAvailable, useBrowserStore } from "@/features/browser";
 import { normalizeQuoteText } from "@/features/chat/quotes/quote-prompt";
 import { useInDetachedChat } from "@/features/chat/runtime-provider";
 import { queueSideChatQuote } from "@/features/chat/side-chat-return";
@@ -521,7 +521,7 @@ export const SelectionQuoteLayer: FC<{
               >
                 {t("chatComposer.quotes.addToChat")}
               </button>
-              {!inSideChat && browserPanelAvailable() ? (
+              {!inSideChat && panelViewsAvailable() ? (
                 <>
                   <span
                     aria-hidden={true}

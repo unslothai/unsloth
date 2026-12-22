@@ -24,6 +24,7 @@ import {
   Attachment01Icon,
   CheckListIcon,
   Brain03Icon,
+  Edit03Icon,
   InternetIcon,
   McpServerIcon,
   SparklesIcon,
@@ -44,7 +45,9 @@ import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useChatEdits } from "../stores/chat-edits-store";
 import { useRunningActivityLine } from "./activity";
+import { Counts } from "./edits";
 import { useTaskList } from "./task-list";
 import {
   useEnabledMcpServersStore,
@@ -396,7 +399,8 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const plan = useTaskList();
   const running = useRunningActivityLine();
-  if (!plan && !running) return null;
+  const edits = useChatEdits();
+  if (!plan && !running && edits.length === 0) return null;
   const progress = plan ? taskProgress(plan) : null;
   const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));
   return (
@@ -417,6 +421,24 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
           label={t("chatFiles.summary.running")}
           meta={running}
           onClick={open}
+        />
+      ) : null}
+      {edits.length > 0 ? (
+        <SummaryRow
+          data="edits"
+          icon={summaryGlyph(Edit03Icon)}
+          label={t("browser.surfaces.edits")}
+          meta={
+            <Counts
+              added={edits.reduce((sum, file) => sum + file.added, 0)}
+              removed={edits.reduce((sum, file) => sum + file.removed, 0)}
+            />
+          }
+          onClick={() =>
+            afterClose(onClose, () =>
+              useBrowserStore.getState().openSurface({ surface: "edits" }),
+            )
+          }
         />
       ) : null}
     </SummarySection>

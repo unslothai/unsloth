@@ -5,10 +5,23 @@ import { Thread } from "@/components/assistant-ui/thread";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
 import { chatKeyOfThread, currentEntry, onChatAdopted } from "@/features/browser/store";
-import { useT } from "@/i18n";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { useLocale, useT } from "@/i18n";
+import { timeAgo } from "../lib/time-ago";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
+import {
+  Clock01Icon,
+  MessageCirclePlusIcon,
+  PencilEdit02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
@@ -25,7 +38,9 @@ import {
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
+import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 import {
+  type SideChatSession,
   adoptSideChats,
   bindSideChatTab,
   closedSideChats,
@@ -116,12 +131,22 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   useEffect(() => {
     followMainChats();
     // Asked from a temporary chat: kept for this page only, never written to storage.
-    const temporary =
-      useChatRuntimeStore.getState().incognito && useBrowserStore.getState().chat === chatRef.current;
+    const shown = () => useBrowserStore.getState().chat === chatRef.current;
+    let temporary = useChatRuntimeStore.getState().incognito && shown();
     const { open, sessions } = useSideChatHistory.getState();
     const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
     if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
     else bindSideChatTab(tabId, null);
+    // The tab reads as its first question, so several side chats can be told apart. Titles are kept
+    // for a reload, so a temporary chat's words stay out of them.
+    let named: string | null = null;
+    const name = () => {
+      const title = temporary ? "" : threadTitle(aui.thread().getState().messages);
+      if (title === named) return;
+      named = title;
+      useBrowserStore.getState().updateTab(tabId, { title });
+    };
+    name();
     let last = "";
     const save = () => {
       const thread = aui.thread().getState();
@@ -139,15 +164,28 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       saveSideChat({
         id: sessionId,
         chat: chatRef.current,
-        title: sideChatTitle(thread.messages as readonly { role?: unknown; content?: unknown }[]),
+        title: threadTitle(thread.messages),
         updatedAt: Date.now(),
         repo,
         ...(temporary ? { temporary: true } : {}),
       });
     };
-    const stop = aui.subscribe(save);
+    const stop = aui.subscribe(() => {
+      name();
+      save();
+    });
+    // Turning an empty chat temporary also takes back what was saved before. It never goes the other
+    // way: what was asked while temporary stays unsaved. A chat with messages is not the one switched.
+    const stopTemporary = useChatRuntimeStore.subscribe((state) => {
+      if (temporary || !state.incognito || !shown() || mainThreadMessages().length > 0) return;
+      temporary = true;
+      last = "";
+      name();
+      save();
+    });
     return () => {
       stop();
+      stopTemporary();
       try {
         save();
       } catch {
@@ -159,26 +197,117 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   return null;
 }
 
-const MAX_REOPEN = 3;
+function threadTitle(messages: readonly unknown[]): string {
+  return sideChatTitle(messages as Parameters<typeof sideChatTitle>[0]);
+}
+
+function useReopen(tabId: string): (session: SideChatSession) => void {
+  const aui = useAui();
+  return (session) => {
+    aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+    bindSideChatTab(tabId, session.id);
+  };
+}
+
+function useClosedSideChats(chat: string): SideChatSession[] {
+  return useSideChatHistory(useShallow((state) => closedSideChats(state, chat)));
+}
+
+function SessionLabel({ session }: { session: SideChatSession }) {
+  const t = useT();
+  const locale = useLocale();
+  return (
+    <>
+      <span dir="auto" className="min-w-0 flex-1 truncate text-start">
+        {session.title || t("browser.surfaces.side")}
+      </span>
+      <span className="shrink-0 text-xs font-normal text-muted-foreground">
+        {timeAgo(locale, session.updatedAt)}
+      </span>
+    </>
+  );
+}
+
+const BAR_BUTTON = `${CHAT_FILE_ICON_BUTTON} disabled:cursor-default disabled:opacity-40`;
+
+/** Over a started side chat: begin another, or go back to an earlier one. */
+function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
+  const t = useT();
+  const aui = useAui();
+  const empty = useAuiState(({ thread }) => thread.messages.length === 0);
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  const sessions = useClosedSideChats(chat);
+  const reopen = useReopen(tabId);
+  if (empty) return null;
+  const startNew = () => {
+    // The finished chat is already saved; unbound, it joins the earlier ones.
+    bindSideChatTab(tabId, null);
+    aui.thread().reset();
+  };
+  const newLabel = t("browser.surfaces.sideNew");
+  const earlierLabel = t("browser.surfaces.sideEarlier");
+  return (
+    <div
+      data-side-chat-bar=""
+      className="flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center justify-end gap-0.5 px-2"
+    >
+      {sessions.length > 0 ? (
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipPrimitive.Trigger asChild={true}>
+              <DropdownMenuTrigger asChild={true}>
+                <button type="button" aria-label={earlierLabel} disabled={running} className={BAR_BUTTON}>
+                  <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+            </TooltipPrimitive.Trigger>
+            <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+              {earlierLabel}
+            </TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" sideOffset={4} className="browser-menu library-actions-menu w-72" data-side-chat-earlier="">
+            {sessions.map((session) => (
+              <DropdownMenuItem key={session.id} onSelect={() => reopen(session)}>
+                <SessionLabel session={session} />
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      <Tooltip>
+        <TooltipPrimitive.Trigger asChild={true}>
+          <button type="button" aria-label={newLabel} disabled={running} onClick={startNew} data-side-chat-new="" className={BAR_BUTTON}>
+            <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
+          </button>
+        </TooltipPrimitive.Trigger>
+        <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          {newLabel}
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
 
 function ReopenSideChats({ tabId, chat }: { tabId: string; chat: string }) {
   const t = useT();
-  const aui = useAui();
-  const sessions = useSideChatHistory(useShallow((state) => closedSideChats(state, chat).slice(0, MAX_REOPEN)));
+  const sessions = useClosedSideChats(chat);
+  const reopen = useReopen(tabId);
   if (sessions.length === 0) return null;
   return (
-    <div className="pointer-events-auto mt-3 flex max-w-full flex-col items-center gap-1.5" data-side-chat-reopen="">
+    <div
+      className="pointer-events-auto mt-4 flex max-h-44 w-full max-w-80 flex-col gap-1 overflow-y-auto"
+      data-side-chat-reopen=""
+    >
       {sessions.map((session) => (
         <button
           key={session.id}
           type="button"
-          onClick={() => {
-            aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
-            bindSideChatTab(tabId, session.id);
-          }}
-          className="max-w-full cursor-pointer truncate rounded-full bg-muted px-3.5 py-1.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => reopen(session)}
+          aria-label={t("browser.surfaces.sideReopen", { title: session.title || t("browser.surfaces.side") })}
+          className="flex min-h-menu-row w-full shrink-0 cursor-pointer items-center gap-2.5 btn-fill rounded-full px-3 py-2 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          {t("browser.surfaces.sideReopen", { title: session.title || t("browser.surfaces.side") })}
+          <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+          <SessionLabel session={session} />
         </button>
       ))}
     </div>
@@ -261,6 +390,7 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
         className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background [&_.aui-thread-viewport]:px-4"
       >
         <SideChatEmpty tabId={tabId} chat={chat} />
+        <SideChatBar tabId={tabId} chat={chat} />
         <Thread hideWelcome={true} />
       </div>
     </ChatActiveContext.Provider>

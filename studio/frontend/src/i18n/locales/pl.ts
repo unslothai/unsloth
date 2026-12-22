@@ -247,7 +247,6 @@ export const pl = {
       openInPanel: "Otwórz w panelu bocznym",
       openPanel: "Otwórz panel boczny",
       closePanel: "Zamknij panel boczny",
-      searchPlaceholder: "Szukaj plików lub wpisz adres URL",
       runSettings: "Ustawienia uruchamiania",
       runSettingsDescription: "Model, próbkowanie i prompt systemowy",
       suggestions: "Sugestie",
@@ -269,11 +268,14 @@ export const pl = {
       openResearchDescription: "Pokazuj dogłębne badanie w tym panelu, gdy się rozpocznie",
       side: "Czat boczny",
       sideDescription: "Zapytaj o ten czat, nic do niego nie dodając",
+      sideNew: "Nowy czat boczny",
+      sideEarlier: "Wcześniejsze czaty boczne",
       sideReopen: "Otwórz ponownie „{title}”",
       activity: "Aktywność",
       activityDescription: "Co asystent uruchomił w tym czacie",
       activityEmpty: "W tym czacie nie było jeszcze aktywności narzędzi",
       activityRunning: "W toku",
+      activityFailed: "Niepowodzenia: {count}",
       activityFinished: "Ukończone: {count}",
       activityClear: "Wyczyść ukończone",
       edits: "Edycje",
@@ -319,6 +321,7 @@ export const pl = {
       unmute: "Wyłącz wyciszenie karty",
       close: "Zamknij",
       closeRight: "Zamknij karty po prawej",
+      reopenClosed: "Otwórz ponownie zamkniętą kartę",
       pageOptions: "Opcje strony",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const pl = {
     },
     tools: "Narzędzia",
     recents: "Ostatnie",
-    website: "Witryna",
     recentNewer: "Nowsze",
     recentOlder: "Starsze",
     openExternal: "Otwórz w przeglądarce systemowej",
@@ -720,6 +722,8 @@ export const pl = {
         "{host} prosi odwiedzających o potwierdzenie, że są ludźmi, czego widok w aplikacji nie może tutaj zrobić. Otwórz witrynę w swojej przeglądarce.",
       botCheckDescriptionWeb:
         "{host} prosi odwiedzających o potwierdzenie, że są ludźmi, czego widok w aplikacji nie może tutaj zrobić. Otwórz witrynę w swojej przeglądarce lub w aplikacji {app}, która może ją otworzyć.",
+      tooLargeTitle: "Zbyt duże, aby otworzyć tutaj",
+      tooLargeDescription: "{host} wysłał więcej niż {limit}, czyli maksimum, które ten widok może otworzyć. Otwórz to w swojej przeglądarce.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Ta strona pochodzi z formularza. Ponowne wczytanie wyśle formularz jeszcze raz, co może powtórzyć wykonaną operację.",
@@ -2122,6 +2126,10 @@ export const pl = {
         newBrowserTab: {
           label: "Nowa karta przeglądarki",
           description: "Otwórz nową kartę w przeglądarce obok czatu",
+        },
+        reopenBrowserTab: {
+          label: "Otwórz ponownie zamkniętą kartę",
+          description: "Przywróć ostatnio zamkniętą kartę w przeglądarce obok czatu",
         },
         toggleBrowserFullView: {
           label: "Przełącz pełny widok przeglądarki",
@@ -8166,6 +8174,7 @@ export const pl = {
       workIn: "Pracuj w",
       searchProjects: "Szukaj projektów…",
       noMatches: "Brak wyników",
+      folderMissing: "Nie znaleziono folderu",
       chooseProject: "Wybierz projekt",
     },
     placeholder: "Zapytaj o cokolwiek",
@@ -9578,6 +9587,10 @@ export const pl = {
       everywhere: "każde dopasowanie",
       more: "Pozostałe wiersze: {count}. Otwórz plik, aby zobaczyć cały diff.",
       openFile: "Otwórz plik",
+      allEdits: "Wszystkie edycje",
+      latestReply: "Ostatnia odpowiedź",
+      expandAll: "Rozwiń wszystko",
+      collapseAll: "Zwiń wszystko",
       showInChat: "Pokaż w czacie",
     },
     activity: {
@@ -9646,6 +9659,7 @@ export const pl = {
         group: "Sprawdzono zadania w tle {count} razy",
       },
       tool: { done: "Użyto {subject}", running: "Używanie {subject}…", group: "Użyto {subject} {count} razy" },
+      stopped: "zatrzymano",
       side: "Odpowiadanie w czacie bocznym…",
       failed: {
         open: "Nie udało się otworzyć {subject}",

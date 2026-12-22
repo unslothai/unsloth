@@ -437,6 +437,12 @@ class ProjectChanges(BaseModel):
     truncated: bool
 
 
+class ProjectFileDiff(BaseModel):
+    diff: str
+    binary: bool
+    truncated: bool
+
+
 class ChatAgentsMd(BaseModel):
     text: str = ""
 
@@ -1955,6 +1961,28 @@ def get_project_changes(project_id: str, current_subject: str = Depends(get_curr
 
     root, _ = _project_files_root(project_id)
     return ProjectChanges(**project_files.git_changes(root))
+
+
+@router.get("/projects/{project_id}/changes/diff", response_model = ProjectFileDiff)
+def get_project_file_diff(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
+):
+    """One changed file against the last commit. Paths outside the folder are 404."""
+    import subprocess
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+    try:
+        return ProjectFileDiff(**project_files.git_file_diff(root, path, skip_names))
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(status_code = 503, detail = "Git could not read this change.") from exc
 
 
 def _delete_project_rag_sources(project_id: str) -> None:

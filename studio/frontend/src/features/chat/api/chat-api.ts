@@ -1534,6 +1534,23 @@ export async function getProjectChanges(
   return parseJsonOrThrow<ProjectChanges>(response);
 }
 
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+/** One changed file against the last commit; a deleted file has one too. */
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path })}`,
+  );
+  return parseJsonOrThrow<ProjectFileDiff>(response);
+}
+
 export type SaveChatProjectOptions = {
   reuseExisting?: boolean;
 };

@@ -5,6 +5,7 @@
 
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -12,6 +13,8 @@ from functools import lru_cache
 from typing import Optional
 
 _MAX_CHARS = 64
+# What Docker names a container that was given no --hostname.
+_CONTAINER_ID = re.compile(r"[0-9a-f]{12}")
 
 
 def _clean(name: Optional[str]) -> Optional[str]:
@@ -34,6 +37,19 @@ def _mac_computer_name() -> Optional[str]:
     return result.stdout if result.returncode == 0 else None
 
 
+def _linux_pretty_name(path: str = "/etc/machine-info") -> Optional[str]:
+    """What hostnamectl and the desktop's settings call the machine."""
+    try:
+        with open(path, encoding = "utf-8", errors = "replace") as info:
+            for line in info:
+                key, _, value = line.strip().partition("=")
+                if key == "PRETTY_HOSTNAME":
+                    return value.strip("\"'")
+    except OSError:
+        pass
+    return None
+
+
 @lru_cache(maxsize = 1)
 def device_name() -> Optional[str]:
     """The setting, then the OS's friendly name, then the hostname; None when none is known."""
@@ -44,16 +60,21 @@ def device_name() -> Optional[str]:
         friendly = _clean(_mac_computer_name())
         if friendly:
             return friendly
-    if os.name == "nt":
-        friendly = _clean(os.environ.get("COMPUTERNAME"))
+    elif os.name != "nt":
+        friendly = _clean(_linux_pretty_name())
         if friendly:
             return friendly
-    for candidate in (platform.node, socket.gethostname):
+    # On Windows the hostname comes first: COMPUTERNAME is its first 15 characters in capitals.
+    for candidate in (
+        platform.node,
+        socket.gethostname,
+        lambda: os.environ.get("COMPUTERNAME"),
+    ):
         try:
             name = _clean(candidate())
         except OSError:
             name = None
-        if name:
+        if name and _CONTAINER_ID.fullmatch(name) is None:
             return name.removesuffix(".local") or name
     return None
 

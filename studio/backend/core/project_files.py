@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import unicodedata
 from collections import deque
@@ -23,12 +24,14 @@ SEARCH_BUDGET_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
+DIFF_MAX_BYTES = 512 * 1024
 _MAX_SEGMENT = 255
 _MAX_RELATIVE_PATH = 4096
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE_RE = re.compile(r"\A[A-Za-z]:")
-_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT")
+# Windows has no HOME: git finds the user's config, and so safe.directory and autocrlf, through the others.
+_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
 _CREATE_NO_WINDOW = 0x08000000
 
 
@@ -333,7 +336,41 @@ def _account_confinement():
     return confinement if confinement is not None and confinement.confines else None
 
 
-def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: float) -> bytes:
+def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
+    """Up to max_bytes + 1 of the output, so the caller can tell a cut one; git is stopped there."""
+    process = subprocess.Popen(argv, **options)
+    timed_out = threading.Event()
+
+    def expire():
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(remaining, expire)
+    timer.start()
+    try:
+        with process.stdout as stream:
+            data = stream.read(max_bytes + 1)
+        cut = len(data) > max_bytes
+        if cut:
+            process.kill()
+        code = process.wait()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(argv, remaining)
+    if code != 0 and not cut:
+        raise subprocess.CalledProcessError(code, argv)
+    return data
+
+
+def _run_git(
+    git: str,
+    root: str,
+    args: list[str],
+    config: list[str],
+    deadline: float,
+    max_bytes: Optional[int] = None,
+) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(git, 0)
@@ -360,20 +397,20 @@ def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: 
                 "XDG_CONFIG_HOME": os.devnull,
             }
         )
-    result = subprocess.run(
-        argv,
-        cwd = root,
-        env = env,
-        preexec_fn = preexec,
-        stdin = subprocess.DEVNULL,
-        stdout = subprocess.PIPE,
-        stderr = subprocess.DEVNULL,
-        timeout = remaining,
-        shell = False,
-        check = False,
+    options = {
+        "cwd": root,
+        "env": env,
+        "preexec_fn": preexec,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "shell": False,
         # Desktop's backend has no console on Windows, so each call would flash a window.
-        creationflags = _CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+        "creationflags": _CREATE_NO_WINDOW if os.name == "nt" else 0,
+    }
+    if max_bytes is not None:
+        return _read_capped(argv, options, remaining, max_bytes)
+    result = subprocess.run(argv, **options, timeout = remaining, check = False)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args)
     return result.stdout
@@ -479,3 +516,78 @@ def git_changes(root: str) -> dict:
         "changes": changes[:CHANGES_MAX],
         "truncated": truncated,
     }
+
+
+def _capped_text(data: bytes) -> tuple[str, bool]:
+    truncated = len(data) > DIFF_MAX_BYTES
+    if truncated:
+        data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
+    return data.decode("utf-8", "replace"), truncated
+
+
+def _added_diff(root: str, path: str) -> dict:
+    """A file git has no earlier version of, as all added lines."""
+    handle, _ = open_file(root, path)
+    with os.fdopen(handle, "rb") as opened:
+        data = opened.read(DIFF_MAX_BYTES + 1)
+    if b"\0" in data[:8000]:
+        return {"diff": "", "binary": True, "truncated": False}
+    text, truncated = _capped_text(data)
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n") if text else []
+    body = "".join(f"+{line}\n" for line in lines)
+    return {
+        "diff": f"@@ -0,0 +1,{len(lines)} @@\n{body}" if lines else "",
+        "binary": False,
+        "truncated": truncated,
+    }
+
+
+def git_file_diff(
+    root: str,
+    path: str,
+    skip_names: frozenset = frozenset(),
+) -> dict:
+    """One changed file against the last commit. Same path rules as the listing; a deleted file still has a diff."""
+    parts = relative_parts(path)
+    root = os.path.realpath(root)
+    git = shutil.which("git")
+    skipped = len(parts) == 1 and parts[0] in skip_names
+    if not parts or skipped or not git or not os.path.lexists(os.path.join(root, ".git")):
+        raise ProjectPathError(path)
+    rel = "/".join(parts)
+    deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
+    # The repository's own config must not point git at a work tree outside the folder.
+    here = [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
+    filters = _disabled_filters(git, root, deadline)
+    try:
+        out = _run_git(
+            git,
+            root,
+            [
+                *here,
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "HEAD",
+                "--",
+                rel,
+            ],
+            filters,
+            deadline,
+            max_bytes = DIFF_MAX_BYTES,
+        )
+        known = bool(out) or bool(
+            _run_git(git, root, [*here, "ls-files", "-z", "--", rel], filters, deadline)
+        )
+    except subprocess.CalledProcessError:
+        # No commit yet, so nothing to compare with.
+        out, known = b"", False
+    if not known:
+        return _added_diff(root, rel)
+    text, truncated = _capped_text(out)
+    binary = "\n@@ " not in text and "\nBinary files " in text
+    return {"diff": "" if binary else text, "binary": binary, "truncated": truncated}

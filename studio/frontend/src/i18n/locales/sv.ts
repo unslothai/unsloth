@@ -237,7 +237,6 @@ export const sv = {
       openInPanel: "Öppna i sidopanelen",
       openPanel: "Öppna sidopanelen",
       closePanel: "Stäng sidopanelen",
-      searchPlaceholder: "Sök filer eller ange en URL",
       runSettings: "Körningsinställningar",
       runSettingsDescription: "Modell, sampling och systemprompt",
       suggestions: "Förslag",
@@ -259,11 +258,14 @@ export const sv = {
       openResearchDescription: "Visa en djupresearch i den här panelen när den startar",
       side: "Sidochatt",
       sideDescription: "Fråga om den här chatten utan att lägga till något",
+      sideNew: "Ny sidochatt",
+      sideEarlier: "Tidigare sidochattar",
       sideReopen: "Öppna ”{title}” igen",
       activity: "Aktivitet",
       activityDescription: "Vad assistenten har kört i den här chatten",
       activityEmpty: "Ingen verktygsaktivitet i den här chatten än",
       activityRunning: "Pågår",
+      activityFailed: "{count} misslyckades",
       activityFinished: "{count} klara",
       activityClear: "Rensa klara",
       edits: "Ändringar",
@@ -308,6 +310,7 @@ export const sv = {
       unmute: "Slå på ljud för flik",
       close: "Stäng",
       closeRight: "Stäng flikar till höger",
+      reopenClosed: "Öppna stängd flik igen",
       pageOptions: "Sidalternativ",
     },
     siteInfo: {
@@ -328,7 +331,6 @@ export const sv = {
     },
     tools: "Verktyg",
     recents: "Senaste",
-    website: "Webbplats",
     recentNewer: "Nyare",
     recentOlder: "Äldre",
     openExternal: "Öppna i systemets webbläsare",
@@ -685,6 +687,8 @@ export const sv = {
         "{host} ber besökare bevisa att de är människor, vilket appens inbyggda vy inte kan göra här. Öppna den i din webbläsare i stället.",
       botCheckDescriptionWeb:
         "{host} ber besökare bevisa att de är människor, vilket appens inbyggda vy inte kan göra här. Öppna den i din webbläsare eller i {app}, som kan öppna den.",
+      tooLargeTitle: "För stort för att öppnas här",
+      tooLargeDescription: "{host} skickade mer än {limit}, det mesta som den här vyn kan öppna. Öppna det i din webbläsare i stället.",
       desktopApp: "Unsloth-skrivbordsappen",
       resubmit:
         "Sidan kom från ett formulär. Om du läser in den igen skickas formuläret igen, vilket kan upprepa det som formuläret gjorde.",
@@ -2057,6 +2061,10 @@ export const sv = {
         newBrowserTab: {
           label: "Ny webbläsarflik",
           description: "Öppna en ny flik i webbläsaren bredvid chatten",
+        },
+        reopenBrowserTab: {
+          label: "Öppna stängd flik igen",
+          description: "Ta tillbaka den senast stängda fliken i webbläsaren bredvid chatten",
         },
         toggleBrowserFullView: {
           label: "Växla webbläsarens helvy",
@@ -7951,6 +7959,7 @@ export const sv = {
       workIn: "Arbeta i",
       searchProjects: "Sök projekt…",
       noMatches: "Inga träffar",
+      folderMissing: "Mappen hittades inte",
       chooseProject: "Välj projekt",
     },
     placeholder: "Fråga vad som helst",
@@ -9365,6 +9374,10 @@ export const sv = {
       everywhere: "varje träff",
       more: "{count} rader till. Öppna filen för att se hela diffen.",
       openFile: "Öppna fil",
+      allEdits: "Alla ändringar",
+      latestReply: "Senaste svaret",
+      expandAll: "Expandera alla",
+      collapseAll: "Fäll ihop alla",
       showInChat: "Visa i chatten",
     },
     activity: {
@@ -9433,6 +9446,7 @@ export const sv = {
         group: "Kontrollerade bakgrundsuppgifter {count} gånger",
       },
       tool: { done: "Använde {subject}", running: "Använder {subject}…", group: "Använde {subject} {count} gånger" },
+      stopped: "stoppad",
       side: "Svarar i sidochatten…",
       failed: {
         open: "Kunde inte öppna {subject}",

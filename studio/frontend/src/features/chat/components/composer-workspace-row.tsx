@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { isImeComposing } from "@/features/settings";
 import { useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
@@ -24,7 +25,9 @@ import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
+  Alert02Icon,
   Cancel01Icon,
+  ComputerIcon,
   LaptopIcon,
   FolderSearchIcon,
   GitBranchIcon,
@@ -35,6 +38,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -54,6 +58,7 @@ import {
   deleteChatProject,
   useChatProjects,
 } from "../hooks/use-chat-projects";
+import { sameFolder } from "../lib/folder-path";
 import { useInDetachedChat } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
@@ -65,8 +70,6 @@ import {
   useFolderChoice,
 } from "./working-folder-picker";
 
-const RECENT_LIMIT = 8;
-
 const ROW_BUTTON =
   "flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const ROW_LABEL =
@@ -76,9 +79,6 @@ const PICKER = `${MENU} workspace-picker-menu`;
 const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
-
-const sameFolder = (a: string, b: string) =>
-  a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, "");
 
 export async function projectForFolder(
   selection: WorkingFolderSelection,
@@ -183,14 +183,35 @@ function folderLabel(project: ProjectRecord, managed: string): string {
   return project.workingFolderDisplay ?? project.workingFolder ?? managed;
 }
 
+/** The tools fall back to the managed folder until it is chosen again. */
+const folderGone = (project: ProjectRecord): boolean =>
+  Boolean(project.workingFolder) &&
+  (project.workingFolderStatus ?? "ok") !== "ok";
+
 const matches = (text: string, query: string) =>
   text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+
+const menuRows = (from: Element): HTMLElement[] =>
+  Array.from(
+    from
+      .closest('[role="menu"]')
+      ?.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([data-disabled])',
+      ) ?? [],
+  );
 
 function MenuSearch({
   value,
   onChange,
   placeholder,
 }: { value: string; onChange: (value: string) => void; placeholder: string }) {
+  const input = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    // After the menu's own focus; a touch screen would raise its keyboard over the list.
+    if (!window.matchMedia("(hover: hover)").matches) return;
+    const frame = requestAnimationFrame(() => input.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
   return (
     <div className="flex items-center gap-2 px-3 pt-1.5 pb-2">
       <HugeiconsIcon
@@ -199,6 +220,8 @@ function MenuSearch({
         className="size-4 shrink-0 text-muted-foreground"
       />
       <input
+        ref={input}
+        data-menu-search=""
         type="text"
         value={value}
         aria-label={placeholder}
@@ -207,8 +230,17 @@ function MenuSearch({
         spellCheck={false}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (!["ArrowDown", "ArrowUp", "Escape", "Tab"].includes(event.key))
-            event.stopPropagation();
+          if (["Escape", "Tab"].includes(event.key)) return;
+          event.stopPropagation();
+          if (isImeComposing(event.nativeEvent)) return;
+          const rows = menuRows(event.currentTarget);
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            rows.at(event.key === "ArrowDown" ? 0 : -1)?.focus();
+          } else if (event.key === "Enter" && value.trim()) {
+            event.preventDefault();
+            rows.find((row) => row.closest(".workspace-picker-list"))?.click();
+          }
         }}
         className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
       />
@@ -220,8 +252,41 @@ function NoMatches({ children }: { children: ReactNode }) {
   return <p className="px-3 py-2 text-sm text-muted-foreground">{children}</p>;
 }
 
+const MIN_MENU_ROOM = 260;
+
+/** Under the pill, unless a composer docked at the bottom leaves no room there. */
+function menuSide(trigger: HTMLElement | null): "top" | "bottom" {
+  const rect = trigger?.getBoundingClientRect();
+  if (!rect) return "bottom";
+  const below = window.innerHeight - rect.bottom;
+  return below < MIN_MENU_ROOM && rect.top > below ? "top" : "bottom";
+}
+
+/** Keys pressed on a row: typing goes back to the search box, and up from the first row does too. */
+function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
+  const target = event.target as HTMLElement;
+  if (target.matches("[data-menu-search]")) return;
+  const types =
+    event.key.length === 1 &&
+    event.key !== " " &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey;
+  const leaves =
+    event.key === "ArrowUp" && menuRows(event.currentTarget)[0] === target;
+  if (!types && !leaves && event.key !== "Backspace") return;
+  const input =
+    event.currentTarget.querySelector<HTMLInputElement>("[data-menu-search]");
+  if (!input) return;
+  // The menu's own type-ahead would jump to a row instead. The key itself lands in the box.
+  event.stopPropagation();
+  if (leaves) event.preventDefault();
+  input.focus();
+}
+
 function PickerMenu({
   trigger,
+  side,
   query,
   onQuery,
   placeholder,
@@ -229,6 +294,7 @@ function PickerMenu({
   footer,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
+  side: "top" | "bottom";
   query: string;
   onQuery: (value: string) => void;
   placeholder: string;
@@ -237,10 +303,11 @@ function PickerMenu({
 }) {
   return (
     <DropdownMenuContent
-      side="bottom"
+      side={side}
       align="start"
       sideOffset={6}
-      // Always under the pill: the list scrolls in the room below rather than the menu flipping up.
+      onKeyDownCapture={returnToSearch}
+      // The side is settled as it opens: the list scrolls in that room rather than the menu flipping as it filters.
       avoidCollisions={false}
       collisionPadding={8}
       className={cn(PICKER, "w-[calc(280px*var(--ui-space-scale,1))]")}
@@ -256,7 +323,7 @@ function PickerMenu({
     >
       <MenuSearch value={query} onChange={onQuery} placeholder={placeholder} />
       <DropdownMenuSeparator className="mt-0" />
-      <div className="workspace-picker-list min-h-0 flex-1 overflow-y-auto">
+      <div className="workspace-picker-list max-h-[calc(336px*var(--ui-space-scale,1))] min-h-0 flex-1 overflow-y-auto">
         {children}
       </div>
       {footer ? (
@@ -294,6 +361,7 @@ export function ComposerWorkspaceRow() {
   const [deviceQuery, setDeviceQuery] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [side, setSide] = useState<"top" | "bottom">("bottom");
   const deviceTrigger = useRef<HTMLButtonElement | null>(null);
   const projectTrigger = useRef<HTMLButtonElement | null>(null);
   const project = projectId
@@ -321,12 +389,15 @@ export function ComposerWorkspaceRow() {
     project?.workingFolderStatus === "ok" ? project.workingFolderBranch : null;
   const listed = [...projects]
     .filter((entry) => matches(entry.name, projectQuery))
-    .sort((x, y) => y.updatedAt - x.updatedAt)
-    .slice(0, RECENT_LIMIT);
+    .sort((x, y) => y.updatedAt - x.updatedAt);
   const deviceShown = matches(deviceName, deviceQuery);
+  const DeviceIcon =
+    device && device.platform !== "mac" ? ComputerIcon : LaptopIcon;
 
   const devicePill = isNew ? (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => open && setSide(menuSide(deviceTrigger.current))}
+    >
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
@@ -336,7 +407,7 @@ export function ComposerWorkspaceRow() {
           className={PILL}
         >
           <HugeiconsIcon
-            icon={LaptopIcon}
+            icon={DeviceIcon}
             strokeWidth={1.75}
             className={ROW_ICON}
           />
@@ -345,6 +416,7 @@ export function ComposerWorkspaceRow() {
       </DropdownMenuTrigger>
       <PickerMenu
         trigger={deviceTrigger}
+        side={side}
         query={deviceQuery}
         onQuery={setDeviceQuery}
         placeholder={t("chatComposer.workspace.workIn")}
@@ -354,7 +426,7 @@ export function ComposerWorkspaceRow() {
             data-device-row=""
             title={t("chatComposer.workspace.hostTitle")}
           >
-            <HugeiconsIcon icon={LaptopIcon} strokeWidth={2} />
+            <HugeiconsIcon icon={DeviceIcon} strokeWidth={2} />
             <span className="min-w-0 flex-1 truncate">{deviceName}</span>
             <Tick />
           </DropdownMenuItem>
@@ -366,7 +438,7 @@ export function ComposerWorkspaceRow() {
   ) : (
     <span className={ROW_LABEL} title={t("chatComposer.workspace.hostTitle")}>
       <HugeiconsIcon
-        icon={LaptopIcon}
+        icon={DeviceIcon}
         strokeWidth={1.75}
         className={ROW_ICON}
       />
@@ -397,7 +469,11 @@ export function ComposerWorkspaceRow() {
           </TooltipContent>
         </Tooltip>
       ) : null}
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) =>
+          open && setSide(menuSide(projectTrigger.current))
+        }
+      >
         <DropdownMenuTrigger asChild={true}>
           <button
             type="button"
@@ -422,6 +498,7 @@ export function ComposerWorkspaceRow() {
         </DropdownMenuTrigger>
         <PickerMenu
           trigger={projectTrigger}
+          side={side}
           query={projectQuery}
           onQuery={setProjectQuery}
           placeholder={t("chatComposer.workspace.searchProjects")}
@@ -440,16 +517,30 @@ export function ComposerWorkspaceRow() {
             </>
           }
         >
-          {listed.map((entry) => (
+          {listed.map((entry, index) => (
             <DropdownMenuItem
               key={entry.id}
               title={folderLabel(entry, managed)}
+              // What Enter picks from the search box.
+              className={cn(projectQuery.trim() && index === 0 && "bg-accent")}
               onSelect={() => {
                 if (entry.id !== projectId) start(entry.id);
               }}
             >
               <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+              {folderGone(entry) ? (
+                <span
+                  title={t("chatComposer.workspace.folderMissing")}
+                  data-folder-gone=""
+                  className="flex shrink-0 text-amber-600 dark:text-amber-400"
+                >
+                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                  <span className="sr-only">
+                    {t("chatComposer.workspace.folderMissing")}
+                  </span>
+                </span>
+              ) : null}
               {entry.id === projectId ? <Tick /> : null}
             </DropdownMenuItem>
           ))}
@@ -489,6 +580,21 @@ export function ComposerWorkspaceRow() {
     >
       {devicePill}
       {projectPill}
+      {project && folderGone(project) ? (
+        <span
+          className={cn(ROW_LABEL, "text-amber-600 dark:text-amber-400")}
+          title={folderLabel(project, managed)}
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={1.75}
+            className={ROW_ICON}
+          />
+          <span className="truncate">
+            {t("chatComposer.workspace.folderMissing")}
+          </span>
+        </span>
+      ) : null}
       {branch ? (
         <span className={ROW_LABEL} title={branch}>
           <HugeiconsIcon

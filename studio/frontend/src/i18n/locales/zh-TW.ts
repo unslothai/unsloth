@@ -243,7 +243,6 @@ export const zhTW = {
       openInPanel: "在側邊面板中開啟",
       openPanel: "開啟側邊面板",
       closePanel: "關閉側邊面板",
-      searchPlaceholder: "搜尋檔案或輸入網址",
       runSettings: "執行設定",
       runSettingsDescription: "模型、取樣與系統提示詞",
       suggestions: "建議",
@@ -265,11 +264,14 @@ export const zhTW = {
       openResearchDescription: "深度研究開始時在此面板中顯示",
       side: "旁聊",
       sideDescription: "詢問此對話而不加入其中",
+      sideNew: "新旁聊",
+      sideEarlier: "先前的旁聊",
       sideReopen: "重新開啟「{title}」",
       activity: "活動",
       activityDescription: "助理在此對話中執行的內容",
       activityEmpty: "此對話中還沒有工具活動",
       activityRunning: "執行中",
+      activityFailed: "{count} 項失敗",
       activityFinished: "{count} 項已完成",
       activityClear: "清除已完成",
       edits: "編輯",
@@ -314,6 +316,7 @@ export const zhTW = {
       unmute: "取消分頁靜音",
       close: "關閉",
       closeRight: "關閉右側分頁",
+      reopenClosed: "重新開啟已關閉的分頁",
       pageOptions: "頁面選項",
     },
     siteInfo: {
@@ -333,7 +336,6 @@ export const zhTW = {
     },
     tools: "工具",
     recents: "最近項目",
-    website: "網站",
     recentNewer: "較新",
     recentOlder: "較舊",
     openExternal: "在系統瀏覽器中開啟",
@@ -694,6 +696,8 @@ export const zhTW = {
         "{host} 要求訪客證明自己是真人，但應用程式內的檢視無法在此完成驗證。請改在您的瀏覽器中開啟。",
       botCheckDescriptionWeb:
         "{host} 要求訪客證明自己是真人，但應用程式內的檢視無法在此完成驗證。請在您的瀏覽器中開啟，或使用能開啟它的 {app}。",
+      tooLargeTitle: "太大，無法在此開啟",
+      tooLargeDescription: "{host} 傳送的內容超過 {limit}，這是此檢視能開啟的上限。請改在瀏覽器中開啟。",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "這個頁面來自表單。重新載入會再次送出表單，可能會重複執行原本的動作。",
@@ -2025,6 +2029,10 @@ export const zhTW = {
         newBrowserTab: {
           label: "新增瀏覽器分頁",
           description: "在聊天旁的瀏覽器中開啟新分頁",
+        },
+        reopenBrowserTab: {
+          label: "重新開啟已關閉的分頁",
+          description: "還原你在聊天旁的瀏覽器中最後關閉的分頁",
         },
         toggleBrowserFullView: {
           label: "切換瀏覽器全畫面檢視",
@@ -7764,6 +7772,7 @@ export const zhTW = {
       workIn: "工作位置",
       searchProjects: "搜尋專案…",
       noMatches: "無相符項目",
+      folderMissing: "找不到資料夾",
       chooseProject: "選擇專案",
     },
     placeholder: "想問什麼都可以",
@@ -9130,6 +9139,10 @@ export const zhTW = {
       everywhere: "所有相符項目",
       more: "還有 {count} 行。開啟檔案以查看完整差異。",
       openFile: "開啟檔案",
+      allEdits: "所有編輯",
+      latestReply: "最新回覆",
+      expandAll: "全部展開",
+      collapseAll: "全部收合",
       showInChat: "在對話中顯示",
     },
     activity: {
@@ -9198,6 +9211,7 @@ export const zhTW = {
         group: "已檢查背景工作 {count} 次",
       },
       tool: { done: "已使用 {subject}", running: "正在使用 {subject}…", group: "已使用 {subject} {count} 次" },
+      stopped: "已停止",
       side: "正在側邊對話中回答…",
       failed: {
         open: "無法開啟 {subject}",

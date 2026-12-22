@@ -83,14 +83,16 @@ test("tool output is scoped apart from the main chat's, and browser actions open
   assert.match(ADAPTER, /: options\.side\s*\? options\.side\.chat\(\)/);
 });
 
-test("a side chat stays active for its own controls while window chords stay with the main chat", () => {
+test("a chord acts on the chat in use: the side chat while it has focus, the main chat otherwise", () => {
   assert.match(PANEL, /<ChatActiveContext\.Provider value=\{active\}>/);
-  assert.match(PROVIDER, /return useContext\(ChatActiveContext\) && !useContext\(DetachedChatContext\);/);
   assert.match(THREAD, /const dictationEntryDisabled = !chatActive;/);
   for (const id of ["startDictation", "attachFiles", "openComposerMenu", "stopGeneration"]) {
-    assert.match(THREAD, new RegExp(`useShortcut\\(\\s*"${id}",[\\s\\S]*?enabled: shortcutsActive`));
+    assert.match(THREAD, new RegExp(`useShortcut\\(\\s*"${id}",[\\s\\S]*?enabled: chatActive[\\s\\S]*?claims:[^}]*claimsShortcut`));
   }
-  assert.match(readSrc("components/assistant-ui/tool-confirmation-controls.tsx"), /const chatActive = useChatShortcutsActive\(\);/);
+  const claims = readSrc("features/chat/side-chat-focus.ts");
+  assert.match(claims, /if \(!detached\) return side === null;\s*return side !== null && within\.current\?\.closest\(SIDE_CHAT\) === side;/);
+  // A request is answered only from the chat that shows it.
+  assert.match(readSrc("components/assistant-ui/tool-confirmation-controls.tsx"), /const claimsShortcut = useChatShortcutClaims\(cardRef\);/);
   assert.match(readSrc("components/assistant-ui/voice-shortcuts.tsx"), /const active = useChatShortcutsActive\(\);/);
 });
 
@@ -128,7 +130,7 @@ test("Side chat, To-dos and Activity read nothing from the single chat hidden be
   );
   assert.match(
     readSrc("features/chat/components/activity.tsx"),
-    /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*useToolActivityStore\.setState\(\{\s*items: shown \? \(JSON\.parse\(serialized\) as ToolActivity\[\]\) : \[\],\s*\}\);\s*\}, \[serialized, shown\]\);/,
+    /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*const items = shown \? \(JSON\.parse\(serialized\) as ToolActivity\[\]\) : \[\];[\s\S]*?useToolActivityStore\.setState\(\{ items \}\);\s*\}, \[serialized, shown\]\);/,
   );
 });
 

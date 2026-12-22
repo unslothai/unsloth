@@ -247,7 +247,6 @@ export const tr = {
       openInPanel: "Yan panelde aç",
       openPanel: "Yan paneli aç",
       closePanel: "Yan paneli kapat",
-      searchPlaceholder: "Dosya ara veya URL gir",
       runSettings: "Çalıştırma ayarları",
       runSettingsDescription: "Model, örnekleme ve sistem istemi",
       suggestions: "Öneriler",
@@ -269,11 +268,14 @@ export const tr = {
       openResearchDescription: "Derin araştırma başladığında bu panelde göster",
       side: "Yan sohbet",
       sideDescription: "Bu sohbete bir şey eklemeden onunla ilgili soru sorun",
+      sideNew: "Yeni yan sohbet",
+      sideEarlier: "Önceki yan sohbetler",
       sideReopen: "“{title}” yeniden aç",
       activity: "Etkinlik",
       activityDescription: "Asistanın bu sohbette çalıştırdıkları",
       activityEmpty: "Bu sohbette henüz araç etkinliği yok",
       activityRunning: "Çalışıyor",
+      activityFailed: "{count} başarısız",
       activityFinished: "{count} tamamlandı",
       activityClear: "Tamamlananları temizle",
       edits: "Düzenlemeler",
@@ -319,6 +321,7 @@ export const tr = {
       unmute: "Sekmenin sesini aç",
       close: "Kapat",
       closeRight: "Sağdaki sekmeleri kapat",
+      reopenClosed: "Kapatılan sekmeyi yeniden aç",
       pageOptions: "Sayfa seçenekleri",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const tr = {
     },
     tools: "Araçlar",
     recents: "Son Kullanılanlar",
-    website: "Web sitesi",
     recentNewer: "Daha yeni",
     recentOlder: "Daha eski",
     openExternal: "Sistem tarayıcısında aç",
@@ -718,6 +720,8 @@ export const tr = {
         "{host}, ziyaretçilerden insan olduklarını kanıtlamalarını istiyor; uygulama içi görünüm bunu burada yapamaz. Bunun yerine tarayıcınızda açın.",
       botCheckDescriptionWeb:
         "{host}, ziyaretçilerden insan olduklarını kanıtlamalarını istiyor; uygulama içi görünüm bunu burada yapamaz. Tarayıcınızda veya sayfayı açabilen {app} uygulamasında açın.",
+      tooLargeTitle: "Burada açmak için çok büyük",
+      tooLargeDescription: "{host}, bu görünümün açabileceği en yüksek boyut olan {limit} sınırından fazlasını gönderdi. Bunun yerine tarayıcınızda açın.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Bu sayfa bir formdan geldi. Yeniden yüklemek formu tekrar gönderir ve yaptığı işlemi yineleyebilir.",
@@ -2107,6 +2111,10 @@ export const tr = {
         newBrowserTab: {
           label: "Yeni tarayıcı sekmesi",
           description: "Sohbetin yanındaki tarayıcıda yeni bir sekme açın",
+        },
+        reopenBrowserTab: {
+          label: "Kapatılan sekmeyi yeniden aç",
+          description: "Sohbetin yanındaki tarayıcıda kapattığınız son sekmeyi geri getirin",
         },
         toggleBrowserFullView: {
           label: "Tarayıcı tam görünümünü aç/kapat",
@@ -8109,6 +8117,7 @@ export const tr = {
       workIn: "Çalışma yeri",
       searchProjects: "Proje ara…",
       noMatches: "Eşleşme yok",
+      folderMissing: "Klasör bulunamadı",
       chooseProject: "Proje seç",
     },
     placeholder: "Bir şey sorun",
@@ -9516,6 +9525,10 @@ export const tr = {
       everywhere: "her eşleşme",
       more: "{count} satır daha. Tüm farkı görmek için dosyayı açın.",
       openFile: "Dosyayı aç",
+      allEdits: "Tüm düzenlemeler",
+      latestReply: "Son yanıt",
+      expandAll: "Tümünü genişlet",
+      collapseAll: "Tümünü daralt",
       showInChat: "Sohbette göster",
     },
     activity: {
@@ -9584,6 +9597,7 @@ export const tr = {
         group: "Arka plan görevleri {count} kez kontrol edildi",
       },
       tool: { done: "Kullanıldı: {subject}", running: "Kullanılıyor: {subject}…", group: "{subject} {count} kez kullanıldı" },
+      stopped: "durduruldu",
       side: "Yan sohbette yanıtlanıyor…",
       failed: {
         open: "Açılamadı: {subject}",

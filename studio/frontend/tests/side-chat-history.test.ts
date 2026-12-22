@@ -14,7 +14,7 @@ import {
   storedSideChats,
   useSideChatHistory,
 } from "../src/features/chat/stores/side-chat-history.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const reset = () => useSideChatHistory.setState({ sessions: [], open: {} });
 const save = (id: string, chat: string, at = Date.now()) => saveSideChat({ id, chat, title: id, updatedAt: at, repo: { messages: [] } });
@@ -90,4 +90,27 @@ test("a temporary chat's side chats stay in memory and never reach storage", () 
   assert.deepEqual(stored.sessions.map((session) => session.id), ["k1"]);
   // Tab bindings never reach localStorage: a new window restores no tabs to release them.
   assert.equal("open" in stored, false);
+});
+
+test("a side chat asked in a chat that turns temporary is taken back out of storage, and never put back", () => {
+  reset();
+  save("n1", "new:x");
+  saveSideChat({ id: "n1", chat: "new:x", title: "n1", updatedAt: 2, repo: { messages: [] }, temporary: true });
+  assert.deepEqual(storedSideChats(useSideChatHistory.getState()).sessions, []);
+  assert.deepEqual(closed("new:x"), ["n1"]);
+  const side = readSrc("features/chat/components/side-chat.tsx");
+  assert.match(side, /if \(temporary \|\| !state\.incognito \|\| !shown\(\) \|\| mainThreadMessages\(\)\.length > 0\) return;\s*temporary = true;/);
+  assert.doesNotMatch(side, /temporary = (false|state\.incognito)/);
+  // Its words stay out of the tab's saved title as well.
+  assert.match(side, /const title = temporary \? "" : threadTitle\(/);
+});
+
+test("an earlier side chat says how long ago it was, and nothing within its first minute", async () => {
+  registerBundlerResolver();
+  const { timeAgo } = await import("../src/features/chat/lib/time-ago.ts");
+  const now = 1_000 * 86_400_000;
+  assert.equal(timeAgo("en", now - 5_000, now), "");
+  assert.equal(timeAgo("en", now - 5 * 60_000, now), "5 min. ago");
+  assert.equal(timeAgo("en", now - 3 * 3_600_000, now), "3 hr. ago");
+  assert.equal(timeAgo("en", now - 49 * 3_600_000, now), "2 days ago");
 });

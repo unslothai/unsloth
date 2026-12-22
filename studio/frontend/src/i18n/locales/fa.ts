@@ -247,7 +247,6 @@ export const fa = {
       openInPanel: "باز کردن در پنل کناری",
       openPanel: "باز کردن پنل کناری",
       closePanel: "بستن پنل کناری",
-      searchPlaceholder: "جستجوی فایل‌ها یا وارد کردن نشانی URL",
       runSettings: "تنظیمات اجرا",
       runSettingsDescription: "مدل، نمونه‌برداری و پرامپت سیستم",
       suggestions: "پیشنهادها",
@@ -269,11 +268,14 @@ export const fa = {
       openResearchDescription: "نمایش پژوهش عمیق در این پنل هنگام شروع",
       side: "گفتگوی کناری",
       sideDescription: "دربارهٔ این گفتگو بپرسید بی‌آنکه چیزی به آن اضافه شود",
+      sideNew: "گفتگوی کناری جدید",
+      sideEarlier: "گفتگوهای کناری قبلی",
       sideReopen: "باز کردن دوبارهٔ «{title}»",
       activity: "فعالیت",
       activityDescription: "آنچه دستیار در این گفتگو اجرا کرد",
       activityEmpty: "هنوز فعالیت ابزاری در این گفتگو نیست",
       activityRunning: "در حال اجرا",
+      activityFailed: "{count} ناموفق",
       activityFinished: "{count} پایان‌یافته",
       activityClear: "پاک کردن پایان‌یافته‌ها",
       edits: "ویرایش‌ها",
@@ -319,6 +321,7 @@ export const fa = {
       unmute: "باصدا کردن زبانه",
       close: "بستن",
       closeRight: "بستن زبانه‌های سمت راست",
+      reopenClosed: "باز کردن دوبارهٔ زبانهٔ بسته‌شده",
       pageOptions: "گزینه‌های صفحه",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const fa = {
     },
     tools: "ابزارها",
     recents: "اخیر",
-    website: "وب‌سایت",
     recentNewer: "جدیدتر",
     recentOlder: "قدیمی‌تر",
     openExternal: "باز کردن در مرورگر سیستم",
@@ -717,6 +719,8 @@ export const fa = {
         "{host} از بازدیدکنندگان می‌خواهد ثابت کنند انسان هستند، که نمای درون‌برنامه‌ای اینجا قادر به انجام آن نیست. به‌جای آن، صفحه را در مرورگر خود باز کنید.",
       botCheckDescriptionWeb:
         "{host} از بازدیدکنندگان می‌خواهد ثابت کنند انسان هستند، که نمای درون‌برنامه‌ای اینجا قادر به انجام آن نیست. صفحه را در مرورگر خود، یا در {app} که می‌تواند آن را باز کند، باز کنید.",
+      tooLargeTitle: "برای باز شدن در اینجا بیش از حد بزرگ است",
+      tooLargeDescription: "{host} بیش از {limit} فرستاد که بیشترین مقداری است که این نما می‌تواند باز کند. آن را در مرورگر خود باز کنید.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "این صفحه از یک فرم آمده است. بارگذاری دوبارهٔ آن فرم را دوباره ارسال می‌کند و ممکن است کاری را که انجام داده تکرار کند.",
@@ -2100,6 +2104,10 @@ export const fa = {
         newBrowserTab: {
           label: "زبانهٔ جدید مرورگر",
           description: "باز کردن زبانهٔ جدید در مرورگر کنار گفتگو",
+        },
+        reopenBrowserTab: {
+          label: "باز کردن دوبارهٔ زبانهٔ بسته‌شده",
+          description: "بازگرداندن آخرین زبانه‌ای که در مرورگر کنار گفتگو بستید",
         },
         toggleBrowserFullView: {
           label: "تغییر حالت نمای کامل مرورگر",
@@ -8083,6 +8091,7 @@ export const fa = {
       workIn: "کار در",
       searchProjects: "جستجوی پروژه‌ها…",
       noMatches: "موردی پیدا نشد",
+      folderMissing: "پوشه پیدا نشد",
       chooseProject: "انتخاب پروژه",
     },
     placeholder: "هر چیزی بپرسید",
@@ -9488,6 +9497,10 @@ export const fa = {
       everywhere: "همهٔ موارد منطبق",
       more: "{count} خط دیگر. برای دیدن کل تفاوت، فایل را باز کنید.",
       openFile: "باز کردن فایل",
+      allEdits: "همهٔ ویرایش‌ها",
+      latestReply: "آخرین پاسخ",
+      expandAll: "باز کردن همه",
+      collapseAll: "جمع کردن همه",
       showInChat: "نمایش در گفتگو",
     },
     activity: {
@@ -9556,6 +9569,7 @@ export const fa = {
         group: "کارهای پس‌زمینه {count} بار بررسی شد",
       },
       tool: { done: "از {subject} استفاده شد", running: "در حال استفاده از {subject}…", group: "{count} بار از {subject} استفاده شد" },
+      stopped: "متوقف شد",
       side: "در حال پاسخ در گفتگوی کناری…",
       failed: {
         open: "باز کردن {subject} ممکن نشد",

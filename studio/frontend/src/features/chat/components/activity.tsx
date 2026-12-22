@@ -2,23 +2,41 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { findChatOutputTarget } from "@/components/assistant-ui/chat-output-target";
 import { requestJumpToMessage } from "@/components/assistant-ui/message-jump";
+import { CodeSourceView } from "@/components/code-source-view";
+import { DiffView } from "@/components/diff-view";
 import { Spinner } from "@/components/ui/spinner";
 import { useBrowserStore } from "@/features/browser";
-import { SurfaceHeader } from "@/features/browser/surface-tab";
+import { KIND_ICONS as FILE_ICONS } from "@/features/library";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { formatWorkedFor } from "@/lib/format-worked-for";
+import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import {
-  Activity01Icon,
   Alert02Icon,
+  Brain03Icon,
+  BubbleChatIcon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
+  CodeIcon,
+  ComputerTerminal01Icon,
+  Edit03Icon,
+  HelpCircleIcon,
+  InternetIcon,
+  LibrariesIcon,
+  Scroll01Icon,
+  StopCircleIcon,
+  Telescope02Icon,
+  ViewIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ReactNode,
   useCallback,
@@ -28,14 +46,16 @@ import {
 } from "react";
 import { create } from "zustand";
 import {
-  type ActivityState,
+  type ActivityKind,
   type ActivityTranslate,
   type ToolActivity,
+  type ToolDetail,
   arrangeActivity,
   chatToolActivity,
   describeActivity,
   describeGroup,
   groupActivity,
+  toolDetail,
 } from "../lib/activity";
 import type { TaskItem } from "../lib/task-list";
 import { useChatActive } from "../runtime-provider";
@@ -44,15 +64,19 @@ import {
   terminalResearchStatuses,
   useResearchRunStore,
 } from "../stores/research-run-store";
+import { RowAction } from "./edits";
 import { useSideChatRunning } from "./side-chat";
-import { PlanSection, useTaskList } from "./task-list";
+import { PlanSection, useTaskList, useTaskListRunning } from "./task-list";
 
 export type ActivityEntry = Pick<
   ToolActivity,
-  "id" | "kind" | "subject" | "action" | "files" | "delta" | "state"
+  "id" | "kind" | "subject" | "path" | "action" | "files" | "delta" | "state"
 > & {
+  tool?: string;
   text?: string;
   open: () => void;
+  /** Read when the row is opened; without it a click goes straight to open. */
+  detail?: () => ToolDetail | null;
 };
 type Item = ActivityEntry;
 
@@ -61,7 +85,9 @@ const useToolActivityStore = create<{ items: ToolActivity[] }>(() => ({
 }));
 const useClearedStore = create<{
   cleared: Record<string, ReadonlySet<string>>;
-}>(() => ({ cleared: {} }));
+  /** Whether each chat's finished list is open, once the reader has said. */
+  unfolded: Record<string, boolean>;
+}>(() => ({ cleared: {}, unfolded: {} }));
 const NONE: ReadonlySet<string> = new Set();
 
 export function useToolsRunning(): boolean {
@@ -90,7 +116,13 @@ export function useHasToolActivity(): boolean {
   return useToolActivityStore((state) => state.items.length > 0);
 }
 
+let readPart: (messageId: string, part: number) => unknown = () => null;
+
+// When this page first saw a call running: the transcript does not record it.
+const firstSeen = new Map<string, number>();
+
 export function ActivityBridge() {
+  const aui = useAui();
   // A string, so streamed text that adds no call does not re-render.
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
@@ -99,48 +131,170 @@ export function ActivityBridge() {
   // Compare keeps this runtime mounted behind it; its hidden chat's calls must not show there.
   const shown = useChatActive();
   useEffect(() => {
-    useToolActivityStore.setState({
-      items: shown ? (JSON.parse(serialized) as ToolActivity[]) : [],
-    });
+    const items = shown ? (JSON.parse(serialized) as ToolActivity[]) : [];
+    const running = new Set(
+      items.filter((item) => item.state === "running").map((item) => item.id),
+    );
+    for (const id of firstSeen.keys())
+      if (!running.has(id)) firstSeen.delete(id);
+    for (const id of running)
+      if (!firstSeen.has(id)) firstSeen.set(id, Date.now());
+    useToolActivityStore.setState({ items });
   }, [serialized, shown]);
+  useEffect(() => {
+    if (!shown) return;
+    const read = (messageId: string, part: number) =>
+      aui
+        .thread()
+        .getState()
+        .messages.find((message) => message.id === messageId)?.content[part];
+    readPart = read;
+    return () => {
+      if (readPart === read) readPart = () => null;
+    };
+  }, [aui, shown]);
   useEffect(() => () => useToolActivityStore.setState({ items: [] }), []);
   return null;
 }
 
-function StateIcon({ state }: { state: ActivityState }) {
-  if (state === "running") return <Spinner className="size-4 shrink-0" />;
+/** The same icons the chat's own tool cards use. */
+const KIND_ICONS: Partial<Record<ActivityKind, IconSvgElement>> = {
+  search: InternetIcon,
+  read: InternetIcon,
+  browse: InternetIcon,
+  browser: CursorInWindowIcon,
+  edit: Edit03Icon,
+  create: FILE_ICONS.document,
+  python: CodeIcon,
+  terminal: ComputerTerminal01Icon,
+  image: FILE_ICONS.image,
+  video: FILE_ICONS.video,
+  canvas: FILE_ICONS.web,
+  look: ViewIcon,
+  docs: LibrariesIcon,
+  research: Telescope02Icon,
+  skill: Scroll01Icon,
+  remember: Brain03Icon,
+  forget: Brain03Icon,
+  ask: HelpCircleIcon,
+  background: Clock01Icon,
+};
+
+function StateIcon({ item }: { item: Pick<Item, "kind" | "state"> }) {
+  if (item.state === "running") return <Spinner className="size-4 shrink-0" />;
+  let icon = KIND_ICONS[item.kind] ?? CheckmarkCircle02Icon;
+  if (item.state === "failed") icon = Alert02Icon;
+  else if (item.state === "stopped") icon = StopCircleIcon;
   return (
     <HugeiconsIcon
-      icon={state === "failed" ? Alert02Icon : CheckmarkCircle02Icon}
-      strokeWidth={1.5}
+      icon={icon}
+      strokeWidth={1.75}
       className={cn(
         "size-4 shrink-0",
-        state === "failed" ? "text-destructive" : "text-muted-foreground",
+        item.state === "failed" ? "text-destructive" : "text-muted-foreground",
       )}
     />
   );
 }
 
 const ROW =
-  "group/row relative flex items-center rounded-md transition-colors hover:bg-accent";
+  "group/row relative flex items-center rounded-full transition-colors hover:bg-accent";
 const ROW_BUTTON =
-  "flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
+  "peer flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
+
+function Elapsed({ id }: { id: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const since = firstSeen.get(id);
+  const seconds = since === undefined ? 0 : Math.floor((now - since) / 1000);
+  if (seconds < 1) return null;
+  return (
+    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+      {formatWorkedFor(seconds)}
+    </span>
+  );
+}
+
+function Detail({ item }: { item: Item }) {
+  // Read once per open: a finished call does not change, and a running one has no output yet.
+  const [detail] = useState(() => item.detail?.() ?? null);
+  if (!detail) return null;
+  const { input, output } = detail;
+  const receipt =
+    (item.kind === "edit" || item.kind === "create") &&
+    item.state === "done" &&
+    /^@@ /m.test(output);
+  return (
+    <div
+      dir="ltr"
+      data-activity-detail=""
+      className="mt-0.5 mb-2 flex flex-col gap-1.5"
+    >
+      {input && !receipt ? (
+        <div className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2">
+          <CodeSourceView
+            code={input.text}
+            language={input.language}
+            className="h-auto overflow-visible [&_[data-streamdown=code-block-header]]:hidden"
+          />
+        </div>
+      ) : null}
+      {receipt ? (
+        <div className="max-h-80 overflow-auto rounded-sm bg-muted/50">
+          <DiffView diff={output} name={item.subject} className="py-0" />
+        </div>
+      ) : output ? (
+        <pre className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground/80 select-text">
+          {output}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
 
 function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const text = item.text ?? describeActivity(item, tr);
+  const expandable = Boolean(item.detail);
   return (
-    <li className={ROW}>
-      <button type="button" onClick={item.open} className={ROW_BUTTON}>
-        <StateIcon state={item.state} />
-        <span
-          dir="auto"
-          className={cn(
-            "min-w-0 flex-1 truncate text-sm",
-            item.state === "failed" ? "text-destructive" : "text-foreground",
-          )}
+    <li className="flex flex-col" data-activity-row={item.state}>
+      <div className={ROW}>
+        <button
+          type="button"
+          aria-expanded={expandable ? open : undefined}
+          onClick={expandable ? () => setOpen(!open) : item.open}
+          onMouseEnter={titleWhenCut(text)}
+          className={ROW_BUTTON}
         >
-          {item.text ?? describeActivity(item, tr)}
-        </span>
-      </button>
+          <StateIcon item={item} />
+          <span
+            dir="auto"
+            className={cn(
+              // text-left: dir only orders the words, or a right-to-left line leaves its icon.
+              "min-w-0 flex-1 truncate text-left text-sm",
+              item.state === "failed" && "text-destructive",
+              item.state === "stopped" && "text-muted-foreground",
+            )}
+          >
+            {text}
+          </span>
+          {item.state === "running" ? <Elapsed id={item.id} /> : null}
+        </button>
+        {expandable ? (
+          <div className="absolute inset-y-0 end-1.5 flex items-center rounded-full bg-accent opacity-0 transition-opacity peer-focus-visible:opacity-100 focus-within:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:bg-transparent [@media(any-pointer:coarse)]:opacity-100">
+            <RowAction
+              icon={BubbleChatIcon}
+              label={t("chatExtras.edits.showInChat")}
+              onClick={item.open}
+            />
+          </div>
+        ) : null}
+      </div>
+      {open ? <Detail item={item} /> : null}
     </li>
   );
 }
@@ -155,6 +309,7 @@ function GroupRow({
   locale: string;
 }) {
   const [open, setOpen] = useState(false);
+  const text = describeGroup(items, tr, locale);
   return (
     <li className="flex flex-col">
       <div className={ROW}>
@@ -162,14 +317,15 @@ function GroupRow({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
+          onMouseEnter={titleWhenCut(text)}
           className={ROW_BUTTON}
         >
-          <StateIcon state="done" />
+          <StateIcon item={items[0] as Item} />
           <span
             dir="auto"
-            className="min-w-0 flex-1 truncate text-sm text-foreground"
+            className="min-w-0 flex-1 truncate text-left text-sm text-foreground"
           >
-            {describeGroup(items, tr, locale)}
+            {text}
           </span>
           <HugeiconsIcon
             icon={open ? ChevronDownStandardIcon : ChevronRightStandardIcon}
@@ -206,7 +362,15 @@ function useActivityItems(chat: string): Item[] {
   return useMemo(() => {
     const items: Item[] = tools.map((tool) => ({
       ...tool,
-      open: () => requestJumpToMessage(tool.messageId),
+      open: () =>
+        requestJumpToMessage(tool.messageId, (message) =>
+          findChatOutputTarget(message, {
+            partIndex: tool.part,
+            toolCallId: tool.callId,
+            edited: true,
+          }),
+        ),
+      detail: () => toolDetail(readPart(tool.messageId, tool.part)),
     }));
     if (runId && runStatus) {
       items.push({
@@ -257,6 +421,7 @@ export function ActivityPanel() {
       calls={useActivityItems(chat)}
       plan={useTaskList()}
       clearKey={chat}
+      planRunning={useTaskListRunning()}
     />
   );
 }
@@ -265,15 +430,23 @@ export function ActivityView({
   calls: items,
   plan,
   clearKey: chat,
+  planRunning = true,
 }: {
   calls: readonly ActivityEntry[];
   plan: readonly TaskItem[] | null;
   clearKey: string;
+  planRunning?: boolean;
 }) {
   const t = useT();
   const cleared = useClearedStore((state) => state.cleared[chat]) ?? NONE;
-  const [showFinished, setShowFinished] = useState(false);
-  const { running, finished } = arrangeActivity(items, cleared);
+  const { running, finished, failed } = arrangeActivity(items, cleared);
+  // With nothing running, the finished steps are all there is to see.
+  const showFinished =
+    useClearedStore((state) => state.unfolded[chat]) ?? running.length === 0;
+  const setShowFinished = (shown: boolean) =>
+    useClearedStore.setState((state) => ({
+      unfolded: { ...state.unfolded, [chat]: shown },
+    }));
   const tr = useActivityTranslate();
   const locale = useLocale();
   if (!plan && running.length === 0 && finished.length === 0) {
@@ -285,13 +458,8 @@ export function ActivityView({
   }
   return (
     <div className="flex size-full min-h-0 flex-col bg-background">
-      <SurfaceHeader
-        icon={Activity01Icon}
-        title={t("browser.surfaces.activity")}
-        subtitle={t("browser.surfaces.activityDescription")}
-      />
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 py-3">
-        {plan ? <PlanSection items={plan} /> : null}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 py-3">
+        {plan ? <PlanSection items={plan} running={planRunning} /> : null}
         {running.length > 0 ? (
           <Section title={t("browser.surfaces.activityRunning")}>
             <ul className="flex flex-col">
@@ -310,7 +478,7 @@ export function ActivityView({
                 onClick={() => setShowFinished(!showFinished)}
                 className={cn(
                   GROUP_LABEL,
-                  "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-1 text-start transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full py-1 text-start transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 )}
               >
                 <HugeiconsIcon
@@ -325,6 +493,11 @@ export function ActivityView({
                 {t("browser.surfaces.activityFinished", {
                   count: finished.length,
                 })}
+                {failed > 0 ? (
+                  <span className="text-destructive">
+                    · {t("browser.surfaces.activityFailed", { count: failed })}
+                  </span>
+                ) : null}
               </button>
               <button
                 type="button"

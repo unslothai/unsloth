@@ -25,6 +25,7 @@ import {
   CircleIcon,
   Copy01Icon,
   Download01Icon,
+  PauseCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -40,15 +41,21 @@ import {
 } from "../lib/task-list";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
-const useTaskListStore = create<{ items: TaskItem[] | null }>(() => ({
-  items: null,
-}));
+const useTaskListStore = create<{
+  items: TaskItem[] | null;
+  running: boolean;
+}>(() => ({ items: null, running: false }));
 
 export function useTaskList(): TaskItem[] | null {
   return useTaskListStore((state) => state.items);
 }
 
+export function useTaskListRunning(): boolean {
+  return useTaskListStore((state) => state.running);
+}
+
 export function TaskListBridge() {
+  const running = useAuiState(({ thread }) => thread.isRunning);
   // A string, so a streamed token that leaves the list alone does not re-render.
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
@@ -61,13 +68,27 @@ export function TaskListBridge() {
       items: shown ? (JSON.parse(serialized) as TaskItem[] | null) : null,
     });
   }, [serialized, shown]);
+  useEffect(() => useTaskListStore.setState({ running }), [running]);
   useEffect(() => () => useTaskListStore.setState({ items: null }), []);
   return null;
 }
 
-function StepIcon({ status }: { status: TaskItem["status"] }) {
-  if (status === "in_progress")
+/** `running` false: the turn ended mid-step, so the step it was on waits rather than spins. */
+function StepIcon({
+  status,
+  running,
+}: { status: TaskItem["status"]; running: boolean }) {
+  if (status === "in_progress" && running)
     return <Spinner className="size-3.5 shrink-0" />;
+  if (status === "in_progress")
+    return (
+      <HugeiconsIcon
+        icon={PauseCircleIcon}
+        strokeWidth={1.75}
+        data-step-paused=""
+        className="size-3.5 shrink-0 text-foreground"
+      />
+    );
   return (
     <HugeiconsIcon
       icon={status === "completed" ? CheckmarkCircle02Icon : CircleIcon}
@@ -82,8 +103,9 @@ function StepIcon({ status }: { status: TaskItem["status"] }) {
 
 function TaskSteps({
   items,
+  running,
   className,
-}: { items: readonly TaskItem[]; className?: string }) {
+}: { items: readonly TaskItem[]; running: boolean; className?: string }) {
   return (
     <ol className={cn("flex flex-col", className)}>
       {items.map((item, index) => (
@@ -98,7 +120,7 @@ function TaskSteps({
           )}
         >
           <span className="flex h-5 items-center">
-            <StepIcon status={item.status} />
+            <StepIcon status={item.status} running={running} />
           </span>
           <span dir="auto" className="min-w-0 flex-1 break-words">
             {item.step}
@@ -121,7 +143,12 @@ function HeaderAction({
   return (
     <Tooltip>
       <TooltipPrimitive.Trigger asChild={true}>
-        <button type="button" aria-label={label} onClick={onClick} className={CHAT_FILE_ICON_BUTTON}>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={onClick}
+          className={CHAT_FILE_ICON_BUTTON}
+        >
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
         </button>
       </TooltipPrimitive.Trigger>
@@ -136,9 +163,12 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const reset = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (reset.current) clearTimeout(reset.current);
-  }, []);
+  useEffect(
+    () => () => {
+      if (reset.current) clearTimeout(reset.current);
+    },
+    [],
+  );
   const markdown = () => taskListMarkdown(items, t("browser.surfaces.plan"));
   const copy = async () => {
     if (!(await copyToClipboard(markdown()))) return;
@@ -147,14 +177,24 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
     reset.current = setTimeout(() => setCopied(false), 1500);
   };
   const save = () =>
-    downloadFile(markdown(), "to-dos.md", "text/markdown;charset=utf-8").catch((error) => {
-      if (!isDownloadCancelled(error)) toast.error(t("browser.surfaces.planSaveFailed"));
-    });
+    downloadFile(markdown(), "to-dos.md", "text/markdown;charset=utf-8").catch(
+      (error) => {
+        if (!isDownloadCancelled(error))
+          toast.error(t("browser.surfaces.planSaveFailed"));
+      },
+    );
   return (
-    <div className="-me-1.5 flex shrink-0 items-center gap-0.5" data-plan-actions="">
+    <div
+      className="-me-1.5 flex shrink-0 items-center gap-0.5"
+      data-plan-actions=""
+    >
       <HeaderAction
         icon={copied ? Tick02Icon : Copy01Icon}
-        label={copied ? t("browser.surfaces.planCopied") : t("browser.surfaces.planCopy")}
+        label={
+          copied
+            ? t("browser.surfaces.planCopied")
+            : t("browser.surfaces.planCopy")
+        }
         onClick={() => void copy()}
       />
       <HeaderAction
@@ -166,36 +206,41 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
   );
 }
 
-export function PlanSection({ items }: { items: readonly TaskItem[] }) {
+export function PlanSection({
+  items,
+  running,
+}: { items: readonly TaskItem[]; running: boolean }) {
   const t = useT();
   const progress = taskProgress(items);
   return (
-    <section data-activity-plan="" className="flex flex-col gap-1.5 px-3">
+    <section data-activity-plan="" className="group/plan flex flex-col px-3">
       <div className="flex items-center gap-2">
         <h3 className="min-w-0 flex-1 truncate text-ui-12 font-medium text-muted-foreground">
-          {t("browser.surfaces.plan")}
-          <span className="ms-2 tabular-nums">
-            {t("browser.surfaces.tasksProgress", { done: progress.done, total: progress.total })}
+          {t("browser.surfaces.plan")}{" "}
+          <span className="ms-1 tabular-nums">
+            {t("browser.surfaces.tasksProgress", {
+              done: progress.done,
+              total: progress.total,
+            })}
           </span>
         </h3>
-        <PlanActions items={items} />
+        <div className="opacity-0 transition-opacity group-hover/plan:opacity-100 focus-within:opacity-100 [@media(any-pointer:coarse)]:opacity-100">
+          <PlanActions items={items} />
+        </div>
       </div>
-      <div aria-hidden={true} className="h-1.5 overflow-hidden rounded-full bg-muted">
-        <div
-          className="h-full rounded-full bg-primary transition-[width] duration-500"
-          style={{ width: `${(progress.done / progress.total) * 100}%` }}
-        />
-      </div>
-      <TaskSteps items={items} />
+      <TaskSteps items={items} running={running} />
     </section>
   );
 }
 
 export function TaskListPanel() {
-  return <TodosView steps={useTaskList()} />;
+  return <TodosView steps={useTaskList()} running={useTaskListRunning()} />;
 }
 
-export function TodosView({ steps: items }: { steps: readonly TaskItem[] | null }) {
+export function TodosView({
+  steps: items,
+  running = true,
+}: { steps: readonly TaskItem[] | null; running?: boolean }) {
   const t = useT();
   if (!items) {
     return (
@@ -227,7 +272,7 @@ export function TodosView({ steps: items }: { steps: readonly TaskItem[] | null 
             style={{ width: `${(progress.done / progress.total) * 100}%` }}
           />
         </div>
-        <TaskSteps items={items} />
+        <TaskSteps items={items} running={running} />
       </div>
     </div>
   );
@@ -239,12 +284,12 @@ function TaskListGlyph(props: { className?: string }) {
 
 export const TaskListToolUI: ToolCallMessagePartComponent<{
   todos?: unknown;
-}> = ({ args, status }) => {
+}> = ({ args, status, toolCallId }) => {
   const t = useT();
   const items = parseTaskList(args);
   const progress = items ? taskProgress(items) : null;
   return (
-    <ToolFallbackRoot>
+    <ToolFallbackRoot data-chat-tool-call={toolCallId}>
       <ToolFallbackTrigger
         toolName={t("browser.surfaces.plan")}
         status={status}
@@ -259,7 +304,9 @@ export const TaskListToolUI: ToolCallMessagePartComponent<{
         }
       />
       <ToolFallbackContent>
-        {items ? <TaskSteps items={items} /> : null}
+        {items ? (
+          <TaskSteps items={items} running={status?.type === "running"} />
+        ) : null}
       </ToolFallbackContent>
     </ToolFallbackRoot>
   );

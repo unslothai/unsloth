@@ -248,7 +248,6 @@ export const es419 = {
       openInPanel: "Abrir en el panel lateral",
       openPanel: "Abrir panel lateral",
       closePanel: "Cerrar panel lateral",
-      searchPlaceholder: "Busca archivos o ingresa una URL",
       runSettings: "Configuración de ejecución",
       runSettingsDescription: "Modelo, muestreo y prompt del sistema",
       suggestions: "Sugerencias",
@@ -270,11 +269,14 @@ export const es419 = {
       openResearchDescription: "Mostrar una investigación profunda en este panel cuando empiece",
       side: "Chat lateral",
       sideDescription: "Pregunta sobre este chat sin agregar nada",
+      sideNew: "Nuevo chat lateral",
+      sideEarlier: "Chats laterales anteriores",
       sideReopen: "Volver a abrir «{title}»",
       activity: "Actividad",
       activityDescription: "Lo que el asistente ejecutó en este chat",
       activityEmpty: "Todavía no hay actividad de herramientas en este chat",
       activityRunning: "En curso",
+      activityFailed: "{count} con error",
       activityFinished: "{count} terminadas",
       activityClear: "Borrar terminadas",
       edits: "Ediciones",
@@ -320,6 +322,7 @@ export const es419 = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
+      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -340,7 +343,6 @@ export const es419 = {
     },
     tools: "Herramientas",
     recents: "Recientes",
-    website: "Sitio web",
     recentNewer: "Más recientes",
     recentOlder: "Más antiguos",
     openExternal: "Abrir en el navegador del sistema",
@@ -721,6 +723,8 @@ export const es419 = {
         "{host} pide a los visitantes que demuestren que son personas, y la vista de la aplicación no puede hacerlo aquí. Ábrelo en tu navegador.",
       botCheckDescriptionWeb:
         "{host} pide a los visitantes que demuestren que son personas, y la vista de la aplicación no puede hacerlo aquí. Ábrelo en tu navegador o en {app}, que sí puede abrirlo.",
+      tooLargeTitle: "Demasiado grande para abrirlo aquí",
+      tooLargeDescription: "{host} envió más de {limit}, el máximo que esta vista puede abrir. Ábrelo en tu navegador.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Esta página proviene de un formulario. Volver a cargarla envía el formulario de nuevo, lo que podría repetir lo que hizo.",
@@ -2121,6 +2125,10 @@ export const es419 = {
         newBrowserTab: {
           label: "Nueva pestaña del navegador",
           description: "Abrir una pestaña nueva en el navegador junto al chat",
+        },
+        reopenBrowserTab: {
+          label: "Volver a abrir la pestaña cerrada",
+          description: "Recuperar la última pestaña que cerraste en el navegador junto al chat",
         },
         toggleBrowserFullView: {
           label: "Alternar vista completa del navegador",
@@ -8207,6 +8215,7 @@ export const es419 = {
       workIn: "Trabajar en",
       searchProjects: "Buscar proyectos…",
       noMatches: "Sin resultados",
+      folderMissing: "No se encontró la carpeta",
       chooseProject: "Elegir proyecto",
     },
     placeholder: "Pregunta lo que quieras",
@@ -9621,6 +9630,10 @@ export const es419 = {
       everywhere: "cada coincidencia",
       more: "{count} líneas más. Abre el archivo para ver el diff completo.",
       openFile: "Abrir archivo",
+      allEdits: "Todas las ediciones",
+      latestReply: "Última respuesta",
+      expandAll: "Expandir todo",
+      collapseAll: "Contraer todo",
       showInChat: "Mostrar en el chat",
     },
     activity: {
@@ -9689,6 +9702,7 @@ export const es419 = {
         group: "Revisé tareas en segundo plano {count} veces",
       },
       tool: { done: "Usé {subject}", running: "Usando {subject}…", group: "Usé {subject} {count} veces" },
+      stopped: "detenido",
       side: "Respondiendo en el chat lateral…",
       failed: {
         open: "No se pudo abrir {subject}",

@@ -15,6 +15,9 @@ import {
   rememberRecentFolder,
   resolveTypedPath,
   splitBreadcrumb,
+  completeTyped,
+  namedEntry,
+  typedLookup,
   splitTypedPath,
 } from "../src/features/model-picker/components/model-selector/folder-browser-path.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -100,6 +103,11 @@ test("breadcrumbs cover POSIX and drive paths", () => {
     splitBreadcrumb("C:\\Users\\me").map((crumb) => crumb.value),
     ["C:/", "C:/Users", "C:/Users/me"],
   );
+  assert.deepEqual(splitBreadcrumb("\\\\nas\\code\\app\\src"), [
+    { label: "\\\\nas\\code", value: "\\\\nas\\code\\" },
+    { label: "app", value: "\\\\nas\\code\\app" },
+    { label: "src", value: "\\\\nas\\code\\app\\src" },
+  ]);
   assert.deepEqual(splitBreadcrumb(""), []);
 });
 
@@ -160,7 +168,7 @@ test("a navigation during New folder wins over the create response", () => {
   const source = readSrc(
     "features/model-picker/components/model-selector/folder-browser.tsx",
   );
-  const create = source.slice(source.indexOf("async function createFolder()"));
+  const create = source.slice(source.indexOf("async function createFolder("));
   const claim = create.indexOf("abortRef.current = ctrl;");
   const request = create.indexOf("await createBrowseFolder(");
   const guard = create.indexOf("if (ctrl.signal.aborted) return;");
@@ -191,4 +199,37 @@ test("the browser's Enter shortcuts never reach a parent dialog's save", () => {
   const enter = keys.slice(keys.indexOf('if (event.key === "Enter") {'));
   assert.ok(enter.indexOf("event.stopPropagation();") < enter.indexOf("handleConfirm();"));
   assert.match(source, /onKeyDown=\{\(event\) => \{\n\s*if \(event\.key === "Enter"\) event\.stopPropagation\(\);/);
+});
+
+test("a path lists its parent folder while its last name is typed", () => {
+  const cases: [string, string, string, string][] = [
+    ["/home/me", "~/pro", "~", "pro"],
+    ["/home/me", "~/code/", "~/code/", ""],
+    ["/home/me", "~", "~", ""],
+    ["/home/me", "..", "/home/me/..", ""],
+    ["/home/me", "src/ap", "/home/me/src", "ap"],
+    ["/home/me", "/sr", "/", "sr"],
+    ["C:\\Users", "D:\\Co", "D:\\", "Co"],
+    ["C:\\Users", "C:", "C:", ""],
+    ["C:\\Users", "\\\\nas\\code\\ap", "\\\\nas\\code", "ap"],
+  ];
+  for (const [current, text, parent, leaf] of cases)
+    assert.deepEqual(typedLookup(current, text), { parent, leaf }, text);
+});
+
+test("Tab completes a lone match, or as far as the matches agree", () => {
+  const names = ["Projects", "prototypes", "music"];
+  assert.equal(completeTyped("~/mu", names), "~/music/");
+  assert.equal(completeTyped("~/p", names), "~/Pro");
+  assert.equal(completeTyped("~/Pro", names), "~/Pro");
+  assert.equal(completeTyped("~/zz", names), "~/zz");
+  assert.equal(completeTyped("~/", names), "~/");
+  assert.equal(completeTyped("C:\\Users\\mu", names, true), "C:\\Users\\music\\");
+});
+
+test("a name typed in full opens the folder of exactly that name where two differ by case", () => {
+  const entries = [{ name: "App" }, { name: "app" }, { name: "docs" }];
+  assert.equal(namedEntry(entries, "app")?.name, "app");
+  assert.equal(namedEntry(entries, "DOCS")?.name, "docs");
+  assert.equal(namedEntry(entries, "do"), undefined);
 });

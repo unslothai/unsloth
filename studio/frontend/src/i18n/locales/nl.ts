@@ -247,7 +247,6 @@ export const nl = {
       openInPanel: "Openen in zijpaneel",
       openPanel: "Zijpaneel openen",
       closePanel: "Zijpaneel sluiten",
-      searchPlaceholder: "Zoek bestanden of voer een URL in",
       runSettings: "Uitvoerinstellingen",
       runSettingsDescription: "Model, sampling en systeemprompt",
       suggestions: "Suggesties",
@@ -269,11 +268,14 @@ export const nl = {
       openResearchDescription: "Toon diepgaand onderzoek in dit paneel zodra het begint",
       side: "Zijchat",
       sideDescription: "Vraag iets over deze chat zonder er iets aan toe te voegen",
+      sideNew: "Nieuwe zijchat",
+      sideEarlier: "Eerdere zijchats",
       sideReopen: "‘{title}’ opnieuw openen",
       activity: "Activiteit",
       activityDescription: "Wat de assistent in deze chat heeft uitgevoerd",
       activityEmpty: "Nog geen toolactiviteit in deze chat",
       activityRunning: "Bezig",
+      activityFailed: "{count} mislukt",
       activityFinished: "{count} klaar",
       activityClear: "Afgeronde wissen",
       edits: "Bewerkingen",
@@ -319,6 +321,7 @@ export const nl = {
       unmute: "Geluid van tabblad aan",
       close: "Sluiten",
       closeRight: "Tabbladen rechts sluiten",
+      reopenClosed: "Gesloten tabblad opnieuw openen",
       pageOptions: "Paginaopties",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const nl = {
     },
     tools: "Tools",
     recents: "Recent",
-    website: "Website",
     recentNewer: "Nieuwer",
     recentOlder: "Ouder",
     openExternal: "Openen in systeembrowser",
@@ -722,6 +724,8 @@ export const nl = {
         "{host} vraagt bezoekers te bewijzen dat ze een mens zijn, wat de weergave in de app hier niet kan. Open de site in plaats daarvan in je browser.",
       botCheckDescriptionWeb:
         "{host} vraagt bezoekers te bewijzen dat ze een mens zijn, wat de weergave in de app hier niet kan. Open de site in je browser of in {app}, dat de site wel kan openen.",
+      tooLargeTitle: "Te groot om hier te openen",
+      tooLargeDescription: "{host} stuurde meer dan {limit}, het maximum dat deze weergave kan openen. Open het in je browser.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Deze pagina is het resultaat van een formulier. Als je de pagina opnieuw laadt, wordt het formulier opnieuw verzonden, waardoor de actie mogelijk wordt herhaald.",
@@ -2126,6 +2130,10 @@ export const nl = {
         newBrowserTab: {
           label: "Nieuw browsertabblad",
           description: "Een nieuw tabblad openen in de browser naast de chat",
+        },
+        reopenBrowserTab: {
+          label: "Gesloten tabblad opnieuw openen",
+          description: "Het laatst gesloten tabblad terughalen in de browser naast de chat",
         },
         toggleBrowserFullView: {
           label: "Volledige browserweergave aan/uit",
@@ -8169,6 +8177,7 @@ export const nl = {
       workIn: "Werken in",
       searchProjects: "Projecten zoeken…",
       noMatches: "Geen resultaten",
+      folderMissing: "Map niet gevonden",
       chooseProject: "Project kiezen",
     },
     placeholder: "Vraag maar raak",
@@ -9592,6 +9601,10 @@ export const nl = {
       everywhere: "elke overeenkomst",
       more: "Nog {count} regels. Open het bestand om de hele diff te zien.",
       openFile: "Bestand openen",
+      allEdits: "Alle bewerkingen",
+      latestReply: "Laatste antwoord",
+      expandAll: "Alles uitvouwen",
+      collapseAll: "Alles invouwen",
       showInChat: "Tonen in chat",
     },
     activity: {
@@ -9660,6 +9673,7 @@ export const nl = {
         group: "{count} keer achtergrondtaken gecontroleerd",
       },
       tool: { done: "{subject} gebruikt", running: "{subject} gebruiken…", group: "{subject} {count} keer gebruikt" },
+      stopped: "gestopt",
       side: "Antwoorden in de zijchat…",
       failed: {
         open: "Kon {subject} niet openen",

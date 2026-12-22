@@ -39,9 +39,9 @@ test("Activity and To-dos render from plain data; the chat panels only feed them
   assert.match(todos, /downloadFile\(markdown\(\), "to-dos\.md"/);
   assert.match(
     todos,
-    /export function TodosView\(\{ steps: items \}: \{ steps: readonly TaskItem\[\] \| null \}\)/,
+    /export function TodosView\(\{\s*steps: items,\s*running = true,\s*\}: \{ steps: readonly TaskItem\[\] \| null; running\?: boolean \}\)/,
   );
-  assert.match(todos, /return <TodosView steps=\{useTaskList\(\)\} \/>;/);
+  assert.match(todos, /return <TodosView steps=\{useTaskList\(\)\} running=\{useTaskListRunning\(\)\} \/>;/);
 });
 
 test("the step list is named To-dos wherever it shows, in every language", async () => {

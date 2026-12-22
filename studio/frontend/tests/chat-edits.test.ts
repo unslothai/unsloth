@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   chatEdits as editsIn,
+  editsOfMessage,
   foldContext,
   lineDiff,
   unifiedDiff,
@@ -222,4 +223,61 @@ test("Edits is a project chat's view, and Files opens project files in a tab bes
     surfaces,
     /useTarget: \(given\) => \(useSurfaceHost\(given\)\.useHasEdits\(\) \? EDITS : null\),/,
   );
+});
+
+// _edit_file_receipt's output for an insertion above line 7 (studio/backend/core/inference/tools.py).
+const numbered = res(
+  [
+    "Edited ./app.py (1 replacement)",
+    "@@ -5,4 +5,5 @@",
+    " def total(df):",
+    "     x = 1",
+    "+    df = df.dropna()",
+    "     return df",
+    " ",
+  ].join("\n"),
+);
+
+test("an edit carries the line numbers its receipt reports, and none it cannot place", () => {
+  const header = (args: unknown, result: unknown) => {
+    const [file] = chatEdits(FOLDER, [
+      { id: "m1", content: [call("c1", "edit_file", args, result)] },
+    ]);
+    return file && unifiedDiff(file).split("\n").filter((line) => line.startsWith("@@"));
+  };
+  const change = edit("app.py", "    return df", "    df = df.dropna()\n    return df");
+  assert.deepEqual(header(change, numbered), ["@@ -7 +7 @@ edit 1"]);
+  // The call's own unchanged first line sits one line above the change.
+  assert.deepEqual(
+    header(edit("app.py", "    x = 1\n    return df", "    x = 1\n    df = df.dropna()\n    return df"), numbered),
+    ["@@ -6 +6 @@ edit 1"],
+  );
+  const two = { path: "app.py", edits: [...change.edits, { old_string: "a", new_string: "b" }] };
+  assert.deepEqual(header(two, numbered), ["@@ -7 +7 @@ edit 1", "@@ edit 1 @@"]);
+  // A receipt about some other line, or every match, places nothing.
+  assert.deepEqual(header(edit("app.py", "zzz", "yyy"), numbered), ["@@ edit 1 @@"]);
+  assert.deepEqual(
+    header(edit("app.py", "    return df", "    df = df.dropna()\n    return df", { replace_all: true }), numbered),
+    ["@@ edit 1, every match @@"],
+  );
+  assert.deepEqual(header(edit("new.py", "", "a\nb"), res("Created ./new.py (2 lines)")), ["@@ -1 +1 @@ edit 1"]);
+});
+
+test("a Windows file's line endings are not changes", () => {
+  const [file] = chatEdits(FOLDER, [
+    { id: "m1", content: [call("c1", "edit_file", edit("a.py", "one\r\ntwo\r\n", "one\nTWO\n"))] },
+  ]);
+  assert.deepEqual([file?.added, file?.removed], [1, 1]);
+});
+
+test("the latest reply's edits show with their own counts", () => {
+  const files = chatEdits(FOLDER, [
+    { id: "m1", content: [call("c1", "edit_file", edit("a.py", "", "1\n2\n")), call("c2", "edit_file", edit("b.py", "x", "y"))] },
+    { id: "m2", content: [call("c3", "edit_file", edit("a.py", "2", "3\n4"))] },
+  ]);
+  assert.deepEqual(
+    editsOfMessage(files, "m2").map((file) => [file.path, file.created, file.added, file.removed]),
+    [["a.py", false, 2, 1]],
+  );
+  assert.deepEqual(editsOfMessage(files, "gone"), []);
 });

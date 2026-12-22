@@ -247,7 +247,6 @@ export const uk = {
       openInPanel: "Відкрити на бічній панелі",
       openPanel: "Відкрити бічну панель",
       closePanel: "Закрити бічну панель",
-      searchPlaceholder: "Шукати файли або ввести URL",
       runSettings: "Параметри запуску",
       runSettingsDescription: "Модель, семплінг і системний промпт",
       suggestions: "Підказки",
@@ -269,11 +268,14 @@ export const uk = {
       openResearchDescription: "Показувати глибоке дослідження на цій панелі, коли воно починається",
       side: "Бічний чат",
       sideDescription: "Запитайте про цей чат, нічого до нього не додаючи",
+      sideNew: "Новий бічний чат",
+      sideEarlier: "Попередні бічні чати",
       sideReopen: "Відкрити знову «{title}»",
       activity: "Активність",
       activityDescription: "Що асистент запускав у цьому чаті",
       activityEmpty: "У цьому чаті ще немає активності інструментів",
       activityRunning: "Виконується",
+      activityFailed: "З помилкою: {count}",
       activityFinished: "Завершено: {count}",
       activityClear: "Очистити завершені",
       edits: "Правки",
@@ -319,6 +321,7 @@ export const uk = {
       unmute: "Увімкнути звук вкладки",
       close: "Закрити",
       closeRight: "Закрити вкладки праворуч",
+      reopenClosed: "Знову відкрити закриту вкладку",
       pageOptions: "Параметри сторінки",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const uk = {
     },
     tools: "Інструменти",
     recents: "Нещодавні",
-    website: "Вебсайт",
     recentNewer: "Новіші",
     recentOlder: "Старіші",
     openExternal: "Відкрити в системному браузері",
@@ -719,6 +721,8 @@ export const uk = {
         "{host} просить відвідувачів підтвердити, що вони люди, а вбудований перегляд тут цього не вміє. Натомість відкрийте сайт у своєму браузері.",
       botCheckDescriptionWeb:
         "{host} просить відвідувачів підтвердити, що вони люди, а вбудований перегляд тут цього не вміє. Відкрийте сайт у своєму браузері або в {app}, де він відкриється.",
+      tooLargeTitle: "Завеликий розмір, щоб відкрити тут",
+      tooLargeDescription: "{host} надіслав понад {limit}, а це межа для вбудованого перегляду. Відкрийте у своєму браузері.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Цю сторінку отримано з форми. Повторне завантаження знову надішле форму, що може повторити виконану дію.",
@@ -2120,6 +2124,10 @@ export const uk = {
         newBrowserTab: {
           label: "Нова вкладка браузера",
           description: "Відкрити нову вкладку в браузері поруч із чатом",
+        },
+        reopenBrowserTab: {
+          label: "Знову відкрити закриту вкладку",
+          description: "Повернути останню закриту вкладку в браузері поруч із чатом",
         },
         toggleBrowserFullView: {
           label: "Перемкнути повний вигляд браузера",
@@ -8155,6 +8163,7 @@ export const uk = {
       workIn: "Працювати в",
       searchProjects: "Пошук проєктів…",
       noMatches: "Нічого не знайдено",
+      folderMissing: "Папку не знайдено",
       chooseProject: "Вибрати проєкт",
     },
     placeholder: "Запитайте будь-що",
@@ -9565,6 +9574,10 @@ export const uk = {
       everywhere: "усі збіги",
       more: "Ще рядків: {count}. Відкрийте файл, щоб побачити весь diff.",
       openFile: "Відкрити файл",
+      allEdits: "Усі правки",
+      latestReply: "Остання відповідь",
+      expandAll: "Розгорнути все",
+      collapseAll: "Згорнути все",
       showInChat: "Показати в чаті",
     },
     activity: {
@@ -9633,6 +9646,7 @@ export const uk = {
         group: "Перевірок фонових завдань: {count}",
       },
       tool: { done: "Використано {subject}", running: "Використання {subject}…", group: "{subject}: використань {count}" },
+      stopped: "зупинено",
       side: "Відповідь у бічному чаті…",
       failed: {
         open: "Не вдалося відкрити {subject}",

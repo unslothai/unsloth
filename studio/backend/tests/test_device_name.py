@@ -34,10 +34,36 @@ def test_a_mac_uses_its_friendly_computer_name(monkeypatch):
     assert dn.device_name() == "Michael’s MacBook Pro"
 
 
-@pytest.mark.parametrize("node, expected", [("studio-box.local", "studio-box"), ("", None)])
+def test_linux_uses_its_pretty_hostname(monkeypatch, tmp_path):
+    info = tmp_path / "machine-info"
+    info.write_text(
+        'ICON_NAME=computer\nPRETTY_HOSTNAME="Michael\u2019s Lab Box"\n', encoding = "utf-8"
+    )
+    assert dn._linux_pretty_name(str(info)) == "Michael\u2019s Lab Box"
+    assert dn._linux_pretty_name(str(tmp_path / "missing")) is None
+
+
+def test_windows_prefers_the_full_hostname_over_the_short_netbios_name(monkeypatch):
+    monkeypatch.setattr(dn.sys, "platform", "win32")
+    monkeypatch.setattr(dn.os, "name", "nt")
+    monkeypatch.setenv("COMPUTERNAME", "MICHAELS-WORKST")
+    monkeypatch.setattr(dn.platform, "node", lambda: "Michaels-Workstation")
+    assert dn.device_name() == "Michaels-Workstation"
+    dn.device_name.cache_clear()
+    monkeypatch.setattr(dn.platform, "node", lambda: "")
+    monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
+    assert dn.device_name() == "MICHAELS-WORKST"
+
+
+# A container's generated id says nothing to a person, so the UI's own words show instead.
+@pytest.mark.parametrize(
+    "node, expected", [("studio-box.local", "studio-box"), ("", None), ("3f9a1c0b7de2", None)]
+)
 def test_the_hostname_is_the_fallback_without_local(monkeypatch, node, expected):
     monkeypatch.setattr(dn.sys, "platform", "linux")
     monkeypatch.setattr(dn.os, "name", "posix")
+    monkeypatch.setattr(dn, "_linux_pretty_name", lambda: None)
+    monkeypatch.delenv("COMPUTERNAME", raising = False)
     monkeypatch.setattr(dn.platform, "node", lambda: node)
     monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
     assert dn.device_name() == expected

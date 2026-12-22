@@ -414,7 +414,7 @@ export function SurfaceHeader({
           {subtitle ? (
             <p
               dir="auto"
-              className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground"
+              className="mt-0.5 line-clamp-2 break-words text-left text-xs text-muted-foreground"
             >
               {subtitle}
             </p>

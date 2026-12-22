@@ -3,7 +3,7 @@
 
 import {
   type SurfaceTarget,
-  browserPanelAvailable,
+  panelViewsAvailable,
   registerSurface,
   useBrowserStore,
 } from "@/features/browser";
@@ -18,7 +18,7 @@ import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
   CheckListIcon,
-  FileDiffIcon,
+  Edit03Icon,
   FolderLibraryIcon,
   MessageCirclePlusIcon,
   Telescope02Icon,
@@ -133,7 +133,7 @@ registerSurface("side", {
 const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
-  icon: FileDiffIcon,
+  icon: Edit03Icon,
   title: "browser.surfaces.edits",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
@@ -164,7 +164,7 @@ const openView = (target: SurfaceTarget) => () =>
 // Unclaimed off Chat, where the panel is not on screen, so the chord reaches the page.
 const viewShortcut = (available: boolean) => ({
   enabled: available,
-  claims: browserPanelAvailable,
+  claims: panelViewsAvailable,
 });
 
 function WorkspaceShortcuts() {

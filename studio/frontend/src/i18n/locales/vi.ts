@@ -247,7 +247,6 @@ export const vi = {
       openInPanel: "Mở trong bảng bên",
       openPanel: "Mở bảng bên",
       closePanel: "Đóng bảng bên",
-      searchPlaceholder: "Tìm tệp hoặc nhập URL",
       runSettings: "Cài đặt chạy",
       runSettingsDescription: "Mô hình, lấy mẫu và lời nhắc hệ thống",
       suggestions: "Gợi ý",
@@ -269,11 +268,14 @@ export const vi = {
       openResearchDescription: "Hiển thị nghiên cứu chuyên sâu trong bảng này khi bắt đầu",
       side: "Trò chuyện phụ",
       sideDescription: "Hỏi về cuộc trò chuyện này mà không thêm gì vào",
+      sideNew: "Trò chuyện phụ mới",
+      sideEarlier: "Các trò chuyện phụ trước",
       sideReopen: "Mở lại “{title}”",
       activity: "Hoạt động",
       activityDescription: "Những gì trợ lý đã chạy trong cuộc trò chuyện này",
       activityEmpty: "Chưa có hoạt động công cụ nào trong cuộc trò chuyện này",
       activityRunning: "Đang chạy",
+      activityFailed: "{count} thất bại",
       activityFinished: "{count} đã xong",
       activityClear: "Xóa mục đã xong",
       edits: "Chỉnh sửa",
@@ -319,6 +321,7 @@ export const vi = {
       unmute: "Bật tiếng thẻ",
       close: "Đóng",
       closeRight: "Đóng các thẻ bên phải",
+      reopenClosed: "Mở lại thẻ đã đóng",
       pageOptions: "Tùy chọn trang",
     },
     siteInfo: {
@@ -339,7 +342,6 @@ export const vi = {
     },
     tools: "Công cụ",
     recents: "Gần đây",
-    website: "Trang web",
     recentNewer: "Mới hơn",
     recentOlder: "Cũ hơn",
     openExternal: "Mở trong trình duyệt hệ thống",
@@ -719,6 +721,8 @@ export const vi = {
         "{host} yêu cầu khách truy cập chứng minh họ là người thật, điều mà chế độ xem trong ứng dụng không thể làm ở đây. Hãy mở trang trong trình duyệt của bạn.",
       botCheckDescriptionWeb:
         "{host} yêu cầu khách truy cập chứng minh họ là người thật, điều mà chế độ xem trong ứng dụng không thể làm ở đây. Hãy mở trang trong trình duyệt của bạn hoặc trong {app}, nơi có thể mở trang này.",
+      tooLargeTitle: "Quá lớn để mở tại đây",
+      tooLargeDescription: "{host} đã gửi hơn {limit}, mức tối đa mà chế độ xem này có thể mở. Hãy mở trong trình duyệt của bạn.",
       desktopApp: "Unsloth Desktop",
       resubmit:
         "Trang này được tạo từ một biểu mẫu. Tải lại trang sẽ gửi lại biểu mẫu, có thể lặp lại thao tác mà biểu mẫu đã thực hiện.",
@@ -2111,6 +2115,10 @@ export const vi = {
           label: "Thẻ trình duyệt mới",
           description:
             "Mở một thẻ mới trong trình duyệt bên cạnh cuộc trò chuyện",
+        },
+        reopenBrowserTab: {
+          label: "Mở lại thẻ đã đóng",
+          description: "Khôi phục thẻ bạn vừa đóng trong trình duyệt bên cạnh cuộc trò chuyện",
         },
         toggleBrowserFullView: {
           label: "Bật/tắt chế độ xem toàn bộ trình duyệt",
@@ -8109,6 +8117,7 @@ export const vi = {
       workIn: "Làm việc trong",
       searchProjects: "Tìm dự án…",
       noMatches: "Không có kết quả",
+      folderMissing: "Không tìm thấy thư mục",
       chooseProject: "Chọn dự án",
     },
     placeholder: "Hỏi bất cứ điều gì",
@@ -9520,6 +9529,10 @@ export const vi = {
       everywhere: "mọi kết quả khớp",
       more: "Còn {count} dòng nữa. Mở tệp để xem toàn bộ diff.",
       openFile: "Mở tệp",
+      allEdits: "Tất cả chỉnh sửa",
+      latestReply: "Trả lời mới nhất",
+      expandAll: "Mở rộng tất cả",
+      collapseAll: "Thu gọn tất cả",
       showInChat: "Hiển thị trong cuộc trò chuyện",
     },
     activity: {
@@ -9588,6 +9601,7 @@ export const vi = {
         group: "Đã kiểm tra tác vụ nền {count} lần",
       },
       tool: { done: "Đã dùng {subject}", running: "Đang dùng {subject}…", group: "Đã dùng {subject} {count} lần" },
+      stopped: "đã dừng",
       side: "Đang trả lời trong cuộc trò chuyện bên…",
       failed: {
         open: "Không thể mở {subject}",

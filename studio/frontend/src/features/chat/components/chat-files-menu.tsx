@@ -24,6 +24,7 @@ import {
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
+import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -38,10 +39,10 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
-  browserPanelAvailable,
-  filesOpenInBrowser,
+  filesOpenInPanel,
   openFileInBrowser,
   openHtmlInBrowser,
+  panelViewsAvailable,
   useBrowserStore,
 } from "@/features/browser";
 import { isImeComposing, useShortcut } from "@/features/settings";
@@ -85,7 +86,11 @@ import {
   useState,
 } from "react";
 import { create } from "zustand";
-import { readProjectFile } from "../api/chat-api";
+import {
+  type ProjectChangeStatus,
+  getProjectFileDiff,
+  readProjectFile,
+} from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits } from "../stores/chat-edits-store";
@@ -261,7 +266,7 @@ export async function openChatFile(
     load?: () => Promise<Blob>;
   } = {},
 ): Promise<boolean> {
-  if (!filesOpenInBrowser()) return false;
+  if (!filesOpenInPanel()) return false;
   // Same key as the chat's file cards, so both reuse one tab.
   const key = file.sandbox
     ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.name}`
@@ -502,7 +507,7 @@ function ViewMenu({
 
 function OpenInPanelButton({ onOpened }: { onOpened: () => void }) {
   const t = useT();
-  if (!browserPanelAvailable()) return null;
+  if (!panelViewsAvailable()) return null;
   const label = t("browser.surfaces.openInPanel");
   return (
     <Tooltip>
@@ -665,7 +670,7 @@ function ChatFileRow({
       .catch(() => toast.error(t("linkMenu.openFailed", { name: file.name })));
   };
   return (
-    <li className="group/row relative flex items-center rounded-md transition-colors hover:bg-accent">
+    <li className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent">
       <button
         type="button"
         data-chat-file={file.id}
@@ -676,7 +681,7 @@ function ChatFileRow({
             jump();
           }
         }}
-        className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+        className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
       >
         {file.kind === "image" && chatFilePreviewSource(file) !== null ? (
           // A rewrite keeps the id; a new messageId refetches.
@@ -971,7 +976,11 @@ function ChatFilesContents({
 }
 
 // Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
-const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
+const useFilesProject = create<{
+  projectId: string | null;
+  /** Counts finished turns: tools may have written to the folder without naming a file. */
+  turns: number;
+}>(() => ({ projectId: null, turns: 0 }));
 
 export function useFilesProjectId(): string | null {
   return useFilesProject((state) => state.projectId);
@@ -1020,24 +1029,22 @@ export function ChatFilesPanel() {
   const source = useFilesSource((state) => state.source);
   const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
   const edits = useChatEdits();
+  const turns = useFilesProject((state) => state.turns);
   if (!projectId) return <ChatFilesList />;
   return (
     <div className="flex size-full min-h-0 flex-col">
       <div className="flex shrink-0 px-3 pt-3">
-        <div className="flex items-center gap-0.5 rounded-full bg-muted p-0.5">
-          {(["chat", "project"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={source === value}
-              data-active={source === value}
-              onClick={() => setSource(value)}
-              className="flex h-8 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium transition-colors data-[active=false]:text-muted-foreground data-[active=false]:hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:shadow-sm"
-            >
-              {t(value === "chat" ? "browser.surfaces.filesChat" : "browser.surfaces.filesProject")}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          value={source}
+          options={[
+            { value: "chat", label: t("browser.surfaces.filesChat") },
+            { value: "project", label: t("browser.surfaces.filesProject") },
+          ]}
+          onValueChange={setSource}
+          ariaLabel={t("browser.surfaces.files")}
+          size="compact"
+          className="w-auto [&>label]:flex-auto"
+        />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {source === "chat" ? (
@@ -1047,8 +1054,15 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                className="mt-0"
+                // Flat like the other views: the panel is already its surface.
+                className="mt-0 rounded-none bg-transparent p-0"
                 changedByChat={changedByChat(edits)}
+                refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
+                onOpenChange={(path, status) => {
+                  openProjectChange(projectId, path, status).catch(() =>
+                    toast.error(t("browser.surfaces.editsOpenFailed", { name: path })),
+                  );
+                }}
                 onOpenFile={(path) => {
                   const edited = edits.find((file) => file.path === path);
                   const open = edited
@@ -1089,6 +1103,36 @@ export async function openEditedFile(
   );
 }
 
+/** A changed file on its diff against the last commit, or as itself where there is none to draw. */
+async function openProjectChange(
+  projectId: string,
+  path: string,
+  status: ProjectChangeStatus,
+): Promise<boolean> {
+  const { diff } = await getProjectFileDiff(projectId, path);
+  const deleted = status === "deleted";
+  if (!diff && !deleted) return openProjectFile(projectId, path);
+  return openChatFile(
+    {
+      id: `change:${path}`,
+      name: path.split("/").pop() || path,
+      kind: "file",
+      messageId: null,
+      prompt: null,
+      sandbox: { sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", name: path },
+      edits: diff ? [diff] : undefined,
+    },
+    {
+      view: "changes",
+      // The text the diff shows; the file itself is gone.
+      load: () =>
+        deleted
+          ? Promise.resolve(new Blob([""], { type: "text/plain" }))
+          : readProjectFile(projectId, path),
+    },
+  );
+}
+
 export function openProjectFile(projectId: string, path: string): Promise<boolean> {
   const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
   return openChatFile({
@@ -1107,6 +1151,11 @@ export function FilesProjectBridge() {
     useFilesProject.setState({ projectId });
     return () => useFilesProject.setState({ projectId: null });
   }, [projectId]);
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  useEffect(() => {
+    if (!running) return;
+    return () => useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
+  }, [running]);
   return null;
 }
 

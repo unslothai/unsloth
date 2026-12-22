@@ -5,7 +5,7 @@ import { formatMcpToolName } from "../utils/mcp-tool-name.ts";
 import { lineCounts } from "./chat-edits.ts";
 import { TASK_LIST_TOOL } from "./task-list.ts";
 
-export type ActivityState = "running" | "done" | "failed";
+export type ActivityState = "running" | "done" | "failed" | "stopped";
 
 export type ActivityKind =
   | "search"
@@ -32,9 +32,13 @@ export type ActivityKind =
 export type ToolActivity = {
   id: string;
   messageId: string;
+  callId?: string;
+  part: number;
   tool: string;
   kind: ActivityKind;
   subject: string;
+  /** The edited file, so two edits of one file count once. */
+  path?: string;
   action?: string;
   files?: string[];
   delta?: [number, number];
@@ -164,7 +168,10 @@ const BROWSER_ACTIONS: Record<string, string> = {
   browser_tabs: "tabs",
 };
 
-type Described = Omit<ToolActivity, "id" | "messageId" | "tool" | "state">;
+type Described = Omit<
+  ToolActivity,
+  "id" | "messageId" | "callId" | "part" | "tool" | "state"
+>;
 
 function humanToolName(tool: string): string {
   return formatMcpToolName(tool) ?? tool.replace(/_/g, " ");
@@ -196,6 +203,7 @@ export function describeCall(
       return {
         kind: creates ? "create" : "edit",
         subject: path,
+        path: str(args, "path").replace(/\\/g, "/").replace(/^\.\//, ""),
         delta: creates ? undefined : editDelta(edits),
       };
     }
@@ -258,15 +266,24 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
     )
       return;
     const pending = part.result === undefined;
-    // A call left without a result once its turn ended was stopped or lost: not still running.
-    if (pending && !live) return;
     items.push({
       // Local tool ids ("call_0") restart each turn: only with the message do they name one call.
       id: `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`,
       messageId: message.id,
+      ...(typeof part.toolCallId === "string"
+        ? { callId: part.toolCallId }
+        : {}),
+      part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      state: pending ? "running" : failed(part) ? "failed" : "done",
+      // Left without a result once its turn ended: stopped or lost, not still running.
+      state: pending
+        ? live
+          ? "running"
+          : "stopped"
+        : failed(part)
+          ? "failed"
+          : "done",
     });
   });
   return items;
@@ -292,11 +309,13 @@ export function arrangeActivity<T extends { id: string; state: ActivityState }>(
   cleared: ReadonlySet<string>,
 ) {
   const newestFirst = [...items].reverse();
+  const finished = newestFirst.filter(
+    (item) => item.state !== "running" && !cleared.has(item.id),
+  );
   return {
     running: newestFirst.filter((item) => item.state === "running"),
-    finished: newestFirst.filter(
-      (item) => item.state !== "running" && !cleared.has(item.id),
-    ),
+    finished,
+    failed: finished.filter((item) => item.state === "failed").length,
   };
 }
 
@@ -307,8 +326,25 @@ export type ActivityTranslate = (
 
 type Line = Pick<
   ToolActivity,
-  "kind" | "subject" | "action" | "files" | "delta" | "state"
->;
+  "kind" | "subject" | "path" | "action" | "files" | "delta" | "state"
+> & { tool?: string };
+
+// Their sentences name the subject, which is missing while the call's arguments still stream.
+const NEEDS_SUBJECT: ReadonlySet<ActivityKind> = new Set([
+  "search",
+  "read",
+  "browse",
+  "edit",
+  "create",
+  "terminal",
+  "image",
+  "video",
+  "look",
+  "docs",
+  "research",
+  "skill",
+  "forget",
+]);
 
 function failure(item: Line, tr: ActivityTranslate): string {
   const subject = item.subject;
@@ -350,6 +386,10 @@ function failure(item: Line, tr: ActivityTranslate): string {
 function sentence(item: Line, tr: ActivityTranslate): string {
   const { kind, subject, action, state } = item;
   if (state === "failed") return failure(item, tr);
+  if (!subject && item.tool && NEEDS_SUBJECT.has(kind))
+    return tr(state === "running" ? "tool.running" : "tool.done", {
+      subject: humanToolName(item.tool),
+    });
   if (state === "running") {
     if (kind === "python" && action === "chart") return tr("python.chart");
     return tr(`${kind}.running`, { subject });
@@ -359,11 +399,18 @@ function sentence(item: Line, tr: ActivityTranslate): string {
   return tr(`${kind}.done`, { subject });
 }
 
+function deltaText(delta: [number, number] | undefined): string {
+  const counts = delta
+    ? [delta[0] && `+${delta[0]}`, delta[1] && `−${delta[1]}`].filter(Boolean)
+    : [];
+  return counts.length ? ` (${counts.join(" ")})` : "";
+}
+
 export function describeActivity(item: Line, tr: ActivityTranslate): string {
   let text = sentence(item, tr);
+  if (item.state === "stopped") return `${text} · ${tr("stopped")}`;
   if (item.state !== "done") return text;
-  if (item.delta && (item.delta[0] || item.delta[1]))
-    text += ` (+${item.delta[0]} −${item.delta[1]})`;
+  text += deltaText(item.delta);
   if (item.kind === "canvas" && item.subject) text += ` · ${item.subject}`;
   if (item.files?.length)
     text += ` · ${tr("made", { files: item.files.join(", ") })}`;
@@ -411,10 +458,18 @@ export function describeGroup(
   const first = items[0];
   if (!first) return "";
   if (items.length === 1) return describeActivity(first, tr);
-  const head = tr(`${first.kind}.group`, {
-    count: items.length,
-    subject: first.subject,
-  });
+  let count = items.length;
+  let counts = "";
+  if (first.kind === "edit" || first.kind === "create") {
+    count = new Set(items.map((item) => item.path ?? item.subject)).size;
+    counts = deltaText([
+      items.reduce((sum, item) => sum + (item.delta?.[0] ?? 0), 0),
+      items.reduce((sum, item) => sum + (item.delta?.[1] ?? 0), 0),
+    ]);
+    if (count === 1)
+      return `${tr(`${first.kind}.done`, { subject: first.subject })}${counts}`;
+  }
+  const head = `${tr(`${first.kind}.group`, { count, subject: first.subject })}${counts}`;
   const subjects = subjectsOf(items);
   if (!subjects.length) return head;
   const shown = subjects.slice(0, MAX_SUBJECTS);
@@ -427,4 +482,43 @@ export function describeGroup(
     list = shown.join(", ");
   }
   return `${head} · ${list}`;
+}
+
+export type ToolDetail = {
+  input: { text: string; language: string } | null;
+  output: string;
+};
+
+const MAX_DETAIL_CHARS = 20_000;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal colour codes start with ESC.
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function detailText(text: string): string {
+  const plain = text.replace(ANSI, "").replace(/\r\n?/g, "\n").trim();
+  return plain.length > MAX_DETAIL_CHARS
+    ? `${plain.slice(0, MAX_DETAIL_CHARS)}\n…`
+    : plain;
+}
+
+/** What a call was given and what it returned, read only when its row is opened. */
+export function toolDetail(raw: unknown): ToolDetail | null {
+  const part = raw as PartLike | null;
+  if (part?.type !== "tool-call" || typeof part.toolName !== "string")
+    return null;
+  const args = (
+    part.args && typeof part.args === "object" ? part.args : {}
+  ) as Args;
+  const command = str(args, "command");
+  const code = str(args, "code");
+  const input = command
+    ? { text: detailText(command), language: "bash" }
+    : code
+      ? { text: detailText(code), language: "python" }
+      : Object.keys(args).length
+        ? {
+            text: detailText(JSON.stringify(args, null, 2)),
+            language: "json",
+          }
+        : null;
+  return { input, output: detailText(resultText(part.result)) };
 }

@@ -71,6 +71,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { jumpListeners } from "@/components/assistant-ui/message-jump";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
@@ -138,6 +139,7 @@ import {
   openUrlInBrowser,
   pinBrowserPage,
   setBrowserPanelAvailable,
+  setPanelViewsAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
   useSurfaceTabId,
@@ -467,6 +469,11 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
   const isMobile = useIsMobile();
   const aui = useAui();
   useEffect(() => {
+    if (!active) return;
+    setPanelViewsAvailable(true);
+    return () => setPanelViewsAvailable(false);
+  }, [active]);
+  useEffect(() => {
     if (!active || isMobile) return;
     setBrowserPanelAvailable(true);
     setInAppLinkHandler(openUrlInBrowser);
@@ -511,6 +518,14 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
   const dialogRef = useRef<HTMLDivElement>(null);
   const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
   useDocumentFlag("data-browser-overlay-open", true);
+  // Going to a message from a view here has to uncover the chat it is in.
+  useEffect(() => {
+    const uncover = () => useBrowserStore.getState().closePanel();
+    jumpListeners.add(uncover);
+    return () => {
+      jumpListeners.delete(uncover);
+    };
+  }, []);
   useEffect(() => {
     const previous = document.activeElement;
     const id = window.setTimeout(() => {
@@ -5505,7 +5520,7 @@ export function ChatPage({
         browserOpenSequence > projectBrowserBaseline));
   // One instance only: the button registers the panel's shortcuts.
   const panelToggle =
-    (view.mode === "single" || view.mode === "project") && !isMobile ? (
+    view.mode === "single" || view.mode === "project" ? (
       <BrowserToggleButton
         active={active}
         hideWhenOpen={hasConversationLayout || showBrowserOverlay}
@@ -5747,7 +5762,7 @@ export function ChatPage({
                     type="button"
                     onClick={() => {
                       if (researchShown) {
-                        if (researchTabId) useBrowserStore.getState().closeTab(researchTabId);
+                        if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
                         closeResearchPanel();
                         return;
                       }

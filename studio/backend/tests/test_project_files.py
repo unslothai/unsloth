@@ -412,6 +412,76 @@ def test_changes_of_a_real_repository(tmp_path):
 
 
 @needs_git
+def test_a_changed_file_diffs_against_the_last_commit(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "edit.py").write_text("changed\n")
+    (repo / "drop.py").unlink()
+    (repo / "dir").mkdir()
+    (repo / "dir" / "loose.txt").write_bytes(b"one\r\ntwo\r\n")
+    (repo / "logo.bin").write_bytes(b"\x89PNG\0\0")
+    diff = lambda path: project_files.git_file_diff(str(repo), path)
+    edited = diff("edit.py")
+    assert edited["diff"].endswith("@@ -1 +1 @@\n-edit.py\n+changed\n")
+    assert (edited["binary"], edited["truncated"]) == (False, False)
+    assert diff("drop.py")["diff"].endswith("-drop.py\n")
+    # Windows separators name the same file; an untracked one is all added lines.
+    assert diff("dir\\loose.txt")["diff"] == "@@ -0,0 +1,2 @@\n+one\n+two\n"
+    assert diff("logo.bin") == {"diff": "", "binary": True, "truncated": False}
+    assert diff("keep.py")["diff"] == ""
+
+
+@needs_git
+def test_a_diff_works_before_the_first_commit_and_is_capped(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "new.py").write_text("a\nb\n")
+    _git(repo, "add", "new.py")
+    assert project_files.git_file_diff(str(repo), "new.py")["diff"] == "@@ -0,0 +1,2 @@\n+a\n+b\n"
+    _git(repo, "commit", "-q", "-m", "init")
+    (repo / "new.py").write_text("".join(f"line {i}\n" for i in range(5000)))
+    (repo / "loose.py").write_text("x = 1\n" * 5000)
+    monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 2000)
+    for path in ("new.py", "loose.py"):
+        out = project_files.git_file_diff(str(repo), path)
+        assert out["truncated"] is True
+        assert len(out["diff"]) < 3000
+
+
+@needs_git
+def test_a_diff_never_leaves_the_folder(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    secret = tmp_path / "outside"
+    secret.mkdir()
+    (secret / "edit.py").write_text("secret\n")
+    for path in ("../outside/edit.py", str(secret / "edit.py"), ".git/config", ".ssh/id_rsa", ""):
+        with pytest.raises(project_files.ProjectPathError):
+            project_files.git_file_diff(str(repo), path)
+    # The repository's config may name another work tree; its files must not show here.
+    _git(repo, "config", "core.worktree", str(secret))
+    assert "secret" not in project_files.git_file_diff(str(repo), "edit.py")["diff"]
+    with pytest.raises(project_files.ProjectPathError):
+        project_files.git_file_diff(str(secret), "edit.py")
+
+
+@needs_git
+def test_a_slow_diff_times_out_instead_of_hanging(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    monkeypatch.setattr(project_files, "_disabled_filters", lambda *a: [])
+    monkeypatch.setattr(project_files, "GIT_TIMEOUT_SECONDS", 0.0)
+    with pytest.raises(subprocess.TimeoutExpired):
+        project_files.git_file_diff(str(repo), "edit.py")
+
+
+def test_git_can_find_the_users_config_on_windows(monkeypatch):
+    monkeypatch.setenv("USERPROFILE", "C:\\Users\\lab")
+    assert project_files._git_env("/repo")["USERPROFILE"] == "C:\\Users\\lab"
+
+
+@needs_git
 def test_changes_are_capped(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -538,6 +608,9 @@ def test_routes_list_the_managed_folder_until_one_is_chosen(env):
             assert response.status_code == 404, path
         changes = client.get("/api/chat/projects/p1/changes").json()
         assert changes == {"repo": False, "branch": None, "changes": [], "truncated": False}
+        for path in ("main.py", "../outside.txt"):
+            diff = client.get("/api/chat/projects/p1/changes/diff", params = {"path": path})
+            assert diff.status_code == 404, path
 
 
 @pytest.mark.parametrize("missing", ["root", "sandbox"])

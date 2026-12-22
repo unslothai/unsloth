@@ -340,3 +340,35 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
     assert is_inside("d:\\models", ["D:\\"]) is True
     assert is_inside("C:\\Users", ["D:\\"]) is False
     assert is_inside("D:\\models", ["E:\\"]) is False
+
+
+def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
+    import ntpath
+
+    tree = ast.parse((_BACKEND_ROOT / "routes" / "models.py").read_text(encoding = "utf-8"))
+    module = ast.Module(
+        body = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_normalize_browse_request_path"
+        ],
+        type_ignores = [],
+    )
+    windows = SimpleNamespace(
+        path = SimpleNamespace(
+            expanduser = lambda path: path,
+            splitdrive = ntpath.splitdrive,
+            isabs = ntpath.isabs,
+            join = ntpath.join,
+            normpath = ntpath.normpath,
+        ),
+        sep = "\\",
+    )
+    cwd = SimpleNamespace(cwd = lambda: "C:\\Studio\\backend", home = lambda: "C:\\Users\\lab")
+    namespace = {"os": windows, "Path": cwd, "Optional": object, "str": str}
+    exec("from __future__ import annotations\n" + ast.unparse(module), namespace)
+    normalize = namespace["_normalize_browse_request_path"]
+    assert normalize("C:") == "C:\\"
+    assert normalize("d:/Code") == "d:\\Code"
+    assert normalize("\\\\nas\\share\\code") == "\\\\nas\\share\\code"
+    assert normalize("models") == "C:\\Studio\\backend\\models"

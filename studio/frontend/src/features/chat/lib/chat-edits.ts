@@ -11,9 +11,13 @@ export type FileEdit = {
   /** replace_all: the hunk applied at every match, so the counts are per match. */
   everywhere: boolean;
   hunks: DiffLine[][];
+  /** Each hunk's first old and new line in the file as it was then; null when the receipt does not say. */
+  starts: (LineStart | null)[];
   added: number;
   removed: number;
 };
+
+type LineStart = { before: number; after: number };
 
 export type EditedFile = {
   path: string;
@@ -45,7 +49,8 @@ const MAX_DIFF_CELLS = 250_000;
 const CONTEXT_LINES = 3;
 
 function lines(text: string): string[] {
-  return text ? text.replace(/\n$/, "").split("\n") : [];
+  // CRLF files keep their endings on disk; a changed ending alone is not a changed line here.
+  return text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
 }
 
 export function lineDiff(
@@ -178,6 +183,44 @@ function writtenPath(result: unknown, args: Args): string | null {
   return folderPath(str(args, "path"));
 }
 
+const RECEIPT_HUNK = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/;
+
+/** Where a call's first replacement starts, from the numbered diff _edit_file_receipt returns around it. */
+function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | null {
+  const receipt = resultText(result).split("\n");
+  const at = receipt.findIndex((line) => RECEIPT_HUNK.test(line));
+  const hunk = RECEIPT_HUNK.exec(receipt[at] ?? "");
+  const first = diff.findIndex((line) => line.kind !== " ");
+  if (!hunk || first < 0) return null;
+  const rest = receipt.slice(at + 1);
+  const context = rest.findIndex((line) => !line.startsWith(" "));
+  const changed = rest[context];
+  const own = diff[first] as DiffLine;
+  // Both diffs must agree on the first changed line, or the numbers belong to another one.
+  if (
+    changed?.[0] !== own.kind ||
+    !changed.includes(own.text.trim().slice(0, 40))
+  )
+    return null;
+  // A zero-length side names the line before it.
+  const before = Number(hunk[1]) + (hunk[2] ? 1 : 0) + context - first;
+  const after = Number(hunk[3]) + (hunk[4] ? 1 : 0) + context - first;
+  return before > 0 && after > 0 ? { before, after } : null;
+}
+
+function hunkStart(
+  start: LineStart | null,
+  diff: readonly DiffLine[],
+  hunk: readonly DiffLine[],
+): LineStart | null {
+  if (!start || !hunk[0]) return null;
+  const skipped = diff.slice(0, diff.indexOf(hunk[0]));
+  return {
+    before: start.before + skipped.filter((line) => line.kind !== "+").length,
+    after: start.after + skipped.filter((line) => line.kind !== "-").length,
+  };
+}
+
 function resultSession(result: unknown): string | undefined {
   const session = (result as { sessionId?: unknown } | null)?.sessionId;
   return typeof session === "string" ? session : undefined;
@@ -212,11 +255,17 @@ function callEdit(
   let added = 0;
   let removed = 0;
   const hunks: DiffLine[][] = [];
-  for (const pair of pairs) {
+  const starts: (LineStart | null)[] = [];
+  for (const [index, pair] of pairs.entries()) {
     const diff = lineDiff(lines(pair.old), lines(pair.new));
     added += diff.filter((line) => line.kind === "+").length;
     removed += diff.filter((line) => line.kind === "-").length;
-    hunks.push(...(created ? [diff] : foldContext(diff)));
+    const folded = created ? [diff] : foldContext(diff);
+    let start: LineStart | null = null;
+    if (created) start = { before: 1, after: 1 };
+    else if (index === 0 && !pair.all) start = firstStart(result, diff);
+    hunks.push(...folded);
+    starts.push(...folded.map((hunk) => hunkStart(start, diff, hunk)));
   }
   return {
     path,
@@ -227,6 +276,7 @@ function callEdit(
       created,
       everywhere: pairs.some((pair) => pair.all),
       hunks,
+      starts,
       added,
       removed,
     },
@@ -261,6 +311,26 @@ function messageEdits(message: MessageLike): Found[] {
     if (entry) found.push(entry);
   });
   return found;
+}
+
+/** Only what one message changed, with its own counts. */
+export function editsOfMessage(
+  files: readonly EditedFile[],
+  messageId: string,
+): EditedFile[] {
+  return files.flatMap((file) => {
+    const edits = file.edits.filter((edit) => edit.messageId === messageId);
+    if (!edits.length) return [];
+    return [
+      {
+        ...file,
+        created: edits[0]?.created ?? false,
+        edits,
+        added: edits.reduce((sum, edit) => sum + edit.added, 0),
+        removed: edits.reduce((sum, edit) => sum + edit.removed, 0),
+      },
+    ];
+  });
 }
 
 /** A result too old to name its sandbox is taken as the folder's. */
@@ -308,10 +378,13 @@ export function unifiedDiff(file: EditedFile): string {
     `+++ b/${file.path}`,
   ];
   file.edits.forEach((edit, number) => {
-    edit.hunks.forEach((hunk) => {
-      // No line numbers: the call says what changed, not where in the file it sits.
+    edit.hunks.forEach((hunk, index) => {
+      const start = edit.starts[index];
+      const label = `edit ${number + 1}${edit.everywhere ? ", every match" : ""}`;
       out.push(
-        `@@ edit ${number + 1}${edit.everywhere ? ", every match" : ""} @@`,
+        start
+          ? `@@ -${start.before} +${start.after} @@ ${label}`
+          : `@@ ${label} @@`,
       );
       for (const line of hunk) out.push(`${line.kind}${line.text}`);
     });
