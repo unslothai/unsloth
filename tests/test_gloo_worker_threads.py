@@ -26,7 +26,7 @@ spec.loader.exec_module(guard)
 
 GROUPS = """
 needed = guard.limit_gloo_worker_threads()
-assert needed == guard._affected(torch.__version__)
+assert needed == (guard._affected(torch.__version__) and len(sys.argv) == 2)
 assert guard.limit_gloo_worker_threads() == needed
 dist.init_process_group(
     "gloo", store = dist.HashStore(), rank = 0, world_size = 1, timeout = datetime.timedelta(seconds = 77)
@@ -51,6 +51,18 @@ print("OK", flush = True)
 dist.destroy_process_group()
 """
 
+# What torch's PowerSGD DDP hook does: a callback, run on the worker thread, waits for another collective.
+NESTED_WAIT = """
+guard.limit_gloo_worker_threads()
+dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
+def again(future):
+    return dist.all_reduce(future.value()[0], async_op = True).get_future().wait()[0]
+out = dist.all_reduce(torch.ones(4), async_op = True).get_future().then(again).wait()
+assert out.tolist() == [1, 1, 1, 1]
+print("OK", flush = True)
+dist.destroy_process_group()
+"""
+
 # Unpatched torch 2.8 to 2.15 dies here within about a second.
 STRESS = """
 import time
@@ -67,9 +79,9 @@ dist.destroy_process_group()
 """
 
 
-def _run(body, **env):
+def _run(body, *args, **env):
     proc = subprocess.run(
-        [sys.executable, "-c", PREAMBLE + body, str(MODULE)],
+        [sys.executable, "-c", PREAMBLE + body, str(MODULE), *args],
         env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", **env),
         capture_output = True,
         text = True,
@@ -115,3 +127,23 @@ def test_the_socket_interface_variable_is_kept():
 
 def test_long_named_collectives_do_not_corrupt_the_heap():
     _run(STRESS)
+
+
+def test_the_opt_out_keeps_two_threads():
+    _run(GROUPS, "opted out", UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
+    _run(NESTED_WAIT, UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
+
+
+@pytest.mark.parametrize("error", [ModuleNotFoundError, OSError])
+def test_a_missing_or_broken_torch_is_left_to_the_later_checks(monkeypatch, error):
+    import builtins
+
+    module, real_import = _module(), builtins.__import__
+
+    def no_torch(name, *args, **kwargs):
+        if name == "torch":
+            raise error("torch")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_torch)
+    assert module.limit_gloo_worker_threads() is False

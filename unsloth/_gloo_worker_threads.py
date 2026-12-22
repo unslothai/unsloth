@@ -8,7 +8,8 @@ name in one std::string without a lock (pytorch/pytorch#179848, gone in torch 2.
 the heap, so two collectives finishing together can free it twice: "double free or corruption" or "malloc(): unaligned
 tcache chunk detected", at once or at a later allocation. DTensor.full_tensor() on gloo is such a collective
 (ALLGATHER_COALESCED). With one worker thread nothing shares the string; collectives of a group then run one at a time,
-in the order they were issued."""
+in the order they were issued. A future callback that waits for another collective of its own group (torch's PowerSGD DDP
+hook) then never returns: UNSLOTH_GLOO_ONE_WORKER_THREAD=0 keeps torch's two threads for those."""
 
 import functools
 import os
@@ -36,14 +37,21 @@ def _options(cls, timeout, extra):
     options._devices = [cls.create_device(interface = name) for name in interfaces] or [
         cls.create_default_device()
     ]
-    for name, value in extra.items():  # torch 2.15 adds enable_reconfigure
+    for name, value in extra.items():  # torch 2.14 adds enable_reconfigure
         setattr(options, name, value)
     return options
 
 
 def limit_gloo_worker_threads():
-    """Give every gloo process group created from now on one worker thread. Returns whether this torch needs it."""
-    import torch
+    """Give every gloo process group created from now on one worker thread. Returns whether they do."""
+    if os.environ.get("UNSLOTH_GLOO_ONE_WORKER_THREAD", "1") == "0":
+        return False
+    try:
+        import torch
+    except (
+        Exception
+    ):  # MLX installs run without torch, and a broken one is reported later with a hint
+        return False
 
     if not _affected(torch.__version__):
         return False
