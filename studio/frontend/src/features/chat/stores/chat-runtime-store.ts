@@ -216,6 +216,8 @@ export const CHAT_ALLOW_ARTIFACT_NETWORK_ACCESS_KEY =
   "unsloth_chat_allow_artifact_network_access";
 export const CHAT_SEARCH_IMAGES_KEY = "unsloth_chat_search_images";
 export const CHAT_MCP_ENABLED_KEY = "unsloth_chat_mcp_enabled";
+// Browser-local like the memory bar: it never rides a settings patch.
+export const CHAT_SUBAGENTS_ENABLED_KEY = "unsloth_chat_subagents_enabled";
 export const DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE = 50;
 export const UNLIMITED_TOOL_CALLS = 9999;
 // The slider value from before MCP lifted it to Max, so turning MCP off can put it back.
@@ -3215,6 +3217,7 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
+  subagentsEnabled: boolean;
   mcpChatServerIds?: string[];
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
@@ -3619,6 +3622,7 @@ type ChatRuntimeStore = {
   setExpandQuantizations: (value: boolean) => void;
   setShowAllQuantizations: (value: boolean) => void;
   setShowMemoryBar: (value: boolean) => void;
+  setSubagentsEnabled: (value: boolean) => void;
   setPickerExpandLoaded: (value: boolean) => void;
   setPickerMonochromeIcons: (value: boolean) => void;
   setFitOnDeviceOnly: (value: boolean) => void;
@@ -5541,6 +5545,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   expandQuantizations: loadBool(CHAT_EXPAND_QUANTIZATIONS_KEY, true),
   showAllQuantizations: loadBool(CHAT_SHOW_ALL_QUANTIZATIONS_KEY, false),
   showMemoryBar: loadBool(CHAT_SHOW_MEMORY_BAR_KEY, false),
+  subagentsEnabled: loadBool(CHAT_SUBAGENTS_ENABLED_KEY, false),
   pickerExpandLoaded: loadBool(PICKER_EXPAND_LOADED_KEY, false),
   pickerMonochromeIcons: loadBool(PICKER_MONOCHROME_ICONS_KEY, false),
   fitOnDeviceOnly: loadBool(MODELS_FIT_ON_DEVICE_ONLY_KEY, false),
@@ -7822,6 +7827,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setShowMemoryBar: (showMemoryBar) => {
     saveBool(CHAT_SHOW_MEMORY_BAR_KEY, showMemoryBar);
     set({ showMemoryBar });
+  },
+  setSubagentsEnabled: (subagentsEnabled) => {
+    saveBool(CHAT_SUBAGENTS_ENABLED_KEY, subagentsEnabled);
+    set({ subagentsEnabled });
   },
   setPickerExpandLoaded: (pickerExpandLoaded) => {
     saveBool(PICKER_EXPAND_LOADED_KEY, pickerExpandLoaded);

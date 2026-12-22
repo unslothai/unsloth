@@ -332,6 +332,7 @@ import {
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
+import { subagentToolNames } from "../utils/subagents";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
 import { useCreateImageStore } from "../stores/create-image-store";
@@ -5778,6 +5779,7 @@ export function createOpenAIStreamAdapter(
         supportsTools,
         toolsEnabled,
         mcpEnabledForChat: mcpPillOn,
+        subagentsEnabled,
         confirmToolCalls,
         bypassPermissions,
         permissionMode,
@@ -7704,6 +7706,12 @@ export function createOpenAIStreamAdapter(
                       ...browserTools,
                       ...computerTools,
                       ...localMediaTools,
+                      ...subagentToolNames({
+                        enabled: subagentsEnabled,
+                        temporary: browserTemporary,
+                        compare: Boolean(options.pairId),
+                        providerType: externalProvider?.providerType,
+                      }),
                       // Hosted tools with no local stand-in; their pills stay lit regardless, so listing only local
                       // names dropped Images/Fetch whenever another tool selected this branch. Search is excluded
                       // (Unsloth runs it above); Code rides along only when it resolved to the provider's sandbox.

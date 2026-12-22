@@ -561,6 +561,7 @@ from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
+from routes.subagents import router as subagents_router
 from routes.characters import chats_router as character_chats_router
 from routes.characters import personas_router
 from routes.characters import router as characters_router
@@ -2435,6 +2436,7 @@ app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
 app.include_router(prompts_router, prefix = "/api/prompts", tags = ["prompts"])
 app.include_router(scheduled_tasks_router, prefix = "/api/scheduled-tasks", tags = ["scheduled-tasks"])
+app.include_router(subagents_router, prefix = "/api/subagents", tags = ["subagents"])
 # Before characters_router, whose /{character_id} would otherwise match "personas" and "chats".
 app.include_router(personas_router, prefix = "/api/characters/personas", tags = ["characters"])
 app.include_router(character_chats_router, prefix = "/api/characters/chats", tags = ["characters"])

@@ -7254,6 +7254,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "update_memory",
         "read_skill",
         "deep_research",
+        # Runs nothing itself; each of the subagent's own tool calls is gated as usual.
+        "spawn_subagent",
         "ask_user",
         "mcp_tool_search",
         "view_image",

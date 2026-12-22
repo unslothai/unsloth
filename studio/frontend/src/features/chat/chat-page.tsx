@@ -351,6 +351,9 @@ import {
 } from "./utils/model-download-staging";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
 import { useResearchRunStore } from "./stores/research-run-store";
+import { useSubagentsStore } from "./stores/subagents-store";
+import { SubagentsHeaderControls } from "./components/subagents-header-controls";
+import { SubagentsPanel, SubagentsSheet } from "./components/subagents-panel";
 import { useExternalProvidersStore } from "./stores/external-providers-store";
 import { buildChatTourSteps } from "./tour";
 import type { ChatView, MessageRecord, ThreadRecord } from "./types";
@@ -779,22 +782,38 @@ const SingleContent = memo(function SingleContent({
       openResearchThreadId === (threadId ?? activeThreadId),
   );
   const showResearchPanel = researchMatchesThread && !isMobile;
+  const subagentOpenThreadId = useSubagentsStore((state) => state.openThreadId);
+  const closeSubagentPanel = useSubagentsStore((state) => state.closePanel);
+  const subagentPanelThread = threadId ?? activeThreadId ?? null;
+  const subagentsMatchThread =
+    chatActive &&
+    subagentPanelThread !== null &&
+    subagentOpenThreadId === subagentPanelThread;
+  const showSubagentPanel =
+    subagentsMatchThread && !researchMatchesThread && !isMobile;
+  const showSidePanel = showResearchPanel || showSubagentPanel;
   const browserOverlaid = useContext(BrowserOverlaidContext);
-  const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
+  const showBrowserPanel = !showSidePanel && !isMobile && !browserOverlaid && browserOpen;
   const handledBrowserOpenRef = useRef(browserOpenSequence);
   useEffect(() => {
     if (handledBrowserOpenRef.current === browserOpenSequence) return;
     handledBrowserOpenRef.current = browserOpenSequence;
     if (!browserOpen || browserOverlaid) return;
     if (researchMatchesThread && !isMobile) closeResearchPanel();
+    if (subagentsMatchThread && !isMobile) closeSubagentPanel();
   }, [
     browserOpenSequence,
     browserOpen,
     browserOverlaid,
     researchMatchesThread,
+    subagentsMatchThread,
     isMobile,
     closeResearchPanel,
+    closeSubagentPanel,
   ]);
+  useEffect(() => {
+    if (researchMatchesThread && subagentsMatchThread) closeSubagentPanel();
+  }, [researchMatchesThread, subagentsMatchThread, closeSubagentPanel]);
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
   // Floating stays mounted here, so switching layouts never reloads the page.
@@ -825,7 +844,7 @@ const SingleContent = memo(function SingleContent({
         ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
         : `${dockWidth}%`;
   });
-  const showContextPanel = showResearchPanel || browserDocked;
+  const showContextPanel = showSidePanel || browserDocked;
 
   const artifactLayoutActive =
     showContextPanel || (!IMMEDIATE_CONTEXT_PANEL && isArtifactPanelLayoutActive);
@@ -915,6 +934,12 @@ const SingleContent = memo(function SingleContent({
     closeBrowser();
     useChatRuntimeStore.getState().setSettingsPanelOpen(false);
   }, [researchMatchesThread, closeBrowser]);
+
+  useEffect(() => {
+    if (!subagentsMatchThread) return;
+    closeBrowser();
+    useChatRuntimeStore.getState().setSettingsPanelOpen(false);
+  }, [subagentsMatchThread, closeBrowser]);
 
   // Leaving Chat closes this chat's browser. Compare keeps this view mounted but hidden, and by
   // then the panel on screen is the compare chat's: that one stays as it is.
@@ -1058,7 +1083,7 @@ const SingleContent = memo(function SingleContent({
               : chatOnRight
                 ? "28%"
                 : IMMEDIATE_CONTEXT_PANEL || artifactLayoutActive
-                  ? showResearchPanel
+                  ? showSidePanel
                     ? "42%"
                     : "30%"
                   : "100%"
@@ -1125,7 +1150,7 @@ const SingleContent = memo(function SingleContent({
           id="chat-artifact"
           defaultSize="0%"
           minSize={
-            showResearchPanel
+            showSidePanel
               ? "30%"
               : (IMMEDIATE_CONTEXT_PANEL || artifactPanelSettledOpen)
                 ? "30%"
@@ -1134,13 +1159,13 @@ const SingleContent = memo(function SingleContent({
           maxSize={
             chatOnRight
               ? "72%"
-              : showResearchPanel
+              : showSidePanel
               ? "58%"
               : IMMEDIATE_CONTEXT_PANEL || artifactLayoutActive
                 ? "70%"
                 : "0%"
           }
-          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}
+          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showSidePanel : showBrowserPanel}
           collapsedSize="0%"
           className={cn(
             "h-full min-h-0 min-w-0 overflow-visible",
@@ -1157,9 +1182,9 @@ const SingleContent = memo(function SingleContent({
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
-              (showResearchPanel || browserDocked) &&
+              (showSidePanel || browserDocked) &&
                 (chatOnRight ? "border-r" : "border-l"),
-              (showResearchPanel || browserDocked) && "border-border/70",
+              (showSidePanel || browserDocked) && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
             style={showBrowserPanel ? { transform: "none" } : undefined}
@@ -1169,6 +1194,12 @@ const SingleContent = memo(function SingleContent({
                  key={openResearchRunId}
                  runId={openResearchRunId}
                  onClose={closeResearchPanel}
+               />
+             ) : showSubagentPanel && subagentPanelThread ? (
+               <SubagentsPanel
+                 key={subagentPanelThread}
+                 threadId={subagentPanelThread}
+                 onClose={closeSubagentPanel}
                />
              ) : showBrowserPanel ? (
               <Suspense fallback={null}>
@@ -1185,6 +1216,15 @@ const SingleContent = memo(function SingleContent({
           open={chatActive && isMobile}
           onOpenChange={(open) => {
             if (!open) closeResearchPanel();
+          }}
+        />
+      ) : null}
+      {subagentsMatchThread && !researchMatchesThread && subagentPanelThread ? (
+        <SubagentsSheet
+          threadId={subagentPanelThread}
+          open={isMobile}
+          onOpenChange={(open) => {
+            if (!open) closeSubagentPanel();
           }}
         />
       ) : null}
@@ -5715,6 +5755,12 @@ export function ChatPage({
                 layoutControls={hasConversationLayout}
               />
             ) : null}
+            {hasConversationLayout ? (
+              <SubagentsHeaderControls
+                threadId={activeThreadId}
+                active={active}
+              />
+            ) : null}
             {view.mode === "single" &&
             latestResearchRunId &&
             latestResearchRunStatus ? (
@@ -5756,6 +5802,7 @@ export function ChatPage({
                     type="button"
                     onClick={() => {
                       useResearchRunStore.getState().closePanel();
+                      useSubagentsStore.getState().closePanel();
                       setSettingsOpen(true);
                     }}
                     className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
