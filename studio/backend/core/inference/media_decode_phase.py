@@ -66,8 +66,7 @@ def denoise_phase(
     *,
     before_loop: Any = None,
 ):
-    """Call on_denoise once at loop entry, where diffusers opens self.progress_bar; host-side. ``before_loop`` runs at
-    every loop entry and may raise (a Stop) to end the render there."""
+    """Call on_denoise once at loop entry, where diffusers opens progress_bar. before_loop may raise a Stop."""
     original = getattr(pipe, "progress_bar", None)
     if not callable(original):
         yield

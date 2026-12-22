@@ -1420,9 +1420,7 @@ class TextEncoderWorkerError(RuntimeError):
         self.cache_miss = cache_miss
 
 
-# ``0``: a Stop during an encode sends the worker nothing (it runs to its end, or is killed when it holds lent memory).
 TE_STOP_ENV = "UNSLOTH_LTX25_TE_STOP"
-# A worker inside one long call (pinning its weights) may not see the Stop in time: it is ended only if it holds lent memory.
 _TE_STOP_WAIT_S = 10.0
 
 
@@ -1486,7 +1484,7 @@ class Ltx25TextEncoderClient:
         self._seq = 0
         # Request the worker is still computing (a cancel abandons it).
         self._inflight: Optional[int] = None
-        # Shared with the worker: it drops requests up to this id. Ids only grow, so it is never reset between requests.
+        # Shared with the worker, which drops requests up to this id. Never reset between requests: ids only grow.
         self._stop_upto: Any = None
         self._lock = threading.Lock()
         self._prompt_cache = None
@@ -1649,7 +1647,6 @@ class Ltx25TextEncoderClient:
         try:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
-                # A reply to a request a cancel abandoned arrives first; skip it.
                 if msg.get("type") == "embeds" and msg.get("id") == seq:
                     self._inflight = None
                     return msg
@@ -1661,9 +1658,8 @@ class Ltx25TextEncoderClient:
             raise
 
     def _interrupt(self, seq: int) -> None:
-        """Stop the encode a cancel abandoned and wait until the worker is idle with its card memory freed, so the next
-        request finds a warm worker. A worker that does not answer stays ``_inflight``, for ``stop_if_busy``. Runs under
-        ``_lock``, before the cancelled request gives up its lent memory."""
+        """Wait for the worker to stop the abandoned encode; a silent worker stays ``_inflight``.
+        Runs under ``_lock``, before the cancelled request gives up its lent memory."""
         if self._stop_upto is None:
             return
         began = time.monotonic()
@@ -1676,7 +1672,6 @@ class Ltx25TextEncoderClient:
                     self._inflight = None
                     return
                 continue
-            # "stopped", or the embeds / error of an encode that ended first.
             if msg.get("id") == seq and msg.get("type") != "conditioning_bytes":
                 self._inflight = None
                 logger.info(
@@ -1737,7 +1732,6 @@ class Ltx25TextEncoderClient:
         if self._inflight is None or not self.alive():
             return False
         logger.info("video.ltx25_te: stopping the encoder worker mid-encode (request cancelled)")
-        # With a stop id it already had its time to answer.
         self.close(wait = 10 if self._stop_upto is None else 0)
         return True
 
@@ -2716,7 +2710,6 @@ class _UpsamplerOnload:
         self.moved.clear()
 
 
-# ``0``: a Stop during a stage's conditioning is seen only after the stage's first denoiser pass.
 STOP_BEFORE_DENOISE_ENV = "UNSLOTH_LTX25_STOP_BEFORE_DENOISE"
 
 
@@ -2846,8 +2839,7 @@ def _render(
             from .video_families import VIDEO_CANCELLED_MSG
             raise RuntimeError(VIDEO_CANCELLED_MSG)
 
-    # A Stop during a stage's conditioning (connectors, start frame encode) ends it there: the step callback first sees
-    # it after a whole denoiser pass.
+    # A Stop during conditioning ends the stage there; the step callback would only see it after a denoiser pass.
     before_loop = (
         _check_stop if (os.environ.get(STOP_BEFORE_DENOISE_ENV) or "").strip() != "0" else None
     )

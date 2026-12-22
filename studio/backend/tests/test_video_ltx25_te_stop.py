@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop during an LTX-2.5 prompt encode: the encoder worker goes idle before the request returns, and is kept."""
-
 import threading
 import time
 from types import SimpleNamespace
@@ -72,7 +70,6 @@ def _model(
 
 
 def _spawned_worker(_module, _name, _env, **kwargs):
-    """Child process target: the real worker loop over a tiny, slow model."""
     worker._activate_sidecar = lambda _venv: None
     worker._load = lambda _config: (_Tokenizer(), _model(_LAYERS, layer_s = _LAYER_S))
     worker.run_text_encoder_worker(**kwargs)
@@ -105,7 +102,6 @@ def _pipe():
 
 @pytest.mark.parametrize("lent", [True, False], ids = ["lent", "not_lent"])
 def test_stop_leaves_an_idle_warm_worker_and_the_cached_prompts(client, monkeypatch, lent):
-    """A real spawned worker: the Stop settles before the lent memory is taken back and the request returns."""
     busy_at_restore = []
 
     def restore():
@@ -132,7 +128,6 @@ def test_stop_leaves_an_idle_warm_worker_and_the_cached_prompts(client, monkeypa
     began = time.monotonic()
     with pytest.raises(RuntimeError):
         encode("stopped")
-    # A whole encode is _LAYERS * _LAYER_S.
     assert time.monotonic() - began < 0.6 * _LAYERS * _LAYER_S
     assert client._inflight is None
     assert busy_at_restore == ([None] if lent else [])
@@ -189,7 +184,7 @@ def test_a_worker_that_does_not_see_the_stop_is_ended_only_when_it_holds_lent_me
     v25.install_remote_encode_prompt(pipe, client)
     client.encode(["kept"], 8)
     proc = client._proc
-    client._stop_upto = SimpleNamespace(value = 0)  # never reaches the worker
+    client._stop_upto = SimpleNamespace(value = 0)
     client.cancel_event = threading.Event()
     client.cancel_event.set()
     began = time.monotonic()
@@ -240,8 +235,6 @@ def test_close_waits_for_a_killed_worker_to_exit(client):
 
 
 class _StopAtCheck:
-    """The shared stop id as the worker reads it, reaching the request at the ``at``-th read."""
-
     def __init__(self, at):
         self.at, self.reads = at, 0
 
@@ -260,7 +253,7 @@ def test_a_stop_at_any_check_puts_every_weight_back(monkeypatch, rows):
     monkeypatch.setattr(worker, "_activate_sidecar", lambda _venv: None)
     monkeypatch.setattr(worker, "_load", lambda _config: (_Tokenizer(), model))
     monkeypatch.setattr(worker, "_encode_plan", lambda *_a: ("cpu:0", parts))
-    # Every onload is a real copy, so a weight left on the "card" shows as a changed pointer.
+    # Each onload copies, so a weight left on the "card" shows as a new pointer.
     monkeypatch.setattr(worker, "_to_device", lambda tensor, _device: tensor.clone())
 
     def pointers():

@@ -1150,12 +1150,11 @@ def _server_anon_heavy(server_anon_mib: Optional[int]) -> bool:
     return bool(total) and int(server_anon_mib) >= int(total) * _SERVER_ANON_HEAVY_SHARE
 
 
-# The server's shared "stop up to this request id" (None: no Stop), and the id being encoded.
 _STOP: dict = {"upto": None, "id": 0}
 
 
 class _Stopped(BaseException):
-    """The server cancelled this encode. Not an Exception, so no fallback below retries or swallows it."""
+    """Raised for a server Stop. Not an Exception, so no fallback below can swallow it."""
 
 
 def _check_stop(*_hook_args: Any) -> None:
@@ -1165,11 +1164,9 @@ def _check_stop(*_hook_args: Any) -> None:
 
 
 def _stop_checks() -> Any:
-    """Context: check for a Stop before every submodule call (a CPU encode spends ~20 s in one decoder layer)."""
     if _STOP["upto"] is None:
         return _no_context()
     from torch.nn.modules.module import register_module_forward_pre_hook
-
     return register_module_forward_pre_hook(_check_stop)
 
 

@@ -290,6 +290,5 @@ def test_ltx25_batch_stops_before_the_first_step_only_when_every_member_stopped(
         return
     assert forwards
     for ref, actual in zip(ltx._clip(saved, "ref"), ltx._clip(saved, "rider")):
-        # Two rows round differently from one: at most one 8-bit level, as in the batch tests.
         ref, actual = np.asarray(ref, dtype = np.float32), np.asarray(actual, dtype = np.float32)
         np.testing.assert_allclose(ref, actual, atol = 1.0 if ref.max() > 2 else 1e-4)
