@@ -720,7 +720,6 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
-  /** The model switched away from, when the selection moved before this read. */
   previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;

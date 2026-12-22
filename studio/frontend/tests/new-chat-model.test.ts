@@ -57,7 +57,6 @@ test("opening a cloud chat leaves New chat on the loaded local model", () => {
 
   assert.equal(store().params.checkpoint, CLOUD);
   assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
-  // Reloading the page must not bring the cloud model back into New chat either.
   assert.equal(storage.has(REMEMBERED), false);
 });
 
@@ -206,7 +205,6 @@ test("a saved chat's pick that lands in New chat leaves it off its own model unt
   store().setCheckpoint(CLOUD, null);
   assert.equal(isOnNewChatModel(store()), true);
 
-  // A pick made in New chat is never a mismatch, whatever its quant.
   store().setCheckpoint(LOCAL, "Q4_K_M");
   store().setCheckpoint(LOCAL, "Q8_0");
   assert.equal(isOnNewChatModel(store()), true);
@@ -266,7 +264,6 @@ test("the chat page scopes the model before any effect and restores without load
     page,
     /useLayoutEffect\(\(\) => \{\s*useChatRuntimeStore\.setState\(\{ chatOwnsModel \}\);/,
   );
-  // Read with the click's own state, not after the pick's settings reads.
   assert.match(page, /pickedInChat: store\.chatOwnsModel,/);
   const restore = page.slice(
     page.indexOf("const restoreNewChatModel = useCallback("),

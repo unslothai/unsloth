@@ -3121,7 +3121,6 @@ export type FailedModelLoad = {
   meta: ModelSelectorChangeMeta;
 };
 
-/** With what a reload of it needs: its load pin and dropped-file grant. */
 type NewChatModel = {
   modelId: string;
   ggufVariant: string | null;
@@ -3501,7 +3500,6 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       persist?: boolean;
       maxTokensCap?: number;
-      /** `chatOwnsModel` at the pick, for a load that can finish with another chat open. */
       pickedInChat?: boolean;
     },
   ) => void;
@@ -8661,8 +8659,7 @@ export function isOnNewChatModel(
   );
 }
 
-/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first.
- *  `pickedInChat` is read at the pick, as another chat may be open by the time it loads. */
+/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first. */
 export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {
   const current = useChatRuntimeStore.getState().newChatModel;
   const same = current.modelId === model.modelId && current.ggufVariant === model.ggufVariant;
@@ -8683,7 +8680,6 @@ export async function readLoadedStatus(
   }
 }
 
-/** New chat has no model to go back to once that model is gone. */
 export function forgetNewChatModel(gone: (modelId: string) => boolean = () => true): void {
   const { modelId } = useChatRuntimeStore.getState().newChatModel;
   if (!(modelId && gone(modelId))) return;

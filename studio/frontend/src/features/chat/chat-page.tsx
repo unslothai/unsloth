@@ -4521,7 +4521,7 @@ export function ChatPage({
       : null;
   const chatOwnsModel =
     active && (view.mode === "compare" || Boolean(noticeOpenKey ?? projectChatShownId));
-  // Layout effect: set before any effect or pick can change the model in the chat just opened.
+  // Layout effect: runs before the auto-switch effect changes the model.
   useLayoutEffect(() => {
     useChatRuntimeStore.setState({ chatOwnsModel });
     return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
@@ -5380,8 +5380,7 @@ export function ChatPage({
     }
     void refresh({ includeLoras: false, preserveIdleUnloaded: true, previous });
   }, [handleCheckpointChange, refresh, selectableModelIds]);
-  // Every change made in New chat is its model's too, so a mismatch is the last chat's: its own
-  // selection, or a pick there that landed late. Waits for that chat's settings and any load.
+  // A pick in New chat updates its model too, so a mismatch always comes from another chat.
   const onNewChatModel = useChatRuntimeStore(isOnNewChatModel);
   const restoresNewChatModel =
     active &&

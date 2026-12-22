@@ -116,8 +116,7 @@ export function useComposerPillFit(forceCompact: boolean) {
     ) {
       resize.observe(sibling);
     }
-    // Runs before layout: the resize path is a frame late, so a longer model name painted a wrapped row first.
-    // The whole line, as the controls after the row remount around dictation.
+    // Runs before layout; `schedule` is a frame late and paints a wrapped row first.
     const mutations = new MutationObserver(() => measure(row));
     mutations.observe(row.parentElement ?? row, {
       childList: true,
