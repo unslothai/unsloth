@@ -581,7 +581,6 @@ def _uninstall(distribution: str, run: Callable[..., subprocess.CompletedProcess
     return run(cmd, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL).returncode == 0
 
 
-# Re-exported so tests monkeypatching kernel_install._xformers_requires_mslk keep working.
 _xformers_requires_mslk = xformers_requires_mslk
 
 

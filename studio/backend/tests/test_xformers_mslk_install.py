@@ -29,8 +29,6 @@ def ips(monkeypatch):
 
 
 class _Venv:
-    """The installer's view of a venv: which mslk is resident, and what each wheel does to it."""
-
     def __init__(
         self,
         ips,

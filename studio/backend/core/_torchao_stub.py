@@ -368,7 +368,6 @@ _xformers_hidden_reason: Optional[str] = None
 
 
 def xformers_hidden_reason() -> Optional[str]:
-    """Why this process hides xFormers when mslk is the cause, else None."""
     return _xformers_hidden_reason
 
 
@@ -396,7 +395,7 @@ def hide_xformers_built_for_another_torch() -> None:
         return
     sys.modules["xformers"] = None
     if mismatch is None:
-        # Silent: PyPI leaves every install here, and PyTorch attention covers it.
+        # Silent: PyPI leaves every install here.
         _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK
         return
     xformers_version, requirement, torch_version = mismatch

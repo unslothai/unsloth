@@ -7326,7 +7326,7 @@ def _evict_xformers_requiring_another_torch() -> bool:
 
 
 def _mslk_importable() -> bool:
-    """Whether mslk has a real module on disk (not PyPI's empty 0.0.0) and loads under this torch."""
+    """False for PyPI's empty 0.0.0 too."""
     importlib.invalidate_caches()
     if importlib.util.find_spec("mslk") is None:
         return False
@@ -7343,7 +7343,7 @@ def _mslk_importable() -> bool:
 
 
 def _mslk_matches(mslk_url: "str | None") -> bool:
-    """Whether the mslk *mslk_url* names is already on disk, read from metadata so a repeat setup imports nothing."""
+    """Metadata only, so a repeat setup imports nothing."""
     if not mslk_url or importlib.util.find_spec("mslk") is None:
         return False
     wanted = urllib.parse.unquote(mslk_url.rsplit("/mslk-", 1)[-1]).split("-", 1)[0]
@@ -7355,7 +7355,7 @@ def _ensure_xformers_mslk() -> None:
     # install.ps1 pins xFormers on Windows.
     if NO_TORCH or IS_WINDOWS or IS_MACOS or not xformers_requires_mslk():
         return
-    # The torch repairs already ran this probe, so it costs nothing here.
+    # Cached: the torch repairs already ran this probe.
     _ran, importable, torch_version, _hip, cuda = _probe_torch_runtime()
     if not importable or not cuda:
         return
