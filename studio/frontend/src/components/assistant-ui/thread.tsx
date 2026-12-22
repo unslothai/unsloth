@@ -24,6 +24,8 @@ import {
   ClawReplyButton,
   CLAW_COMMAND_ICONS,
   CLAW_COMMANDS,
+  CLAW_MENU_COMMANDS,
+  ClawMenuSettingsButton,
   ClawMenuTools,
   type ClawMention,
   ClawReplyChip,
@@ -33,10 +35,13 @@ import {
   useClawAnswering,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
+  useClawImagePick,
   useClawMentions,
+  useClawStore,
   useClawPromptQueue,
   useClawReplyDue,
   useClawTurnActive,
+  useHasClawReply,
   useInClawThread,
 } from "@/features/claw";
 import { addressName } from "@/features/profile";
@@ -102,6 +107,8 @@ import {
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { preloadPromptQueueList } from "@/components/assistant-ui/prompt-queue-list-loader";
+import { TaskListToolUI } from "@/features/chat/components/task-list";
+import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -223,6 +230,7 @@ import {
   useChatActive,
   useChatAudioUpload,
   useInComparePane,
+  useInDetachedChat,
   refreshSkillsCatalog,
   stopRecoveredRun,
   pythonToolRunsInStudio,
@@ -325,6 +333,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
   providerModelSupportsStudioTools,
+  remoteToolsRefusalConnection,
 } from "@/features/chat/external-providers";
 import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
@@ -519,6 +528,8 @@ import { MicIcon } from "@/lib/mic-icon";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
+import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
+import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -556,6 +567,7 @@ import {
 } from "@assistant-ui/react";
 import { flushResourcesSync } from "@assistant-ui/tap";
 import {
+  ArrowTurnBackwardIcon,
   Attachment01Icon,
   CodeIcon,
   ComputerTerminal01Icon,
@@ -568,6 +580,7 @@ import {
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
+  Settings01Icon,
   Scroll01Icon,
   Telescope02Icon,
   UndoIcon,
@@ -653,6 +666,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
+import { useComposerPill } from "@/hooks/use-composer-pill";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -2098,7 +2112,7 @@ const ThreadMessage: FC = () => {
 };
 
 const PendingCompactionRule: FC = () => {
-  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const threadId = useShownThreadId();
   const pending = useCompactRequestStore((s) =>
     threadId === null ? false : s.requested[threadId] === true,
   );
@@ -2210,7 +2224,7 @@ function forkSourceTitle(sourceThreadId: string): Promise<string | null> {
 // is propless and the boundary arrives through the store.
 const ForkContinuationRule: FC = () => {
   const t = useT();
-  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const threadId = useShownThreadId();
   const messageId = useAuiState(({ message }) => message.id);
   // Two plain values so rows do not re-render when an unrelated thread publishes.
   const anchor = useForkBoundaryStore((s) =>
@@ -2339,6 +2353,13 @@ function useNewChatComposerDocked(): boolean {
   );
 }
 
+function useShownThreadId(): string | null {
+  const detached = useInDetachedChat();
+  const own = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
+  const active = useChatRuntimeStore((s) => s.activeThreadId);
+  return detached ? own : active;
+}
+
 export const Thread: FC<{
   hideComposer?: boolean;
   hideWelcome?: boolean;
@@ -2362,7 +2383,7 @@ export const Thread: FC<{
   const runtimeThreadId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadId = targetThreadId ?? activeThreadId ?? null;
   // Turn ticks would count a character chat's hidden turns, and roleplay reads as one scene.
   const inCharacterChat = useInCharacterChat();
@@ -2460,6 +2481,7 @@ export const Thread: FC<{
   useLayoutEffect(() => {
     const prev = prevComposerHeightRef.current;
     prevComposerHeightRef.current = composerHeight;
+    const wasAtBottom = autoScrollContext.getIsAtBottom();
     if (composerHeight == null || hideComposer) {
       desiredSpacerPxRef.current = null;
       appliedSpacerPxRef.current = null;
@@ -2499,12 +2521,15 @@ export const Thread: FC<{
       // not strand a conversation opening under it a few pixels above its end.
       const draft = aui.composer().getState();
       const writing = draft.text.length > 0 || draft.attachments.length > 0;
-      if (writing && !aui.thread().getState().isRunning) {
+      // The agent's conversation moves up with the box instead, as in a messaging app.
+      if (inClawThread && wasAtBottom) {
+        viewportEl?.scrollTo({ top: viewportEl.scrollHeight, behavior: "instant" });
+      } else if (writing && !aui.thread().getState().isRunning) {
         autoScrollContext.detachFromBottom();
       }
     }
     autoScrollContext.notifyContentResized();
-  }, [composerHeight, hideComposer, autoScrollContext, aui, applySpacerPx, viewportEl]);
+  }, [composerHeight, hideComposer, autoScrollContext, aui, applySpacerPx, viewportEl, inClawThread]);
 
   // Drop deferred excess once far enough above the bottom that the shrink cannot clamp.
   useEffect(() => {
@@ -2873,7 +2898,7 @@ const ThreadComposerDock: FC<{
   onHeightChange?: (height: number | null) => void;
 }> = ({ disabled, threadId, onHeightChange }) => {
   const { overlay } = useGeneratedImageOverlay();
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
@@ -2910,11 +2935,15 @@ const ThreadComposerDock: FC<{
       const target = Number.parseFloat(
         editor?.style.getPropertyValue("--composer-editor-height") ?? "",
       );
+      // The agent's one-row composer also eases a toolbar row in below the text.
+      const row =
+        Number.parseFloat(editor?.style.getPropertyValue("--composer-toolbar-row") ?? "") || 0;
+      const rowNow = editor ? Number.parseFloat(getComputedStyle(editor).marginBottom) || 0 : 0;
       // Expanded writing does not ease and can exceed the target.
       const expanded = editor?.closest('[data-writing-expanded="true"]') != null;
       onHeightChange(
         editor && !expanded && Number.isFinite(target)
-          ? el.offsetHeight + target - editor.offsetHeight
+          ? el.offsetHeight + target - editor.offsetHeight + row - rowNow
           : el.offsetHeight,
       );
     };
@@ -3317,6 +3346,7 @@ const ComposerAnimated: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const inClawThread = useInClawThread();
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
@@ -3328,6 +3358,7 @@ const ComposerAnimated: FC<{
           disableQueue={disableQueue}
         />
       </div>
+      {inClawThread ? null : <ComposerWorkspaceRow />}
     </div>
   );
 };
@@ -3395,7 +3426,7 @@ const Composer: FC<{
   const deepResearchEnabled = useChatRuntimeStore(
     (s) => s.deepResearchEnabled,
   );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const researchThreadId = threadId ?? activeThreadId ?? null;
   const researchThreadClaimed = useResearchRunStore((state) =>
     researchThreadId ? Boolean(state.claimedThreadIds[researchThreadId]) : false,
@@ -3417,7 +3448,9 @@ const Composer: FC<{
     threadHasResearchMessage(thread.messages, liveResearchRunId),
   );
   const researchUsed = researchThreadClaimed || hasResearchMessage;
-  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchUsed;
+  const inSideChat = useInDetachedChat();
+  const researchOff = researchUsed || inSideChat;
+  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
@@ -3611,7 +3644,6 @@ const Composer: FC<{
     youtubeLink !== null && composerText.includes(youtubeLink)
       ? youtubeLink
       : null;
-  // Expand only once the input wraps, latched so it cannot flip-flop at the wrap boundary.
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composerSurfaceRef = useSurfaceRef(COMPOSER_INPUT_SELECTOR, inputRef);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -3628,7 +3660,7 @@ const Composer: FC<{
   // Empty saved chats and the floating chat have no welcome.
   const welcomeShown = useChatWelcomeShown();
   const newChatPage = threadEmpty && welcomeShown;
-  const minEditorHeight = Math.round(
+  const twoRowMinHeight = Math.round(
     (16 + 24 * (threadEmpty ? COMPOSER_MIN_ROWS : 1) - (newChatPage ? 8 : 0)) *
       uiSpaceScale,
   );
@@ -3656,34 +3688,13 @@ const Composer: FC<{
       window.requestAnimationFrame(() => scrollThreadToBottom("instant"));
     }
   }, [isWritingExpanded, threadEmpty, detachFromBottom, scrollThreadToBottom]);
-  useExpandedComposerFill(editorRef, isWritingExpanded && !isDictating);
   // Cache line metrics so getComputedStyle runs once, not per keystroke.
   const lineMetricsRef = useRef<{ lineHeight: number; padding: number } | null>(
     null,
   );
-  const [isMultiline, setIsMultiline] = useState(false);
   useEffect(() => {
-    if (composerText.length === 0) {
-      setIsMultiline(false);
-      lineMetricsRef.current = null;
-      return;
-    }
-    if (isMultiline) return;
-    const el = inputRef.current;
-    if (!el) {
-      return;
-    }
-    if (!lineMetricsRef.current) {
-      const cs = getComputedStyle(el);
-      const lineHeight = Number.parseFloat(cs.lineHeight) || 24;
-      const padTop = Number.parseFloat(cs.paddingTop) || 0;
-      const padBottom = Number.parseFloat(cs.paddingBottom) || 0;
-      lineMetricsRef.current = { lineHeight, padding: padTop + padBottom };
-    }
-    const { lineHeight, padding } = lineMetricsRef.current;
-    const contentHeight = el.scrollHeight - padding;
-    if (contentHeight > lineHeight * 1.5) setIsMultiline(true);
-  }, [composerText, isMultiline]);
+    if (composerText.length === 0) lineMetricsRef.current = null;
+  }, [composerText]);
   // Autosize measures a detached clone, so the expanded editor's min/max-height cannot inflate it.
   const [editorRows, setEditorRows] = useState(1);
   const handleEditorHeightChange = useCallback(
@@ -3741,6 +3752,17 @@ const Composer: FC<{
   const hasPendingAudio = useChatRuntimeStore((s) =>
     Boolean(s.pendingAudioName),
   );
+  const hasClawReply = useHasClawReply();
+  const composerPill = useComposerPill({
+    enabled: inClawThread,
+    empty: composerText.length === 0,
+    height: editorHeight,
+    needsRoom: isWritingExpanded || hasAttachments || hasPendingAudio || hasClawReply,
+    inputRef,
+    editorRef,
+  });
+  const minEditorHeight = composerPill ? Math.round(36 * uiSpaceScale) : twoRowMinHeight;
+  useExpandedComposerFill(editorRef, isWritingExpanded && !isDictating);
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
@@ -4532,7 +4554,8 @@ const Composer: FC<{
   const canQueueAttachmentPrompt =
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
-  const incognito = useChatRuntimeStore((s) => s.incognito);
+  const detached = useInDetachedChat();
+  const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
@@ -4613,7 +4636,8 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      composer.setText(temporaryQueryDraft(draftKey));
+      // A side chat's composer outlives its view, so remounting the view keeps the text it holds.
+      if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
     remoteDraftRef.current = null;
@@ -4643,6 +4667,7 @@ const Composer: FC<{
     draftThreadId,
     threadListItemId,
     incognito,
+    detached,
     aui,
   ]);
   // Compare's composer, so whichever is on screen shows the latest draft.
@@ -6107,6 +6132,7 @@ const Composer: FC<{
     hasAttachments,
     hasPendingAudio,
   });
+  const claimsShortcut = useChatShortcutClaims(formRef);
   // Both chords live here: the recording bar replaces the controls below, so one registered there
   // could start dictation and never stop it.
   useShortcut(
@@ -6121,7 +6147,7 @@ const Composer: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       startDictation();
     },
-    { enabled: chatActive },
+    { enabled: chatActive, claims: claimsShortcut },
   );
   useShortcut(
     "sendMessage",
@@ -6138,6 +6164,7 @@ const Composer: FC<{
     },
     {
       enabled: chatActive && !disabled,
+      claims: claimsShortcut,
       // The model picker popover keeps the composer foreground; other text fields keep this chord.
       skipInTextFields: true,
       textFieldException: COMPOSER_INPUT_SELECTOR,
@@ -6162,6 +6189,7 @@ const Composer: FC<{
   );
   const followUpShortcutOptions = {
     enabled: chatActive && !disabled,
+    claims: claimsShortcut,
     skipInTextFields: true,
     textFieldException: COMPOSER_INPUT_SELECTOR,
   };
@@ -6628,11 +6656,11 @@ const Composer: FC<{
       <ComposerToolsMenu
         inputRef={inputRef}
         side={effectiveMenuSide}
-        researchAvailable={!researchUsed}
+        researchAvailable={!researchOff}
         audioUploadBusy={audioUpload.busy}
       />
     ),
-    [effectiveMenuSide, researchUsed, audioUpload.busy],
+    [effectiveMenuSide, researchOff, audioUpload.busy],
   );
   const pills = useMemo(
     () => (
@@ -6781,8 +6809,8 @@ const Composer: FC<{
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"
-        // The permission pill is always visible, so stay two-row unless dictating.
-        data-expanded={!isDictating ? "true" : "false"}
+        // Chat's permission pill is always visible, so only the agent starts as one row.
+        data-expanded={!isDictating && !composerPill ? "true" : "false"}
         data-dictating={isDictating ? "true" : undefined}
       >
         <div
@@ -6808,6 +6836,8 @@ const Composer: FC<{
               style={
                 {
                   "--composer-editor-height": `${composerText.length === 0 ? minEditorHeight : Math.max(minEditorHeight, editorHeight)}px`,
+                  "--composer-toolbar-row":
+                    inClawThread && !composerPill ? `${Math.round(42 * uiSpaceScale)}px` : undefined,
                 } as CSSProperties
               }
             >
@@ -6921,6 +6951,7 @@ const Composer: FC<{
       data-writing-expanded={
         isWritingExpanded && !isDictating ? "true" : undefined
       }
+      data-composer-pill={inClawThread ? String(composerPill) : undefined}
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
@@ -7627,7 +7658,7 @@ const ComposerToolsMenu: FC<{
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const aui = useAui();
   const composerCanAddAttachments = useAuiState(
     ({ composer }) => composer.isEditing,
@@ -7637,6 +7668,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const claimsShortcut = useChatShortcutClaims(inputRef);
   const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
@@ -7645,7 +7677,10 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       pickAttachment();
     },
-    { enabled: chatActive && composerCanAddAttachments },
+    {
+      enabled: chatActive && composerCanAddAttachments,
+      claims: claimsShortcut,
+    },
   );
   // Exports are storage-backed; temporary chats intentionally never write there.
   const messageCount = useAuiState(({ thread }) => thread.messages.length);
@@ -7765,7 +7800,12 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       setPlusMenuOpen(true);
     },
-    { enabled: chatActive },
+    {
+      enabled: chatActive,
+      claims: () =>
+        plusOpen ||
+        (claimsShortcut() && isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)),
+    },
   );
 
   const runPromptList = useCallback(
@@ -8284,6 +8324,7 @@ const ClawComposerMenu: FC<{
   const canAdd = useAuiState(({ composer }) => composer.isEditing);
   const attachShortcut = useShortcutLabel("attachFiles");
   const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
+  const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
   const plusRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const text = useAuiState(({ composer }) => (open ? composer.text : ""));
@@ -8297,10 +8338,13 @@ const ClawComposerMenu: FC<{
     () => setOpen(true),
     "@/",
   );
+  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   const setMenuOpen = (next: boolean) => {
+    if (!next) useCreateImagePickerStore.getState().setOpen(false);
     setOpen(next);
     if (!next) search.reset();
   };
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const placement = usePlusMenuPlacement(plusRef, side, open);
   const mentions = useClawMentions(open);
   const { query, trigger } = search;
@@ -8312,17 +8356,31 @@ const ClawComposerMenu: FC<{
       item.command.slice(1).startsWith(q) ||
       (!commandsOnly && t(`claw.commands.${item.key}` as TranslationKey).toLowerCase().includes(q)),
   );
-  const mentionsFirst = trigger === "@";
   const mentionRows = commandsOnly ? [] : mentions.filter((item) => !q || item.name.toLowerCase().includes(q));
   const addFilesLabel = t("settings.chat.menu.addFiles");
-  const showAddFiles = !commandsOnly && (!q || addFilesLabel.toLowerCase().includes(q));
-  const noResults = !!q && commands.length === 0 && mentionRows.length === 0 && !showAddFiles;
+  const libraryLabel = t("settings.chat.menu.library");
+  const showAddFiles = !commandsOnly && matchesPlusQuery("addFiles", query, addFilesLabel);
+  const showLibrary = !commandsOnly && matchesPlusQuery("library", query, libraryLabel);
+  const showTools = !commandsOnly;
+  const [toolRows, setToolRows] = useState(true);
+  const noResults =
+    !!q && !imagePickerOpen && commands.length === 0 && mentionRows.length === 0 && !showAddFiles && !showLibrary &&
+    !(showTools && toolRows);
   usePlusCloseOnNoResults(noResults, () => setMenuOpen(false));
   const focusEnd = (next: string) =>
     requestAnimationFrame(() => {
       inputRef.current?.focus();
       inputRef.current?.setSelectionRange(next.length, next.length);
     });
+  const insert = (next: string) => {
+    const draft = inputRef.current?.value.trim() ?? "";
+    const text = draft && !draft.startsWith("/") ? `${next}${draft}` : next;
+    setText(text);
+    focusEnd(text);
+  };
+  useClawImagePick(() => {
+    if (!inputRef.current?.value) insert(t("claw.menu.imagePrompt"));
+  });
   const pickCommand = (item: (typeof CLAW_COMMANDS)[number]) => {
     const draft = inputRef.current?.value ?? "";
     if (item.arg) {
@@ -8361,11 +8419,16 @@ const ClawComposerMenu: FC<{
               ))}
             </PlusMenuGroup>
     ) : null;
-  const usage = (item: (typeof CLAW_COMMANDS)[number]) =>
-    !item.arg
-      ? item.command
-      : `${item.command} ${"key" in item.arg ? t(`claw.commands.${item.arg.key}` as TranslationKey) : item.arg.text}`;
+  const commandIcon = (item: (typeof CLAW_COMMANDS)[number]) => (
+    <HugeiconsIcon icon={CLAW_COMMAND_ICONS[item.key] ?? HelpCircleIcon} strokeWidth={2} />
+  );
   return (
+    <>
+    {libraryOpen ? (
+      <Suspense fallback={null}>
+        <LazyLibraryAttachmentPicker onClose={() => setLibraryOpen(false)} />
+      </Suspense>
+    ) : null}
     <DropdownMenu open={open} onOpenChange={setMenuOpen} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
@@ -8392,9 +8455,12 @@ const ClawComposerMenu: FC<{
             ? ({ width: (placement.width * plusWidth) / 100, "--plus-radius": placement.radius } as CSSProperties)
             : undefined
         }
+        data-claw-menu=""
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
-        data-plus-flat={query ? "" : undefined}
+        data-plus-flat={query || commandsOnly ? "" : undefined}
+        data-plus-plain={plusDescriptions ? undefined : ""}
+        outside={imagePickerOpen ? null : <ClawMenuSettingsButton />}
         data-plus-quiet={noResults ? "" : undefined}
         onKeyDown={search.onKeyDown}
         {...search.contentProps}
@@ -8403,41 +8469,70 @@ const ClawComposerMenu: FC<{
           runAfterPlusPanelCloses();
         }}
       >
+        {imagePickerOpen ? <CreateImageModelPicker onClose={() => setMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
-          {mentionsFirst ? mentionGroup : null}
-          {showAddFiles ? (
+          {trigger === "@" ? mentionGroup : null}
+          {showAddFiles || showLibrary ? (
             <PlusMenuGroup>
-              <DropdownMenuItem disabled={!canAdd} onSelect={() => pickAttachment()}>
-                <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-                <PlusItemText label={addFilesLabel} />
-                {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
-              </DropdownMenuItem>
+              {query ? null : <PlusMenuSection>{t("settings.chat.menu.groupAdd")}</PlusMenuSection>}
+              {showAddFiles ? (
+                <DropdownMenuItem disabled={!canAdd} onSelect={() => pickAttachment()}>
+                  <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
+                  <PlusItemText label={addFilesLabel} />
+                  {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
+                </DropdownMenuItem>
+              ) : null}
+              {showLibrary ? (
+                <DropdownMenuItem disabled={!canAdd} onSelect={() => afterPlusPanelCloses(() => setLibraryOpen(true))}>
+                  <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
+                  <PlusItemText label={libraryLabel} description={PLUS_ITEM_DESCRIPTIONS.library} />
+                </DropdownMenuItem>
+              ) : null}
             </PlusMenuGroup>
           ) : null}
-          {commandsOnly ? null : (
+          {showTools ? (
             <PlusMenuGroup>
-              <ClawMenuTools query={query} />
+              {query ? null : <PlusMenuSection>{t("settings.chat.menu.groupTools")}</PlusMenuSection>}
+              <ClawMenuTools query={query} insert={insert} onRows={setToolRows} />
+              {query ? null : (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger data-claw-commands-menu="">
+                      <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={2} />
+                      <PlusItemText label={t("claw.menu.commands")} description={t("claw.menu.commandsHint")} />
+                    </DropdownMenuSubTrigger>
+                    <PlusSubContent collisionPadding={16} className="w-[calc(300px*var(--ui-space-scale,1))]">
+                      {CLAW_MENU_COMMANDS.map((item) => (
+                        <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
+                          {commandIcon(item)}
+                          <PlusItemText label={t(`claw.commands.${item.key}` as TranslationKey)} />
+                          <span className="ml-auto shrink-0 pl-4 text-ui-12 text-muted-foreground">{item.command}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </PlusSubContent>
+                  </DropdownMenuSub>
+              )}
             </PlusMenuGroup>
-          )}
-          {commands.length > 0 ? (
+          ) : null}
+          {(commandsOnly || query) && commands.length > 0 ? (
             <PlusMenuGroup>
-              {query ? null : <PlusMenuSection>{t("claw.menu.commands")}</PlusMenuSection>}
               {commands.map((item) => (
                 <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
-                  <HugeiconsIcon icon={CLAW_COMMAND_ICONS[item.key] ?? HelpCircleIcon} strokeWidth={2} />
+                  {commandIcon(item)}
                   <PlusItemText
-                    label={<span className="font-mono">{usage(item)}</span>}
+                    label={item.command}
                     description={t(`claw.commands.${item.key}` as TranslationKey)}
                   />
                 </DropdownMenuItem>
               ))}
             </PlusMenuGroup>
           ) : null}
-          {mentionsFirst ? null : mentionGroup}
+          {query && trigger !== "@" ? mentionGroup : null}
         </PlusMenuQueryContext.Provider>
-        <PlusMenuFooter />
+        )}
+        {imagePickerOpen ? null : <PlusMenuFooter />}
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
   );
 };
 
@@ -8549,7 +8644,7 @@ const ComposerRightControls: FC<{
     findPromptQueueEntry(s, queueThreadIds),
   );
   const isQueueRunning = Boolean(queueEntry);
-  const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
   );
@@ -8617,6 +8712,7 @@ const ComposerRightControls: FC<{
   const chatActive = useChatActive();
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
   const controlsRef = useRef<HTMLDivElement>(null);
+  const claimsShortcut = useChatShortcutClaims(controlsRef);
   // Claimed only while foreground: Compare keeps this composer mounted and inert behind its own.
   useShortcut(
     "stopGeneration",
@@ -8630,6 +8726,7 @@ const ComposerRightControls: FC<{
     {
       enabled: chatActive && (threadRunning || isResearchActive),
       claims: () =>
+        claimsShortcut() &&
         controlsRef.current !== null &&
         !controlsRef.current.closest('[aria-hidden="true"], [inert]'),
     },
@@ -8818,10 +8915,30 @@ const MessageError: FC = () => {
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
+  const error = useAuiState(({ message }) =>
+    message.status?.type === "incomplete" ? String(message.status.error ?? "") : "",
+  );
+  const refusedBy = useExternalProvidersStore((s) =>
+    remoteToolsRefusalConnection(error, s.providers),
+  );
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
         <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
+        {refusedBy && (
+          <button
+            type="button"
+            onClick={() =>
+              useSettingsDialogStore
+                .getState()
+                .openConnectionSettings(refusedBy, "connections-remote-tools")
+            }
+            className="btn-fill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+            {t("settings.general.rag.openSettings")}
+          </button>
+        )}
         {!researchRunId && !researchActive && (
           <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button
@@ -9366,6 +9483,7 @@ const ASSISTANT_PART_COMPONENTS = {
       search_knowledge_base: KnowledgeBaseToolUIConfirmable,
       read_skill: ReadSkillToolUIConfirmable,
       update_memory: withToolCard(MemoryToolUI),
+      update_todos: withToolCard(TaskListToolUI),
       studio_load_skill: ReadSkillToolUIConfirmable,
       python: PythonToolUIConfirmable,
       terminal: TerminalToolUIConfirmable,
@@ -9774,7 +9892,7 @@ const useOwnsResearchMessage = () => {
 
 // After a reload `thread.isRunning` is false while durable research runs; gate on this too.
 const useThreadResearchActive = (): boolean => {
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   return useResearchRunStore((state) => {
     const runId = activeThreadId
       ? state.latestRunByThreadId[activeThreadId]
@@ -9955,6 +10073,40 @@ const CopyButton: FC = () => {
   );
 };
 
+const SendToMainChatButton: FC = () => {
+  const t = useT();
+  const aui = useAui();
+  const origin = useContext(SideChatOriginContext);
+  const [sent, setSent] = useState(false);
+  const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
+  }, []);
+  const send = () => {
+    const text = stripSearchImageTokens(aui.message().getCopyText());
+    if (!sendToMainChat(origin(), text)) {
+      toast.info(t("messageActions.mainChatGone"));
+      return;
+    }
+    setSent(true);
+    if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
+    resetTimeoutRef.current = setTimeout(() => {
+      setSent(false);
+      resetTimeoutRef.current = null;
+    }, COPY_RESET_MS);
+  };
+  const label = sent ? t("messageActions.addedToMainChat") : t("messageActions.addToMainChat");
+  return (
+    <TooltipIconButton tooltip={label} aria-label={label} onClick={send} data-send-to-main-chat="">
+      <HugeiconsIcon
+        icon={sent ? Tick02Icon : ArrowTurnBackwardIcon}
+        strokeWidth={1.75}
+        className="size-icon"
+      />
+    </TooltipIconButton>
+  );
+};
+
 const EditAssistantMessageButton: FC = () => {
   const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
@@ -10067,6 +10219,7 @@ const AssistantActionBar: FC = () => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
+  const inSideChat = useInDetachedChat();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -10090,6 +10243,7 @@ const AssistantActionBar: FC = () => {
         className={ASSISTANT_ACTION_BAR}
       >
         <CopyButton />
+        {inSideChat && <SendToMainChatButton />}
         {inlineEdit && <EditAssistantMessageButton />}
         {!researchRunId && !researchActive && (
           reloadUnavailableReason ? reloadButton : (

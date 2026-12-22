@@ -175,7 +175,7 @@ import {
 } from "./stores/research-run-store";
 import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
-import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
+import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
 import {
@@ -370,12 +370,16 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private readonly delegate: AttachmentAdapter;
   private readonly getThreadIds: () => Array<string | null | undefined>;
 
+  private readonly alwaysTemporary: boolean;
+
   constructor(
     delegate: AttachmentAdapter,
     getThreadIds: () => Array<string | null | undefined>,
+    alwaysTemporary = false,
   ) {
     this.delegate = delegate;
     this.getThreadIds = getThreadIds;
+    this.alwaysTemporary = alwaysTemporary;
   }
 
   // "*": the runtime's own check refuses silently, so add() toasts instead.
@@ -425,7 +429,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
-    const { incognito } = useChatRuntimeStore.getState();
+    const incognito = this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
     const epoch = getAuthSessionEpoch();
     try {
       return await withAttachmentOriginal(
@@ -1332,6 +1336,10 @@ function pdfAttachmentError(name: string, text: string | null): string | null {
 
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
+  private readonly alwaysTemporary: boolean;
+  constructor(alwaysTemporary = false) {
+    this.alwaysTemporary = alwaysTemporary;
+  }
   private readonly uploads = new Map<
     string,
     Promise<ChatAttachmentOriginal | null>
@@ -1349,7 +1357,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const refusal = !pythonToolRunsInStudio()
       ? `Turn on Tools with a model that runs the python tool to attach ${file.name}.`
-      : useChatRuntimeStore.getState().incognito
+      : this.alwaysTemporary || useChatRuntimeStore.getState().incognito
         ? `Temporary chats save no files, so the python tool cannot open ${file.name}.`
         : file.size > MAX_TOOL_ONLY_ATTACHMENT_BYTES
           ? `File is too large: ${file.name}`
@@ -2364,6 +2372,7 @@ function createStudioDbAdapter(
   projectId?: string | null,
   listThreads = true,
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ): unstable_RemoteThreadListAdapter {
   return {
     async fetch(remoteId: string) {
@@ -2413,7 +2422,7 @@ function createStudioDbAdapter(
       // Tracked, not awaited: assistant-ui withholds the first message until this resolves.
       const claim = readThreadCreationClaim(threadId);
       const runtimeStateAtInit = useChatRuntimeStore.getState();
-      const incognitoAtInit = claim ? claim.incognito : runtimeStateAtInit.incognito;
+      const incognitoAtInit = detached || (claim ? claim.incognito : runtimeStateAtInit.incognito);
       const modelIdAtInit = claim
         ? claim.modelId
         : (runtimeStateAtInit.params.checkpoint ?? "");
@@ -2762,6 +2771,7 @@ function useStudioRuntimeAdapters(
   // A ref so the memoized runtime hook identity never changes.
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ): StudioRuntimeAdapters {
   const signalReady = useAppShellReadySignal();
   const aui = useAui();
@@ -3478,7 +3488,7 @@ function useStudioRuntimeAdapters(
           largeFallback(new OfficeAttachmentAdapter()),
           largeFallback(new OpenDocumentAttachmentAdapter()),
           new RtfAttachmentAdapter(),
-          new ToolOnlyAttachmentAdapter(),
+          new ToolOnlyAttachmentAdapter(detached),
         ]),
         () => {
           const state = aui.threadListItem().getState();
@@ -3487,6 +3497,7 @@ function useStudioRuntimeAdapters(
             useChatRuntimeStore.getState().activeThreadId,
           );
         },
+        detached,
       ),
       () => {
         const { id, remoteId } = aui.threadListItem().getState();
@@ -3515,7 +3526,7 @@ function useStudioRuntimeAdapters(
     return new ClawAwareAttachmentAdapter(chat, () =>
       isShownClawThread(aui.threadListItem().getState().remoteId),
     );
-  }, [aui, newThreadSwitchStateRef]);
+  }, [aui, newThreadSwitchStateRef, detached]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
@@ -3531,6 +3542,8 @@ function useRuntimeHook(
   onInitialHistoryReady?: () => void,
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
+  side?: SideChatBinding,
 ): ReturnType<typeof useLocalRuntime> {
   const adapters = useStudioRuntimeAdapters(
     modelType,
@@ -3539,13 +3552,19 @@ function useRuntimeHook(
     onInitialHistoryReady,
     backgroundedRef,
     newThreadSwitchStateRef,
+    detached,
   );
   const persistedChatAdapter = useMemo(
     () =>
       createPersistedRunAdapter(
-        createOpenAIStreamAdapter({ modelType, pairId }),
+        createOpenAIStreamAdapter({
+          modelType,
+          pairId,
+          ...(detached ? { toolScope: SIDE_CHAT_TOOL_SCOPE } : {}),
+          side,
+        }),
       ),
-    [modelType, pairId],
+    [modelType, pairId, detached, side],
   );
   return useLocalRuntime(persistedChatAdapter, { adapters });
 }
@@ -3557,6 +3576,8 @@ function createRuntimeHook(
   onInitialHistoryReady?: () => void,
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
+  side?: SideChatBinding,
 ) {
   return function useConfiguredRuntimeHook(): ReturnType<
     typeof useLocalRuntime
@@ -3568,6 +3589,8 @@ function createRuntimeHook(
       onInitialHistoryReady,
       backgroundedRef,
       newThreadSwitchStateRef,
+      detached,
+      side,
     );
   };
 }
@@ -4840,6 +4863,21 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
+const DetachedChatContext = createContext(false);
+
+type SideChatBinding = {
+  context: () => { role: "user" | "assistant"; content: string }[];
+  chat: () => string;
+};
+
+export function useInDetachedChat(): boolean {
+  return useContext(DetachedChatContext);
+}
+
+export function useChatShortcutsActive(): boolean {
+  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+}
+
 export function ChatRuntimeProvider({
   children,
   modelType = "base",
@@ -4850,6 +4888,8 @@ export function ChatRuntimeProvider({
   syncActiveThreadId = true,
   listThreads = true,
   backgrounded = false,
+  detached = false,
+  side,
   onInitialHistoryReady,
   onCompactionCountChange,
 }: {
@@ -4862,13 +4902,16 @@ export function ChatRuntimeProvider({
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
+  detached?: boolean;
+  side?: SideChatBinding;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
+  const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
-  // A ref so the memo never sees it change and rebuild the runtime.
-  const backgroundedRef = useRef(backgrounded);
-  backgroundedRef.current = backgrounded;
+  // A ref so the memo never rebuilds the runtime; a side chat never publishes as the active chat.
+  const backgroundedRef = useRef(backgrounded || detached);
+  backgroundedRef.current = backgrounded || detached;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
     activeNonce: null,
     hasSwitched: false,
@@ -4886,12 +4929,14 @@ export function ChatRuntimeProvider({
         onInitialHistoryReady,
         backgroundedRef,
         newThreadSwitchStateRef,
+        detached,
+        side,
       ),
-    [initialThreadId, modelType, onInitialHistoryReady, pairId],
+    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],
   );
   const runtime = useRemoteThreadListRuntime({
     runtimeHook,
-    adapter: createStudioDbAdapter(modelType, pairId, projectId, listThreads, newThreadSwitchStateRef),
+    adapter: createStudioDbAdapter(modelType, pairId, projectId, listThreads, newThreadSwitchStateRef, detached),
   });
   const signalFailedInitialSwitchReady = useCallback(() => {
     if (onInitialHistoryReady) {
@@ -4913,47 +4958,26 @@ export function ChatRuntimeProvider({
       {/* Pane identity for the tool-output store maps: the adapter prefixes its keys with this scope so
           concurrent panes with colliding tool ids cannot bleed output into each other's cards. */}
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
-      <ToolPaneScopeContext.Provider value={toolPaneScope(modelType, pairId)}>
-        <ComparePaneContext.Provider value={Boolean(pairId)}>
-        <NewThreadIdRegistrar />
-        <ActiveThreadSync
-          enabled={
-            modelType === "base" &&
-            !pairId &&
-            !newThreadNonce &&
-            !initialThreadId &&
-            !backgrounded
-          }
-        />
+      <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
+        <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
+        <DetachedChatContext.Provider value={detached}>
+        {detached ? null : <NewThreadIdRegistrar />}
+        <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
         {/* Compare clears activeThreadId on the way in and this view is hidden rather than unmounted, so
             nothing puts it back: the nonce is unchanged so ThreadNewChatSwitch returns, and
             ActiveThreadSync is off while a nonce is present. ThreadScopedSettingsSync is NOT
             nonce-gated, so the chat came back detached, with no title or context usage. */}
-        <NonceThreadResumeRestore
-          enabled={
-            modelType === "base" &&
-            !pairId &&
-            !!newThreadNonce &&
-            !initialThreadId &&
-            !backgrounded
-          }
-        />
-        <ThreadScopedSettingsSync
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ActiveBranchRegistrar
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ThreadContextUsageRecount
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
+        <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
+        <ThreadScopedSettingsSync enabled={ownsActiveChat} />
+        <ActiveBranchRegistrar enabled={ownsActiveChat} />
+        <ThreadContextUsageRecount enabled={ownsActiveChat} />
         {onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}
         <ThreadBackendAutosave
           modelType={modelType}
           pairId={pairId}
-          backgrounded={backgrounded}
+          backgrounded={backgrounded || detached}
           newThreadSwitchStateRef={newThreadSwitchStateRef}
         />
         <CancelRegistrar />
@@ -4979,6 +5003,7 @@ export function ChatRuntimeProvider({
         <NewChatNonceContext.Provider value={initialThreadId ? null : newThreadNonce ?? null}>
           {children}
         </NewChatNonceContext.Provider>
+        </DetachedChatContext.Provider>
         </ComparePaneContext.Provider>
       </ToolPaneScopeContext.Provider>
       </ChatProjectScopeContext.Provider>

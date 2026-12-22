@@ -34,6 +34,9 @@ logger = get_logger(__name__)
 WATCHDOG_S = 120.0
 OWNER_STATE_KEY = "owner_subject"
 STARTED_STATE_KEY = "first_started_at"
+INTRO_STATE_KEY = "intro_seen_at"
+SUMMARY_STATE_KEY = "summary_open"
+MENU_PINS_STATE_KEY = "menu_pins"
 
 JOB_TOOLS = [
     "web_search",
@@ -58,6 +61,9 @@ def get_service(app: Any = None) -> "ClawService":
     return _service
 
 
+_AUTOSTART_RETRY_S = (2, 4, 8, 16)
+
+
 async def autostart(app: Any, delay_s: float = 3.0) -> None:
     from utils.account_context import OWNER_USERNAME
 
@@ -72,7 +78,15 @@ async def autostart(app: Any, delay_s: float = 3.0) -> None:
     service = get_service(app)
     subject = await asyncio.to_thread(store.get_state, OWNER_STATE_KEY)
     try:
-        await service.start(owner_subject = str(subject or OWNER_USERNAME))
+        # After a quick restart, the Unsloth that is closing can still hold the claw for a moment.
+        for wait_s in (*_AUTOSTART_RETRY_S, None):
+            try:
+                await service.start(owner_subject = str(subject or OWNER_USERNAME))
+                return
+            except ClawConflict:
+                if wait_s is None or service.running:
+                    raise
+                await asyncio.sleep(wait_s)
     except Exception as exc:
         service.last_error = str(exc)[:400]
         logger.exception("claw: could not start at Unsloth's start")
@@ -293,7 +307,7 @@ class ClawService:
                 if lease_id is None and self.controller == "studio":
                     return self.status()
                 raise ClawConflict(
-                    "A claw is already running. Stop it first (Ctrl+C in its terminal)."
+                    "The agent is already running in a terminal. Stop it there first (Ctrl+C)."
                 )
             try:
                 config = claw_config.load_config()
@@ -310,7 +324,7 @@ class ClawService:
                 home_lock.acquire(timeout = 0)
             except Timeout:
                 raise ClawConflict(
-                    "Another Unsloth process is running the claw for this home folder."
+                    "Another Unsloth on this computer is still running the agent."
                 ) from None
             self.starting = True
             try:
@@ -414,7 +428,7 @@ class ClawService:
             if not self.running:
                 return self.status()
             if lease_id is not None and lease_id != self.lease_id:
-                raise ClawConflict("This claw was started by another session.")
+                raise ClawConflict("The agent was started by another session.")
             self.running = False
             if self.lane.cancel is not None:
                 self.lane.cancel.set()
@@ -441,6 +455,52 @@ class ClawService:
                 self._home_lock = None
             self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
             return self.status()
+
+    async def restart(self) -> dict:
+        """Stop and start in one call, so closing the page in between never leaves it off."""
+        if not self.running:
+            raise ClawConflict("The agent is not running.")
+        if self.controller == "cli":
+            raise ClawConflict("The agent was started from a terminal. Restart it there.")
+        owner_subject = self.owner_subject
+        await self.stop(reason = "is restarting")
+        return await self.start(owner_subject = owner_subject)
+
+    async def erase(self, remove_project: Callable[[str], Awaitable[None]]) -> dict:
+        """Back to a claw that was never started: conversations, jobs, memory, files and settings go."""
+        from filelock import FileLock, Timeout
+
+        from core.claw.channels import telegram_pairing
+
+        await self.stop(disable = True, reason = "was deleted")
+        pairing = telegram_pairing.current()
+        if pairing is not None and pairing.task is not None and not pairing.task.done():
+            pairing.state = "cancelled"
+            pairing.task.cancel()
+        async with self._lock:
+            if self.running:
+                raise ClawConflict("The agent was started again. Stop it before deleting it.")
+            home = claw_config.claw_home()
+            home.mkdir(parents = True, exist_ok = True)
+            home_lock = FileLock(str(home / ".claw.lock"))
+            try:
+                home_lock.acquire(timeout = 0)
+            except Timeout:
+                raise ClawConflict(
+                    "Another Unsloth on this computer is still running the agent."
+                ) from None
+            try:
+                project_id = await asyncio.to_thread(store.get_state, workspace.PROJECT_STATE_KEY)
+                if project_id:
+                    await remove_project(project_id)
+                await asyncio.to_thread(store.erase)
+                await asyncio.to_thread(claw_config.erase_home, home)
+            finally:
+                home_lock.release()
+            self.config = {}
+            self.last_error = None
+        self.emit("status", "The agent was deleted.", running = False)
+        return self.status()
 
     def _supervised(self, name: str, loop: Callable[[], Awaitable[None]]) -> asyncio.Task:
         async def run() -> None:
@@ -532,6 +592,7 @@ class ClawService:
             mcp = tuple(self.usable_mcp((self.config.get("mcp") or {}).get(mcp_key) or [])),
             knowledge = self.usable_knowledge(),
             run_async = run_async if loop is not None else None,
+            web = self.web_offered(kind),
             research = start_research if loop is not None else None,
             loaded_model = loaded_model if loop is not None else None,
         )
@@ -555,6 +616,17 @@ class ClawService:
 
     def skills_offered(self) -> bool:
         return bool((self.config.get("skills") or {}).get("enabled", True))
+
+    def image_model(self) -> Optional[str]:
+        """None once other accounts exist: the chat route then refuses a request that names one."""
+        from auth import policy
+
+        if policy.installation_has_managed_accounts():
+            return None
+        return (self.config.get("images") or {}).get("model")
+
+    def web_offered(self, kind: str) -> bool:
+        return bool((self.config.get("web") or {}).get("chat" if kind == "chat" else "jobs", True))
 
     def browser_offered(self, kind: str) -> bool:
         """Not whether a window hosts it now: changing the tools re-reads the whole conversation."""
@@ -585,11 +657,16 @@ class ClawService:
         context: Optional[ClawContext] = None,
     ) -> dict:
         names = CHAT_TOOLS if kind == "chat" else JOB_TOOLS
-        enabled = [name for name in names if vision or name != "view_image"]
+        dropped = {
+            *(() if vision else ("view_image",)),
+            *(() if self.web_offered(kind) else ("web_search",)),
+        }
+        enabled = [name for name in names if name not in dropped]
         if self.browser_offered(kind):
             enabled += list(CLAW_BROWSER_TOOLS)
         if self.skills_offered():
             enabled += ["read_skill", "create_skill"] if kind == "chat" else ["read_skill"]
+        images = self.image_model()
         knowledge = context.knowledge if context is not None else None
         if knowledge:
             enabled.append("search_knowledge_base")
@@ -604,6 +681,7 @@ class ClawService:
             "nudge_tool_calls": nudge,
             "background_tool_calls": True,
             **({"rag_scope": {"kb_id": knowledge}} if knowledge else {}),
+            **({"image_generator": images} if images else {}),
         }
 
     def approval_timeout_s(self, kind: str) -> float:
@@ -788,10 +866,15 @@ class ClawService:
             self.delivery.wake()
         return " ".join(parts) or "Nothing to retry."
 
-    async def new_conversation(self, origin: str) -> str:
+    async def new_conversation(self, origin: str, reuse_empty: bool = False) -> str:
         from core.inference.tools import close_mcp_thread_sessions
 
         old = await asyncio.to_thread(self.conversation.ensure_thread)
+        if reuse_empty and not self.lane.turn_active:
+            from storage import studio_db
+
+            if not await asyncio.to_thread(studio_db.list_chat_messages, old):
+                return old
         new = await asyncio.to_thread(self.conversation.new_thread)
         try:
             await asyncio.to_thread(close_mcp_thread_sessions, old)
@@ -857,6 +940,10 @@ class ClawService:
             "controller": self.controller,
             "enabled": bool(config.get("enabled")),
             "configured": store.get_state(STARTED_STATE_KEY) is not None,
+            "intro": _intro_due(),
+            # None until the owner opens or closes it.
+            "summary_open": store.get_state(SUMMARY_STATE_KEY),
+            "menu_pins": store.get_state(MENU_PINS_STATE_KEY) or [],
             "name": name or "Slothy",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")
@@ -897,6 +984,16 @@ class ClawService:
             else None,
             "claw_home": str(claw_config.claw_home()),
         }
+
+
+def _intro_due() -> bool:
+    """The Agent page introduces itself once: not again, nor to an owner with earlier conversations."""
+    if store.get_state(INTRO_STATE_KEY):
+        return False
+    from storage import studio_db
+
+    project = store.get_state(workspace.PROJECT_STATE_KEY)
+    return not project or len(studio_db.list_project_threads_by_start(project, 2)) < 2
 
 
 def _last_usage(thread_id: Optional[str]) -> Optional[int]:

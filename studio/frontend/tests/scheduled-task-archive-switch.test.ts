@@ -54,6 +54,7 @@ const stubs = {
   },
   "@/components/ui/textarea": { Textarea: none },
   "./zone-picker": { ZonePicker: none },
+  "./time-field": { TimeField: none },
   "@/components/assistant-ui/skill-mentions": {
     useTextareaSkillMentions: () => ({ update: none, onKeyDown: () => false, popover: null, close: none, inputProps: {} }),
   },

@@ -18,6 +18,7 @@ import { SETTINGS_CARD } from "../settings/settings-ui";
 import { onClawEffect, refreshClawStatus, useClawStore } from "../store";
 import { MemoryDoc, type MemoryParts, joinMemory, splitMemory } from "./memory-doc";
 import { FIELD_FILES, memoryDescriptionKey, memoryTitleKey } from "./memory-files";
+import { MemoryPicker, isPickedField } from "./memory-picker";
 
 // Same share as the backend.
 const NEARLY_FULL = 0.8;
@@ -34,6 +35,9 @@ const FIELD_KEYS: Record<string, TranslationKey> = {
 
 const INPUT =
   "min-h-9 resize-none rounded-[18px] border border-border bg-background px-3 py-2 text-sm leading-snug md:text-sm dark:border-transparent";
+
+const PICKER =
+  "min-h-9 rounded-[18px] border border-border bg-background px-3 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
 
 function kb(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${Number((bytes / 1024).toFixed(1))} KB`;
@@ -233,25 +237,31 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
         <>
           {parts.fields.length > 0 ? (
             <div className={SETTINGS_CARD} data-claw-memory-fields="">
-              {parts.fields.map((field, index) => (
-                <label key={index} className="grid grid-cols-[min(36%,7.5rem)_minmax(0,1fr)] items-center gap-x-3 py-2.5">
-                  <span className="text-sm leading-snug font-medium wrap-anywhere text-foreground">
-                    {field.label in FIELD_KEYS ? t(FIELD_KEYS[field.label]) : field.label}
-                  </span>
-                  <Textarea
-                    rows={1}
-                    value={field.value}
-                    onChange={(event) => {
-                      const value = event.target.value.replace(/\s*\n\s*/g, " ");
-                      edit({ ...parts, fields: parts.fields.map((entry, at) => (at === index ? { ...entry, value } : entry)) });
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
-                    }}
-                    className={INPUT}
-                  />
-                </label>
-              ))}
+              {parts.fields.map((field, index) => {
+                const label = field.label in FIELD_KEYS ? t(FIELD_KEYS[field.label]) : field.label;
+                const set = (value: string) =>
+                  edit({ ...parts, fields: parts.fields.map((entry, at) => (at === index ? { ...entry, value } : entry)) });
+                const picked = file === "USER.md" && isPickedField(field.label) ? field.label : null;
+                const Field = picked ? "div" : "label";
+                return (
+                  <Field key={index} className="grid grid-cols-[min(28%,6rem)_minmax(0,1fr)] items-center gap-x-3 py-2.5">
+                    <span className="text-sm leading-snug font-medium wrap-anywhere text-foreground">{label}</span>
+                    {picked ? (
+                      <MemoryPicker field={picked} label={label} value={field.value} onChange={set} className={PICKER} />
+                    ) : (
+                      <Textarea
+                        rows={1}
+                        value={field.value}
+                        onChange={(event) => set(event.target.value.replace(/\s*\n\s*/g, " "))}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+                        }}
+                        className={INPUT}
+                      />
+                    )}
+                  </Field>
+                );
+              })}
             </div>
           ) : null}
           <Textarea

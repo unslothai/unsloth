@@ -15,6 +15,7 @@ import type { ClawMemoryFile } from "../types";
 import {
   FIELD_FILES,
   LEARNED_FILES,
+  MEMORY_ICONS,
   memoryDescriptionKey,
   memoryTitleKey,
   orderedMemoryFiles,
@@ -65,6 +66,11 @@ export function MemoryList(): ReactElement {
               data-claw-memory-file={file.name}
               className="group/file -mx-2.5 flex min-h-9 w-[calc(100%+1.25rem)] cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-muted/70"
             >
+              <HugeiconsIcon
+                icon={MEMORY_ICONS[file.name]}
+                strokeWidth={1.75}
+                className="size-icon shrink-0 text-muted-foreground transition-colors group-hover/file:text-foreground"
+              />
               <span className="shrink-0 text-sm font-medium text-foreground">
                 {t(memoryTitleKey(file.name))}
               </span>

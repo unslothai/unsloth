@@ -471,7 +471,7 @@
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
 	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
 	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
-	--studio-chat-header-padding-top: calc(11px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
@@ -3358,15 +3358,23 @@ html[data-chat-font] .aui-root {
 	.dark .sidebar-more-menu[data-slot] {
 		background-color: var(--sidebar) !important;
 	}
-	/* More menu: pill rows, corner of half a row plus the p-1 gutter so the pill nests. */
-	.sidebar-more-menu[data-slot] {
+	/* More menu and the agent's menus: pill rows, corner of half a row plus the p-1 gutter so the pill nests. */
+	:is(.sidebar-more-menu, .pill-menu)[data-slot] {
 		border-radius: calc(
 			(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px) / 2 + 4px *
 				var(--ui-space-scale, 1)
 		) !important;
 	}
+	/* A squircle of the same radius reads far squarer than the pill rows inside it. */
+	.pill-menu[data-slot] {
+		corner-shape: round;
+	}
 	.sidebar-more-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]) {
 		border-radius: 9999px;
+	}
+	/* Half a one-line row, so that is a pill and a row with a note keeps the menu's own corners. */
+	.pill-menu :is([role^="menuitem"], [role="option"]) {
+		border-radius: calc((1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px) / 2);
 	}
 	/* Gutter inside the viewport: snapping the w-max width shaved the pill's round end. */
 	.sidebar-more-menu[data-slot] {
@@ -3399,6 +3407,15 @@ html[data-chat-font] .aui-root {
 		) {
 		--accent: var(--dropdown-lift-accent);
 		background-color: var(--dropdown-lift-surface) !important;
+	}
+
+	.pill-menu-items[data-slot],
+	:is(.browser-menu, [data-pill-menu]):is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
+		border-radius: calc(21.5px * var(--ui-space-scale, 1)) !important;
+	}
+	:is(.browser-menu, [data-pill-menu]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]),
+	.pill-menu-items :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"]) {
+		border-radius: 9999px !important;
 	}
 
 	/* Browser menus in dark: the toolbar pills' colour, with one shadow colour.
@@ -3735,6 +3752,67 @@ html[data-chat-font] .aui-root {
 
 	.unsloth-composer-input[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
+	}
+
+	/* Agent: one pill row, then text over the same toolbar row. Buttons stay on the bottom edge while
+	   the text's bottom margin eases open above them (useComposerPill). */
+	[data-composer-pill] .unsloth-composer-surface {
+		@apply p-2;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-surface {
+		border-radius: calc(28px * var(--ui-space-scale, 1));
+	}
+
+	[data-composer-pill] .unsloth-composer-line {
+		@apply gap-0 px-0;
+	}
+
+	/* The recording bar fits the pill, so starting to dictate does not nudge it. */
+	[data-composer-pill] .unsloth-dictation-wave {
+		@apply h-9;
+	}
+
+	[data-composer-pill] .unsloth-composer-line:not([data-dictating]) {
+		@apply grid items-end;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+	}
+
+	[data-composer-pill] .unsloth-composer-line :is(.unsloth-composer-left, .aui-composer-action-wrapper) {
+		@apply top-0 mx-0 min-h-9;
+		grid-area: 1 / 1;
+	}
+
+	[data-composer-pill] .unsloth-composer-line .aui-composer-action-wrapper {
+		grid-column: 3;
+	}
+
+	[data-composer-pill] .unsloth-composer-line .unsloth-composer-editor {
+		grid-area: 1 / 1 / auto / -1;
+		margin-bottom: var(--composer-toolbar-row, 0px);
+		transition-property: height, margin-bottom;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-line .unsloth-composer-editor {
+		grid-column: 2;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-line .unsloth-composer-input {
+		@apply py-1.5 pl-2 pr-2;
+		width: 100%;
+	}
+
+	/* A textarea's placeholder ignores text-overflow, so a long one fades out. */
+	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown {
+		mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown:dir(rtl) {
+		mask-image: linear-gradient(to left, #000 calc(100% - 1.5rem), transparent);
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-input::placeholder {
+		white-space: nowrap;
 	}
 
 	/* --composer-fill-height: useExpandedComposerFill; the clamp is the first-frame fallback. */
@@ -4310,6 +4388,10 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
+	/* Its few rows all fit, so nothing hides below the fold. */
+	.unsloth-plus-menu.composer-plus-menu[data-slot][data-claw-menu] {
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(452px * var(--plus-s)));
+	}
 	/* Ring, not border: Chromium floors borders to one device pixel at fractional zoom. */
 	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		border-width: 0 !important;
@@ -4700,6 +4782,74 @@ html[data-chat-font] .aui-root {
 		background-color: rgb(255 255 255 / calc(0.1 * var(--contrast-wash-gain, 1)));
 	}
 
+	.unsloth-plus-menu.workspace-picker-menu[data-slot] {
+		--pick-s: var(--ui-space-scale, 1);
+		--pick-pad: calc(6px * var(--pick-s));
+		--pick-row: calc(31px * var(--pick-s));
+		--ui-icon-size: calc(17px * var(--pick-s));
+		padding: 0;
+		border-radius: calc(var(--pick-row) / 2 + var(--pick-pad)) !important;
+	}
+	.workspace-picker-menu > [data-slot="dropdown-menu-viewport"] {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		padding: var(--pick-pad);
+	}
+	.workspace-picker-menu :is([role="menuitem"], .workspace-picker-search, .workspace-picker-note) {
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
+		gap: calc(9px * var(--pick-s));
+		min-height: var(--pick-row);
+		margin-block: 0;
+		padding: 0 calc(10px * var(--pick-s));
+		font-size: var(--text-ui-14);
+		line-height: 1.35;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"] {
+		border-radius: 9999px;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"]:is(:hover, :focus, [data-highlighted], [data-first-match]) {
+		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.dark .unsloth-plus-menu.workspace-picker-menu [role="menuitem"]:is(:hover, :focus, [data-highlighted], [data-first-match]) {
+		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.workspace-picker-menu .workspace-picker-icon {
+		width: var(--ui-icon-size);
+		height: var(--ui-icon-size);
+		flex-shrink: 0;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] .workspace-picker-path {
+		color: var(--muted-foreground) !important;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] [data-folder-gone] :is(svg, span) {
+		color: inherit !important;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] [data-folder-gone] {
+		color: #d97706 !important;
+	}
+	.workspace-picker-menu [data-slot="dropdown-menu-separator"] {
+		flex-shrink: 0;
+		margin: calc(3px * var(--pick-s)) calc(10px * var(--pick-s));
+	}
+	/* Out to the card's edge, so the floating thumb runs beside the rows, not over them. */
+	.workspace-picker-scroll {
+		position: relative;
+		display: flex;
+		min-height: 0;
+		flex-direction: column;
+		margin-inline-end: calc(-1 * var(--pick-pad));
+	}
+	.workspace-picker-list {
+		--list-fade: calc(6px * var(--pick-s));
+		min-height: 0;
+		overflow-y: auto;
+		padding-inline-end: var(--pick-pad);
+		max-height: calc(7.5 * var(--pick-row));
+	}
+
 	/* Permission menu tick, 2px above the icons. Outranks the rule above. */
 	:is([data-slot="dropdown-menu-content"], .unsloth-plus-menu)
 		[data-slot="dropdown-menu-item"]
@@ -4807,7 +4957,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	/* Transform-only so it stays on the compositor (a background-clip: text sweep restyles every
-	   frame); lighten/darken with the page colour are no-ops over the background. */
+	   frame). No mix-blend-mode: it would redraw the page behind it on every frame. */
 	.generating-glint {
 		position: relative;
 		display: inline-block;
@@ -4834,13 +4984,8 @@ html[data-chat-font] .aui-root {
 			color-mix(in oklab, var(--background) 8%, transparent) 72.5%,
 			transparent 80%
 		);
-		mix-blend-mode: lighten;
 		transform: translateX(-100%);
 		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-	}
-
-	.dark .generating-glint::after {
-		mix-blend-mode: darken;
 	}
 
 	@keyframes generating-glint {
@@ -5834,13 +5979,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .composer-model-list,
 .composer-run-settings,
 .composer-tab-strip,
-.chat-files-list {
+.chat-files-list,
+.workspace-picker-list {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
 .composer-tab-strip::-webkit-scrollbar,
-.chat-files-list::-webkit-scrollbar {
+.chat-files-list::-webkit-scrollbar,
+.workspace-picker-list::-webkit-scrollbar {
 	display: none;
 }
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */
@@ -6148,18 +6295,18 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	font-size: var(--text-ui-11);
 	line-height: 1.375;
 }
-.composer-model-list[data-fade-top] {
-	mask-image: linear-gradient(to bottom, transparent, #000 14px);
+:is(.composer-model-list, .workspace-picker-list)[data-fade-top] {
+	mask-image: linear-gradient(to bottom, transparent, #000 var(--list-fade, 14px));
 }
-.composer-model-list[data-fade-bottom] {
-	mask-image: linear-gradient(to top, transparent, #000 14px);
+:is(.composer-model-list, .workspace-picker-list)[data-fade-bottom] {
+	mask-image: linear-gradient(to top, transparent, #000 var(--list-fade, 14px));
 }
-.composer-model-list[data-fade-top][data-fade-bottom] {
+:is(.composer-model-list, .workspace-picker-list)[data-fade-top][data-fade-bottom] {
 	mask-image: linear-gradient(
 		to bottom,
 		transparent,
-		#000 14px,
-		#000 calc(100% - 14px),
+		#000 var(--list-fade, 14px),
+		#000 calc(100% - var(--list-fade, 14px)),
 		transparent
 	);
 }
@@ -6406,6 +6553,16 @@ html.dark .translate-page .hub-tab-toggle-pill {
 /* The browser's tabs scroll sideways once they're at their narrowest, with no bar. */
 .browser-tablist {
 	scrollbar-width: none;
+}
+
+.browser-tablist[data-overflow="end"] {
+	mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="start"] {
+	mask-image: linear-gradient(to left, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="both"] {
+	mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
 }
 
 .browser-tablist::-webkit-scrollbar {
@@ -7205,6 +7362,43 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 @media (max-width: 639px) {
 	[data-slot="tooltip-content"] {
 		max-width: calc(100vw - 1rem);
+	}
+}
+
+/* Solid edge for added lines, hatched for removed: colour isn't the only sign. */
+[data-diff-view] {
+	--diff-add: #2f9e44;
+	--diff-remove: #d6454c;
+}
+.dark [data-diff-view] {
+	--diff-add: #5baa50;
+	--diff-remove: #ee797e;
+}
+[data-diff-row="add"] {
+	background: color-mix(in srgb, var(--diff-add) 16%, transparent);
+}
+[data-diff-row="remove"] {
+	background: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+}
+[data-diff-row="add"] > .diff-edge {
+	background: var(--diff-add);
+}
+[data-diff-row="remove"] > .diff-edge {
+	background: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
+}
+.diff-words-add {
+	background: color-mix(in srgb, var(--diff-add) 24%, transparent);
+}
+.diff-words-remove {
+	background: color-mix(in srgb, var(--diff-remove) 24%, transparent);
+}
+
+.edits-row {
+	background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+@media (hover: hover) {
+	.edits-row:hover {
+		background: color-mix(in srgb, var(--foreground) 8%, var(--background));
 	}
 }
 

@@ -153,7 +153,7 @@ export function ChoiceRow<T extends string>({
           <SelectTrigger className={cn(SELECT_TRIGGER, "[&_[data-recommended]]:hidden")} aria-label={label}>
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="end">
+          <SelectContent align="end" className="pill-menu">
             {options.map((option) => (
               <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
                 {option.label}

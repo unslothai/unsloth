@@ -55,6 +55,12 @@ export function ClawReplyButton(): ReactElement | null {
   );
 }
 
+export function useHasClawReply(): boolean {
+  const current = Boolean(useClawThread()?.current);
+  const quoted = useClawStore((state) => Boolean(state.replyQuote));
+  return current && quoted;
+}
+
 export function ClawReplyChip(): ReactElement | null {
   const t = useT();
   const thread = useClawThread();
@@ -62,19 +68,19 @@ export function ClawReplyChip(): ReactElement | null {
   if (!quote || !thread?.current) return null;
   return (
     <div
-      className="mx-3 mt-1 flex items-center gap-3 rounded-[20px] bg-[rgb(0_0_0_/_0.05)] py-3 pr-2.5 pl-4.5 text-ui-15 leading-normal text-foreground/70 dark:bg-[rgb(255_255_255_/_0.06)]"
+      className="mx-0.75 mt-0.75 mb-1 flex items-center gap-2.25 rounded-[18px] bg-[rgb(0_0_0_/_0.08)] py-[calc(7.5px*var(--ui-space-scale,1))] pr-[calc(7.5px*var(--ui-space-scale,1))] pl-3 text-ui-15 leading-[1.28] text-foreground/70 dark:bg-[rgb(255_255_255_/_0.06)]"
       data-claw-reply-chip=""
     >
       <HugeiconsIcon icon={ReplyIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
-      <p className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words">{quote}</p>
+      <p className="line-clamp-2 min-w-0 flex-1 pr-1.5 whitespace-pre-wrap break-words">{quote}</p>
       <button
         type="button"
         onClick={() => useClawStore.setState({ replyQuote: null })}
         aria-label={t("claw.composer.replyClear")}
         title={t("claw.composer.replyClear")}
-        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-background text-foreground/80 transition-colors hover:text-foreground dark:bg-[rgb(255_255_255_/_0.1)] dark:hover:bg-[rgb(255_255_255_/_0.16)]"
+        className="flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-background text-foreground/80 transition-colors hover:text-foreground dark:bg-[rgb(255_255_255_/_0.1)] dark:hover:bg-[rgb(255_255_255_/_0.16)]"
       >
-        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.75" />
       </button>
     </div>
   );

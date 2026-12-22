@@ -17,7 +17,8 @@ import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import { AudioPlayer } from "@/components/assistant-ui/audio-player";
 import { authFetch } from "@/features/auth";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
+import { useTimeFormat } from "@/lib/time-format";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { TelegramLogo } from "../telegram-logo";
@@ -219,11 +220,13 @@ const DELIVERY_ICONS: Record<string, IconSvgElement> = {
 
 export const ClawDeliveryHeader: FC = () => {
   const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
   const meta = useClawMeta();
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
   const delivery = meta?.delivery;
   if (!delivery) return null;
-  const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone) : "";
+  const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone, locale) : "";
   const alert = delivery.kind === "alert";
   const source = delivery.jobKind;
   const who =

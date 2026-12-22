@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -35,6 +36,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "notify": {"telegram": True},
     "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
     "mcp": {"chat": [], "jobs": [], "trusted": []},
+    "web": {"chat": True, "jobs": True},
+    "images": {"model": None},
     "browser": {"chat": True, "jobs": False},
     "skills": {"enabled": True},
     "knowledge": {"base": None},
@@ -128,6 +131,14 @@ def remove_token(home: Optional[Path] = None) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+def erase_home(home: Path) -> None:
+    """Only what the claw itself keeps here, never the folder: an owner's own file may be in it."""
+    for name in (CONFIG_FILE, SECRETS_FILE):
+        (home / name).unlink(missing_ok = True)
+    for name in ("jobs", "sent"):
+        shutil.rmtree(home / name, ignore_errors = True)
 
 
 def token_from_env() -> bool:

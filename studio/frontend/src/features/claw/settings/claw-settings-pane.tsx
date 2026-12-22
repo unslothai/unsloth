@@ -13,7 +13,8 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useLocale, useT } from "@/i18n";
-import { ClawModelRow, ClawZonePicker } from "../pickers";
+import { withTimeFormat } from "@/lib/time-format";
+import { ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
 import { ClawAccessChoice } from "./access-select";
@@ -145,10 +146,10 @@ export function ClawSettingsPane(): ReactElement {
   const name = status?.name || t("claw.defaultName");
   const running = Boolean(status?.running);
   const since = status?.started_at
-    ? new Date(status.started_at).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
+    ? new Date(status.started_at).toLocaleTimeString(
+        [],
+        withTimeFormat({ hour: "numeric", minute: "2-digit" }),
+      )
     : "";
   const state = running
     ? status?.controller === "cli"
@@ -181,11 +182,6 @@ export function ClawSettingsPane(): ReactElement {
               aria-label={t("claw.settings.claw.keepRunning", { name })}
             />
           </SettingsRow>
-          <ClawModelRow
-            name={name}
-            value={settings.model}
-            onChange={(model) => void save({ model })}
-          />
           <SettingsRow
             label={t("claw.settings.timezone.label")}
             description={t("claw.settings.timezone.hint")}
@@ -202,6 +198,32 @@ export function ClawSettingsPane(): ReactElement {
         </SettingsSection>
         <StudioSection settings={settings} save={save} name={name} />
         <ApprovalsSection settings={settings} save={save} name={name} />
+        <SettingsSection
+          title={t("settings.chat.menu.webSearch")}
+          description={t("claw.settings.web.intro")}
+        >
+          <SettingsRow label={t("claw.settings.browser.chat")}>
+            <Switch
+              checked={settings.web.chat}
+              onCheckedChange={(checked) =>
+                void save({ web: { chat: checked } })
+              }
+              aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.chat")}`}
+            />
+          </SettingsRow>
+          <SettingsRow
+            label={t("claw.settings.browser.jobs")}
+            hint={t("claw.settings.browser.jobsHint")}
+          >
+            <Switch
+              checked={settings.web.jobs}
+              onCheckedChange={(checked) =>
+                void save({ web: { jobs: checked } })
+              }
+              aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.jobs")}`}
+            />
+          </SettingsRow>
+        </SettingsSection>
         <SettingsSection
           title={t("claw.settings.browser.label")}
           description={t("claw.settings.browser.intro", { name })}

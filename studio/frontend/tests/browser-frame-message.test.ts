@@ -16,6 +16,7 @@ test("malformed messages are dropped", () => {
   assert.equal(from({ type: "navigate", url: "x".repeat(9000) }), null);
   assert.equal(from({ type: "navigate", url: "https://a.b/", method: "POST", body: {} }), null);
   assert.equal(from({ type: "url", url: [] }), null);
+  assert.deepEqual(from({ type: "url", url: "https://a.example/", pushed: "yes" }), { type: "url", url: "https://a.example/" });
   assert.equal(from({ type: "external", url: null }), null);
   assert.equal(from({ type: "shortcut", key: {} }), null);
   assert.equal(from({ type: "shortcut", key: "q" }), null);

@@ -12,7 +12,7 @@ import type {
   PerModelConfig,
 } from "@/features/model-picker";
 import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
-import { createContext, useContext } from "react";
+import { type ReactNode, createContext, useContext } from "react";
 
 export interface ComposerModelPickerSource {
   models: readonly ModelOption[];
@@ -42,12 +42,16 @@ export interface ComposerModelPickerSource {
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
+  /** Rows of the caller's own under the list and the thinking controls (the agent). */
+  foot?: ReactNode;
   /** A choice owned outside Chat (Compare, API page): Eject only while `loaded`; reasoning only with `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;
     ggufVariant: string | null;
     loaded?: boolean;
+    /** Any resident model can be ejected here, chosen or not (the agent). */
+    ejectsAny?: boolean;
     loading?: boolean;
     placeholder?: string;
     /** The settings this selection runs with, seeding its Run settings. */

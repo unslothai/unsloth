@@ -35,8 +35,8 @@ CLAW_BROWSER_TOOLS = (
 )
 WINDOW_CLOSED = (
     "The Agent window is not open right now (it may have been closed, or its tab or the computer "
-    "may be asleep). This is temporary: use web_search for now, or ask the owner to open the Claw "
-    "window, and try the browser again later."
+    "may be asleep). This is temporary: use web_search for now if you have it, or ask the owner to "
+    "open the Agent window, and try the browser again later."
 )
 
 

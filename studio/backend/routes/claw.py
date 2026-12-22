@@ -89,6 +89,14 @@ class BrowserQuestion(_Body):
     thread_id: Optional[str] = Field(default = None, max_length = 128)
 
 
+class SummaryPanel(_Body):
+    open: bool
+
+
+class MenuPins(_Body):
+    items: list[Literal["run_settings", "reboot", "delete"]] = Field(max_length = 3)
+
+
 class QuestionSettled(_Body):
     decision: Literal["allow", "deny", "dismissed"]
 
@@ -154,6 +162,35 @@ async def claw_stop(
     from core.claw.service import ClawConflict
     try:
         return await _service(request).stop(payload.lease_id, disable = payload.lease_id is None)
+    except ClawConflict as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+
+
+@router.post("/restart")
+async def claw_restart(request: Request, subject: str = Depends(owner)):
+    from core.claw.service import ClawConflict, ClawNotConfigured
+    try:
+        return await _service(request).restart()
+    except ClawConflict as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+    except ClawNotConfigured as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+
+@router.delete("/agent")
+async def claw_erase(request: Request, subject: str = Depends(owner)):
+    from core.claw.service import ClawConflict
+    from routes.chat_history import delete_project
+
+    async def remove_project(project_id: str) -> None:
+        try:
+            await delete_project(project_id, request, True, subject)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+
+    try:
+        return await _service(request).erase(remove_project)
     except ClawConflict as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
 
@@ -301,11 +338,43 @@ async def claw_retry(request: Request, subject: str = Depends(owner)):
 
 
 @router.post("/new")
-async def claw_new(request: Request, subject: str = Depends(owner)):
+async def claw_new(
+    request: Request,
+    reuse_empty: bool = Query(default = False),
+    subject: str = Depends(owner),
+):
     service = _service(request)
     if not service.running:
         raise HTTPException(status_code = 409, detail = "The claw is stopped. Start it first.")
-    return {"thread_id": await service.new_conversation("studio")}
+    return {"thread_id": await service.new_conversation("studio", reuse_empty)}
+
+
+@router.post("/intro/seen")
+async def claw_intro_seen(subject: str = Depends(owner)):
+    from core.claw import store
+    from core.claw.service import INTRO_STATE_KEY
+
+    await asyncio.to_thread(store.set_state, INTRO_STATE_KEY, store.now_ms())
+    return {"seen": True}
+
+
+@router.put("/summary")
+async def claw_summary(payload: SummaryPanel, subject: str = Depends(owner)):
+    from core.claw import store
+    from core.claw.service import SUMMARY_STATE_KEY
+
+    await asyncio.to_thread(store.set_state, SUMMARY_STATE_KEY, payload.open)
+    return {"open": payload.open}
+
+
+@router.put("/menu-pins")
+async def claw_menu_pins(payload: MenuPins, subject: str = Depends(owner)):
+    from core.claw import store
+    from core.claw.service import MENU_PINS_STATE_KEY
+
+    items = list(dict.fromkeys(payload.items))
+    await asyncio.to_thread(store.set_state, MENU_PINS_STATE_KEY, items)
+    return {"items": items}
 
 
 @router.delete("/notices/{notice_id}")

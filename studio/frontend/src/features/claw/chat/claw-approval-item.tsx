@@ -75,8 +75,8 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   const origin = approvalOrigin(approval);
   const action = approvalAction(approval);
   return (
-    <div className="flex gap-3 py-3.5" data-claw-approval={approval.key}>
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground/80">
+    <div className="flex gap-3 px-2.5 py-2.5" data-claw-approval={approval.key}>
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground/80">
         <ActionIcon id={action.id} />
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-1">

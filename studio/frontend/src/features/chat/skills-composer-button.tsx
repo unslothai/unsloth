@@ -37,11 +37,20 @@ export function useSkillsSwitch(): [boolean, (on: boolean) => void] {
   return [skillsSwitchedOn(on, enabledCount), setOn];
 }
 
-/** `onEnable` lets the + panel turn Skills on along with a skill. */
-export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; onEnable?: () => void }) {
+/** `onEnable` lets the + panel turn Skills on along with a skill; `power` replaces Chat's own switch. */
+export function SkillsMenuBody({
+  onManage,
+  onEnable,
+  power,
+}: {
+  onManage: () => void;
+  onEnable?: () => void;
+  power?: { on: boolean; setOn: (on: boolean) => void };
+}) {
   const t = useT();
   const { skills } = useSkillsCatalog();
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
+  const [chatOn, setChatOn] = useSkillsSwitch();
+  const { on: skillsOn, setOn: setSkillsOn } = power ?? { on: chatOn, setOn: setChatOn };
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const usable = skills.filter((skill) => skill.valid && !skill.shadowed);
 

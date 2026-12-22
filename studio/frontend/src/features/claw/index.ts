@@ -3,9 +3,10 @@
 
 export { ClawStage } from "./chat/claw-stage";
 export { ClawHeader } from "./chat/claw-header";
+export { showAgentRunSettings } from "./chat/panel-room";
 export { ClawComposerSlot, ClawComposerTop } from "./chat/claw-composer";
 export { ClawComposerModel } from "./chat/claw-composer-model";
-export { ClawReplyButton, ClawReplyChip } from "./chat/claw-reply";
+export { ClawReplyButton, ClawReplyChip, useHasClawReply } from "./chat/claw-reply";
 export {
   type ClawPromptQueue,
   useClawAnswering,
@@ -46,8 +47,10 @@ export {
 export {
   CLAW_COMMAND_ICONS,
   CLAW_COMMANDS,
+  CLAW_MENU_COMMANDS,
   type ClawCommand,
   type ClawMention,
   useClawMentions,
 } from "./chat/claw-menu-items";
-export { ClawMenuTools } from "./chat/claw-menu-tools";
+export { ClawMenuSettingsButton, ClawMenuTools } from "./chat/claw-menu-tools";
+export { useClawImagePick } from "./chat/use-claw-image-pick";

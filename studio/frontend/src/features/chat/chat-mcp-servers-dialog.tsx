@@ -71,6 +71,7 @@ import {
 } from "./mcp-server-form";
 import { McpImageMappings } from "./mcp-image-mappings";
 import { McpOauthSignins } from "./mcp-oauth-signins";
+import { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 
 type HeaderRow = { id: string; key: string; value: string };
@@ -463,6 +464,7 @@ export function ChatMcpServersDialog({
               : row;
           }),
         );
+        return rows;
       } catch (err) {
         if (listRefreshGenerationRef.current !== generation || !openRef.current)
           return;
@@ -509,7 +511,12 @@ export function ChatMcpServersDialog({
       setTogglingIds(new Set(togglingIdsRef.current));
       setBusyIds(new Set(busyIdsRef.current));
       if (!open) return;
-      void refresh();
+      const { editId } = useMcpServersDialogStore.getState();
+      useMcpServersDialogStore.setState({ editId: null });
+      void refresh().then((rows) => {
+        const wanted = editId && rows?.find((row) => row.id === editId);
+        if (wanted && !cancelled) void startEdit(wanted);
+      });
       // Reset to the list on each open, else a stale create/edit view persists.
       setView({ kind: "list" });
       setForm(EMPTY_FORM);
@@ -517,6 +524,7 @@ export function ChatMcpServersDialog({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- startEdit only sets state
   }, [open, refresh]);
 
   function startCreate() {

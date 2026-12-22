@@ -2,25 +2,42 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useCallback } from "react";
+import { Spinner } from "@/components/ui/spinner";
 import { scheduleText } from "@/features/scheduled-tasks/schedule-text";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { useTimeFormat } from "@/lib/time-format";
+import type { ReactElement, ReactNode } from "react";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawRun, ClawSchedule } from "../types";
 
+export function RunningLabel({
+  children,
+}: { children: ReactNode }): ReactElement {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Spinner className="size-3" />
+      <span className="inline-block first-letter:uppercase">{children}</span>
+    </span>
+  );
+}
+
 export function useWhen(): (ms: number | null) => string {
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
-  return useCallback((ms: number | null) => clawTime(ms, zone), [zone]);
+  const locale = useLocale();
+  useTimeFormat();
+  return (ms) => clawTime(ms, zone, locale);
 }
 
 export function useJobSchedule(): (schedule: ClawSchedule) => string {
   const t = useT();
   const locale = useLocale();
   return (schedule) => {
-    if (schedule.kind === "interval") return t("claw.jobs.everyMinutes", { minutes: schedule.minutes });
+    if (schedule.kind === "interval")
+      return t("claw.jobs.everyMinutes", { minutes: schedule.minutes });
     // An imported one-time job can lack its date.
-    if (schedule.kind === "once" && !schedule.at) return t("scheduledTasks.form.once");
+    if (schedule.kind === "once" && !schedule.at)
+      return t("scheduledTasks.form.once");
     return scheduleText(schedule, locale, t);
   };
 }

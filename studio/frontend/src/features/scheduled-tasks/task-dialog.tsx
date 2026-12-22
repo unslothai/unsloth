@@ -56,7 +56,7 @@ import {
 import { useTextareaSkillMentions } from "@/components/assistant-ui/skill-mentions";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { primeNativeNotificationPermission } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -80,7 +80,7 @@ import {
 import { useScheduledTasksStore } from "./store";
 import { taskModelSelection } from "./task-model-pick";
 import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
-import { BARE_SELECT, CARD, EndsRow, LONG_LIST, Row, ScheduleFields } from "./schedule-fields";
+import { BARE_SELECT, CARD, PeriodRows, LONG_LIST, Row, ScheduleFields } from "./schedule-fields";
 import { ZonePicker } from "./zone-picker";
 
 const NOTIFY_LABELS: Record<TaskNotify, TranslationKey> = {
@@ -422,7 +422,7 @@ export function TaskDialog({
       }}
     >
       <DialogContent
-        className="corner-squircle dialog-soft-surface flex flex-col gap-0 overflow-hidden px-0 pb-6 sm:max-w-xl"
+        className="dialog-soft-surface flex flex-col gap-0 overflow-hidden px-0 pb-6 sm:max-w-xl"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           const field = promptRef.current;
@@ -568,7 +568,8 @@ export function TaskDialog({
             </Row>
           )}
           {menu && (
-            <>
+            // One child, so no divider runs between the row and its note.
+            <div>
               <Row id={`${ids}-effort`} label={t("scheduledTasks.form.reasoning")}>
                 <Select
                   value={effort ?? DEFAULT_EFFORT}
@@ -580,7 +581,7 @@ export function TaskDialog({
                   <SelectTrigger id={`${ids}-effort`} className={BARE_SELECT}>
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end">
+                  <SelectContent align="end" className="pill-menu">
                     <SelectItem value={DEFAULT_EFFORT}>{t("scheduledTasks.form.reasoningDefault")}</SelectItem>
                     <SelectItem value="off" disabled={offUnavailable && effort !== "off"}>
                       {t("thinkingLevels.off")}
@@ -609,7 +610,7 @@ export function TaskDialog({
                 model={menu.model}
                 className="-mt-2 px-5 pb-3 text-ui-13 text-muted-foreground"
               />
-            </>
+            </div>
           )}
         </div>
         {modelMissing && (
@@ -699,7 +700,7 @@ export function TaskDialog({
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
+                <SelectContent align="end" className="pill-menu">
                   <SelectItem value="sandboxed" disabled={tools.computer}>
                     {t("scheduledTasks.form.accessSandboxed")}
                   </SelectItem>
@@ -718,7 +719,7 @@ export function TaskDialog({
                 <SelectTrigger id={`${ids}-sandbox`} className={BARE_SELECT}>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
+                <SelectContent align="end" className="pill-menu">
                   <SelectItem value="high">{t("scheduledTasks.form.sandboxHigh")}</SelectItem>
                   <SelectItem value="low">{t("scheduledTasks.form.sandboxLow")}</SelectItem>
                 </SelectContent>
@@ -751,7 +752,7 @@ export function TaskDialog({
                 <SelectTrigger id={`${ids}-skills-which`} className={BARE_SELECT}>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
+                <SelectContent align="end" className="pill-menu">
                   <SelectItem value="all">{t("scheduledTasks.form.skillsAll")}</SelectItem>
                   <SelectItem value="chosen">{t("scheduledTasks.form.skillsChosen")}</SelectItem>
                 </SelectContent>
@@ -887,9 +888,9 @@ export function TaskDialog({
           >
             {t("scheduledTasks.form.advanced")}
             <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
+              icon={ChevronRightStandardIcon}
               strokeWidth={2}
-              className={cn("size-4 transition-transform motion-reduce:transition-none", advancedOpen && "rotate-180")}
+              className={cn("size-4 transition-transform motion-reduce:transition-none", advancedOpen ? "rotate-90" : "rtl:rotate-180")}
             />
           </button>
           {advancedOpen && (
@@ -907,7 +908,7 @@ export function TaskDialog({
                     disabled={busy} now={now.getTime()} className={BARE_SELECT} />
                 </Row>
               )}
-              <EndsRow form={form} onChange={setForm} timeZone={timezone} now={now} disabled={busy} />
+              <PeriodRows form={form} onChange={setForm} timeZone={timezone} now={now} disabled={busy} />
             </div>
             <div className={CARD}>
               <Row id={`${ids}-notify`} label={t("scheduledTasks.form.notifications")}>
@@ -919,7 +920,7 @@ export function TaskDialog({
                   <SelectTrigger id={`${ids}-notify`} className={BARE_SELECT}>
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end">
+                  <SelectContent align="end" className="pill-menu">
                     {NOTIFY_CHOICES.map((choice) => (
                       <SelectItem key={choice} value={choice}>
                         {t(NOTIFY_LABELS[choice])}

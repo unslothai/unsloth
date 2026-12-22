@@ -104,6 +104,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
@@ -751,6 +752,11 @@ type RunMessage = RunMessages[number];
 type OpenAIStreamAdapterOptions = {
   modelType?: ModelType;
   pairId?: string;
+  toolScope?: string;
+  side?: {
+    context: () => { role: "user" | "assistant"; content: string }[];
+    chat: () => string;
+  };
 };
 
 export const sentAudioNames = new Map<string, string>();
@@ -2688,6 +2694,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(rawMessages),
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -5200,6 +5207,8 @@ export function createOpenAIStreamAdapter(
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
+      // At the send, before any await: a switch to another chat meanwhile must not change whose context it is.
+      const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -5565,6 +5574,7 @@ export function createOpenAIStreamAdapter(
       let deepResearchArmed =
         runtime.deepResearchEnabled &&
         !options.pairId &&
+        !options.side &&
         (options.modelType === undefined || options.modelType === "base");
       const browserTools = browserAgentToolsForTurn();
       const computerTools = computerUseToolsForTurn();
@@ -5573,7 +5583,7 @@ export function createOpenAIStreamAdapter(
       // Local tool ids ("call_0") repeat across turns and panes, so scope by pane and thread
       // (unstable_threadId only, matching the reader's remoteId).
       const toolOutputPaneScope = toolThreadScope(
-        toolPaneScope(options.modelType, options.pairId),
+        options.toolScope ?? toolPaneScope(options.modelType, options.pairId),
         unstable_threadId,
       );
       const scopedToolOutputKey = (id: string) =>
@@ -6111,6 +6121,7 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
+      if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -6398,7 +6409,9 @@ export function createOpenAIStreamAdapter(
       // A new chat's browser is the one on screen as it sends; a switch mid-run must not move it.
       const browserChat = options.pairId
         ? `compare:${options.pairId}`
-        : threadKey === "__default"
+        : options.side
+          ? options.side.chat()
+          : threadKey === "__default"
           ? shownBrowserChat()
           : undefined;
       // A first turn files its handles under "__default" and autosave re-keys them mid-run, so resolve per use.
@@ -7704,6 +7717,7 @@ export function createOpenAIStreamAdapter(
                       ...browserTools,
                       ...computerTools,
                       ...localMediaTools,
+                      ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
                       // Hosted tools with no local stand-in; their pills stay lit regardless, so listing only local
                       // names dropped Images/Fetch whenever another tool selected this branch. Search is excluded
                       // (Unsloth runs it above); Code rides along only when it resolved to the provider's sandbox.
@@ -7956,6 +7970,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                   ],
                   mcp_enabled: mcpEnabledForChat,

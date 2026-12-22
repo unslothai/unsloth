@@ -63,12 +63,19 @@ export interface ClawTelegramStatus {
   last_error: string | null;
 }
 
+export type ClawMenuPin = "run_settings" | "reboot" | "delete";
+
 export interface ClawStatus {
   running: boolean;
   starting: boolean;
   controller: "studio" | "cli" | null;
   enabled: boolean;
   configured: boolean;
+  /** The start page has not introduced the agent to the owner yet. */
+  intro?: boolean;
+  /** Whether the owner left the summary open; null when they never touched it. */
+  summary_open?: boolean | null;
+  menu_pins?: ClawMenuPin[];
   name: string;
   access: "sandbox" | "full";
   timezone: string;
@@ -131,6 +138,8 @@ export interface ClawSettings {
     timeout_minutes: number;
   };
   mcp: { chat: string[]; jobs: string[]; trusted: string[] };
+  web: { chat: boolean; jobs: boolean };
+  images: { model: string | null };
   browser: { chat: boolean; jobs: boolean };
   skills: { enabled: boolean };
   knowledge: { base: string | null };

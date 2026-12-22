@@ -407,18 +407,25 @@ export function useMcpMenu({
   const blenderEnabled = servers.some(
     (server) => server.builtin_id === "blender" && checked(server),
   );
-  const enabledCount = servers.filter(
+  const enabledServers = servers.filter(
     (s) =>
       checked(s) &&
       !s.all_chat_tools_off &&
       !connectorNeedsSignIn(s, authState[s.id]) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
-  ).length;
+  );
+  const enabledCount = enabledServers.length;
+  const enabledNames = enabledServers.map((s) => s.display_name || s.url).join("\u0000");
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
 
   useEffect(() => {
-    if (serversLoaded) useEnabledMcpServersStore.setState({ count: enabledCount });
-  }, [serversLoaded, enabledCount]);
+    if (serversLoaded) {
+      useEnabledMcpServersStore.setState({
+        count: enabledCount,
+        names: enabledNames ? enabledNames.split("\u0000") : [],
+      });
+    }
+  }, [serversLoaded, enabledCount, enabledNames]);
 
   function renderEditorRow(id: EditorMcpId) {
     const enabled = editorEnabled(id);

@@ -71,10 +71,11 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { jumpListeners } from "@/components/assistant-ui/message-jump";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { useIsMobile } from "@/hooks/use-mobile";
+import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
 import {
   DOWNLOAD_KIND,
@@ -138,8 +139,11 @@ import {
   openUrlInBrowser,
   pinBrowserPage,
   setBrowserPanelAvailable,
+  setPanelViewsAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
+  usePanelRunSettings,
+  useSurfaceTabId,
 } from "@/features/browser";
 import {
   CONVERSATION_MARKDOWN_FORMAT,
@@ -151,12 +155,12 @@ import {
   CONVERSATION_PDF_FORMAT,
   CONVERSATION_PDF_LABEL,
 } from "./utils/conversation-html-format";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { TrashIcon, FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import {
   ArchiveIcon,
   Download01Icon,
   Edit03Icon,
-  LayoutAlignRightIcon,
+ 
   MoreHorizontalIcon,
   MoreVerticalIcon,
   PinIcon,
@@ -174,6 +178,7 @@ import {
   TemporaryChatSaveBridge,
 } from "./components/temporary-chat-save";
 import { ChatFilesBridge, ChatFilesMenu } from "./components/chat-files-menu";
+import { SideChatHost } from "./components/side-chat";
 import { translate, useT } from "@/i18n";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
@@ -212,9 +217,9 @@ import { McpServersDialogMount } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
-  ResearchActivityPanel,
   ResearchActivitySheet,
 } from "./components/research-activity-panel";
+import { WorkspaceBridges } from "./workspace-surfaces";
 import { ChatModelNotice } from "./components/chat-model-notice";
 import {
   chatModelSwitchMeta,
@@ -245,6 +250,7 @@ import {
   type ChatSurface,
   type ClawSearch,
   useChatSurface,
+  showAgentRunSettings,
   useClawStore,
 } from "@/features/claw";
 import { EditProjectDialog } from "./components/lazy-project-dialogs";
@@ -361,6 +367,7 @@ import {
 } from "./utils/model-download-staging";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
 import { useResearchRunStore } from "./stores/research-run-store";
+import { claimRunSettingsDock, useRunSettingsDock } from "./stores/run-settings-dock";
 import { useExternalProvidersStore } from "./stores/external-providers-store";
 import { buildChatTourSteps } from "./tour";
 import type { ChatView, MessageRecord, ThreadRecord } from "./types";
@@ -474,6 +481,11 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
   const isMobile = useIsMobile();
   const aui = useAui();
   useEffect(() => {
+    if (!active) return;
+    setPanelViewsAvailable(true);
+    return () => setPanelViewsAvailable(false);
+  }, [active]);
+  useEffect(() => {
     if (!active || isMobile) return;
     setBrowserPanelAvailable(true);
     setInAppLinkHandler(openUrlInBrowser);
@@ -518,6 +530,13 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
   const dialogRef = useRef<HTMLDivElement>(null);
   const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
   useDocumentFlag("data-browser-overlay-open", true);
+  useEffect(() => {
+    const uncover = () => useBrowserStore.getState().closePanel();
+    jumpListeners.add(uncover);
+    return () => {
+      jumpListeners.delete(uncover);
+    };
+  }, []);
   useEffect(() => {
     const previous = document.activeElement;
     const id = window.setTimeout(() => {
@@ -716,7 +735,6 @@ const IMMEDIATE_CONTEXT_PANEL =
   isWebKitGTK(navigator.platform, navigator.userAgent);
 
 const ARTIFACT_PANEL_DEFAULT_SIZE = "38%";
-// t3code's default docked width, never more than half the chat or under the panel's 30% minimum.
 const BROWSER_PANEL_DEFAULT_PX = 540;
 
 function browserPanelDefaultSize(split: HTMLElement | null | undefined): string {
@@ -739,7 +757,6 @@ function markInstantLayout(surface: HTMLElement | null): void {
       viewport.scrollHeight > viewport.clientHeight + 2 * rowReachPx(window.innerHeight),
   );
 }
-const ARTIFACT_SURFACE_POP_DELAY_MS = 150;
 
 const SingleContent = memo(function SingleContent({
   threadId,
@@ -789,23 +806,8 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const showResearchPanel = researchMatchesThread && !isMobile;
   const browserOverlaid = useContext(BrowserOverlaidContext);
-  const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
-  const handledBrowserOpenRef = useRef(browserOpenSequence);
-  useEffect(() => {
-    if (handledBrowserOpenRef.current === browserOpenSequence) return;
-    handledBrowserOpenRef.current = browserOpenSequence;
-    if (!browserOpen || browserOverlaid) return;
-    if (researchMatchesThread && !isMobile) closeResearchPanel();
-  }, [
-    browserOpenSequence,
-    browserOpen,
-    browserOverlaid,
-    researchMatchesThread,
-    isMobile,
-    closeResearchPanel,
-  ]);
+  const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
   // Floating stays mounted here, so switching layouts never reloads the page.
@@ -836,7 +838,13 @@ const SingleContent = memo(function SingleContent({
         ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
         : `${dockWidth}%`;
   });
-  const showContextPanel = showResearchPanel || browserDocked;
+  const showContextPanel = browserDocked;
+  const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
+  const settingsDockable = browserDocked && !browserFullView && chatActive;
+  useEffect(
+    () => (settingsDockable && settingsDockSlot ? claimRunSettingsDock(settingsDockSlot) : undefined),
+    [settingsDockable, settingsDockSlot],
+  );
 
   const artifactLayoutActive =
     showContextPanel || (!IMMEDIATE_CONTEXT_PANEL && isArtifactPanelLayoutActive);
@@ -896,13 +904,9 @@ const SingleContent = memo(function SingleContent({
             ? (artifactPanelWidthRef.current ?? defaultPanelSizeRef.current)
             : "0%",
         );
+        if (showContextPanel) setIsArtifactSurfaceVisible(true);
       });
     });
-    const surfaceTimerId = showContextPanel
-      ? window.setTimeout(() => {
-          setIsArtifactSurfaceVisible(true);
-        }, ARTIFACT_SURFACE_POP_DELAY_MS)
-      : 0;
     const timeoutId = window.setTimeout(() => {
       setIsArtifactLayoutAnimating(false);
       if (!showContextPanel) {
@@ -914,18 +918,16 @@ const SingleContent = memo(function SingleContent({
       if (resizeFrameId) {
         window.cancelAnimationFrame(resizeFrameId);
       }
-      if (surfaceTimerId) {
-        window.clearTimeout(surfaceTimerId);
-      }
       window.clearTimeout(timeoutId);
     };
   }, [showContextPanel]);
 
   useEffect(() => {
-    if (!researchMatchesThread) return;
-    closeBrowser();
+    if (!researchMatchesThread || !openResearchRunId || isMobile || browserOverlaid || !chatActive) return;
+    useBrowserStore.getState().openSurface({ surface: "research", runId: openResearchRunId });
+    closeResearchPanel();
     useChatRuntimeStore.getState().setSettingsPanelOpen(false);
-  }, [researchMatchesThread, closeBrowser]);
+  }, [researchMatchesThread, openResearchRunId, isMobile, browserOverlaid, chatActive, closeResearchPanel]);
 
   // Leaving Chat closes this chat's browser. Compare keeps this view mounted but hidden, and by
   // then the panel on screen is the compare chat's: that one stays as it is.
@@ -962,7 +964,8 @@ const SingleContent = memo(function SingleContent({
       }
     };
     const resizeObserver = new ResizeObserver(() => {
-      const next = `${Math.round(surface.getBoundingClientRect().width)}px`;
+      const size = Math.round(surface.getBoundingClientRect().width);
+      const next = `${size > 1 ? size : 0}px`;
       if (next === width) return;
       width = next;
       apply();
@@ -1066,7 +1069,6 @@ const SingleContent = memo(function SingleContent({
           id="chat-thread"
           defaultSize="100%"
           // Distinct per layout: re-registering re-sorts panels so resizing follows the chat.
-          // The browser can take most of the row (it opens small); research keeps the chat wider.
           // On WebKitGTK the open constraints stay registered while closed: the zero-width,
           // collapsed sibling already lets the chat fill the group.
           minSize={
@@ -1075,12 +1077,10 @@ const SingleContent = memo(function SingleContent({
               : chatOnRight
                 ? "28%"
                 : IMMEDIATE_CONTEXT_PANEL || artifactLayoutActive
-                  ? showResearchPanel
-                    ? "42%"
-                    : "30%"
+                  ? "30%"
                   : "100%"
           }
-          className="h-full min-h-0 min-w-0 overflow-hidden"
+          className="relative h-full min-h-0 min-w-0 overflow-hidden"
           style={browserFullView ? { overflow: "visible" } : undefined}
         >
           <div
@@ -1102,6 +1102,11 @@ const SingleContent = memo(function SingleContent({
               ) : null}
             </Suspense>
             {threadPane}
+            <div
+              ref={setSettingsDockSlot}
+              data-run-settings-dock=""
+              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
+            />
           </div>
         </ResizablePanel>
         <ResizableHandle
@@ -1141,23 +1146,15 @@ const SingleContent = memo(function SingleContent({
           panelRef={artifactPanelRef}
           id="chat-artifact"
           defaultSize="0%"
-          minSize={
-            showResearchPanel
-              ? "30%"
-              : (IMMEDIATE_CONTEXT_PANEL || artifactPanelSettledOpen)
-                ? "30%"
-                : "0%"
-          }
+          minSize={IMMEDIATE_CONTEXT_PANEL || artifactPanelSettledOpen ? "30%" : "0%"}
           maxSize={
             chatOnRight
               ? "72%"
-              : showResearchPanel
-              ? "58%"
               : IMMEDIATE_CONTEXT_PANEL || artifactLayoutActive
                 ? "70%"
                 : "0%"
           }
-          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}
+          collapsible={IMMEDIATE_CONTEXT_PANEL || showBrowserPanel}
           collapsedSize="0%"
           className={cn(
             "h-full min-h-0 min-w-0 overflow-visible",
@@ -1174,20 +1171,13 @@ const SingleContent = memo(function SingleContent({
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
-              (showResearchPanel || browserDocked) &&
-                (chatOnRight ? "border-r" : "border-l"),
-              (showResearchPanel || browserDocked) && "border-border/70",
+              browserDocked && (chatOnRight ? "border-r" : "border-l"),
+              browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
             style={showBrowserPanel ? { transform: "none" } : undefined}
           >
-             {showResearchPanel && openResearchRunId ? (
-               <ResearchActivityPanel
-                 key={openResearchRunId}
-                 runId={openResearchRunId}
-                 onClose={closeResearchPanel}
-               />
-             ) : showBrowserPanel ? (
+            {showBrowserPanel ? (
               <Suspense fallback={null}>
                 <BrowserPanel active={chatActive} floating={browserFloating} floatable={true} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
@@ -3093,6 +3083,7 @@ export function ChatPage({
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
+  const isCompactLayout = useIsCompact();
   // The header's cast button: opens the run settings on the Characters section, or closes them.
   const toggleCastPanel = () => {
     if (settingsOpen) {
@@ -3304,6 +3295,12 @@ export function ChatPage({
   const openResearchPanel = useResearchRunStore((state) => state.openPanel);
   const openResearchRunId = useResearchRunStore((state) => state.openRunId);
   const closeResearchPanel = useResearchRunStore((state) => state.closePanel);
+  const researchTabId = useSurfaceTabId(
+    latestResearchRunId ? { surface: "research", runId: latestResearchRunId } : null,
+  );
+  const researchTabShown = useBrowserStore(
+    (state) => researchTabId !== null && state.open && state.activeTabId === researchTabId,
+  );
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
@@ -5008,7 +5005,9 @@ export function ChatPage({
     },
     [failedModelLoad, handleModelPickerChange],
   );
-  const runSettingsOpen = active && !claw && modelConfigRequest === null && settingsOpen;
+  const clawRunSettings = useClawStore((state) => state.runSettingsOpen);
+  const runSettingsOpen =
+    active && modelConfigRequest === null && (claw ? clawRunSettings : settingsOpen);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5118,6 +5117,9 @@ export function ChatPage({
   );
 
   const { isMobile, pinned } = useSidebar();
+  const researchShown = isMobile
+    ? openResearchRunId === latestResearchRunId
+    : researchTabShown;
   // After the chat key effect, so the tab lands in the chat on screen.
   useEffect(() => {
     if (!active || !search.live) return;
@@ -5583,6 +5585,25 @@ export function ChatPage({
       (projectOverview &&
         projectBrowserBaseline !== null &&
         browserOpenSequence > projectBrowserBaseline));
+  // One instance only: the button registers the panel's shortcuts.
+  const panelToggle =
+    view.mode === "single" || view.mode === "project" ? (
+      <BrowserToggleButton
+        active={active}
+        hideWhenOpen={hasConversationLayout || showBrowserOverlay}
+        holdWhileOpening={!IMMEDIATE_CONTEXT_PANEL && !showBrowserOverlay}
+        layoutControls={hasConversationLayout}
+      />
+    ) : null;
+  // The panel's own Run settings card opens the settings of the page it is on.
+  useEffect(() => {
+    if (!(claw && active)) return;
+    const chat = usePanelRunSettings.getState();
+    usePanelRunSettings.setState({ open: showAgentRunSettings });
+    return () => usePanelRunSettings.setState(chat);
+  }, [claw, active]);
+  const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
+  const panelToggleInSettings = !claw && runSettingsOpen && !isCompactLayout && !settingsDockTaken;
 
   const modelInfoRepoId =
     view.mode !== "compare" && activeModelConfig && !modelLoading
@@ -5625,7 +5646,7 @@ export function ChatPage({
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5640,15 +5661,7 @@ export function ChatPage({
           {claw ? (
             <ClawHeader
               showMeter={showContextWindowUsage}
-              browserToggle={
-                !isMobile ? (
-                  <BrowserToggleButton
-                    active={active}
-                    hideWhenOpen={hasConversationLayout || showBrowserOverlay}
-                    layoutControls={hasConversationLayout}
-                  />
-                ) : null
-              }
+              browserToggle={isMobile ? null : panelToggle}
             />
           ) : (
           <>
@@ -5662,7 +5675,7 @@ export function ChatPage({
                 aria-label={t("chatPage.newChat")}
                 data-chat-new-chat=""
                 onClick={handleDesktopNewChat}
-                className="!size-[calc(30px*var(--ui-space-scale,1))] shrink-0 rounded-[10px] text-muted-foreground"
+                className="!size-[calc(30px*var(--ui-space-scale,1))] shrink-0 rounded-full text-muted-foreground"
               >
                 <HugeiconsIcon
                   icon={PencilEdit02Icon}
@@ -5792,13 +5805,40 @@ export function ChatPage({
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
             )}
-            {(view.mode === "single" || view.mode === "project") && !isMobile ? (
-              <BrowserToggleButton
-                active={active}
-                hideWhenOpen={hasConversationLayout || showBrowserOverlay}
-                layoutControls={hasConversationLayout}
-              />
-            ) : null}
+            {settingsOpen && !isCompactLayout && !settingsDockTaken ? null : (
+            <Tooltip>
+              <TooltipPrimitive.Trigger asChild={true}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (settingsOpen) {
+                      setSettingsOpen(false);
+                      return;
+                    }
+                    useResearchRunStore.getState().closePanel();
+                    setSettingsOpen(true);
+                  }}
+                  className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground"
+                  aria-label={t("chatPage.runSettingsButton")}
+                  aria-pressed={settingsOpen}
+                  data-run-settings-toggle=""
+                >
+                  <HugeiconsIcon
+                    icon={FilterHorizontalCircleIcon}
+                    strokeWidth={1.75}
+                    className="size-icon"
+                  />
+                </button>
+              </TooltipPrimitive.Trigger>
+              <TooltipContent
+                side="bottom"
+                sideOffset={6}
+                className="tooltip-compact"
+              >
+                {t("chatPage.runSettingsButton")}
+              </TooltipContent>
+            </Tooltip>
+            )}
             {view.mode === "single" &&
             latestResearchRunId &&
             latestResearchRunStatus ? (
@@ -5807,16 +5847,17 @@ export function ChatPage({
                   <button
                     type="button"
                     onClick={() => {
-                      if (openResearchRunId === latestResearchRunId) {
+                      if (researchShown) {
+                        if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
                         closeResearchPanel();
                         return;
                       }
                       setSettingsOpen(false);
                       openResearchPanel(latestResearchRunId);
                     }}
-                    className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
+                    className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
                     aria-label={t("chatPage.openResearchActivity")}
-                    aria-pressed={openResearchRunId === latestResearchRunId}
+                    aria-pressed={researchShown}
                   >
                     <HugeiconsIcon
                       icon={Telescope02Icon}
@@ -5833,34 +5874,7 @@ export function ChatPage({
                 </TooltipContent>
               </Tooltip>
             ) : null}
-            {!settingsOpen && (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useResearchRunStore.getState().closePanel();
-                      setSettingsOpen(true);
-                    }}
-                    className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    aria-label={t("chatPage.runSettingsButton")}
-                  >
-                    <HugeiconsIcon
-                      icon={LayoutAlignRightIcon}
-                      strokeWidth={1.75}
-                      className="size-icon"
-                    />
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent
-                  side="bottom"
-                  sideOffset={6}
-                  className="tooltip-compact"
-                >
-                  {t("chatPage.runSettingsButton")}
-                </TooltipContent>
-              </Tooltip>
-            )}
+            {panelToggleInSettings ? null : panelToggle}
           </div>
           </>
           )}
@@ -5984,6 +5998,7 @@ export function ChatPage({
                         contextMeterHost,
                       )}
                       <ChatFilesBridge />
+                      <WorkspaceBridges />
                       {baseView.mode === "project" ? (
                         <ProjectLanding
                           key={baseView.projectId}
@@ -6026,7 +6041,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-
+        <SideChatHost active={active} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
@@ -6047,8 +6062,10 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
+        panelToggle={panelToggleInSettings ? panelToggle : null}
         onOpenChange={(open) => {
-          setSettingsOpen(open);
+          if (claw) useClawStore.setState({ runSettingsOpen: open });
+          else setSettingsOpen(open);
         }}
         modelConfig={
           view.mode !== "compare" && activeModelConfig && !modelLoading ? (

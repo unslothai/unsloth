@@ -236,7 +236,12 @@ class Conversation:
             **claw.tool_fields("chat", state.get("vision", False), context = context),
             **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
         }
-        for key in ("run_tools_locally", "background_tool_calls", "nudge_tool_calls"):
+        for key in (
+            "run_tools_locally",
+            "background_tool_calls",
+            "nudge_tool_calls",
+            "image_generator",
+        ):
             body.pop(key, None)
         counted, code = None, None
         turn_active = claw.lane.turn_active

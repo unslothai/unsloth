@@ -68,6 +68,14 @@ export async function createImageModelReady(): Promise<boolean | null> {
   }
 }
 
+/** Whether a chat can draw now, and the loaded model's generator name (null when a swap would load the default). */
+export async function readyImageModel(): Promise<{ ready: boolean; name: string | null }> {
+  const status = await getDiffusionStatus().catch(() => null);
+  if (!localMediaReadyFromStatus(status, null).image) return { ready: false, name: null };
+  const repoId = status?.loaded ? (status.display_repo_id ?? status.repo_id ?? null) : null;
+  return { ready: true, name: repoId ? generatorName(repoId, status?.gguf_filename) : null };
+}
+
 export async function loadedImageInfo(): Promise<{
   repoId: string;
   filename: string | null;

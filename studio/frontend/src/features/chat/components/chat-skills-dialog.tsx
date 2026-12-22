@@ -137,11 +137,14 @@ export function ChatSkillsDialog({
   open,
   onOpenChange,
   startNew = false,
+  startSkill = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Opens straight on the New skill form. */
   startNew?: boolean;
+  /** Opens straight on this skill (`source:name`). */
+  startSkill?: string | null;
 }): ReactElement {
   const t = useT();
   const { skills, loading, error } = useSkillsCatalog();
@@ -257,6 +260,15 @@ export function ChatSkillsDialog({
     if (selected) readManifest(selected, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the catalog alone
   }, [skills]);
+  useEffect(() => {
+    if (!open || !startSkill) return;
+    const skill = skills.find((row) => keyOf(row) === startSkill);
+    if (!skill) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening on one skill is a one-shot request
+    setView({ kind: "skill", key: startSkill });
+    readManifest(skill);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening
+  }, [open, startSkill]);
   const editable = selected !== null && isEditable(selected);
   const newStarted =
     newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "";

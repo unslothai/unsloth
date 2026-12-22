@@ -54,6 +54,15 @@ class McpSettings(_Strict):
     trusted: list[str] = Field(default_factory = list, max_length = 64)
 
 
+class WebSettings(_Strict):
+    chat: bool = True
+    jobs: bool = True
+
+
+class ImageSettings(_Strict):
+    model: Optional[str] = Field(default = None, max_length = 512)
+
+
 class BrowserSettings(_Strict):
     chat: bool = True
     jobs: bool = False
@@ -83,6 +92,8 @@ class ClawSettings(_Strict):
     notify: NotifySettings = Field(default_factory = NotifySettings)
     approvals: ApprovalSettings = Field(default_factory = ApprovalSettings)
     mcp: McpSettings = Field(default_factory = McpSettings)
+    web: WebSettings = Field(default_factory = WebSettings)
+    images: ImageSettings = Field(default_factory = ImageSettings)
     browser: BrowserSettings = Field(default_factory = BrowserSettings)
     skills: SkillSettings = Field(default_factory = SkillSettings)
     knowledge: KnowledgeSettings = Field(default_factory = KnowledgeSettings)

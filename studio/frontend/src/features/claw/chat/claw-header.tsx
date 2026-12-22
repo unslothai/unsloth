@@ -2,65 +2,48 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import {
-  ArrowRight01Icon,
-  Clock01Icon,
-  MoreHorizontalIcon,
-  PencilEdit02Icon,
-  PowerIcon,
-  Settings01Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
   type ReactElement,
   type ReactNode,
-  cloneElement,
-  isValidElement,
+  useEffect,
+  useRef,
 } from "react";
 import { toast } from "sonner";
-import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { useBrowserStore } from "@/features/browser";
 import { useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { onAgentReopened } from "../agent-reopened";
 import { newClawConversation } from "../api";
+import { openApprovals } from "../events";
 import { useClawStore } from "../store";
 import { useNow } from "../use-now";
+import { ClawAgentMenu } from "./claw-agent-menu";
 import {
   ClawAvatar,
   SummaryToggle,
-  useOpenPanel,
   useTogglePanel,
 } from "./claw-side-panel";
 import { elapsedLabel } from "./claw-state";
-import { useClawLifecycle } from "./use-claw-lifecycle";
 import { useClawView } from "./use-claw-view";
-
-const MENU = "menu-soft-surface w-52 rounded-2xl border-0 ring-0";
 
 export function ClawHeader({
   browserToggle,
 }: { showMeter: boolean; browserToggle: ReactNode }): ReactElement {
   const t = useT();
-  const ICON_BUTTON = cn(
-    HEADER_ICON_BUTTON,
-    "rounded-full aria-expanded:bg-nav-surface-hover",
-  );
   const status = useClawStore((state) => state.status);
   const { openConversation } = useClawView();
-  const { busy, start, stop } = useClawLifecycle();
-  const openPanel = useOpenPanel();
   const { shown, toggle: togglePanel } = useTogglePanel();
   const name = status?.name || t("claw.defaultName");
   const running = Boolean(status?.running);
+  // The panel opens itself when the agent browses; the button only brings a closed one back.
+  const hasPages = useBrowserStore((state) =>
+    state.tabs.some((tab) => tab.chat === state.chat),
+  );
   const canToggle = !(status && !status.configured && !status.running);
   const turnActive = Boolean(status?.turn.active);
   const now = useNow(turnActive ? 1000 : null);
@@ -74,9 +57,9 @@ export function ClawHeader({
       : turnActive
         ? t("claw.status.workingShort")
         : null;
-  const newConversation = async () => {
+  const newConversation = async (reuseEmpty = false) => {
     try {
-      const { thread_id } = await newClawConversation();
+      const { thread_id } = await newClawConversation(reuseEmpty);
       useClawStore.setState((store) =>
         store.status ? { status: { ...store.status, thread_id } } : {},
       );
@@ -87,6 +70,13 @@ export function ClawHeader({
       });
     }
   };
+  const reopened = useRef(() => {});
+  reopened.current = () => {
+    // Stopped, or waiting for an answer: the current conversation is the one to see.
+    if (running && !openApprovals(status).length) void newConversation(true);
+    else openConversation(null);
+  };
+  useEffect(() => onAgentReopened(() => reopened.current()), []);
   const panelLabel = t("claw.panel.summary");
   const { width: panelWidth, scale: panelScale } = useClawPanelWidth();
 
@@ -136,89 +126,14 @@ export function ClawHeader({
         )}
       </div>
       <div className="flex min-w-0 items-center justify-end gap-1">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild={true}>
-            <button
-              type="button"
-              className={ICON_BUTTON}
-              aria-label={t("claw.tabs.label")}
-              title={t("claw.tabs.label")}
-            >
-              <HugeiconsIcon
-                icon={MoreHorizontalIcon}
-                strokeWidth={2.25}
-                className="size-icon"
-              />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className={MENU}>
-            {running ? (
-              <DropdownMenuItem
-                onSelect={() => void newConversation()}
-                title={t("claw.actions.newTooltip")}
-              >
-                <HugeiconsIcon
-                  icon={PencilEdit02Icon}
-                  strokeWidth={1.75}
-                  className="size-4"
-                />
-                {t("claw.actions.new")}
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuItem onSelect={() => openPanel("jobs")}>
-              <HugeiconsIcon
-                icon={Clock01Icon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-              {t("claw.tabs.jobs")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openPanel("settings")}>
-              <HugeiconsIcon
-                icon={Settings01Icon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-              {t("claw.tabs.settings")}
-            </DropdownMenuItem>
-            {canToggle ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  disabled={busy !== null || !status}
-                  onSelect={() => void (running ? stop() : start())}
-                  className={
-                    running
-                      ? "text-destructive focus:text-destructive"
-                      : undefined
-                  }
-                  title={t(
-                    running
-                      ? "claw.actions.stopHint"
-                      : "claw.actions.startHint",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={PowerIcon}
-                    strokeWidth={1.75}
-                    className="size-4"
-                  />
-                  {t(running ? "claw.actions.stop" : "claw.actions.start", {
-                    name,
-                  })}
-                </DropdownMenuItem>
-              </>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {isValidElement<{ ariaLabel?: string; className?: string }>(
-          browserToggle,
-        )
-          ? cloneElement(browserToggle, {
-              ariaLabel: t("claw.header.browserPanel", { name }),
-              className: "rounded-full",
-            })
-          : browserToggle}
+        <ClawAgentMenu
+          running={running}
+          canToggle={canToggle}
+          browser={browserToggle !== null}
+          onNewConversation={() => void newConversation()}
+        />
+        {/* Hidden rather than absent: it holds the panel's shortcuts. */}
+        <span className={hasPages ? "contents" : "hidden"}>{browserToggle}</span>
         {shown ? null : <SummaryToggle />}
       </div>
     </div>

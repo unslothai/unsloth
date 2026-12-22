@@ -31,17 +31,20 @@ import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from 
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
-import { deleteClawConversation, getClawJobs, listClawConversations } from "../api";
+import { deleteClawConversation, getClawJobs, listClawConversations, saveClawSummaryOpen } from "../api";
+import { jobTitle } from "../jobs/job-name";
 import { outcomeLabel, useJobSchedule, useWhen, verdictDot } from "../jobs/run-labels";
-import { CLAW_PANEL_KEY, onClawEffect, useClawStore } from "../store";
+import { keepPanelOpen, onClawEffect, useClawStore } from "../store";
 import type { ClawConversation, ClawJob, ClawJobs, ClawRun } from "../types";
 import { ApprovalItem } from "./claw-approval-item";
-import { conversationTitle, conversationWhen } from "./conversation-labels";
+import { type ConversationGroup, conversationGroup } from "./conversation-groups";
+import { conversationStamp, conversationTitle, conversationWhen } from "./conversation-labels";
 import { clawRunState, modelLabel } from "./claw-state";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { ClawAvatarEditor, ClawAvatarImage, ClawNameField } from "./claw-avatar";
 import { FilterLinesIcon, SummaryIcon } from "./summary-icon";
 import { TopicIcon } from "./topic-icon";
+import { uncoverPanel, useSummaryCovered } from "./panel-room";
 import { useClawView } from "./use-claw-view";
 
 const ClawJobsPane = lazy(() =>
@@ -63,15 +66,14 @@ const DOT: Record<string, string> = {
   stopped: "bg-muted-foreground/60",
   error: "bg-destructive",
 };
-const LIST = "flex flex-col divide-y divide-border/60 px-5";
+const LIST = "flex flex-col gap-0.5 px-2.5 pb-6";
 
+/** Kept with the agent, so it holds in every browser and on any port; this browser's copy avoids a flash. */
 export function setClawPanelOpen(open: boolean): void {
-  useClawStore.setState({ panelOpen: open });
-  try {
-    localStorage.setItem(CLAW_PANEL_KEY, open ? "1" : "0");
-  } catch {
-    // Private mode: the choice lasts for this page only.
-  }
+  const changed = useClawStore.getState().panelOpen !== open;
+  useClawStore.setState({ panelOpen: open, panelChosen: true });
+  if (changed) void saveClawSummaryOpen(open).catch(() => undefined);
+  keepPanelOpen(open);
 }
 
 export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: boolean }): ReactElement {
@@ -101,11 +103,16 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
   );
 }
 
+function askForPanel(): void {
+  uncoverPanel();
+  setClawPanelOpen(true);
+}
+
 export function useOpenPanel(): (tab: PanelTab) => void {
   const { setPane } = useClawView();
   return useCallback(
     (tab: PanelTab) => {
-      setClawPanelOpen(true);
+      askForPanel();
       if (tab === "activity" || tab === "chats") {
         useClawStore.setState({ panelTab: tab });
         setPane("chat");
@@ -127,8 +134,69 @@ const TAB_ICONS: Record<VisibleTab, typeof BellIcon> = {
   customize: Settings01Icon,
 };
 
+// Sized over the header row's own control height, which made the hover an oval.
+const panelIconButton = (className?: string) =>
+  cn(HEADER_ICON_BUTTON, "size-[calc(34px*var(--ui-space-scale,1))]! rounded-full", className);
+// Not on the whole panel: its Summary button must stay exactly where the chat header shows it.
+const SLIDE_IN = "animate-in fade-in slide-in-from-right-8 duration-200";
+const PANEL_ICON = "size-[calc(var(--icon-size)*1.15)]";
+
 type FilterKind = "progress" | "attention" | "completed";
 type Filter = { kind: FilterKind | null; hideScheduled: boolean };
+type ChatRange = "week" | "month";
+type ChatFilter = { range: ChatRange | null; hideUntitled: boolean };
+
+function FilterMenu({ active, id, children }: { active: boolean; id: string; children: ReactNode }): ReactElement {
+  const t = useT();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          className={panelIconButton("relative aria-expanded:bg-nav-surface-hover")}
+          aria-label={t("claw.panel.filterBy")}
+          title={t("claw.panel.filterBy")}
+          data-claw-filter={id}
+        >
+          <HugeiconsIcon icon={FilterLinesIcon} strokeWidth={1.75} className={PANEL_ICON} />
+          {active ? <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary ring-2 ring-background" /> : null}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="pill-menu menu-soft-surface w-56 border-0 ring-0">
+        <DropdownMenuLabel className="text-ui-12 font-normal text-muted-foreground">{t("claw.panel.filterBy")}</DropdownMenuLabel>
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ConversationFilter({ value, onChange }: { value: ChatFilter; onChange: (next: ChatFilter) => void }): ReactElement {
+  const t = useT();
+  const ranges: [ChatRange, TranslationKey][] = [
+    ["week", "browser.pages.lastWeek"],
+    ["month", "browser.pages.lastMonth"],
+  ];
+  return (
+    <FilterMenu id="chats" active={value.range !== null || value.hideUntitled}>
+      {ranges.map(([range, label]) => (
+        <DropdownMenuCheckboxItem
+          key={range}
+          checked={value.range === range}
+          onCheckedChange={(checked) => onChange({ ...value, range: checked ? range : null })}
+        >
+          {t(label)}
+        </DropdownMenuCheckboxItem>
+      ))}
+      <DropdownMenuSeparator />
+      <DropdownMenuCheckboxItem
+        checked={value.hideUntitled}
+        onCheckedChange={(checked) => onChange({ ...value, hideUntitled: checked === true })}
+      >
+        {t("claw.panel.hideUntitled")}
+      </DropdownMenuCheckboxItem>
+    </FilterMenu>
+  );
+}
 
 function ActivityFilter({ value, onChange }: { value: Filter; onChange: (next: Filter) => void }): ReactElement {
   const t = useT();
@@ -139,52 +207,38 @@ function ActivityFilter({ value, onChange }: { value: Filter; onChange: (next: F
     ["completed", "claw.panel.completed"],
   ];
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild={true}>
-        <button
-          type="button"
-          className={cn(HEADER_ICON_BUTTON, "relative rounded-full aria-expanded:bg-nav-surface-hover")}
-          aria-label={t("claw.panel.filterBy")}
-          title={t("claw.panel.filterBy")}
-          data-claw-activity-filter=""
-        >
-          <HugeiconsIcon icon={FilterLinesIcon} strokeWidth={1.75} className="size-icon" />
-          {active ? <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary ring-2 ring-background" /> : null}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="menu-soft-surface w-56 rounded-2xl border-0 ring-0">
-        <DropdownMenuLabel className="text-ui-12 font-normal text-muted-foreground">{t("claw.panel.filterBy")}</DropdownMenuLabel>
-        {kinds.map(([kind, label]) => (
-          <DropdownMenuCheckboxItem
-            key={kind}
-            checked={value.kind === kind}
-            onCheckedChange={(checked) => onChange({ ...value, kind: checked ? kind : null })}
-          >
-            {t(label)}
-          </DropdownMenuCheckboxItem>
-        ))}
-        <DropdownMenuSeparator />
+    <FilterMenu id="activity" active={active}>
+      {kinds.map(([kind, label]) => (
         <DropdownMenuCheckboxItem
-          checked={value.hideScheduled}
-          onCheckedChange={(checked) => onChange({ ...value, hideScheduled: checked === true })}
+          key={kind}
+          checked={value.kind === kind}
+          onCheckedChange={(checked) => onChange({ ...value, kind: checked ? kind : null })}
         >
-          {t("claw.panel.hideScheduled")}
+          {t(label)}
         </DropdownMenuCheckboxItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      ))}
+      <DropdownMenuSeparator />
+      <DropdownMenuCheckboxItem
+        checked={value.hideScheduled}
+        onCheckedChange={(checked) => onChange({ ...value, hideScheduled: checked === true })}
+      >
+        {t("claw.panel.hideScheduled")}
+      </DropdownMenuCheckboxItem>
+    </FilterMenu>
   );
 }
 
 export function useTogglePanel(): { shown: boolean; toggle: () => void } {
   const panelOpen = useClawStore((state) => state.panelOpen);
   const { pane, setPane } = useClawView();
-  const shown = panelOpen || pane !== "chat";
+  const covered = useSummaryCovered();
+  const shown = !covered && (panelOpen || pane !== "chat");
   const toggle = useCallback(() => {
     if (shown) {
       setClawPanelOpen(false);
       if (pane !== "chat") setPane("chat");
     } else {
-      setClawPanelOpen(true);
+      askForPanel();
     }
   }, [shown, pane, setPane]);
   return { shown, toggle };
@@ -196,7 +250,7 @@ export function SummaryToggle(): ReactElement {
   return (
     <button
       type="button"
-      className={cn(HEADER_ICON_BUTTON, "rounded-full")}
+      className={panelIconButton()}
       onClick={toggle}
       aria-label={t("claw.panel.summary")}
       aria-pressed={shown}
@@ -226,6 +280,7 @@ export function ClawSidePanel(): ReactElement {
     customize: t("claw.tabs.settings"),
   };
   const [filter, setFilter] = useState<Filter>({ kind: null, hideScheduled: false });
+  const [chatFilter, setChatFilter] = useState<ChatFilter>({ range: null, hideUntitled: false });
   const asideRef = useRef<HTMLElement>(null);
   const { toggle } = useTogglePanel();
   const { width, max, scale, stored, setWidth, resetWidth } = useClawPanelWidth();
@@ -233,7 +288,7 @@ export function ClawSidePanel(): ReactElement {
     <aside
       ref={asideRef}
       style={{ "--claw-panel-width": `${width * scale}px` } as CSSProperties}
-      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 animate-in fade-in slide-in-from-right-8 flex-col border-l border-border/60 bg-background duration-200 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
+      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 flex-col border-l border-border/60 bg-background max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
       data-claw-panel={tab}
     >
       <PanelResizeHandle
@@ -261,16 +316,22 @@ export function ClawSidePanel(): ReactElement {
         dataSlot="claw-panel-resize-handle"
         className="max-md:hidden"
       />
-      <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start justify-between pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] pl-[calc(0.75rem*var(--ui-space-scale,1))] [&>*]:flex [&>*]:h-[var(--studio-chat-control-height,34px)] [&>*]:items-center">
-        {tab === "activity" ? <ActivityFilter value={filter} onChange={setFilter} /> : <span />}
+      <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start justify-between pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] pl-[calc(0.75rem*var(--ui-space-scale,1))] [&>*]:flex [&>*]:h-[var(--studio-chat-control-height,34px)] [&>*]:items-center">
+        {tab === "activity" ? (
+          <ActivityFilter value={filter} onChange={setFilter} />
+        ) : tab === "chats" ? (
+          <ConversationFilter value={chatFilter} onChange={setChatFilter} />
+        ) : (
+          <span />
+        )}
         <SummaryToggle />
       </div>
-      <div className="shrink-0">
+      <div className={cn("shrink-0", SLIDE_IN)}>
         <ClawIdentity showMeter={showMeter} />
         <Tabs
           value={visible}
           onValueChange={(value) => openPanel(value === "customize" ? "settings" : (value as Exclude<VisibleTab, "customize">))}
-          className="mx-5 mt-3 mb-2 flex shrink-0 items-center"
+          className="mx-5 mt-3 mb-4 flex shrink-0 items-center"
         >
           <TabsList
             unstyled={true}
@@ -319,12 +380,12 @@ export function ClawSidePanel(): ReactElement {
           </TabsList>
         </Tabs>
       </div>
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" data-claw-panel-scroll="">
-        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" />
+      <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", SLIDE_IN)} data-claw-panel-scroll="">
+        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" />
         {tab === "activity" ? (
           <ActivityList filter={filter} />
         ) : tab === "chats" ? (
-          <ConversationList />
+          <ConversationList filter={chatFilter} />
         ) : (
           <Suspense fallback={<Spinner className="mx-auto my-10 size-4" />}>
             <div
@@ -451,6 +512,9 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
 function Row({
   icon,
   title,
+  schedule,
+  at,
+  atTitle,
   meta,
   body,
   onClick,
@@ -459,23 +523,70 @@ function Row({
 }: {
   icon: ReactNode;
   title: ReactNode;
+  /** When it runs, for a scheduled job: marks the title with a clock. */
+  schedule?: string;
+  at?: string | null;
+  atTitle?: string;
   meta?: ReactNode;
   body?: ReactNode;
   onClick?: () => void;
   trailing?: ReactNode;
   active?: boolean;
 }): ReactElement {
+  const t = useT();
   return (
-    <div className="group/row relative flex gap-3 py-3.5">
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground/80">{icon}</span>
+    <div
+      className={cn(
+        "group/row relative flex rounded-2xl transition-colors",
+        active ? "bg-muted" : onClick && "hover:bg-muted/60",
+      )}
+    >
       <button
         type="button"
         onClick={onClick}
-        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left focus-visible:outline-none"
+        disabled={!onClick}
+        aria-current={active || undefined}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-2xl px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default"
       >
-        <span className={cn("truncate text-ui-14 font-medium text-foreground", active && "text-primary")}>{title}</span>
-        {meta ? <span className="truncate text-ui-12 text-muted-foreground">{meta}</span> : null}
-        {body ? <span className="line-clamp-2 text-ui-13 text-muted-foreground">{body}</span> : null}
+        <span
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-full text-foreground/80",
+            active ? "bg-background" : "bg-muted",
+          )}
+        >
+          {icon}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline gap-3">
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-medium text-foreground">
+              <span className="truncate">{title}</span>
+              {schedule ? (
+                <span
+                  role="img"
+                  aria-label={`${t("scheduledTasks.title")}: ${schedule}`}
+                  title={schedule}
+                  className="shrink-0 text-muted-foreground"
+                  data-claw-scheduled=""
+                >
+                  <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-3.5" />
+                </span>
+              ) : null}
+            </span>
+            {at ? (
+              <span
+                className={cn(
+                  "shrink-0 text-ui-12 text-muted-foreground tabular-nums transition-opacity",
+                  trailing && "group-focus-within/row:opacity-0 group-hover/row:opacity-0 [@media(hover:none)]:mr-7 [@media(hover:none)]:opacity-100!",
+                )}
+                title={atTitle}
+              >
+                {at}
+              </span>
+            ) : null}
+          </span>
+          {meta ? <span className="truncate text-ui-12 text-muted-foreground">{meta}</span> : null}
+          {body ? <span className="line-clamp-2 text-ui-12 text-muted-foreground">{body}</span> : null}
+        </span>
       </button>
       {trailing}
     </div>
@@ -509,7 +620,7 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
   const items: { key: string; job: ClawJob | null; run: ClawRun | null; title: string; at: number }[] = [];
   for (const job of jobs?.jobs ?? []) {
     const run = job.last_run;
-    items.push({ key: job.slug, job, run, title: job.slug, at: run?.started_at ?? 0 });
+    items.push({ key: job.slug, job, run, title: jobTitle(job.slug), at: run?.started_at ?? 0 });
   }
   if (jobs?.heartbeat.last_run) {
     items.push({
@@ -551,16 +662,19 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
             key={item.key}
             icon={<TopicIcon text={`${item.title} ${item.job?.title ?? ""}`} fallback={item.job ? "⚙️" : "💓"} />}
             title={item.title}
+            schedule={
+              item.job
+                ? jobSchedule(item.job.spec)
+                : t("claw.jobs.everyMinutes", { minutes: jobs?.heartbeat.every_minutes ?? 0 })
+            }
+            at={!running && run?.started_at ? when(run.started_at) : null}
             meta={
               running ? (
                 <span className="text-amber-600 dark:text-amber-400">{t("claw.jobs.outcome.running")}</span>
               ) : run ? (
-                <>
-                  <span className={cn(failed && "text-destructive", verdictDot(run) === "bg-primary" && "text-primary")}>
-                    {outcomeLabel(run, t, when)}
-                  </span>
-                  {run.started_at ? ` · ${when(run.started_at)}` : null}
-                </>
+                <span className={cn(failed && "text-destructive", verdictDot(run) === "bg-primary" && "text-primary")}>
+                  {outcomeLabel(run, t, when)}
+                </span>
               ) : (
                 item.job && jobSchedule(item.job.spec)
               )
@@ -574,7 +688,15 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
   );
 }
 
-function ConversationList(): ReactElement {
+const GROUPS: [ConversationGroup, TranslationKey][] = [
+  ["today", "library.chats.groups.today"],
+  ["yesterday", "library.chats.groups.yesterday"],
+  ["week", "library.chats.groups.week"],
+  ["month", "library.chats.groups.month"],
+  ["older", "shell.search.when.older"],
+];
+
+function ConversationList({ filter }: { filter: ChatFilter }): ReactElement {
   const t = useT();
   const current = useClawStore((state) => state.status?.thread_id ?? null);
   const { conversation, openConversation } = useClawView();
@@ -654,41 +776,66 @@ function ConversationList(): ReactElement {
   };
   if (failed) return <Empty>{t("claw.conversations.loadFailed")}</Empty>;
   if (items === null) return <Spinner className="mx-auto my-10 size-4" />;
-  const sorted = [...items].sort((a, b) => (a.thread_id === current ? -1 : b.thread_id === current ? 1 : 0));
+  const inRange = (item: ClawConversation) => {
+    const group = conversationGroup(item.created_at);
+    return filter.range === null || (group !== "older" && (group !== "month" || filter.range === "month"));
+  };
+  const row = (item: ClawConversation) => {
+    const isCurrent = item.thread_id === current;
+    const title = conversationTitle(item);
+    return (
+      <Row
+        key={item.thread_id}
+        active={item.thread_id === shown}
+        icon={<TopicIcon text={`${item.title ?? ""} ${item.opening ?? ""}`} fallback="💬" />}
+        title={title ?? t(isCurrent ? "claw.actions.new" : "shell.search.untitledChat")}
+        at={conversationStamp(item.created_at)}
+        atTitle={conversationWhen(item.created_at, t)}
+        meta={isCurrent ? <span className="text-primary">{t("claw.conversations.current")}</span> : undefined}
+        onClick={() => openConversation(isCurrent ? null : item.thread_id)}
+        trailing={
+          isCurrent ? null : (
+            <button
+              type="button"
+              aria-label={t("claw.conversations.delete")}
+              title={t("claw.conversations.delete")}
+              onClick={() => setDeleting(item)}
+              data-claw-conversation-delete=""
+              className="absolute inset-y-0 right-2 my-auto flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition hover:bg-background hover:text-destructive group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100"
+            >
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+            </button>
+          )
+        }
+      />
+    );
+  };
+  const now = items.find((item) => item.thread_id === current);
+  const past = items.filter(
+    (item) =>
+      item.thread_id !== current && inRange(item) && !(filter.hideUntitled && conversationTitle(item) === null),
+  );
+  const groups = GROUPS.map(([group, label]) => ({
+    label,
+    rows: past.filter((item) => conversationGroup(item.created_at) === group),
+  })).filter(({ rows }) => rows.length > 0);
+  // Newest first, so once the last loaded one is out of range the rest are too.
+  const more = nextPage !== null && items.length > 0 && inRange(items[items.length - 1]);
   return (
     <>
       <div className={LIST} data-claw-conversation-list="">
-        {sorted.map((item) => {
-          const isCurrent = item.thread_id === current;
-          const title = conversationTitle(item);
-          const started = conversationWhen(item.created_at, t);
-          return (
-            <Row
-              key={item.thread_id}
-              active={item.thread_id === shown}
-              icon={<TopicIcon text={`${item.title ?? ""} ${item.opening ?? ""}`} fallback="💬" />}
-              title={title ?? (isCurrent ? t("claw.conversations.current") : started)}
-              meta={isCurrent ? (title ? `${t("claw.conversations.current")} · ${started}` : started) : title ? started : undefined}
-              onClick={() => openConversation(isCurrent ? null : item.thread_id)}
-              trailing={
-                isCurrent ? null : (
-                  <button
-                    type="button"
-                    aria-label={t("claw.conversations.delete")}
-                    title={t("claw.conversations.delete")}
-                    onClick={() => setDeleting(item)}
-                    data-claw-conversation-delete=""
-                    className="flex size-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-full text-muted-foreground opacity-0 transition hover:bg-muted hover:text-destructive group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                  >
-                    <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
-                  </button>
-                )
-              }
-            />
-          );
-        })}
+        {now ? row(now) : null}
+        {groups.map(({ label, rows }) => (
+          <section key={label} className="flex flex-col gap-0.5">
+            <h3 className="px-2.5 pt-4 pb-1 text-ui-12 font-medium text-muted-foreground">{t(label)}</h3>
+            {rows.map(row)}
+          </section>
+        ))}
+        {past.length === 0 && !more ? (
+          <Empty>{t(items.length > 1 ? "shell.commandPalette.noResults" : "claw.panel.empty")}</Empty>
+        ) : null}
       </div>
-      {nextPage && !moreFailed ? (
+      {more && !moreFailed ? (
         <div ref={setSentinel} aria-hidden={true} className="flex justify-center">
           {loadingMore ? <Spinner className="my-3 size-4" /> : <span className="h-px" />}
         </div>

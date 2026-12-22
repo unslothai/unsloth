@@ -36,8 +36,9 @@ import type {
   ToolCallMessagePartComponent,
   ToolCallMessagePartStatus,
 } from "@assistant-ui/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useChatActive, useChatNavigationStore } from "@/features/chat";
+import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 
 /** Shown only when the adapter registered a backend-gated pending call for this card. */
 export function ToolConfirmationControls({
@@ -169,6 +170,8 @@ export function ToolConfirmationControls({
   // Chords only while this card asks and the chat is visible; with a second request parked, both
   // cards fall back to buttons.
   const chatActive = useChatActive();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const claimsShortcut = useChatShortcutClaims(cardRef);
   const soleRequest = useChatRuntimeStore(
     (s) => Object.keys(s.toolConfirmations).length === 1,
   );
@@ -185,7 +188,8 @@ export function ToolConfirmationControls({
     !((autoAllowed || chatFullAccess) && !failed);
   // keyboardReady stays true under a dialog, so the chords claim only while chat is uncovered;
   // answering a tool call the user cannot see must never happen by accident.
-  const chatUncovered = () => !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
+  const chatUncovered = () =>
+    claimsShortcut() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {
     enabled: keyboardReady,
     claims: chatUncovered,
@@ -220,7 +224,7 @@ export function ToolConfirmationControls({
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-1">
+    <div ref={cardRef} className="flex flex-wrap items-center gap-2 pt-1">
       {disclosure ? (
         <p className="w-full text-xs text-muted-foreground">
           Send your attached image ({formatBytes(disclosure.size_bytes)}) to{" "}

@@ -17,13 +17,22 @@ import {
 } from "./events";
 import type { ClawEvent, ClawStatus } from "./types";
 
-export const CLAW_PANEL_KEY = "unsloth_claw_panel";
+const CLAW_PANEL_KEY = "unsloth_claw_panel";
 
 function readPanelOpen(): boolean {
   try {
     return globalThis.localStorage?.getItem(CLAW_PANEL_KEY) !== "0";
   } catch {
     return true;
+  }
+}
+
+/** This browser's copy, read before the agent answers. */
+export function keepPanelOpen(open: boolean): void {
+  try {
+    localStorage.setItem(CLAW_PANEL_KEY, open ? "1" : "0");
+  } catch {
+    // Private mode: the agent still keeps it.
   }
 }
 
@@ -38,10 +47,21 @@ interface ClawStore extends ClawEventState {
   runThreads: Record<string, string>;
   memoryFile: string | null;
   panelOpen: boolean;
+  /** Opened or closed here, or read from the agent: later status reads leave it alone. */
+  panelChosen: boolean;
   replyQuote: string | null;
   panelTab: "activity" | "chats";
   settingsSection: ClawSettingsSection | null;
   skillsOpen: boolean;
+  /** The conversation the introduction showed in, where it stays until a reload. */
+  introIn: string | null;
+  newJobOpen: boolean;
+  /** Chat's Run settings, shown in the summary's place. */
+  runSettingsOpen: boolean;
+  /** The docked browser leaves the summary no room (usePanelCrowded). */
+  panelCrowded: boolean;
+  /** The skill (`source:name`) the dialog opens on. */
+  skillKey: string | null;
   libraryTab: ClawLibraryTab;
   chatThreadId: string | null;
   withdrawing: string[];
@@ -108,24 +128,36 @@ const INITIAL = {
   runThreads: {},
   memoryFile: null,
   panelOpen: readPanelOpen(),
+  panelChosen: false,
   replyQuote: null,
   panelTab: "activity",
   settingsSection: null,
   skillsOpen: false,
+  introIn: null,
+  newJobOpen: false,
+  runSettingsOpen: false,
+  panelCrowded: false,
+  skillKey: null,
   libraryTab: "memory",
   chatThreadId: null,
 } satisfies Partial<ClawStore>;
 
 export const useClawStore = create<ClawStore>()((set, get) => ({
   ...INITIAL,
-  setStatus: (status) =>
+  setStatus: (status) => {
+    const saved = status.summary_open;
+    if (typeof saved === "boolean" && !useClawStore.getState().panelChosen) {
+      keepPanelOpen(saved);
+      set({ panelOpen: saved, panelChosen: true });
+    }
     set((state) => ({
       status,
       unavailable: false,
       // First load: status already holds the backlog; a lower number means Studio restarted.
       lastSeq:
         state.lastSeq === 0 || status.events_seq < state.lastSeq ? status.events_seq : state.lastSeq,
-    })),
+    }));
+  },
   apply: (event) => {
     const { state, effects } = applyClawEvent(get(), event);
     set({
@@ -167,6 +199,13 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   clearCards: () => set({ commandCards: [] }),
   clearUnseen: () => set({ unseen: 0 }),
 }));
+
+/** After the agent is deleted: nothing of it stays on screen. */
+export function forgetClaw(): void {
+  const { connection, lastSeq, panelOpen } = useClawStore.getState();
+  useClawStore.setState({ ...INITIAL, connection, lastSeq, panelOpen });
+  dispatch([{ kind: "settingsChanged" }, { kind: "jobsChanged" }]);
+}
 
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => useClawStore.setState(INITIAL));

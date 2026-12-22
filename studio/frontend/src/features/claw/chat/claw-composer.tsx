@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { dismissClawNotice, retryClaw } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { CLAW_COMMANDS } from "../commands";
+import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
 import { elapsedLabel } from "./claw-state";
 import { useNow } from "../use-now";
@@ -196,25 +197,33 @@ export function ClawStoppedStand(): ReactElement {
   const { busy, start } = useClawLifecycle();
   const name = status?.name || t("claw.defaultName");
   const starting = busy === "start" || Boolean(status?.starting);
+  const reason = starting ? null : (status?.last_error ?? null);
   return (
     <div
-      className="mx-auto flex w-full max-w-(--thread-max-width) items-center gap-3 rounded-full bg-muted/60 py-1.5 pr-1.5 pl-5"
+      // The message box's own surface, so starting swaps one pill for the other in place.
+      className="unsloth-composer-surface mx-auto min-h-13 max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-row! items-center gap-2.5 rounded-full! p-2!"
       data-claw-composer-stand=""
     >
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm" title={starting ? undefined : t("claw.composer.stoppedHint")}>
+      <span className={cn("size-9 shrink-0 transition-[filter,opacity]", !starting && "opacity-60 grayscale")}>
+        <ClawAvatarImage />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col justify-center">
+        <span
+          className={cn("truncate", reason ? "text-ui-14 leading-tight" : "text-ui-15 text-muted-foreground")}
+          title={starting ? undefined : t("claw.composer.stoppedHint")}
+        >
           {starting ? t("claw.composer.startingHint", { name }) : t("claw.composer.stopped", { name })}
         </span>
-        {!starting && status?.last_error ? (
-          <span className="truncate text-ui-13 text-destructive" title={status.last_error} data-claw-error="">
-            {t("claw.state.errorNotice", { name, error: status.last_error })}
+        {reason ? (
+          <span className="truncate text-ui-12 leading-tight text-muted-foreground" title={reason} data-claw-error="">
+            {reason}
           </span>
         ) : null}
       </div>
       <Button
         size="sm"
         variant="primary"
-        className="shrink-0 rounded-full"
+        className="h-9 shrink-0 rounded-full px-4"
         disabled={starting}
         onClick={() => void start()}
         title={t("claw.actions.startHint")}

@@ -147,6 +147,13 @@ def delete_state(key: str) -> None:
         conn.execute("DELETE FROM claw_state WHERE key = ?", (key,))
 
 
+def erase() -> None:
+    with connect("BEGIN IMMEDIATE") as conn:
+        for table in ("claw_job_runs", "claw_jobs", "claw_inbound", "claw_outbox", "claw_state"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.commit()
+
+
 def _inbound_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],

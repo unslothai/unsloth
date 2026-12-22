@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import unicodedata
 from collections import deque
@@ -23,12 +24,15 @@ SEARCH_BUDGET_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
+DIFF_MAX_BYTES = 512 * 1024
+COUNT_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SEGMENT = 255
 _MAX_RELATIVE_PATH = 4096
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE_RE = re.compile(r"\A[A-Za-z]:")
-_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT")
+# Windows has no HOME: git finds the user's config, and so safe.directory and autocrlf, through the others.
+_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
 _CREATE_NO_WINDOW = 0x08000000
 
 
@@ -133,6 +137,57 @@ def list_directory(
         entries = entries[:LIST_MAX_ENTRIES]
         truncated = True
     return {"path": "/".join(parts), "entries": entries, "truncated": truncated}
+
+
+FILE_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _check_resolved(root: str, real: str, skip_names: frozenset, path: Optional[str]) -> None:
+    resolved = relative_parts(os.path.relpath(real, root))
+    if not resolved or (len(resolved) == 1 and resolved[0] in skip_names):
+        raise ProjectPathError(path)
+
+
+def open_file(
+    root: str,
+    path: Optional[str],
+    skip_names: frozenset = frozenset(),
+) -> tuple[int, int]:
+    """A read-only descriptor and size for a regular file inside root, at any depth.
+
+    Same rules as the listing: no .git, no sensitive names, no link that leads out. The caller closes it.
+    """
+    parts = relative_parts(path)
+    if not parts or (len(parts) == 1 and parts[0] in skip_names) or not os.path.isdir(root):
+        raise ProjectPathError(path)
+    root = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(root, *parts))
+    if not _within(root, real):
+        raise ProjectPathError(path)
+    # A link may hide a sensitive or skipped file behind an innocent name: judge where it resolves.
+    _check_resolved(root, real, skip_names, path)
+    try:
+        # O_NOFOLLOW: a link swapped in after realpath would otherwise be followed.
+        handle = os.open(
+            real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        )
+    except OSError as exc:
+        raise ProjectPathError(path) from exc
+    try:
+        info = os.fstat(handle)
+        # Re-check against the open descriptor, or a parent swapped for a link escapes.
+        again = os.path.realpath(os.path.join(root, *parts))
+        checked = os.stat(again)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or not _within(root, again)
+            or (checked.st_dev, checked.st_ino) != (info.st_dev, info.st_ino)
+        ):
+            raise ProjectPathError(path)
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle, info.st_size
 
 
 def _is_subsequence(needle: str, haystack: str) -> bool:
@@ -282,7 +337,41 @@ def _account_confinement():
     return confinement if confinement is not None and confinement.confines else None
 
 
-def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: float) -> bytes:
+def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
+    """max_bytes + 1 of the output: the extra byte tells the caller it was cut."""
+    process = subprocess.Popen(argv, **options)
+    timed_out = threading.Event()
+
+    def expire():
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(remaining, expire)
+    timer.start()
+    try:
+        with process.stdout as stream:
+            data = stream.read(max_bytes + 1)
+        cut = len(data) > max_bytes
+        if cut:
+            process.kill()
+        code = process.wait()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(argv, remaining)
+    if code != 0 and not cut:
+        raise subprocess.CalledProcessError(code, argv)
+    return data
+
+
+def _run_git(
+    git: str,
+    root: str,
+    args: list[str],
+    config: list[str],
+    deadline: float,
+    max_bytes: Optional[int] = None,
+) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(git, 0)
@@ -309,20 +398,20 @@ def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: 
                 "XDG_CONFIG_HOME": os.devnull,
             }
         )
-    result = subprocess.run(
-        argv,
-        cwd = root,
-        env = env,
-        preexec_fn = preexec,
-        stdin = subprocess.DEVNULL,
-        stdout = subprocess.PIPE,
-        stderr = subprocess.DEVNULL,
-        timeout = remaining,
-        shell = False,
-        check = False,
+    options = {
+        "cwd": root,
+        "env": env,
+        "preexec_fn": preexec,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "shell": False,
         # Desktop's backend has no console on Windows, so each call would flash a window.
-        creationflags = _CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+        "creationflags": _CREATE_NO_WINDOW if os.name == "nt" else 0,
+    }
+    if max_bytes is not None:
+        return _read_capped(argv, options, remaining, max_bytes)
+    result = subprocess.run(argv, **options, timeout = remaining, check = False)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args)
     return result.stdout
@@ -386,7 +475,93 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
-def git_changes(root: str) -> dict:
+_DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"]
+_BASE_REFS = ("origin/main", "origin/master", "main", "master")
+
+
+def _worktree_args(root: str) -> list[str]:
+    # The repository's own config must not point git at a work tree outside the folder.
+    return [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
+
+
+def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Optional[tuple]:
+    from utils.paths.folder_info import git_head_branch
+
+    def ask(*args: str) -> str:
+        try:
+            out = _run_git(git, root, [*_worktree_args(root), *args], filters, deadline)
+        except subprocess.CalledProcessError:
+            return ""
+        return out.decode("utf-8", "replace").strip()
+
+    default = ask("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    branch = git_head_branch(root)
+    for ref in dict.fromkeys([default, *_BASE_REFS]):
+        if not ref:
+            continue
+        kind = "remotes" if ref.startswith("origin/") else "heads"
+        commit = ask("merge-base", "HEAD", f"refs/{kind}/{ref}")
+        if commit:
+            name = ref.removeprefix("origin/")
+            return None if name == branch else (name, commit)
+    return None
+
+
+def _line_counts(root: str, numstat: bytes, changes: list[dict]) -> None:
+    counts = {}
+    for record in numstat.split(b"\0"):
+        fields = record.split(b"\t", 2)
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            path = fields[2].decode("utf-8", "replace")
+            counts[path] = (int(fields[0]), int(fields[1]))
+    budget = COUNT_MAX_BYTES
+    for change in changes:
+        if change["path"] in counts:
+            change["added"], change["removed"] = counts[change["path"]]
+        elif change["status"] == "untracked" and budget > 0:
+            try:
+                handle, size = open_file(root, change["path"])
+            except (OSError, ProjectPathError):
+                continue
+            with os.fdopen(handle, "rb") as opened:
+                if size > DIFF_MAX_BYTES:
+                    continue
+                data = opened.read(DIFF_MAX_BYTES)
+            budget -= len(data)
+            if b"\0" not in data[:8000]:
+                lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+                change["added"], change["removed"] = lines, 0
+
+
+def _changes_since(git: str, root: str, commit: str, filters: list[str], deadline: float) -> list:
+    out = _run_git(
+        git,
+        root,
+        [
+            *_worktree_args(root),
+            "diff",
+            *_DIFF_FLAGS,
+            "--ignore-submodules=dirty",
+            "--name-status",
+            "-z",
+            commit,
+            "--",
+        ],
+        filters,
+        deadline,
+    )
+    fields = out.decode("utf-8", "replace").split("\0")
+    found = {}
+    for letter, path in zip(fields[::2], fields[1::2]):
+        found.setdefault(path, change_status(f"{letter[:1]} ") or "modified")
+    return [{"path": path, "status": status} for path, status in found.items()]
+
+
+def git_changes(
+    root: str,
+    scope: str = "uncommitted",
+    counts: bool = False,
+) -> dict:
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -414,17 +589,137 @@ def git_changes(root: str) -> dict:
             filters,
             deadline,
         )
+        found = parse_porcelain(out)
+        base = None
+        if counts or scope == "branch":
+            base = _branch_base(git, root, filters, deadline)
+        if base and scope == "branch":
+            untracked = [c for c in found if c["status"] == "untracked"]
+            found = _changes_since(git, root, base[1], filters, deadline)
+            known = {c["path"] for c in found}
+            found = sorted(
+                [*found, *(c for c in untracked if c["path"] not in known)], key = lambda c: c["path"]
+            )
     except (OSError, subprocess.SubprocessError, ValueError):
         return none
-    changes = [
-        c
-        for c in parse_porcelain(out)
-        if not any(_hidden_name(part) for part in c["path"].split("/"))
-    ]
+    changes = [c for c in found if not any(_hidden_name(part) for part in c["path"].split("/"))]
     truncated = len(changes) > CHANGES_MAX
+    if counts:
+        since = base[1] if base and scope == "branch" else "HEAD"
+        try:
+            numstat = _run_git(
+                git,
+                root,
+                [
+                    *_worktree_args(root),
+                    "diff",
+                    *_DIFF_FLAGS,
+                    "--ignore-submodules=dirty",
+                    "--numstat",
+                    "-z",
+                    since,
+                    "--",
+                ],
+                filters,
+                deadline,
+            )
+        except (OSError, subprocess.SubprocessError):
+            numstat = b""
+        _line_counts(root, numstat, changes[:CHANGES_MAX])
     return {
         "repo": True,
         "branch": git_head_branch(root),
+        "base": base[0] if base else None,
         "changes": changes[:CHANGES_MAX],
         "truncated": truncated,
     }
+
+
+def _capped_text(data: bytes) -> tuple[str, bool]:
+    truncated = len(data) > DIFF_MAX_BYTES
+    if truncated:
+        data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
+    return data.decode("utf-8", "replace"), truncated
+
+
+def _added_diff(root: str, path: str) -> dict:
+    handle, _ = open_file(root, path)
+    with os.fdopen(handle, "rb") as opened:
+        data = opened.read(DIFF_MAX_BYTES + 1)
+    if b"\0" in data[:8000]:
+        return {"diff": "", "binary": True, "truncated": False}
+    text, truncated = _capped_text(data)
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n") if text else []
+    body = "".join(f"+{line}\n" for line in lines)
+    return {
+        "diff": f"@@ -0,0 +1,{len(lines)} @@\n{body}" if lines else "",
+        "binary": False,
+        "truncated": truncated,
+    }
+
+
+def git_file_diff(
+    root: str,
+    path: str,
+    skip_names: frozenset = frozenset(),
+    scope: str = "uncommitted",
+) -> dict:
+    """One changed file's diff. Same path rules as the listing."""
+    parts = relative_parts(path)
+    root = os.path.realpath(root)
+    git = shutil.which("git")
+    skipped = len(parts) == 1 and parts[0] in skip_names
+    if not parts or skipped or not git or not os.path.lexists(os.path.join(root, ".git")):
+        raise ProjectPathError(path)
+    rel = "/".join(parts)
+    deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
+    here = _worktree_args(root)
+    filters = _disabled_filters(git, root, deadline)
+    base = _branch_base(git, root, filters, deadline) if scope == "branch" else None
+    try:
+        names = _run_git(
+            git,
+            root,
+            [
+                *here,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                base[1] if base else "HEAD",
+                "--",
+                rel,
+            ],
+            filters,
+            deadline,
+        )
+        # A folder matches every file below it, ones the listing hides included.
+        if any(name != rel.encode() for name in names.split(b"\0") if name):
+            raise ProjectPathError(path)
+        out = _run_git(
+            git,
+            root,
+            [
+                *here,
+                "diff",
+                *_DIFF_FLAGS,
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base[1] if base else "HEAD",
+                "--",
+                rel,
+            ],
+            filters,
+            deadline,
+            max_bytes = DIFF_MAX_BYTES,
+        )
+        known = bool(out) or bool(
+            _run_git(git, root, [*here, "ls-files", "-z", "--", rel], filters, deadline)
+        )
+    except subprocess.CalledProcessError:
+        out, known = b"", False
+    if not known:
+        return _added_diff(root, rel)
+    text, truncated = _capped_text(out)
+    binary = "\n@@ " not in text and "\nBinary files " in text
+    return {"diff": "" if binary else text, "binary": binary, "truncated": truncated}

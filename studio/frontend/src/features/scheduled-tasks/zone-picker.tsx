@@ -51,7 +51,7 @@ export function ZonePicker({
           <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={4} className="w-80 gap-0 rounded-lg p-1">
+      <PopoverContent align="end" sideOffset={4} className="pill-menu w-80 gap-0 p-1">
         <Command value={value} shouldFilter={false} className="rounded-none bg-transparent p-0">
           <CommandInput
             value={query}

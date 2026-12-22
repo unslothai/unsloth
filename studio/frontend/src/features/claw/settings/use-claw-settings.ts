@@ -23,16 +23,22 @@ function merge<T>(base: T, patch: DeepPartial<T>): T {
   return out as T;
 }
 
+// Shown while a fresh copy loads, so the + menu opens at its full height.
+let lastSettings: ClawSettings | null = null;
+
 export function useClawSettings(): {
   settings: ClawSettings | null;
   loadError: string | null;
   save: (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
   saveState: SaveState;
 } {
-  const [settings, setSettings] = useState<ClawSettings | null>(null);
+  const [settings, setSettings] = useState<ClawSettings | null>(lastSettings);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>({ state: "idle" });
   const savedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (settings) lastSettings = settings;
+  }, [settings]);
   const load = useCallback(() => {
     getClawSettings().then(
       (next) => {

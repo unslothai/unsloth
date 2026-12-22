@@ -22,6 +22,7 @@ from core.claw import engine, jobs, prompt, research, store, studio_tools, tools
 from core.claw import settings as claw_settings
 from core.claw import workspace
 from core.claw.approvals import claw_confirmation_rule, detail, summarize
+from core.claw.conversation import save_message
 from core.claw.live import RunMirror
 from core.rag import store as rag_store
 from hub.services.models import cache_inventory
@@ -91,6 +92,31 @@ async def test_a_turn_gets_skills_media_and_the_chosen_knowledge(service):
 
     service.config["skills"] = {"enabled": False}
     assert not {"read_skill", "create_skill"} & fields("chat")[1]
+
+
+def test_web_search_and_the_image_model_follow_the_settings(service, monkeypatch):
+    def offer(kind):
+        context = service.context(kind)
+        context.research = lambda _question: ""
+        token = tools.activate(context)
+        try:
+            own = {tool["function"]["name"] for tool in tools.offered()}
+        finally:
+            tools.deactivate(token)
+        fields = service.tool_fields(kind, True, context = context)
+        return own | set(fields["enabled_tools"]), fields.get("image_generator")
+
+    names, images = offer("chat")
+    assert {"web_search", "start_research"} <= names and images is None
+
+    patch = {"web": {"chat": False}, "images": {"model": "unsloth/Z-Image-Turbo-GGUF"}}
+    service.config.update(claw_settings.apply_patch(claw_config.load_config(), patch))
+    names, images = offer("chat")
+    assert not {"web_search", "start_research"} & names
+    assert images == "unsloth/Z-Image-Turbo-GGUF"
+    assert "web_search" in offer("job")[0]
+    monkeypatch.setattr("auth.policy.installation_has_managed_accounts", lambda: True)
+    assert offer("chat")[1] is None
 
 
 def test_documents_are_searched_for_the_owners_words(monkeypatch):
@@ -347,3 +373,21 @@ async def test_a_voice_message_is_written_out_and_answered(claw, monkeypatch, tm
     transcribe.assert_awaited_once_with(b"OggS voice", "small", None, False, "gguf")
     asked = script.calls[0]["messages"][-1]["content"]
     assert "Remind me to water the plants" in asked and "speech recognition" in asked
+
+
+@pytest.mark.asyncio
+async def test_the_introduction_is_due_once_and_never_after_earlier_conversations(service):
+    assert service.status()["intro"]
+    await service.new_conversation("studio")
+    assert not service.status()["intro"]
+    store.set_state("intro_seen_at", 1)
+    assert not service.status()["intro"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_conversation_can_reuse_an_empty_one(service):
+    first = service.conversation.ensure_thread()
+    assert await service.new_conversation("studio", True) == first
+    save_message(first, "m1", None, "user", "hi", {}, 1)
+    second = await service.new_conversation("studio", True)
+    assert second != first and await service.new_conversation("studio") != second

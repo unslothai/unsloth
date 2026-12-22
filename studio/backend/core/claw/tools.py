@@ -39,6 +39,7 @@ class ClawContext:
     thread_id: Optional[str] = None
     knowledge: Optional[str] = None
     run_async: Optional[Callable[[Any, float], Any]] = None
+    web: bool = True
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
 
@@ -236,7 +237,7 @@ def offered() -> Optional[list[dict]]:
             CLAW_STATUS,
             SEARCH_PAST_CONVERSATIONS,
             STUDIO,
-            START_RESEARCH,
+            *([START_RESEARCH] if context.web else []),
         ]
     if context.kind == "heartbeat":
         return [SEND_FILE, JOB_DONE, HEARTBEAT, STUDIO]

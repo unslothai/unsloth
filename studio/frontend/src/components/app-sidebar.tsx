@@ -51,7 +51,6 @@ import {
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { ProgressiveRows } from "@/components/progressive-rows";
 import {
-  returnToChatThreadId,
   useApprovalWaitingStore,
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
@@ -404,6 +403,7 @@ import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 // eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
+  reopenAgent,
   useClawAttention,
   useRunningOutsideClaw,
   useWaitingOutsideClaw,
@@ -1459,6 +1459,7 @@ export function AppSidebar() {
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
   const clawAttention = useClawAttention(pathname === "/agent");
+  const agentOpenedAt = useRef(0);
   const tourAvailable = useTourAvailable(routeTourId);
   const {
     pinned,
@@ -2204,27 +2205,6 @@ export function AppSidebar() {
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);
-  // Rows, not thread ids: a compare conversation runs two pane threads but is one row.
-  const runningChatCount = useMemo(() => {
-    const running = new Set(
-      Object.entries(runningByThreadId)
-        .filter(([, on]) => on)
-        .map(([id]) => id),
-    );
-    if (running.size === 0) return 0;
-    let rows = 0;
-    for (const item of allChatItems) {
-      const ids = item.type === "compare" ? (item.threadIds ?? []) : [item.id];
-      let claimed = false;
-      for (const id of ids) {
-        if (running.delete(id)) claimed = true;
-      }
-      if (claimed) rows += 1;
-    }
-    // Leftovers belong to no known row (a first turn mid-persist); count as one.
-    return rows + running.size;
-  }, [runningByThreadId, allChatItems]);
-  const anyChatRunning = runningChatCount > 0;
   const activeThreadId = isChatRoute
     ? (search.thread as string | undefined) ??
       (search.compare as string | undefined) ??
@@ -2242,18 +2222,6 @@ export function AppSidebar() {
     () => [...approvalWaitingElsewhere].some((id) => runningByThreadId[id]),
     [approvalWaitingElsewhere, runningByThreadId],
   );
-  // Where "Return to Chat" lands: a running chat, not an empty New Chat draft. Compare rows
-  // resolve back to the pair id /chat expects.
-  const runningTarget = useMemo(() => {
-    const id = returnToChatThreadId(runningByThreadId, approvalWaitingElsewhere);
-    if (!id) return null;
-    const pair = allChatItems.find(
-      (item) => item.type === "compare" && (item.threadIds ?? []).includes(id),
-    );
-    return pair
-      ? { id: pair.id, compare: true as const }
-      : { id, compare: false as const };
-  }, [runningByThreadId, approvalWaitingElsewhere, allChatItems]);
   // A chat started from a section header joins it once its first send gives it an id; leaving that
   // chat first drops the mark, so no later chat is filed by mistake. Turning it into a compare chat
   // before then is not leaving: the compare chat takes the mark and joins once its pair is listed.
@@ -3555,9 +3523,6 @@ export function AppSidebar() {
   const setSelectedHistoryRunId = useTrainingRuntimeStore((s) => s.setSelectedHistoryRunId);
   const trainingInProgress = useTrainingRuntimeStore(isTrainingStartPending);
   const exportInProgress = useExportRuntimeStore((s) => s.isExporting);
-  const showReturnToChat =
-    !isChatRoute &&
-    (trainingInProgress || exportInProgress || anyChatRunning || storeThreadId != null);
   // The Train-page status poll does not run off-route; keep state fresh so the spinner clears.
   useTrainingCompletionWatch();
 
@@ -3780,7 +3745,13 @@ export function AppSidebar() {
       dot: clawAttention.notice,
       badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
       onClick: () => {
-        navigateFromRow({ to: "/agent" });
+        // Again on its page: a new chat, unless this is the second half of a double click.
+        if (pathname === "/agent") {
+          if (Date.now() - agentOpenedAt.current > 600) reopenAgent();
+        } else {
+          agentOpenedAt.current = Date.now();
+          navigateFromRow({ to: "/agent" });
+        }
         closeMobileIfOpen();
       },
       onIntent: () => {
@@ -6653,7 +6624,7 @@ export function AppSidebar() {
                         closeMobileIfOpen();
                       }}
                       className={cn(
-                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                         usesDesktopTitlebar && "relative top-px",
                       )}
                       aria-label={t("shell.navigation.search")}
@@ -6685,7 +6656,7 @@ export function AppSidebar() {
                       <button
                         type="button"
                         onClick={isMobile ? () => setOpenMobile(false) : togglePinned}
-                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         aria-label={t("shell.aria.closeSidebar")}
                       >
                         <HugeiconsIcon icon={PanelLeftIcon} strokeWidth={1.75} className="size-icon" />
@@ -6742,16 +6713,7 @@ export function AppSidebar() {
           <SidebarMenu>
             <NavItem
               icon={PencilEdit02Icon}
-              label={
-                showReturnToChat
-                  ? runningChatCount > 1
-                    ? t("shell.navigation.returnToChats", {
-                        count: runningChatCount,
-                      })
-                    : t("shell.navigation.returnToChat")
-                  : t("shell.navigation.newChat")
-              }
-              spinner={anyChatRunning && !isChatRoute}
+              label={t("shell.navigation.newChat")}
               onIntent={prefetchChatPage}
               // On every route: the waiting row can be folded away, behind Show more, or scrolled off.
               waiting={
@@ -6762,23 +6724,7 @@ export function AppSidebar() {
               // An action, not a destination, so it never marks itself active: the active pill is the
               // hover pill, and on a blank new chat it left the row looking permanently hovered.
               active={false}
-              onClick={() => {
-                if (showReturnToChat) {
-                  if (runningTarget && runningTarget.id !== storeThreadId) {
-                    navigate({
-                      to: "/chat",
-                      search: runningTarget.compare
-                        ? { compare: runningTarget.id }
-                        : { thread: runningTarget.id },
-                    });
-                  } else {
-                    navigate({ to: "/chat" });
-                  }
-                  closeMobileIfOpen();
-                  return;
-                }
-                openNewChat(null);
-              }}
+              onClick={() => openNewChat(null)}
             />
             {isOwner ? (
               <NavItem

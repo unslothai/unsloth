@@ -2,6 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -11,17 +18,15 @@ import {
 } from "@/components/ui/select";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import type { ReactElement, ReactNode } from "react";
 import { toast } from "sonner";
 import { useClawView } from "../chat/use-claw-view";
 import { useClawStore } from "../store";
+import type { ClawRun } from "../types";
 
-export const ROW_BUTTON =
-  "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
-export const BARE_SELECT =
-  "h-8 w-auto gap-1 border-transparent bg-transparent px-2 text-ui-13 text-muted-foreground tabular-nums shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
+export const MENU = "pill-menu menu-soft-surface border-0 ring-0";
 
 export function useJobActions(reload: () => void) {
   const t = useT();
@@ -43,110 +48,136 @@ export function useJobActions(reload: () => void) {
   };
 }
 
+/** Its last run went wrong, or is about to be tried again. */
+export const runFailed = (run: ClawRun | null): run is ClawRun =>
+  run?.status === "failed" || Boolean(run?.retry_at);
+
+/** One line per job: a click opens it, the rest is in its menu. */
 export function JobItem({
   icon,
   title,
   status,
-  problem,
-  problemTitle,
+  failed = false,
+  failure,
   dimmed = false,
-  filled = false,
-  open,
-  onToggle,
-  actions,
-  children,
+  onOpen,
+  menu,
+  action,
 }: {
   icon: ReactNode;
   title: string;
   status: ReactNode;
-  problem?: string | null;
-  problemTitle?: string;
+  failed?: boolean;
+  failure?: string;
   dimmed?: boolean;
-  filled?: boolean;
-  open: boolean;
-  onToggle: () => void;
-  actions: ReactNode;
-  children: ReactNode;
+  onOpen: () => void;
+  menu: ReactNode;
+  action: ReactNode;
 }): ReactElement {
+  const t = useT();
+  const more = t("scheduledTasks.options");
   return (
-    <div
-      className={cn(
-        "rounded-2xl transition-colors",
-        open || filled
-          ? "bg-muted/50 dark:bg-muted/40"
-          : "hover:bg-muted/50 dark:hover:bg-muted/40",
-      )}
-    >
-      <div className="flex items-center gap-3 px-3 py-3">
+    <div className="flex items-center gap-1 py-1">
+      <button
+        type="button"
+        onClick={onOpen}
+        data-claw-job-open=""
+        className="-ml-2.5 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-muted/70"
+      >
         <span
           className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-xl",
-            open || filled ? "bg-background" : "bg-muted",
-            dimmed && "opacity-50 grayscale",
+            "flex size-9 shrink-0 items-center justify-center rounded-full bg-background",
+            dimmed && "opacity-60 grayscale",
           )}
         >
           {icon}
         </span>
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open}
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <span className="flex max-w-full items-center gap-1">
-            <span
-              className={cn(
-                "truncate text-ui-14 font-medium text-foreground",
-                dimmed && "text-muted-foreground",
-              )}
-            >
-              {title}
-            </span>
-            <HugeiconsIcon
-              icon={ArrowDown01Icon}
-              strokeWidth={1.75}
-              className={cn(
-                "size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
-                !open && "-rotate-90",
-              )}
-            />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span
+            className={cn(
+              "truncate text-sm font-medium",
+              dimmed ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
+            {title}
           </span>
-          <span className="block max-w-full text-ui-13 text-muted-foreground first-letter:uppercase">
+          <span
+            className={cn(
+              "truncate text-xs first-letter:uppercase",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+            title={failed ? failure : undefined}
+            data-claw-problem={failed ? "" : undefined}
+          >
             {status}
           </span>
-          {problem ? (
-            <span
-              className="line-clamp-2 text-ui-13 text-destructive"
-              title={problemTitle}
-              data-claw-problem=""
-            >
-              {problem}
-            </span>
-          ) : null}
-        </button>
-        <span className="flex shrink-0 items-center gap-1">{actions}</span>
-      </div>
-      {open ? (
-        <div className="flex flex-col divide-y divide-border/60 border-t border-border/60 px-4 pb-2">
-          {children}
-        </div>
-      ) : null}
+        </span>
+      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            aria-label={`${title}: ${more}`}
+            title={more}
+            className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground"
+          >
+            <HugeiconsIcon
+              icon={MoreHorizontalIcon}
+              strokeWidth={2}
+              className="size-4"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className={cn(MENU, "w-44")}>
+          {menu}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span className="ml-1.5 flex w-[calc(34px*var(--ui-space-scale,1))] shrink-0 justify-end">
+        {action}
+      </span>
     </div>
   );
 }
 
-export function Setting({
+export function MenuRow({
+  icon,
   label,
-  hint,
-  children,
-}: { label: string; hint?: string; children: ReactNode }): ReactElement {
+  onSelect,
+  danger = false,
+}: {
+  icon: IconSvgElement;
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+}): ReactElement {
+  return (
+    <DropdownMenuItem
+      onSelect={onSelect}
+      variant={danger ? "destructive" : "default"}
+    >
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+/** Why the last run failed, with a way to try it again. */
+export function FailedRun({
+  reason,
+  onRetry,
+}: { reason: string; onRetry: () => void }): ReactElement {
+  const t = useT();
   return (
     <div
-      className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 py-1 text-ui-13"
-      title={hint}
+      className="flex items-center gap-3 rounded-[20px] bg-destructive/10 py-2.5 pr-3 pl-5"
+      data-claw-failed-run=""
     >
-      <span className="text-foreground">{label}</span>
-      <span className="-mr-2 ml-auto flex items-center">{children}</span>
+      <p className="line-clamp-3 min-w-0 flex-1 text-ui-13 text-destructive" title={reason}>
+        {reason}
+      </p>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        {t("claw.cards.retry")}
+      </Button>
     </div>
   );
 }
@@ -157,22 +188,24 @@ export function MinutesSelect({
   label,
   format,
   onChange,
+  className,
 }: {
   value: number;
   choices: readonly number[];
   label: string;
   format: (minutes: number) => string;
   onChange: (minutes: number) => void;
+  className?: string;
 }): ReactElement {
   return (
     <Select
       value={String(value)}
       onValueChange={(next) => onChange(Number(next))}
     >
-      <SelectTrigger className={BARE_SELECT} aria-label={label}>
+      <SelectTrigger className={className} aria-label={label}>
         <SelectValue />
       </SelectTrigger>
-      <SelectContent align="end">
+      <SelectContent align="end" className="pill-menu">
         {[...new Set([...choices, value])]
           .sort((a, b) => a - b)
           .map((minutes) => (

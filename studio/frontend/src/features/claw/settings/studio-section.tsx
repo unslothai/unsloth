@@ -71,7 +71,7 @@ export function StudioSection({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))]"
+            className="pill-menu max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))]"
             outside={
               <>
                 <DropdownMenuSeparator />

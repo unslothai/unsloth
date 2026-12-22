@@ -6,7 +6,7 @@ import type { ClawStatus } from "../types";
 
 export type ClawRunState = "running" | "starting" | "stopped" | "error";
 
-export function clawRunState(status: ClawStatus | null, busy: "start" | "stop" | null): ClawRunState {
+export function clawRunState(status: ClawStatus | null, busy: "start" | "stop" | "reboot" | "delete" | null): ClawRunState {
   if (busy === "start" || status?.starting) return "starting";
   if (status?.running) return "running";
   if (status?.last_error) return "error";

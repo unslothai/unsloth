@@ -12,6 +12,7 @@ import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { getClawJobs } from "../api";
 import { useAskClaw } from "../chat/use-ask-claw";
 import { useClawView } from "../chat/use-claw-view";
+import { SETTINGS_CARD } from "../settings/settings-ui";
 import { onClawEffect, useClawStore } from "../store";
 import type { ClawJobs } from "../types";
 import { ClawJobDialog } from "./claw-job-dialog";
@@ -25,7 +26,9 @@ export function ClawJobsPane(): ReactElement {
     useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const { setPane } = useClawView();
   const ask = useAskClaw();
-  const [creating, setCreating] = useState(false);
+  const creating = useClawStore((state) => state.newJobOpen);
+  const setCreating = (newJobOpen: boolean) =>
+    useClawStore.setState({ newJobOpen });
   const [data, setData] = useState<ClawJobs | null>(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(() => {
@@ -72,24 +75,23 @@ export function ClawJobsPane(): ReactElement {
   const example = t("claw.jobs.emptyExample");
   return (
     <div
-      className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col px-5 pb-10 font-heading"
+      className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col px-5 pb-10"
       data-claw-pane="jobs"
     >
-      <HeartbeatItem beat={data.heartbeat} reload={load} name={name} />
-      <div className="mt-6 mb-1 flex items-center justify-between gap-3 pl-3">
-        <h2 className="text-ui-13 font-medium text-muted-foreground">
+      <div className="mb-2 flex min-h-8 items-center justify-between gap-3">
+        <h2 className="text-ui-15 text-muted-foreground">
           {t("scheduledTasks.title")}
         </h2>
         <Button
           size="sm"
-          variant="ghost"
+          variant="outline"
           onClick={() => setCreating(true)}
           data-claw-new-job=""
         >
           <HugeiconsIcon
             icon={PlusSignIcon}
-            strokeWidth={1.75}
-            className="size-icon"
+            strokeWidth={2}
+            className="size-4"
           />
           {t("claw.jobs.newJob")}
         </Button>
@@ -97,6 +99,7 @@ export function ClawJobsPane(): ReactElement {
       {creating ? (
         <ClawJobDialog
           job={null}
+          taken={data.jobs.map((job) => job.slug)}
           onClose={() => setCreating(false)}
           onSaved={load}
         />
@@ -117,25 +120,25 @@ export function ClawJobsPane(): ReactElement {
             {example}
           </button>
         </div>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {data.jobs.map((job) => (
-            <JobRow key={job.slug} job={job} reload={load} />
-          ))}
-          {zone && zone !== browserTimeZone() ? (
-            <p className="px-3 pt-3 text-ui-12 text-muted-foreground">
-              {t("claw.jobs.timesIn", { zone, name })}{" "}
-              <button
-                type="button"
-                onClick={() => setPane("settings")}
-                className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
-              >
-                {t("claw.jobs.changeZone")}
-              </button>
-            </p>
-          ) : null}
-        </div>
-      )}
+      ) : null}
+      <div className={SETTINGS_CARD}>
+        {data.jobs.map((job) => (
+          <JobRow key={job.slug} job={job} reload={load} />
+        ))}
+        <HeartbeatItem beat={data.heartbeat} reload={load} />
+      </div>
+      {data.jobs.length > 0 && zone && zone !== browserTimeZone() ? (
+        <p className="px-3 pt-3 text-ui-12 text-muted-foreground">
+          {t("claw.jobs.timesIn", { zone, name })}{" "}
+          <button
+            type="button"
+            onClick={() => setPane("settings")}
+            className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            {t("claw.jobs.changeZone")}
+          </button>
+        </p>
+      ) : null}
     </div>
   );
 }

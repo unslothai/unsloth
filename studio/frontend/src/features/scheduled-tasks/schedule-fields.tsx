@@ -36,10 +36,8 @@ import {
 } from "@/components/ui/tooltip";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
-  clockFace,
   formUsesStart,
   formatDay,
   INTERVAL_UNITS,
@@ -55,6 +53,7 @@ import {
   weekdayName,
   zoneDateKey,
 } from "./schedule";
+import { TimeField } from "./time-field";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -85,7 +84,7 @@ export function Row({
   const line = (
     <div
       className={cn(
-        "flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto",
+        "flex min-h-13 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-1.5 [&>:last-child]:ms-auto",
         description && "min-h-12 pb-0",
       )}
     >
@@ -135,9 +134,9 @@ export function Row({
   );
 }
 
-// Dark mode separates by fill, not outline: a white wash on the card surface, no borders or dividers.
+// Dark mode separates by fill, not outline: a white wash on the card surface, no border.
 export const CARD =
-  "flex flex-col divide-y divide-border overflow-hidden rounded-[20px] border border-border dark:divide-y-0 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
+  "flex shrink-0 flex-col divide-y divide-border/60 overflow-hidden rounded-[20px] border border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
 export const BARE_SELECT =
   "-mr-1.5 h-9 w-auto gap-1.5 border-none bg-transparent px-3.5 text-ui-15 text-muted-foreground shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
 const STEPPER =
@@ -209,112 +208,7 @@ export function CountStepper({
 
 // Its scroll buttons paint the base popover colour, which shows as bands on the lifted dark menu.
 export const LONG_LIST =
-  "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
-
-const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
-const MINUTES = Array.from({ length: 60 }, (_, minute) => minute);
-const NO_ICON = "hidden";
-const SEGMENT =
-  "h-9 w-auto gap-0 border-none bg-transparent px-0.5 text-ui-15 text-muted-foreground tabular-nums shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
-
-function ClockPicker({
-  id,
-  label,
-  value,
-  onChange,
-  disabled,
-}: {
-  id?: string;
-  label: string;
-  value: string;
-  onChange: (next: string) => void;
-  disabled: boolean;
-}) {
-  const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
-  const face = clockFace(locale);
-  const [hour, minute] = value.split(":").map(Number);
-  const set = (nextHour: number, nextMinute: number) =>
-    onChange(
-      `${String(nextHour).padStart(2, "0")}:${String(nextMinute).padStart(2, "0")}`,
-    );
-  const pm = hour >= 12;
-  const hourItems = face.twelve
-    ? HOURS.slice(0, 12).map((h) => h + (pm ? 12 : 0))
-    : HOURS;
-  const period = face.twelve && (
-    <Select
-      value={pm ? "pm" : "am"}
-      onValueChange={(next) =>
-        set((hour % 12) + (next === "pm" ? 12 : 0), minute)
-      }
-      disabled={disabled}
-    >
-      <SelectTrigger
-        aria-label={`${label}, ${face.periods[0]}/${face.periods[1]}`}
-        className={cn(SEGMENT, face.periodFirst ? "mr-1" : "ml-1")}
-        iconClassName={NO_ICON}
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="end">
-        <SelectItem value="am">{face.periods[0]}</SelectItem>
-        <SelectItem value="pm">{face.periods[1]}</SelectItem>
-      </SelectContent>
-    </Select>
-  );
-  return (
-    <span className="flex items-center">
-      {face.periodFirst && period}
-      <Select
-        value={String(hour)}
-        onValueChange={(next) => set(Number(next), minute)}
-        disabled={disabled}
-      >
-        <SelectTrigger
-          id={id}
-          aria-label={`${label}, ${t("scheduledTasks.form.hour")}`}
-          className={SEGMENT}
-          iconClassName={NO_ICON}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="end" className={LONG_LIST}>
-          {hourItems.map((h) => (
-            <SelectItem key={h} value={String(h)}>
-              {face.twelve ? String(h % 12 || 12) : String(h).padStart(2, "0")}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <span aria-hidden={true} className="text-ui-15 text-muted-foreground">
-        :
-      </span>
-      <Select
-        value={String(minute)}
-        onValueChange={(next) => set(hour, Number(next))}
-        disabled={disabled}
-      >
-        <SelectTrigger
-          aria-label={`${label}, ${t("scheduledTasks.form.minute")}`}
-          className={SEGMENT}
-          iconClassName={NO_ICON}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="end" className={LONG_LIST}>
-          {MINUTES.map((m) => (
-            <SelectItem key={m} value={String(m)}>
-              {String(m).padStart(2, "0")}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {!face.periodFirst && period}
-    </span>
-  );
-}
+  "pill-menu max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
 
 function keyDay(key: string): Date {
   const [year, month, day] = key.split("-").map(Number);
@@ -368,7 +262,7 @@ function DateField({
       <PopoverContent
         align="end"
         sideOffset={4}
-        className="w-auto rounded-lg p-2"
+        className="w-auto rounded-2xl p-2"
       >
         <Calendar
           mode="single"
@@ -405,35 +299,42 @@ function WeekdayToggles({
     <div
       role="group"
       aria-label={t("scheduledTasks.form.days")}
-      className="flex flex-wrap justify-end gap-1"
+      className="flex gap-1"
     >
-      {ISO_WEEKDAYS.map((day) => {
-        const on = selected.includes(day);
-        return (
-          <button
-            key={day}
-            type="button"
-            aria-pressed={on}
-            title={weekdayName(day, locale, "long")}
-            disabled={disabled}
-            onClick={() => onToggle(day)}
-            className={cn(
-              "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-              on
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-muted-foreground hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:text-foreground/75",
-            )}
-          >
-            {weekdayName(day, locale, "short")}
-          </button>
-        );
-      })}
+      {ISO_WEEKDAYS.map((day) => (
+        <button
+          key={day}
+          type="button"
+          aria-pressed={selected.includes(day)}
+          aria-label={weekdayName(day, locale, "long")}
+          title={weekdayName(day, locale, "long")}
+          disabled={disabled}
+          onClick={() => onToggle(day)}
+          className={cn(
+            "size-8 cursor-pointer rounded-full text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+            selected.includes(day)
+              ? "bg-foreground text-background"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
+          )}
+        >
+          {weekdayName(day, locale, "narrow")}
+        </button>
+      ))}
     </div>
   );
 }
 
-// Select values cannot be empty, so null (the model's default, no project) has a stand-in.
-const MINUTES_KIND = "minutes";
+function clockUnit(unit: "minute" | "hour", count: number, locale: string) {
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit,
+    unitDisplay: "long",
+  })
+    .formatToParts(Number.isInteger(count) ? count : 2)
+    .filter((part) => part.type === "unit")
+    .map((part) => part.value)
+    .join("");
+}
 
 type FieldProps = {
   form: ScheduleForm;
@@ -452,16 +353,13 @@ export function ScheduleFields({
   disabled,
   minutes = null,
   onMinutes,
-  children,
 }: FieldProps & {
   /** Offered with `onMinutes`: a plain interval in minutes, used instead of the form while set. */
   minutes?: number | null;
   onMinutes?: (minutes: number | null) => void;
-  children?: ReactNode;
 }) {
   const t = useT();
   const locale = useLocale();
-  useTimeFormat();
   const ids = useId();
   const unit = form.repeat === "custom" ? form.unit : null;
   const pickDays = form.repeat === "weekly" || unit === "weeks";
@@ -476,93 +374,39 @@ export function ScheduleFields({
         ? current[field].filter((entry) => entry !== day)
         : [...current[field], day],
     }));
+  const timed = form.repeat !== "hourly" && minutes === null;
   return (
     <>
       <div className={CARD}>
         <Row id={`${ids}-repeat`} label={t("scheduledTasks.form.repeat")}>
           <Select
-            value={minutes ? MINUTES_KIND : form.repeat}
-            onValueChange={(value) => {
-              onMinutes?.(value === MINUTES_KIND ? 30 : null);
-              if (value !== MINUTES_KIND)
-                patch({ repeat: value as RepeatKind });
+            value={minutes === null ? form.repeat : "hourly"}
+            onValueChange={(repeat) => {
+              onMinutes?.(null);
+              patch({ repeat: repeat as RepeatKind });
             }}
             disabled={disabled}
           >
-            <SelectTrigger id={`${ids}-repeat`} className={BARE_SELECT}>
+            <SelectTrigger
+              id={`${ids}-repeat`}
+              className={BARE_SELECT}
+              data-schedule-repeat=""
+            >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="end">
-              {onMinutes && (
-                <SelectItem value={MINUTES_KIND}>
-                  {t("claw.jobs.minutesKind")}
-                </SelectItem>
-              )}
+            <SelectContent align="end" className={LONG_LIST}>
               {REPEAT_KINDS.map((kind) => (
-                <SelectItem key={kind} value={kind}>
+                <SelectItem key={kind} value={kind} data-choice={kind}>
                   {t(REPEAT_LABELS[kind])}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </Row>
-        {minutes !== null ? (
-          <Row id={`${ids}-minutes`} label={t("claw.jobs.intervalMinutes")}>
-            <CountStepper
-              id={`${ids}-minutes`}
-              value={minutes}
-              min={5}
-              max={1440}
-              step={5}
-              disabled={disabled}
-              onChange={(next) => onMinutes?.(next)}
-            />
-          </Row>
-        ) : (
-          <>
-            {form.repeat === "custom" && (
-              <Row id={`${ids}-every`} label={t("scheduledTasks.form.every")}>
-                <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-0.5 gap-y-1">
-                  <CountStepper
-                    id={`${ids}-every`}
-                    value={form.every}
-                    min={1}
-                    max={MAX_EVERY}
-                    disabled={disabled}
-                    onChange={(every) => patch({ every })}
-                  />
-                  <Select
-                    value={form.unit}
-                    onValueChange={(value) =>
-                      patch({ unit: value as IntervalUnit })
-                    }
-                    disabled={disabled}
-                  >
-                    <SelectTrigger
-                      aria-label={t("scheduledTasks.form.every")}
-                      className={cn(
-                        BARE_SELECT,
-                        "min-w-0 ps-2.5 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
-                      )}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end">
-                      {INTERVAL_UNITS.map((unit) => (
-                        <SelectItem key={unit} value={unit}>
-                          {intervalUnitName(unit, form.every, locale)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </span>
-              </Row>
-            )}
-            {form.repeat === "hourly" && (
-              <Row
-                id={`${ids}-hours`}
-                label={t("scheduledTasks.form.intervalHours")}
-              >
+        {!timed && (
+          <Row id={`${ids}-hours`} label={t("scheduledTasks.form.every")}>
+            <span className="flex items-center gap-1">
+              {minutes === null ? (
                 <CountStepper
                   id={`${ids}-hours`}
                   value={form.hours}
@@ -571,136 +415,188 @@ export function ScheduleFields({
                   disabled={disabled}
                   onChange={(hours) => patch({ hours })}
                 />
-              </Row>
-            )}
-            {form.repeat === "hourly" && (
-              <Row
-                id={`${ids}-between`}
-                label={t("scheduledTasks.form.between")}
-              >
-                <span className="flex items-center gap-2">
-                  {form.windowed && (
-                    <span className="flex items-center">
-                      <ClockPicker
-                        label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowFrom")}`}
-                        value={form.windowFrom}
-                        onChange={(windowFrom) => patch({ windowFrom })}
-                        disabled={disabled}
-                      />
-                      <span
-                        aria-hidden={true}
-                        className="px-1.5 text-ui-15 text-muted-foreground"
-                      >
-                        –
-                      </span>
-                      <ClockPicker
-                        label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowTo")}`}
-                        value={form.windowTo}
-                        onChange={(windowTo) => patch({ windowTo })}
-                        disabled={disabled}
-                      />
-                    </span>
-                  )}
-                  <Switch
-                    id={`${ids}-between`}
-                    checked={form.windowed}
-                    onCheckedChange={(windowed) => patch({ windowed })}
-                    disabled={disabled}
-                  />
-                </span>
-              </Row>
-            )}
-            {hourWindow && (
-              <Row label={t("scheduledTasks.form.days")}>
-                <WeekdayToggles
-                  selected={form.hourDays}
-                  onToggle={(day) => toggleDay("hourDays", day)}
+              ) : (
+                <CountStepper
+                  id={`${ids}-hours`}
+                  value={minutes}
+                  min={5}
+                  max={1440}
+                  step={5}
                   disabled={disabled}
+                  onChange={(next) => onMinutes?.(next)}
                 />
-              </Row>
-            )}
-            {form.repeat === "once" && (
-              <Row id={`${ids}-date`} label={t("scheduledTasks.form.date")}>
-                <DateField
-                  id={`${ids}-date`}
-                  value={form.date}
-                  label={t("scheduledTasks.form.date")}
-                  min={zoneDateKey(now, timeZone)}
-                  onChange={(date) => patch({ date })}
-                  disabled={disabled}
-                />
-              </Row>
-            )}
-            {pickMonthDay && (
-              <Row
-                id={`${ids}-day`}
-                label={t("scheduledTasks.form.dayOfMonth")}
-              >
+              )}
+              {onMinutes ? (
                 <Select
-                  value={String(form.dayOfMonth)}
-                  onValueChange={(value) =>
-                    patch({ dayOfMonth: Number(value) })
-                  }
+                  value={minutes === null ? "hour" : "minute"}
+                  onValueChange={(unit) => {
+                    onMinutes(unit === "minute" ? 30 : null);
+                    patch({ repeat: "hourly" });
+                  }}
                   disabled={disabled}
                 >
-                  <SelectTrigger id={`${ids}-day`} className={BARE_SELECT}>
+                  <SelectTrigger
+                    aria-label={t("scheduledTasks.form.every")}
+                    className={cn(BARE_SELECT, "ps-2.5")}
+                  >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end" className={LONG_LIST}>
-                    {DAYS_OF_MONTH.map((day) => (
-                      <SelectItem key={day} value={String(day)}>
-                        {day}
-                      </SelectItem>
-                    ))}
+                  <SelectContent align="end" className="pill-menu">
+                    <SelectItem value="minute">
+                      {clockUnit("minute", minutes ?? 30, locale)}
+                    </SelectItem>
+                    <SelectItem value="hour">
+                      {clockUnit("hour", form.hours, locale)}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
-              </Row>
-            )}
-            {pickDays && (
-              <Row label={t("scheduledTasks.form.days")}>
-                <WeekdayToggles
-                  selected={form.days}
-                  onToggle={(day) => toggleDay("days", day)}
-                  disabled={disabled}
-                />
-              </Row>
-            )}
-            {formUsesStart(form) && (
-              <Row
-                id={`${ids}-start`}
-                label={t("scheduledTasks.form.starts")}
-                hint={t("scheduledTasks.form.startsHint")}
-              >
-                <DateField
-                  id={`${ids}-start`}
-                  label={t("scheduledTasks.form.starts")}
-                  value={form.start}
-                  onChange={(start) => patch({ start })}
-                  disabled={disabled}
-                />
-              </Row>
-            )}
-            {form.repeat !== "hourly" && (
-              <Row id={`${ids}-time`} label={t("scheduledTasks.form.time")}>
-                <ClockPicker
-                  id={`${ids}-time`}
-                  label={t("scheduledTasks.form.time")}
-                  value={form.time}
-                  onChange={(time) => patch({ time })}
-                  disabled={disabled}
-                />
-              </Row>
-            )}
-          </>
+              ) : (
+                <span className="ps-1.5 text-ui-15 text-muted-foreground">
+                  {clockUnit("hour", form.hours, locale)}
+                </span>
+              )}
+            </span>
+          </Row>
         )}
-        {children}
+        {!timed && minutes === null && (
+          <Row id={`${ids}-between`} label={t("scheduledTasks.form.between")}>
+            <span className="flex items-center gap-2">
+              {form.windowed && (
+                <span className="flex items-center text-muted-foreground">
+                  <TimeField
+                    label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowFrom")}`}
+                    value={form.windowFrom}
+                    onChange={(windowFrom) => patch({ windowFrom })}
+                    disabled={disabled}
+                    className={cn(BARE_SELECT, "mr-0 px-2 [&>svg]:hidden")}
+                  />
+                  <span aria-hidden={true}>–</span>
+                  <TimeField
+                    label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowTo")}`}
+                    value={form.windowTo}
+                    onChange={(windowTo) => patch({ windowTo })}
+                    disabled={disabled}
+                    className={cn(BARE_SELECT, "mr-0 px-2 [&>svg]:hidden")}
+                  />
+                </span>
+              )}
+              <Switch
+                id={`${ids}-between`}
+                checked={form.windowed}
+                onCheckedChange={(windowed) => patch({ windowed })}
+                disabled={disabled}
+                className="mr-2"
+              />
+            </span>
+          </Row>
+        )}
+        {hourWindow && minutes === null && (
+          <Row label={t("scheduledTasks.form.days")}>
+            <WeekdayToggles
+              selected={form.hourDays}
+              onToggle={(day) => toggleDay("hourDays", day)}
+              disabled={disabled}
+            />
+          </Row>
+        )}
+        {timed && form.repeat === "custom" && (
+          <Row id={`${ids}-every`} label={t("scheduledTasks.form.every")}>
+            <span className="flex min-w-0 items-center gap-1">
+              <CountStepper
+                id={`${ids}-every`}
+                value={form.every}
+                min={1}
+                max={MAX_EVERY}
+                disabled={disabled}
+                onChange={(every) => patch({ every })}
+              />
+              <Select
+                value={form.unit}
+                onValueChange={(value) =>
+                  patch({ unit: value as IntervalUnit })
+                }
+                disabled={disabled}
+              >
+                <SelectTrigger
+                  aria-label={t("scheduledTasks.form.every")}
+                  className={cn(
+                    BARE_SELECT,
+                    "min-w-0 ps-2.5 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
+                  )}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end" className="pill-menu">
+                  {INTERVAL_UNITS.map((unit) => (
+                    <SelectItem key={unit} value={unit}>
+                      {intervalUnitName(unit, form.every, locale)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </span>
+          </Row>
+        )}
+        {timed && pickDays && (
+          <Row label={t("scheduledTasks.form.days")}>
+            <WeekdayToggles
+              selected={form.days}
+              onToggle={(day) => toggleDay("days", day)}
+              disabled={disabled}
+            />
+          </Row>
+        )}
+        {timed && form.repeat === "once" && (
+          <Row id={`${ids}-date`} label={t("scheduledTasks.form.date")}>
+            <DateField
+              id={`${ids}-date`}
+              value={form.date}
+              label={t("scheduledTasks.form.date")}
+              min={zoneDateKey(now, timeZone)}
+              onChange={(date) => patch({ date })}
+              disabled={disabled}
+            />
+          </Row>
+        )}
+        {timed && pickMonthDay && (
+          <Row id={`${ids}-day`} label={t("scheduledTasks.form.dayOfMonth")}>
+            <Select
+              value={String(form.dayOfMonth)}
+              onValueChange={(value) => patch({ dayOfMonth: Number(value) })}
+              disabled={disabled}
+            >
+              <SelectTrigger id={`${ids}-day`} className={BARE_SELECT}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end" className={LONG_LIST}>
+                {DAYS_OF_MONTH.map((day) => (
+                  <SelectItem key={day} value={String(day)}>
+                    {day}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Row>
+        )}
+        {timed && (
+          <Row id={`${ids}-time`} label={t("scheduledTasks.form.time")}>
+            <TimeField
+              id={`${ids}-time`}
+              label={t("scheduledTasks.form.time")}
+              value={form.time}
+              onChange={(next) => patch({ time: next })}
+              disabled={disabled}
+              className={BARE_SELECT}
+            />
+          </Row>
+        )}
       </div>
-      {minutes === null && form.repeat === "hourly" && !form.windowed && (
+      {!onMinutes && form.repeat === "hourly" && !form.windowed && (
         <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
           {t("scheduledTasks.form.hourlyNote")}
         </p>
       )}
-      {minutes === null && pickMonthDay && form.dayOfMonth > 28 && (
+      {timed && pickMonthDay && form.dayOfMonth > 28 && (
         <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
           {t("scheduledTasks.form.lastDayNote")}
         </p>
@@ -709,7 +605,8 @@ export function ScheduleFields({
   );
 }
 
-export function EndsRow({
+/** The days a schedule runs between: its start only matters every few days, weeks or months. */
+export function PeriodRows({
   form,
   onChange,
   timeZone,
@@ -722,40 +619,57 @@ export function EndsRow({
     onChange((current) => ({ ...current, ...next }));
   if (form.repeat === "once") return null;
   return (
-    <Row id={`${ids}-ends`} label={t("scheduledTasks.form.ends")}>
-      <span className="flex flex-wrap items-center justify-end">
-        {form.until !== "" && (
-          <DateField
-            label={t("scheduledTasks.form.endsOn")}
-            value={form.until}
-            min={zoneDateKey(now, timeZone)}
-            onChange={(until) => patch({ until })}
-            disabled={disabled}
-            className="mr-0"
-          />
-        )}
-        <Select
-          value={form.until === "" ? "never" : "on"}
-          onValueChange={(value) =>
-            patch({
-              until: value === "never" ? "" : nextMonthDateKey(now, timeZone),
-            })
-          }
-          disabled={disabled}
+    <>
+      {formUsesStart(form) && (
+        <Row
+          id={`${ids}-start`}
+          label={t("scheduledTasks.form.starts")}
+          hint={t("scheduledTasks.form.startsHint")}
         >
-          <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            <SelectItem value="never">
-              {t("scheduledTasks.form.endsNever")}
-            </SelectItem>
-            <SelectItem value="on">
-              {t("scheduledTasks.form.endsOn")}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-      </span>
-    </Row>
+          <DateField
+            id={`${ids}-start`}
+            label={t("scheduledTasks.form.starts")}
+            value={form.start}
+            onChange={(start) => patch({ start })}
+            disabled={disabled}
+          />
+        </Row>
+      )}
+      <Row id={`${ids}-ends`} label={t("scheduledTasks.form.ends")}>
+        <span className="flex flex-wrap items-center justify-end">
+          {form.until !== "" && (
+            <DateField
+              label={t("scheduledTasks.form.endsOn")}
+              value={form.until}
+              min={zoneDateKey(now, timeZone)}
+              onChange={(until) => patch({ until })}
+              disabled={disabled}
+              className="mr-0"
+            />
+          )}
+          <Select
+            value={form.until === "" ? "never" : "on"}
+            onValueChange={(value) =>
+              patch({
+                until: value === "never" ? "" : nextMonthDateKey(now, timeZone),
+              })
+            }
+            disabled={disabled}
+          >
+            <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end" className="pill-menu">
+              <SelectItem value="never">
+                {t("scheduledTasks.form.endsNever")}
+              </SelectItem>
+              <SelectItem value="on">
+                {t("scheduledTasks.form.endsOn")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </span>
+      </Row>
+    </>
   );
 }

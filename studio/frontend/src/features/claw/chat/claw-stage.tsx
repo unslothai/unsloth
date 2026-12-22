@@ -2,10 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useAui, useAuiState } from "@assistant-ui/react";
-import { Calendar03Icon, HardDriveIcon, Note01Icon } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { useAuiState } from "@assistant-ui/react";
 import {
   type ReactElement,
   type ReactNode,
@@ -13,6 +10,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
@@ -23,11 +21,14 @@ import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
 import { showClawThread } from "../claw-attachments";
 import { type ClawThread, ClawThreadContext } from "../claw-thread-context";
-import { useClawStore } from "../store";
+import { markClawIntroSeen } from "../api";
+import { refreshClawStatus, useClawStore } from "../store";
 import { ClawStoppedStand } from "./claw-composer";
+import { ClawGreeting } from "./claw-greeting";
 import { useClawAnswering } from "./claw-queue";
 import { ClawSetupCard } from "./claw-setup-card";
 import { ClawSidePanel } from "./claw-side-panel";
+import { usePanelCrowded, useSummaryCovered } from "./panel-room";
 import { useClawView } from "./use-claw-view";
 
 export const CLAW_PANE_TOP =
@@ -46,7 +47,11 @@ export function ClawStage({
   const unavailable = useClawStore((state) => state.unavailable);
   const { pane } = useClawView();
   const panelOpen = useClawStore((state) => state.panelOpen);
+  const covered = useSummaryCovered();
+  const stage = useRef<HTMLDivElement>(null);
+  usePanelCrowded(stage);
   const skillsOpen = useClawStore((state) => state.skillsOpen);
+  const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   const chatColumn = useRef<HTMLDivElement>(null);
@@ -75,7 +80,7 @@ export function ClawStage({
   const setup = status !== null && !status.configured && !status.running;
   return (
     <ClawThreadContext.Provider value={value}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 basis-0">
+      <div ref={stage} className="relative flex min-h-0 min-w-0 flex-1 basis-0">
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
         {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
         <div ref={chatColumn} className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
@@ -96,9 +101,7 @@ export function ClawStage({
             </>
           ) : (
             <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_PANE_TOP)}>
-              <div className="w-full pt-[14vh]">
-                <ClawGreeting running={false} />
-              </div>
+              <ClawGreeting running={false} intro={Boolean(status?.intro)} />
               <div className="w-full">
                 <ClawStoppedStand />
               </div>
@@ -106,80 +109,76 @@ export function ClawStage({
           )}
         </div>
       </div>
-      {(panelOpen || pane !== "chat") && status !== null ? <ClawSidePanel /> : null}
+      {!covered && (panelOpen || pane !== "chat") && status !== null ? <ClawSidePanel /> : null}
       {skillsOpen ? (
-        <ChatSkillsDialog open={true} onOpenChange={(open) => useClawStore.setState({ skillsOpen: open })} />
+        <ChatSkillsDialog
+          open={true}
+          startSkill={skillKey}
+          onOpenChange={(open) => useClawStore.setState({ skillsOpen: open, skillKey: null })}
+        />
       ) : null}
       </div>
     </ClawThreadContext.Provider>
   );
 }
 
+const ABOVE_BOX_PX = 8;
+
 function ClawEmptyState(): ReactElement | null {
-  const aui = useAui();
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const status = useClawStore((state) => state.status);
   const sending = (useClawAnswering()?.sends.length ?? 0) > 0;
-  const running = Boolean(status?.running);
-  if (!empty || sending || !status?.thread_id) return null;
+  // A dragged file passes through to the thread behind, which takes the drop.
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    if (!dragging) return;
+    const done = () => setDragging(false);
+    window.addEventListener("pointermove", done);
+    return () => window.removeEventListener("pointermove", done);
+  }, [dragging]);
+  const shown = empty && !sending && Boolean(status?.thread_id);
+  const threadId = status?.thread_id ?? null;
+  const due = shown && Boolean(status?.intro);
+  const introIn = useClawStore((state) => state.introIn);
+  const intro = due || (introIn !== null && introIn === threadId);
+  useEffect(() => {
+    if (!due) return;
+    useClawStore.setState({ introIn: threadId });
+    void markClawIntroSeen().then(refreshClawStatus, () => undefined);
+  }, [due, threadId]);
+  const layer = useRef<HTMLDivElement>(null);
+  // As the message box grows, the greeting ends above it and what no longer fits moves up.
+  useLayoutEffect(() => {
+    const el = layer.current;
+    const dock = el?.parentElement?.querySelector<HTMLElement>(".aui-thread-composer-dock");
+    if (!shown || !el || !dock) return;
+    const overflow = () => Math.max(0, el.scrollHeight - el.clientHeight);
+    let first = true;
+    const fit = () => {
+      const before = overflow();
+      const top = el.scrollTop;
+      el.style.bottom = `${dock.offsetHeight + ABOVE_BOX_PX}px`;
+      if (!first) el.scrollTop = top + overflow() - before;
+      first = false;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, [shown]);
+  if (!shown) return null;
   return (
     <div
+      ref={layer}
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-0 bottom-[calc(140px*var(--ui-space-scale,1))] flex flex-col items-center justify-center gap-5 px-6",
+        "absolute inset-x-0 top-0 bottom-[calc(140px*var(--ui-space-scale,1))] overflow-y-auto px-[calc(31px*var(--ui-space-scale,1))] pb-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!",
         CLAW_PANE_TOP,
+        dragging && "pointer-events-none",
       )}
+      onDragEnter={() => setDragging(true)}
       data-claw-empty=""
     >
-      <ClawGreeting
-        running={running}
-        onExample={(example) => {
-          aui.composer().setText(example);
-          document.querySelector<HTMLTextAreaElement>(".aui-composer-input")?.focus();
-        }}
-      />
-    </div>
-  );
-}
-
-function ClawGreeting({
-  running,
-  onExample,
-}: {
-  running: boolean;
-  onExample?: (example: string) => void;
-}): ReactElement {
-  const t = useT();
-  const status = useClawStore((state) => state.status);
-  const name = status?.name || t("claw.defaultName");
-  const examples = [
-    { icon: Calendar03Icon, text: t("claw.empty.example1") },
-    { icon: Note01Icon, text: t("claw.empty.example2") },
-    { icon: HardDriveIcon, text: t("claw.empty.example3") },
-  ];
-  return (
-    <div className="flex w-full flex-col items-center gap-8">
-      <div className="flex max-w-xl flex-col items-center gap-2 text-center">
-        <span className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground/70">
-          <HugeiconsIcon icon={SlothIcon} strokeWidth={1.75} className="size-6" />
-        </span>
-        <h2 className="font-heading text-2xl tracking-[-0.02em]">{name}</h2>
-        <p className="text-sm text-muted-foreground">{t("claw.setup.intro")}</p>
-      </div>
-      {running && onExample ? (
-        <div className="pointer-events-auto grid w-full max-w-2xl gap-2 sm:grid-cols-3">
-          {examples.map((example) => (
-            <button
-              key={example.text}
-              type="button"
-              onClick={() => onExample(example.text)}
-              className="flex cursor-pointer flex-col gap-3 rounded-2xl bg-muted/80 p-4 text-left text-sm text-foreground/85 transition-colors hover:bg-muted hover:text-foreground dark:bg-muted/50"
-            >
-              <HugeiconsIcon icon={example.icon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
-              {example.text}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      <ClawGreeting running={Boolean(status?.running)} intro={intro} />
     </div>
   );
 }

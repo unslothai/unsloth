@@ -107,16 +107,18 @@ function Row({
   title,
   note,
   dim,
+  onOpen,
   children,
 }: {
   icon?: ReactNode;
   title: string;
   note?: string;
   dim?: boolean;
+  onOpen?: () => void;
   children: ReactNode;
 }): ReactElement {
-  return (
-    <div className="flex min-w-0 items-center gap-3 py-2.5">
+  const text = (
+    <>
       {icon}
       <span
         className={cn(
@@ -139,6 +141,24 @@ function Row({
           </span>
         ) : null}
       </span>
+    </>
+  );
+  return (
+    <div className="flex min-w-0 items-center gap-3 py-1">
+      {onOpen ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          className="-mx-2.5 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-muted/70"
+          data-claw-library-open=""
+        >
+          {text}
+        </button>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-3 py-1.5">
+          {text}
+        </div>
+      )}
       {children}
     </div>
   );
@@ -194,6 +214,7 @@ function ServerRow({
         title={server.display_name}
         note={note}
         dim={!server.is_enabled}
+        onOpen={onManage}
       >
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild={true}>
@@ -211,7 +232,7 @@ function ServerRow({
               />
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="flex w-64 flex-col gap-3 p-4">
+          <PopoverContent align="end" className="flex w-64 flex-col gap-3 rounded-2xl p-4">
             {USES.map((use) => (
               <label
                 key={use}
@@ -266,7 +287,17 @@ function SkillRow({
   const [busy, setBusy] = useState(false);
   return (
     <div data-claw-skill={skill.name}>
-      <Row title={skill.name} note={skill.description} dim={dim}>
+      <Row
+        title={skill.name}
+        note={skill.description}
+        dim={dim}
+        onOpen={() =>
+          useClawStore.setState({
+            skillsOpen: true,
+            skillKey: `${skill.source}:${skill.name}`,
+          })
+        }
+      >
         <span className="shrink-0 text-xs text-muted-foreground max-sm:hidden">
           {t(SOURCE_KEYS[skill.source])}
         </span>
@@ -382,13 +413,21 @@ export function LibrarySection({
         {...row}
         settings={settings}
         save={save}
-        onManage={tab === "apps" ? () => openApps(row.server.id) : openMcp}
+        onManage={
+          tab === "apps"
+            ? () => openApps(row.server.id)
+            : () =>
+                useMcpServersDialogStore.setState({
+                  open: true,
+                  editId: row.server.id,
+                })
+        }
       />
     ));
   }
   const action = add[tab];
   return (
-    <div data-claw-library={tab}>
+    <div className="-mb-3 border-b border-border pb-7" data-claw-library={tab}>
       <StudioSettingsSection
         title={t("claw.settings.library.label")}
         actionAlign="center"

@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -354,3 +355,50 @@ def test_jobs_are_managed_from_the_window(api):
     workspace.heartbeat_add("Check the render")
     assert "stays off" in api("POST", "jobs/heartbeat/run")["message"]
     assert store.recent_runs(store.get_job("heartbeat")["id"], 1)[0]["source"] == "manual"
+
+
+def test_the_summary_stays_as_the_owner_left_it(api):
+    assert api("GET", "status")["summary_open"] is None
+    for wanted in (True, False):
+        api("PUT", "summary", {"open": wanted})
+        assert api("GET", "status")["summary_open"] is wanted
+
+
+def test_menu_pins_are_kept(api):
+    assert api("GET", "status")["menu_pins"] == []
+    api("PUT", "menu-pins", {"items": ["reboot", "reboot", "run_settings"]})
+    assert api("GET", "status")["menu_pins"] == ["reboot", "run_settings"]
+    api("PUT", "menu-pins", {"items": ["nope"]}, status = 422)
+
+
+def test_reboot_comes_back_running_with_its_conversation(api):
+    api("POST", "restart", status = 409)
+    before = api("POST", "start", {})
+    after = api("POST", "restart")
+    assert after["running"] and after["enabled"]
+    assert after["thread_id"] == before["thread_id"]
+
+
+def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
+    # macOS keeps pytest's folder under /private/var, which project deletes refuse.
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: ())
+    started = api("POST", "start", {})
+    folder = Path(started["workspace"])
+    (folder / "MEMORY.md").write_text("private", encoding = "utf-8")
+    api("PATCH", "settings", {"timezone": "Europe/Rome"})
+    claw_config.save_token("123:abc")
+    api("POST", "jobs", {"name": "News", "schedule": "every 2h", "goal": "Look"}, status = 201)
+    own = claw_config.claw_home() / "my-notes.txt"
+    own.write_text("mine", encoding = "utf-8")
+
+    gone = api("DELETE", "agent")
+    assert not gone["running"] and not gone["configured"] and gone["thread_id"] is None
+    assert not folder.exists() and own.read_text(encoding = "utf-8") == "mine"
+    assert claw_config.load_token() is None
+    assert store.list_jobs() == []
+    assert client.get(f"/api/chat/threads/{started['thread_id']}").status_code == 404
+
+    again = api("POST", "start", {})
+    assert again["running"] and again["thread_id"] != started["thread_id"]
+    assert again["timezone"] == "UTC"
+    assert "private" not in (Path(again["workspace"]) / "MEMORY.md").read_text(encoding = "utf-8")

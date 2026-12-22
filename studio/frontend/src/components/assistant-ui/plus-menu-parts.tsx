@@ -733,7 +733,7 @@ export function PlusMenuFooter() {
 }
 
 /** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
-export function PlusMenuSettingsButton() {
+export function PlusMenuSettingsButton({ onOpen }: { onOpen?: () => void }) {
   const t = useT();
   const label = t("composerSettings.settings");
   return (
@@ -742,10 +742,12 @@ export function PlusMenuSettingsButton() {
       aria-label={label}
       title={label}
       onSelect={() =>
-        afterPlusPanelCloses(() =>
-          useSettingsDialogStore.getState().openDialog("chat", {
-            scrollTarget: "chat-menu",
-          }),
+        afterPlusPanelCloses(
+          onOpen ??
+            (() =>
+              useSettingsDialogStore.getState().openDialog("chat", {
+                scrollTarget: "chat-menu",
+              })),
         )
       }
     >

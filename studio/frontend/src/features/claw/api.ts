@@ -10,6 +10,7 @@ import type {
   ClawJobDetail,
   ClawJobs,
   ClawMemoryFile,
+  ClawMenuPin,
   ClawPairing,
   ClawRun,
   ClawSchedulePreview,
@@ -48,9 +49,15 @@ function json(method: string, body?: unknown): RequestInit {
 export const getClawStatus = () => call<ClawStatus>("/status");
 export const startClaw = () => call<ClawStatus>("/start", json("POST", {}));
 export const stopClaw = () => call<ClawStatus>("/stop", json("POST", {}));
+export const rebootClaw = () => call<ClawStatus>("/restart", json("POST"));
+export const eraseClaw = () => call<ClawStatus>("/agent", json("DELETE"));
+export const saveClawMenuPins = (items: ClawMenuPin[]) =>
+  call<{ items: ClawMenuPin[] }>("/menu-pins", json("PUT", { items }));
 export const stopClawTurn = () => call<{ stopped: boolean }>("/turn/stop", json("POST"));
 export const retryClaw = () => call<{ reply: string }>("/retry", json("POST"));
-export const newClawConversation = () => call<{ thread_id: string }>("/new", json("POST"));
+/** `reuseEmpty` keeps a conversation that has no messages yet instead of starting another. */
+export const newClawConversation = (reuseEmpty = false) =>
+  call<{ thread_id: string }>(reuseEmpty ? "/new?reuse_empty=true" : "/new", json("POST"));
 export const listClawConversations = (cursor?: string | null) =>
   call<{ current: string | null; items: ClawConversation[]; next_cursor: string | null }>(
     cursor ? `/conversations?cursor=${encodeURIComponent(cursor)}` : "/conversations",
@@ -59,6 +66,8 @@ export const getClawConversationOpening = (threadId: string) =>
   call<ClawConversationOpening>(`/conversations/${encodeURIComponent(threadId)}/opening`);
 export const deleteClawConversation = (threadId: string) =>
   call<{ deleted: true }>(`/conversations/${encodeURIComponent(threadId)}`, json("DELETE"));
+export const saveClawSummaryOpen = (open: boolean) => call<{ open: boolean }>("/summary", json("PUT", { open }));
+export const markClawIntroSeen = () => call<{ seen: true }>("/intro/seen", json("POST"));
 export const dismissClawNotice = (id: string) =>
   call<{ dismissed: boolean }>(`/notices/${encodeURIComponent(id)}`, json("DELETE"));
 
@@ -104,8 +113,9 @@ export const createClawJob = (job: {
 }) => call<ClawJob>("/jobs", json("POST", job));
 export const previewClawSchedule = (schedule: string) =>
   call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
+/** Every run kept for the job: the agent stores the last 50. */
 export const getClawJobRuns = (slug: string) =>
-  call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=20`);
+  call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=50`);
 export const clawJobAction = (slug: string, action: "run" | "pause" | "resume") =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}/${action}`, json("POST"));
 export const patchClawJob = (

@@ -2,6 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import {
+  FavouriteIcon,
+  LaptopIcon,
+  Note01Icon,
+  SmileIcon,
+  TaskDone01Icon,
+  UserAccountIcon,
+  UserCircleIcon,
+} from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 import type { TranslationKey } from "@/i18n";
 
 const KEYS: Record<string, string> = {
@@ -12,6 +22,16 @@ const KEYS: Record<string, string> = {
   "AGENTS.md": "agents",
   "TOOLS.md": "tools",
   "HEARTBEAT.md": "heartbeat",
+};
+
+export const MEMORY_ICONS: Record<string, IconSvgElement> = {
+  "USER.md": UserCircleIcon,
+  "MEMORY.md": Note01Icon,
+  "IDENTITY.md": UserAccountIcon,
+  "SOUL.md": SmileIcon,
+  "AGENTS.md": TaskDone01Icon,
+  "TOOLS.md": LaptopIcon,
+  "HEARTBEAT.md": FavouriteIcon,
 };
 
 export const LEARNED_FILES = ["USER.md", "MEMORY.md"];

@@ -412,6 +412,114 @@ def test_changes_of_a_real_repository(tmp_path):
 
 
 @needs_git
+def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "checkout", "-q", "-b", "topic")
+    (repo / "edit.py").write_text("one\ntwo\n")
+    (repo / "drop.py").unlink()
+    _git(repo, "commit", "-qam", "topic")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "keep.py").write_text("main moved on\n")
+    _git(repo, "commit", "-qam", "later")
+    _git(repo, "checkout", "-q", "topic")
+    (repo / "loose.txt").write_text("a\nb")
+    (repo / "logo.bin").write_bytes(b"\0\1")
+    root = str(repo)
+
+    def listed(scope):
+        out = project_files.git_changes(root, scope, counts = True)
+        assert (out["branch"], out["base"]) == ("topic", "main")
+        return [(c["path"], c["status"], c.get("added"), c.get("removed")) for c in out["changes"]]
+
+    loose = [("logo.bin", "untracked", None, None), ("loose.txt", "untracked", 2, 0)]
+    assert listed("uncommitted") == loose
+    assert listed("branch") == [
+        ("drop.py", "deleted", 0, 1),
+        ("edit.py", "modified", 2, 1),
+        *loose,
+    ]
+    assert project_files.git_file_diff(root, "edit.py")["diff"] == ""
+    diff = project_files.git_file_diff(root, "edit.py", scope = "branch")["diff"]
+    assert "-edit.py\n+one\n+two\n" in diff.replace("\r\n", "\n")
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "topic")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    out = project_files.git_changes(root, "branch", counts = True)
+    assert (out["base"], len(out["changes"])) == ("trunk", 2)
+
+
+def _refused(call, *args, **kwargs):
+    with pytest.raises(project_files.ProjectPathError):
+        call(*args, **kwargs)
+
+
+@needs_git
+def test_a_changed_file_diffs_against_the_last_commit(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "edit.py").write_text("changed\n")
+    (tmp_path / "drop.py").unlink()
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "loose.txt").write_bytes(b"one\r\ntwo\r\n")
+    (tmp_path / "logo.bin").write_bytes(b"\x89PNG\0\0")
+    for path, tail in (
+        ("edit.py", "@@ -1 +1 @@\n-edit.py\n+changed\n"),
+        ("drop.py", "-drop.py\n"),
+        ("dir\\loose.txt", "@@ -0,0 +1,2 @@\n+one\n+two\n"),
+        ("keep.py", ""),
+    ):
+        out = project_files.git_file_diff(str(tmp_path), path)
+        diff = out["diff"].replace("\r\n", "\n")
+        assert diff.endswith(tail) and bool(diff) == bool(tail), path
+        assert not out["binary"] and not out["truncated"], path
+    binary = project_files.git_file_diff(str(tmp_path), "logo.bin")
+    assert binary == {"diff": "", "binary": True, "truncated": False}
+
+
+@needs_git
+def test_a_diff_works_before_the_first_commit_and_is_bounded(tmp_path, monkeypatch):
+    diff = lambda path: project_files.git_file_diff(str(tmp_path), path)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "new.py").write_text("a\nb\n")
+    [change] = project_files.git_changes(str(tmp_path), "branch", counts = True)["changes"]
+    assert change == {"path": "new.py", "status": "untracked", "added": 2, "removed": 0}
+    _git(tmp_path, "add", "new.py")
+    assert diff("new.py")["diff"] == "@@ -0,0 +1,2 @@\n+a\n+b\n"
+    _git(tmp_path, "commit", "-q", "-m", "init")
+    monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 2000)
+    for path in ("new.py", "loose.py"):
+        (tmp_path / path).write_text("x = 1\n" * 5000)
+        out = diff(path)
+        assert out["truncated"] is True and len(out["diff"]) < 3000
+
+
+@needs_git
+def test_a_diff_never_leaves_the_folder(tmp_path):
+    repo, secret = tmp_path / "repo", tmp_path / "outside"
+    _init_repo(repo)
+    secret.mkdir()
+    (secret / "edit.py").write_text("secret\n")
+    for path in ("../outside/edit.py", str(secret / "edit.py"), ".git/config", ".ssh/id_rsa", ""):
+        _refused(project_files.git_file_diff, str(repo), path)
+    _git(repo, "config", "core.worktree", str(secret))
+    assert "secret" not in project_files.git_file_diff(str(repo), "edit.py")["diff"]
+    _refused(project_files.git_file_diff, str(secret), "edit.py")
+
+
+@needs_git
+def test_a_diff_is_of_one_file_never_a_folder(tmp_path):
+    _init_repo(tmp_path)
+    for folder in ("here", "gone"):
+        (tmp_path / folder / ".ssh").mkdir(parents = True)
+        (tmp_path / folder / ".ssh" / "config").write_text("old\n")
+    _git(tmp_path, "add", "-f", ".")
+    _git(tmp_path, "commit", "-qm", "more")
+    (tmp_path / "here" / ".ssh" / "config").write_text("secret\n")
+    shutil.rmtree(tmp_path / "gone")
+    for path in ("here", "gone", "here/.ssh/config"):
+        _refused(project_files.git_file_diff, str(tmp_path), path)
+
+
+@needs_git
 def test_changes_are_capped(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -497,6 +605,11 @@ def test_a_repositorys_config_cannot_make_git_run_a_program(tmp_path):
     out = project_files.git_changes(str(repo))
     assert out["repo"] is True
     assert ("edit.py", "modified") in [(c["path"], c["status"]) for c in out["changes"]]
+    quiet = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+    _git(repo, *quiet, "branch", "-f", "topic")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
+    project_files.git_changes(str(repo), "branch", counts = True)
+    project_files.git_file_diff(str(repo), "edit.py", scope = "branch")
     assert not marker.exists()
     subprocess.run(["git", "status", "--porcelain"], cwd = repo, capture_output = True)
     assert marker.exists()
@@ -538,6 +651,9 @@ def test_routes_list_the_managed_folder_until_one_is_chosen(env):
             assert response.status_code == 404, path
         changes = client.get("/api/chat/projects/p1/changes").json()
         assert changes == {"repo": False, "branch": None, "changes": [], "truncated": False}
+        for path in ("main.py", "../outside.txt"):
+            diff = client.get("/api/chat/projects/p1/changes/diff", params = {"path": path})
+            assert diff.status_code == 404, path
 
 
 @pytest.mark.parametrize("missing", ["root", "sandbox"])
@@ -732,3 +848,58 @@ def test_reuse_still_requires_the_owner(env, monkeypatch):
     with pytest.raises(HTTPException) as caught:
         _create(env, monkeypatch, "p2", True)
     assert caught.value.status_code == 403
+
+
+def _read(root, path, **kwargs):
+    handle, size = project_files.open_file(str(root), path, **kwargs)
+    with os.fdopen(handle, "rb") as opened:
+        return opened.read(), size
+
+
+def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
+    _tree(tmp_path, ["a/b/c/d/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
+    assert _read(tmp_path, "a/b/c/d/deep.txt") == (b"x", 1)
+    assert _read(tmp_path, "./a\\b/c/d/deep.txt") == (b"x", 1)
+    for path in ("", "../x", "/etc/passwd", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
+        _refused(_read, tmp_path, path)
+    _refused(_read, tmp_path, "top.txt", skip_names = frozenset({"top.txt"}))
+
+
+@needs_symlinks
+def test_a_link_never_opens_an_outside_sensitive_or_skipped_file(tmp_path):
+    root = tmp_path / "root"
+    _tree(tmp_path, ["outside/secret.txt"])
+    _tree(root, ["ok.txt", ".ssh/config", ".git/config", "marker.json"])
+    for link, target in (
+        ("escape", tmp_path / "outside"),
+        ("secret-link", tmp_path / "outside" / "secret.txt"),
+        ("ssh-link", root / ".ssh" / "config"),
+        ("git-link", root / ".git" / "config"),
+        ("marker-link", root / "marker.json"),
+        ("alias", root / "ok.txt"),
+    ):
+        os.symlink(target, root / link)
+    for path in ("escape/secret.txt", "secret-link", "ssh-link", "git-link", "marker-link"):
+        _refused(_read, root, path, skip_names = frozenset({"marker.json"}))
+    assert _read(root, "alias") == (b"x", 1)
+
+
+def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):
+    _tree(env.repo, ["src/pkg/deep/app.py", "page.html", "shot.png"])
+    with _routes() as client:
+        get = lambda path, project = "p1": client.get(
+            f"/api/chat/projects/{project}/files/content", params = {"path": path}
+        )
+        assert get("a", "nope").status_code == 404
+        _use_repo(env)
+        deep = get("src/pkg/deep/app.py")
+        assert (deep.status_code, deep.content) == (200, b"x")
+        assert deep.headers["x-content-type-options"] == "nosniff"
+        page = get("page.html")
+        assert page.headers["content-type"] == "application/octet-stream"
+        assert page.headers["content-disposition"].startswith("attachment;")
+        assert get("shot.png").headers["content-type"] == "image/png"
+        for path in ("..", "../repo/main.py", str(env.outside), "src", ".git/config"):
+            assert get(path).status_code == 404, path
+        monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 4)
+        assert get("main.py").status_code == 413

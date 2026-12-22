@@ -5,6 +5,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { type ClawTab, validateClawSearch } from "../claw-search";
 import { type ClawSettingsSection, useClawStore } from "../store";
+import { uncoverPanel } from "./panel-room";
 
 export function useClawView(): {
   pane: ClawTab;
@@ -23,6 +24,7 @@ export function useClawView(): {
   const conversation = search.conversation ?? null;
   const setPane = useCallback(
     (next: ClawTab) => {
+      if (next !== "chat") uncoverPanel();
       void navigate({
         to: "/agent",
         search: {

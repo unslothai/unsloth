@@ -953,6 +953,15 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
+export function LoadedModelMark({
+  modelId,
+  label,
+  fallback,
+}: { modelId: string; label: string; fallback: ReactNode }) {
+  const row: RowMarkRow = { kind: "loaded", id: modelId, label };
+  return hasRowMark(row) ? <RowMark row={row} /> : fallback;
+}
+
 export function RecordedModelMark({
   modelId,
   label,
@@ -1928,7 +1937,8 @@ function SearchField({
 export function ComposerModelPicker({
   side = "top",
   align = "end",
-}: { side?: "top" | "bottom"; align?: "start" | "end" }) {
+  gapAbove = PICKER_GAP,
+}: { side?: "top" | "bottom"; align?: "start" | "end"; gapAbove?: number }) {
   const t = useT();
   const rawSource = useComposerModelPickerSource();
   // Chat cannot load an audio model, so its pick opens the page that runs it; a ref, as routing
@@ -3515,20 +3525,21 @@ export function ComposerModelPicker({
     },
   });
   // No thinking controls: nothing to collapse to, whatever the quants.
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const noThinking =
-    !(pane || modelLoading) &&
-    !(
-      reasoning.supportsReasoning ||
-      reasoning.supportsPreserve ||
-      reasoning.supportsFast
-    );
+    !modelLoading &&
+    !(pane
+      ? ownsReasoning && reasoning.supportsReasoning
+      : reasoning.supportsReasoning ||
+        reasoning.supportsPreserve ||
+        reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
-  // Stored, so the next pick does not load into the collapsed view.
+  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
-    if (noThinking && !expanded) {
+    if (!pane && noThinking && !expanded) {
       setExpanded(true);
     }
-  }, [noThinking, expanded, setExpanded]);
+  }, [pane, noThinking, expanded, setExpanded]);
   useAnimatedListHeight(listEl);
 
   const resetView = useCallback(() => {
@@ -3559,7 +3570,7 @@ export function ComposerModelPicker({
   // Runs once the load settles, when the store holds the new model's reasoning.
   const closeIfNoThinking = useRef(() => {});
   closeIfNoThinking.current = () => {
-    if (noThinking) {
+    if (!pane && noThinking) {
       setOpen(false);
     }
   };
@@ -3591,7 +3602,7 @@ export function ComposerModelPicker({
     !pane && Boolean(checkpoint && isExternalModelId(checkpoint));
   const chosenEjectable = chosenLoaded || chosenExternal;
   // A Compare pane ejects nothing, and the API page only once its load has settled.
-  const canEject = !pane || pane.loaded === true;
+  const canEject = !pane || pane.loaded === true || pane.ejectsAny === true;
   const eject = (row: Row) => {
     source?.eject(ejectTargetId(row, chosen?.id, servedId));
   };
@@ -4359,7 +4370,6 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const showEffort =
     ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
@@ -4367,8 +4377,9 @@ export function ComposerModelPicker({
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
   const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
+  const callerFoot = source?.foot;
   const hasFoot =
-    showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
+    Boolean(callerFoot) || showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
   const connectFrom = (providerType?: string) => {
     setOpen(false);
@@ -6331,7 +6342,7 @@ export function ComposerModelPicker({
         align={align}
         alignOffset={alignOffset}
         ref={setPanel}
-        sideOffset={dropsDown ? dropOffset : PICKER_GAP}
+        sideOffset={dropsDown ? dropOffset : gapAbove}
         data-composer-model-picker=""
         style={
           {
@@ -6462,7 +6473,7 @@ export function ComposerModelPicker({
                   />
                 ))}
               </div>
-              {(!pane || pane.loaded) &&
+              {canEject &&
               (chosenEjectable || loadedModels.length > 0) &&
               !pending &&
               !modelLoading ? (
@@ -6953,6 +6964,7 @@ export function ComposerModelPicker({
                 />
               </div>
             ) : null}
+            {callerFoot}
           </div>
         ) : null}
         {open && tagUpdateInfo && !tagUpdateInfo.disabled ? (

@@ -38,6 +38,14 @@ export {
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
+export { SkillsMenuBody } from "./skills-composer-button";
+export { readyImageModel } from "./create-image-ready";
+export {
+  generatorRepo,
+  useCreateImageConfirmStore,
+  useCreateImagePickerStore,
+  useCreateImageStore,
+} from "./stores/create-image-store";
 export { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
 export {
   isHeldRenderHtmlToolPart,
@@ -117,6 +125,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export { syncShownThreadScroll, syncThreadScroll } from "./thread-scroll-flag";
@@ -785,3 +795,4 @@ export {
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";
+export { useRunSettingsDock } from "./stores/run-settings-dock";

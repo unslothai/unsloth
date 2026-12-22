@@ -224,7 +224,7 @@ test("a loaded row ejects from its menu and the collapsed view, never its dot", 
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   // A Compare pane has nothing to eject.
-  assert.match(picker, /const canEject = !pane \|\| pane\.loaded === true;/);
+  assert.match(picker, /const canEject = !pane \|\| pane\.loaded === true \|\| pane\.ejectsAny === true;/);
   // The dot is only a mark: hovering it never turns it into Eject.
   assert.match(picker, /<LoadedDot \/>/);
   assert.doesNotMatch(picker, /Loaded\. Click to eject/);
@@ -256,6 +256,17 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
     /\{chosenName && !noThinking && !smallScreen \? \(\s+<Hint label=\{t\("composerModelPicker\.sectionHeader\.collapse"\)\}>/,
   );
   assert.equal(enText("composerModelPicker.sectionHeader.collapse"), "Collapse");
+});
+
+test("a picker outside Chat expands too, without changing Chat's stored choice", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const noThinking =\s+!modelLoading &&\s+!\(pane\s+\? ownsReasoning && reasoning\.supportsReasoning/,
+  );
+  assert.match(picker, /if \(!pane && noThinking && !expanded\) \{\s+setExpanded\(true\);/);
 });
 
 test("Run settings open inside the composer picker, not the header picker", () => {
@@ -810,7 +821,7 @@ test("opening down, a panel short of room rides up over the composer", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /sideOffset=\{dropsDown \? dropOffset : PICKER_GAP\}/);
+  assert.match(picker, /sideOffset=\{dropsDown \? dropOffset : gapAbove\}/);
   assert.doesNotMatch(picker, /--picker-room/);
   assert.match(
     picker,

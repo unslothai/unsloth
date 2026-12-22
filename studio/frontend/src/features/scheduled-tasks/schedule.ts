@@ -22,12 +22,12 @@ export type TaskSchedule =
 export type RepeatKind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly" | "custom";
 
 export const REPEAT_KINDS: readonly RepeatKind[] = [
-  "once",
-  "hourly",
   "daily",
   "weekdays",
   "weekly",
   "monthly",
+  "hourly",
+  "once",
   "custom",
 ];
 
@@ -367,7 +367,7 @@ export function zoneLabel(timeZone: string, locale: string, at: number): string 
   return specific || timeZone;
 }
 
-export function weekdayName(day: number, locale: string, width: "short" | "long"): string {
+export function weekdayName(day: number, locale: string, width: "narrow" | "short" | "long"): string {
   // 2024-01-01 was a Monday, so day d of that week is ISO weekday d.
   return dateFormat(locale, { weekday: width, timeZone: "UTC" }).format(Date.UTC(2024, 0, day));
 }

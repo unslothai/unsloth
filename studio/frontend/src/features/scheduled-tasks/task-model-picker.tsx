@@ -26,7 +26,7 @@ import type {
 } from "@/features/model-picker";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import {
   type TaskPickRejection,
   isHubRepoId,
@@ -83,6 +83,9 @@ export function TaskModelPicker({
   disabled,
   placeholder,
   align = "end",
+  gapAbove,
+  ejects,
+  foot,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
@@ -90,6 +93,10 @@ export function TaskModelPicker({
   /** What the chip says while no model is chosen. */
   placeholder?: string;
   align?: "start" | "end";
+  gapAbove?: number;
+  /** Offers Eject for the models in memory, as Chat's picker does. */
+  ejects?: Pick<ComposerModelPickerSource, "eject" | "ejectAll">;
+  foot?: (close: () => void) => ReactNode;
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
@@ -152,6 +159,20 @@ export function TaskModelPicker({
     [connectionsEnabled, providers],
   );
 
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
+  const loaded = useMemo(() => {
+    const chosen = taskModelSelection(value);
+    const id = chosen.id.toLowerCase();
+    const quant = chosen.ggufVariant?.toLowerCase();
+    return loadedModels.some(
+      (model) =>
+        [model.id, model.checkpoint].some((name) => name?.toLowerCase() === id) &&
+        (!quant || !model.quant || model.quant.toLowerCase() === quant),
+    );
+  }, [value, loadedModels]);
+  const eject = ejects?.eject;
+  const ejectAll = ejects?.ejectAll;
+
   const source = useMemo<ComposerModelPickerSource>(
     () => ({
       models,
@@ -167,8 +188,8 @@ export function TaskModelPicker({
         }
         onChange(taskModelValue(id, meta));
       },
-      eject: () => undefined,
-      ejectAll: () => undefined,
+      eject: eject ?? (() => undefined),
+      ejectAll: ejectAll ?? (() => undefined),
       open: open && !disabled,
       onOpenChange: (next) => setOpen(next && !disabled),
       configRequest: null,
@@ -181,8 +202,10 @@ export function TaskModelPicker({
       loaded: false,
       downloadsDisabled: true,
       listsAudioChat: true,
+      foot: foot?.(() => setOpen(false)),
       selection: {
         ...taskModelSelection(value),
+        ...(eject ? { loaded, ejectsAny: true } : {}),
         placeholder: placeholder ?? t("scheduledTasks.form.modelLoaded"),
       },
     }),
@@ -197,13 +220,17 @@ export function TaskModelPicker({
       value,
       onChange,
       placeholder,
+      eject,
+      ejectAll,
+      loaded,
+      foot,
       t,
     ],
   );
 
   return (
     <ComposerModelPickerContext.Provider value={source}>
-      <ComposerModelPicker side="bottom" align={align} />
+      <ComposerModelPicker side="bottom" align={align} gapAbove={gapAbove} />
     </ComposerModelPickerContext.Provider>
   );
 }
