@@ -235,6 +235,36 @@ def _dspark_auto_build_gate_open(request):
 
 
 @pytest.fixture(autouse = True)
+def _no_leaked_missing_patch_helpers():
+    """Studio looks unsloth_zoo's patch helpers up once per process. Under a test's fake torch that import fails, and
+    the remembered miss would turn Studio's patches off for every later test in the process."""
+    yield
+    module = sys.modules.get("core.inference.diffusion_patch_backend")
+    if getattr(module, "_HELPERS", None) == {}:
+        module._HELPERS = None
+
+
+@pytest.fixture
+def safe_torch_swap():
+    """For a fixture that puts a fake torch into sys.modules and loads a model. The real torch is imported first, so
+    taking the fake out puts it back instead of leaving a gap, and no compile warm-up thread starts: one that imports
+    torch across a swap leaves a half-imported torch to every later test in the process."""
+    try:
+        import torch  # noqa: F401
+    except Exception:  # noqa: BLE001 - the backend shards run without torch
+        pass
+    # Its own patch: some tests call monkeypatch.undo().
+    with pytest.MonkeyPatch.context() as mp:
+        for name, start in (
+            ("core.inference.video", "_start_compile_prewarm"),
+            ("core.inference.diffusion_bg_compile", "start_deferred_prewarm"),
+        ):
+            if name in sys.modules:
+                mp.setattr(sys.modules[name], start, lambda logger = None: False)
+        yield
+
+
+@pytest.fixture(autouse = True)
 def _no_vae_structural_verdict_cache(monkeypatch):
     """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
