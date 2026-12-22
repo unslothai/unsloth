@@ -2146,10 +2146,10 @@ def _graph_pool_bytes(shapes):
 
 # One verdict for the whole run, dense and MoE blocks alike. Recording one batch shape takes a second or more (every
 # block's forward and backward, warmed up and captured), a replay saves milliseconds per block: graphs go on when the
-# forward passes the run still has save _SHAPE_PAYBACK times what recording the shapes seen so far and compiling the
-# graphed blocks cost, and the pool fits. Then every shape is recorded: a shape run without graphs needs its plain
-# memory next to the pool (1.1 to 1.7 GB more reserved, Qwen3-0.6B). A pool that no longer fits turns graphs off.
-# UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
+# forward passes the run still has save more than compiling the graphed blocks and _SHAPE_PAYBACK times the recording of
+# the shapes seen so far cost (more shapes may follow), and the pool fits. Then every shape is recorded: a shape run
+# without graphs needs its plain memory next to the pool (1.1 to 1.7 GB more reserved, Qwen3-0.6B). A pool that no longer
+# fits turns graphs off. UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
 try:
     _SHAPE_PAYBACK = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK"]))
 except (KeyError, ValueError):
@@ -2369,12 +2369,12 @@ def _ranks_waiting():
 
 
 def _run_pays_for_graphs():
-    """Whether the passes left save _SHAPE_PAYBACK times what recording and compiling the graphed blocks cost."""
+    """Whether the passes left save more than compiling and _SHAPE_PAYBACK times recording the graphed blocks."""
     if _SHAPE_PAYBACK <= 0:
         return True
     gains, costs = zip(*map(_shape_gain, _CUDAGRAPH_STATE["plan"]["uses"]))
     compiling = _GRAPH_COMPILE_SHARE * _GRAPH_COSTS["compile"] * _ranks_waiting()
-    return sum(gains) > _SHAPE_PAYBACK * (sum(costs) + compiling)
+    return sum(gains) > _SHAPE_PAYBACK * sum(costs) + compiling
 
 
 def _auto_note(message):

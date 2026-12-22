@@ -188,6 +188,16 @@ def test_one_rule_decides_dense_and_moe_runs_as_measured(monkeypatch, uses, run,
     assert bc._run_pays_for_graphs() is on
 
 
+def test_only_the_recording_cost_carries_the_margin(monkeypatch):
+    # A QLoRA run on an RTX 3090: graphs pay from step 146, main's from step 255. A margin on the 18 s of compiling too
+    # left graphs off up to step 304.
+    uses = {(2, 64 * (i + 1), 1024): n for i, n in enumerate([7, 6, 4, 4, 3, 3, 2, 1, 1, 1])}
+    run = dict(blocks = 28, saving = 1.221e-3, compile_s = 29.5)
+    for steps, on in ((120, False), (270, True)):
+        _plan(monkeypatch, uses, passes_left = 4 * steps - 32, **run)
+        assert bc._run_pays_for_graphs() is on
+
+
 @pytest.mark.parametrize("moe", [False, True])
 def test_graphs_need_room_for_the_pool_and_the_margin(monkeypatch, moe):
     gb = 2**30
