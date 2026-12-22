@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as activity from "../src/features/chat/lib/activity.ts";
+import { stableList } from "../src/features/chat/lib/stable-list.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
 const tr: activity.ActivityTranslate = (key, values = {}) => {
@@ -54,4 +55,22 @@ test("a cancelled research run reads as stopped, and the approved call that star
   const calls = activity.chatToolActivity([turn("m1", research), turn("m2", research, tool("python", {}, "ok"))]);
   const left = (run: string | null) => activity.withoutResearchCall(calls, run).map((item) => item.messageId + item.kind);
   assert.deepEqual([left("m2"), left(null).length], [["m1research", "m2python"], 3]);
+});
+
+test("a streamed token hands back the same list, and a call that moves, ends or stops does not", () => {
+  const stable = stableList<activity.ToolActivity>();
+  let reads = 0;
+  const done = { ...tool("edit_file", {}, "ok"), get args() { reads += 1; return { path: "a.ts", edits: [] }; } };
+  const open = { ...tool("terminal", { command: "ls" }), toolCallId: "t" };
+  const read = (content: unknown[], running = true) => {
+    const live = { id: "a", content };
+    return stable(activity.chatToolActivity([turn("u"), live], running ? live : undefined));
+  };
+  const first = read([done, open, { type: "text", text: "H" }]);
+  assert.deepEqual(first.map((item) => item.state), ["done", "running"]);
+  assert.equal(read([done, open, { type: "text", text: "Hi" }]), first);
+  assert.equal(reads, 1, "a finished call is read once");
+  assert.deepEqual(read([{ type: "text", text: "H" }, done, open]).map((item) => item.part), [1, 2]);
+  assert.deepEqual(read([done, { ...open, result: "ok" }]).map((item) => item.state), ["done", "done"]);
+  assert.deepEqual(read([done, open], false).map((item) => item.state), ["done", "stopped"]);
 });

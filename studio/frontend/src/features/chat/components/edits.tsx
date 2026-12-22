@@ -14,8 +14,9 @@ import { useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect } from "react";
-import { type EditedFile, chatEdits } from "../lib/chat-edits";
+import { type ReactNode, useEffect, useState } from "react";
+import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
+import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
 import { useEditsStore } from "../stores/chat-edits-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -29,18 +30,18 @@ export function EditsBridge() {
   const session =
     sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId) ??
     "";
-  const serialized = useAuiState(({ thread }) => {
-    if (!session) return "[]";
+  const [stable] = useState(() => stableList<FoundEdit>());
+  const found = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
-    return JSON.stringify(chatEdits(thread.messages, session, live));
+    return stable(session ? foundEdits(thread.messages, live) : []);
   });
   const shown = useChatActive();
   useEffect(() => {
     useEditsStore.setState({
-      files: shown ? (JSON.parse(serialized) as EditedFile[]) : [],
+      files: shown ? editsByFile(found, session) : [],
       session,
     });
-  }, [serialized, session, shown]);
+  }, [found, session, shown]);
   useEffect(() => () => useEditsStore.setState({ files: [] }), []);
   return null;
 }

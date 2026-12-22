@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { chatEdits, editsOfMessage, foldContext, lineDiff, unifiedDiff } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfMessage, foldContext, foundEdits, lineDiff, unifiedDiff } from "../src/features/chat/lib/chat-edits.ts";
+import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
 const edit = (path: string, old_string: string, new_string: string, extra = {}) => ({ path, edits: [{ old_string, new_string, ...extra }] });
@@ -56,4 +57,19 @@ test("an edit carries the line numbers its receipt reports, and none it cannot p
     const [file] = editsIn([call(args, result)]);
     assert.deepEqual(file && unifiedDiff(file).split("\n").filter((line) => line.startsWith("@@")), expected);
   }
+});
+
+test("a streamed token diffs no finished edit again, and a new one is found", () => {
+  const stable = stableList<FoundEdit>();
+  const read = (content: unknown[], id = "a") => {
+    const live = { id, content };
+    return stable(foundEdits([live], live));
+  };
+  const one = call(edit("a.ts", "x", "y"));
+  const first = read([one, { type: "text", text: "H" }]);
+  assert.equal(read([one, { type: "text", text: "Hi" }]), first);
+  const both = read([one, call(edit("b.ts", "x", "y"))]);
+  assert.equal(both[0], first[0]);
+  assert.deepEqual(editsByFile(both, "project-p1").map((file) => file.path), ["b.ts", "a.ts"]);
+  assert.equal(read([one], "saved")[0]?.edit.messageId, "saved");
 });
