@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 fused step kernels: the torch references are the arithmetic the CUDA kernels are checked against at load, so
-they are held here to the float math they stand for; and every unmet precondition must leave today's path in charge."""
-
 from __future__ import annotations
 
 import sys
@@ -60,7 +57,6 @@ def test_pre_is_norm_modulation_rotation():
         shift, scale, _ = m.double().chunk(3)
         want.append((1 + scale) * F.layer_norm(h.double(), (D,), eps = 1e-6) + shift)
     assert codes.shape == (M, D) and xs.shape == (M,)
-    # the rotation is orthogonal and its own inverse up to a transpose: compare in the rotated basis
     assert _rel(codes.double() * xs[:, None], step._rotate(torch.cat(want))) < 0.02
     alone = step.pre_reference(None, x, None, mod)
     assert torch.equal(alone[0], codes[TXT:]) and torch.equal(alone[1], xs[TXT:])
@@ -202,8 +198,6 @@ def _gemm(
 
 
 class _Out:
-    """The attention output Linear on today's path: own rotation + act quant, then the GEMM."""
-
     bias = None
     payload = None
 
@@ -213,7 +207,6 @@ class _Out:
 
 
 def _block(monkeypatch, active):
-    """A joint block whose Linears are plain records; attention is exact, so only the fused parts differ from it."""
     from core.inference import diffusion_convrot_quant as cq
     from core.inference import diffusion_int8_attention as i8
     from core.inference import diffusion_int8_gemm as gemm
@@ -276,7 +269,6 @@ def test_a_block_matches_the_unfused_float_math(monkeypatch):
     before = step.call_counts()
     first, image = step.run(block, ctx, x, cmod, mod, rope)
     assert {k: v - before[k] for k, v in step.call_counts().items()} == dict.fromkeys(before, 1)
-    # float: the weights act on rotated activations, so W @ (rotated x)
     dq = [
         (payload[id(m)][0].double() * payload[id(m)][1][:, None].double())
         for m in step._layers(block)
@@ -306,7 +298,6 @@ def test_a_block_matches_the_unfused_float_math(monkeypatch):
     want = sel(2) * y
     got = torch.cat([first, image], 1)[0].double() - h
     assert _rel(got, want) < 0.03
-    # without a text stream (the per-mode blocks)
     none, alone = step.run(block, None, x, None, mod, (rope[0][TXT:], rope[1][TXT:]))
     assert none is None and alone.shape == x.shape
 
@@ -462,7 +453,6 @@ def test_a_replica_builds_its_own_records(installable):
     assert replica.blocks[0].__dict__[step.REC_QKV][0] is not kept[0]
     assert source.blocks[0].__dict__[step.REC_QKV] is kept
 
-    # a card without the kernels: the copy must not keep the source's records
     installable.setattr(step, "ARCH", {})
     replica = _copy_module(source, torch.device("meta"))
     assert not step.installed(replica)

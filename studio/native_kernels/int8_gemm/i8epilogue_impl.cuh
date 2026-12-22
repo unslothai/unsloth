@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-//
-// Two s8 GEMMs whose epilogue does the pass that otherwise reads the bf16 product back (sm_80 family, W as stored):
-//   qkv:    W stacks Q, K, V rows; Q / K get RMSNorm over a 128 wide head and RoPE, V the dequantised bf16;
-//   swiglu: W stacks gate and value rows; out = bf16(silu(gate)) * value.
-// A lane ends a CUTLASS main loop with columns 2 apart; both need 16 consecutive ones, so W's rows are loaded in a
-// permuted order (through each thread's iterator, no weight copy).
 
 #pragma once
 
@@ -24,7 +18,6 @@ namespace ui8e {
 
 enum Status : int { kOk = 0, kBadArgs = 1, kNoKernel = 2, kLaunchFailed = 5 };
 
-// 128 x 256 x 64 tile, 2 x 4 warps of 64 x 64, 3 stages
 constexpr int kMF = 4, kNF = 8, kNWM = 2, kNWN = 4, kKS = 64, kStages = 3;
 constexpr int kTM = kNWM * kMF * 16, kTN = kNWN * kNF * 8, kThreads = 32 * kNWM * kNWN;
 constexpr int kHead = 128;
@@ -52,7 +45,7 @@ CUTLASS_DEVICE float exp2_approx(float x) {
   return y;
 }
 
-// The stored W row at row s of tile tn: consecutive columns per lane (2 * kNF for qkv; kNF per half for swiglu).
+// Epilogues need 16 consecutive columns per lane, but a lane's are 2 apart: W's rows are loaded permuted (no copy).
 template <bool Swiglu>
 CUTLASS_DEVICE int stored_row(int s, int tn, int half) {
   const int w = s / (kNF * 8), f = (s >> 3) % kNF, t = (s >> 1) & 3, r = s & 1;
@@ -61,7 +54,6 @@ CUTLASS_DEVICE int stored_row(int s, int tn, int half) {
   return up * half + tn * (kTN / 2) + w * (kNF / 2) * 8 + t * kNF + (f % (kNF / 2)) * 2 + r;
 }
 
-// acc[m16 fragment][n8 fragment]: {row g: 2 columns, row g + 8: 2 columns} of tile (m0, tn)
 template <bool Swiglu>
 CUTLASS_DEVICE void mainloop(int (&acc)[kMF][kNF][4], const int8_t* A, const int8_t* W, int M, int N, int K, int m0,
                              int tn, char* shared) {
@@ -69,8 +61,7 @@ CUTLASS_DEVICE void mainloop(int (&acc)[kMF][kNF][4], const int8_t* A, const int
   using Map = typename Mma::IteratorB::ThreadMap;
   static_assert(kNF == 8 && Map::Delta::kStrided == 8 && Map::Iterations::kStrided == 4, "thread map");
   typename Mma::IteratorA::Params pa(int64_t{K});
-  // A thread loads rows s0, s0 + 8, s0 + 16, s0 + 24 of the permuted tile, stored 2 rows apart: its iterator walks with a
-  // quarter of the stride, from a start of its own.
+  // Steps of 8 are 2 stored rows apart: ldm = K / 4 (a quarter stride), with w0 rebasing it to this thread's first row.
   const int s0 = Map::initial_offset(tid).strided();
   const int64_t step = K / 4;
   typename Mma::IteratorB::Params pb(step);
@@ -99,7 +90,7 @@ struct Args {
   const int8_t *a, *w;
   const float *xs, *ws;
   uint16_t* out;
-  const float *norm, *cos, *sin;  // qkv: [2, 128] norm weights (Q, K); [M, 128] rope
+  const float *norm, *cos, *sin;
   int M, N, K;
   float eps;
 };
@@ -147,7 +138,7 @@ __global__ void qkv_kernel(Args p) {
   const int wm = warp % kNWM, wn = warp / kNWM, m0 = blockIdx.x * kTM, tn = blockIdx.y;
   int acc[kMF][kNF][4];
   mainloop<false>(acc, p.a, p.w, p.M, p.N, p.K, m0, tn, shared);
-  const int c0 = tn * kTN + wn * kNF * 8 + t * kNF * 2, part = p.N / 3;  // first of this lane's 16 columns
+  const int c0 = tn * kTN + wn * kNF * 8 + t * kNF * 2, part = p.N / 3;
   const bool is_v = c0 >= 2 * part, is_k = !is_v && c0 >= part;
   const int d0 = c0 & (kHead - 1);
   float ws[kNF][2];

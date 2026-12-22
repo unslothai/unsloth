@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 int8 ConvRot blocks with passes around the GEMMs fused into one kernel each (CUDA).
-
-Per block today: norm + modulation, rotate + quantise, Q / K / V and MLP GEMMs, RMSNorm + RoPE, attention, SwiGLU +
-rotate + quantise, two output GEMMs, residual. Each arrow between them is a bf16 tensor written and read back. Here:
-  * ``pre``: LayerNorm, modulation, rotation and act quant in one launch (compiled by NVRTC at load);
-  * ``qkv``: one GEMM for Q / K / V whose epilogue applies the RMSNorm and the RoPE (int8 GEMM wheel);
-  * ``gate``: the MLP input GEMM's epilogue applies SwiGLU (int8 GEMM wheel); the rotation + act quant pass stays.
-Weights are read as stored. Only batch 1, one modulation row per stream, no hooks / LoRA / mask; anything else runs
-today's path. ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` / ``..._QKV`` / ``..._GATE`` one."""
+"""FLUX.3 int8 ConvRot blocks with the passes around their GEMMs fused into kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off; ``..._PRE`` / ``..._QKV`` / ``..._GATE`` one lever."""
 
 from __future__ import annotations
 
@@ -28,13 +20,12 @@ _NS = "unsloth_studio"
 _OFF = ("0", "off", "false", "no")
 _EPS = 1e-6
 
-# {capability: levers measured to win there}
 ARCH: dict = {(8, 9): LEVERS}
-# levers whose kernel is built ahead of time (diffusion_int8_cutlass's library, from version 1.0.2): its export
+# levers whose kernels are exports of the int8 GEMM wheel (``pre`` compiles at load instead)
 _EXPORT = {"qkv": "ui8_qkv_rope", "gate": "ui8_swiglu"}
 
 CALLS = {name: [0] for name in LEVERS}
-_FAILED: set = set()  # (device index, lever)
+_FAILED: set = set()
 _LOCK = threading.Lock()
 
 
@@ -53,7 +44,6 @@ def _capability(index: int) -> tuple:
 
 @lru_cache(maxsize = 1)
 def _native() -> dict:
-    """{lever: bound export} of the int8 GEMM library; empty without it or with one older than these kernels."""
     import ctypes as c
     from . import diffusion_int8_cutlass as cut
 
@@ -71,7 +61,6 @@ def _native() -> dict:
 
 
 def levers(index: int) -> tuple:
-    """The levers this card runs."""
     table = ARCH.get(_capability(index)) or ()
     return tuple(
         v
@@ -112,7 +101,6 @@ def _launch_pre(like: Any, m: int, tensors: tuple, scalars: tuple) -> None:
 
 
 def _guarded(like: Any, lever: str, run: Any, reference: Any) -> Any:
-    """``run()`` on a card whose lever holds, else (or once a launch failed) the torch reference."""
     index = like.device.index if like.is_cuda else None
     if index is not None and lever in levers(index):
         try:
@@ -123,9 +111,6 @@ def _guarded(like: Any, lever: str, run: Any, reference: Any) -> Any:
                 raise
             _FAILED.add((index, lever))
     return reference()
-
-
-# ---- torch references: the fallback, the load-time check and the tests
 
 
 def _bf(x: Any) -> Any:
@@ -140,7 +125,7 @@ def _rotate(x: Any) -> Any:
 
 
 def _sums(codes: Any, weight: Any) -> Any:
-    """Exact integer products as fp32: float64 holds every partial sum."""
+    """Integer products summed in float64 (exact at these sizes), then cast to fp32."""
     return (codes.double() @ weight.double().T).float()
 
 
@@ -188,9 +173,6 @@ def gate_reference(codes: Any, xs: Any, w: Any, ws: Any) -> Any:
     y = _bf(_bf(_sums(codes, w) * xs[:, None]) * ws.float()[None])
     gate, value = y.chunk(2, dim = -1)
     return (_bf(gate * torch.sigmoid(gate)) * value).to(torch.bfloat16)
-
-
-# ---- op bodies
 
 
 def _pre(ctx: Any, x: Any, cmod: Any, mod: Any) -> tuple:
@@ -295,16 +277,12 @@ def bind_ops() -> None:
 _PRE_OP = _QKV_OP = _GATE_OP = None
 
 
-# ---- the block
-
-
 def _layers(block: Any) -> tuple:
     attn, ff = block.attn, block.ff
     return attn.to_q, attn.to_k, attn.to_v, ff.linear_in, ff.linear_out, attn.to_out[0]
 
 
 def _plain_rec(linear: Any) -> Optional[tuple]:
-    """A swapped rotated int8 Linear in torchao's fp32-scale form without a bias."""
     from . import diffusion_int8_gemm as gemm
 
     rec = gemm._swapped_rec(linear)
@@ -467,7 +445,7 @@ def install(transformer: Any, logger: Any = None) -> int:
 def try_install(transformer: Any, logger: Any = None) -> int:
     try:
         return install(transformer, logger)
-    except Exception as exc:  # noqa: BLE001 - optimisation only: today's kernels stay
+    except Exception as exc:  # noqa: BLE001
         uninstall(transformer)
         if logger is not None:
             logger.info("diffusion.flux3_step_kernels: not installed (%s)", exc)
@@ -492,7 +470,6 @@ def _check(
     lever: str,
     logger: Any = None,
 ) -> bool:
-    """The lever's kernels against their torch references on this card, once per process."""
     import torch
 
     key = (index, lever)
@@ -519,7 +496,7 @@ def _matches(dev: Any, lever: str) -> bool:
     import torch
 
     g = torch.Generator(device = dev).manual_seed(0)
-    m, d, n = 141, 1024 * 3, 13  # rows and text rows that end inside a tile
+    m, d, n = 141, 1024 * 3, 13
 
     def codes(rows, cols):
         return torch.randint(-128, 128, (rows, cols), dtype = torch.int8, device = dev, generator = g)
