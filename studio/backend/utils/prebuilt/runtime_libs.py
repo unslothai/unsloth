@@ -167,6 +167,7 @@ def cuda_search_path_without_wheels(
 ) -> Optional[str]:
     """Search path without the wheels' libcudart, if it hides a newer system one (#24867); else None."""
     library = os.path.join(binary_dir, "libggml-cuda.so")
+    # run.py's re-exec puts the wheel dirs on the inherited path too.
     inherited = ":".join(d for d in inherited.split(":") if d and not _WHEEL_LIB_DIR_RE.search(d))
     default = check_library_load(library, env)
     if default is None or default[0]:
