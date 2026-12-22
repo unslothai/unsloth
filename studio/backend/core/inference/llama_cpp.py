@@ -9128,6 +9128,73 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
+_IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
+_IMAGE_DETAIL_PROJECTORS = frozenset({"muse-glimmer", "muse-glimmer-1.5"})
+# (tokens, encoder MiB): llama-server's worst-case estimate, same for any quant; 4,096 is the publisher's max.
+_IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
+# Shared-memory GPUs stop here. Largest page on a Radeon 8060S: 11.6 s at 2,048 tokens, 29 s at 4,096.
+_IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
+_IMAGE_DETAIL_CTX_SHARE = 4
+_IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
+_MTMD_LIB_NAMES = (
+    "libmtmd.so.0",
+    "libmtmd.so.1",
+    "libmtmd.so",
+    "libmtmd.0.dylib",
+    "libmtmd.1.dylib",
+    "libmtmd.dylib",
+    "mtmd.dll",
+)
+
+
+def _build_caps_image_tokens(binary: Optional[str]) -> bool:
+    if _fitter_has_marker(binary, _IMAGE_CAP_MARKERS):
+        return True
+    front, _core = _llama_link_set(binary)
+    for path in front:
+        try:
+            named = _binary_scan.contains_each(path, [n.encode() for n in _MTMD_LIB_NAMES])
+            for name, hit in zip(_MTMD_LIB_NAMES, named):
+                lib = path.parent / name
+                if hit and lib.is_file():
+                    lib = lib.resolve()
+                    st = lib.stat()
+                    return _binary_has_any_marker(
+                        str(lib), st.st_mtime_ns, st.st_size, _IMAGE_CAP_MARKERS
+                    )
+        except OSError:
+            continue
+    return False
+
+
+def _image_detail_tokens(
+    projector_type: Optional[str],
+    mmproj_bytes: int,
+    slot_ctx: int,
+    *,
+    reserve_share: float,
+    shared_memory: bool = False,
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """Largest step whose encoder buffer fits the plan's reserve (else None), so the plan never changes."""
+    source = os.environ if env is None else env
+    raw = str(source.get(_IMAGE_DETAIL_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no", "none"):
+        return None
+    if (projector_type or "").strip().lower() not in _IMAGE_DETAIL_PROJECTORS:
+        return None
+    if extra_args_image_max_tokens(extra_args, env) or extra_args_image_min_tokens(extra_args, env):
+        return None
+    reserve_mib = max(0, int(mmproj_bytes)) * reserve_share / (1024 * 1024)
+    for tokens, buffer_mib in _IMAGE_DETAIL_STEPS:
+        if shared_memory and tokens > _IMAGE_DETAIL_SHARED_MEMORY_MAX:
+            continue
+        if buffer_mib <= reserve_mib and tokens * _IMAGE_DETAIL_CTX_SHARE <= slot_ctx:
+            return tokens
+    return None
+
+
 def _mmproj_sibling_stem(name: str) -> str:
     stem = Path(name).name.lower()
     if stem.endswith(".gguf"):
@@ -51586,9 +51653,47 @@ class LlamaCppBackend:
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
 
+                # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
+                _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
+                    # Only a planned GPU load: --fit or no flash attention would grow the encoder buffer.
+                    _image_tokens = (
+                        _image_detail_tokens(
+                            self._mmproj_projector_type,
+                            mmproj_size,
+                            effective_ctx // max(1, n_parallel or 1),
+                            reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
+                            shared_memory = any(
+                                _idx in _integrated_gpus
+                                or _idx in _shared_pool_gpus
+                                or _idx in _shared_gpu_ids
+                                or _idx in self._integrated_cuda_gpu_ids()
+                                or self._amd_apu_wants_unified_memory([_idx])
+                                for _idx, _free in gpus
+                                if gpu_indices is None or _idx in gpu_indices
+                            ),
+                            extra_args = extra_args,
+                        )
+                        if gpus
+                        and not use_fit
+                        and not _mmproj_cpu_pinned
+                        and planned_flash_attn
+                        and gpu_memory_mode != "manual"
+                        and not is_vulkan_backend
+                        and _resolved_mmproj_offload(extra_args, os.environ) is not False
+                        else None
+                    )
+                    if _image_tokens and _build_caps_image_tokens(binary):
+                        _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
+                        cmd.extend(_image_detail_flags)
+                        logger.info(
+                            "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
+                            "llama.cpp's lower default).",
+                            _image_tokens,
+                            _IMAGE_DETAIL_ENV,
+                        )
                     # Projector ignores --gpu-layers: pin to CPU; emit after extras, last wins.
                     if _mmproj_cpu_pinned:
                         _pv_mmproj_cpu_pin = ["--no-mmproj-offload"]
@@ -53499,6 +53604,7 @@ class LlamaCppBackend:
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
+                        run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
                         run_cmd = self._drop_managed_lazy_mode(
                             run_cmd, label.lstrip("-") or "retry"
@@ -54870,7 +54976,7 @@ class LlamaCppBackend:
                                 self._llama_log_path,
                             )
                             # The fit's --load-mode none rested on a proof that just failed; drop only Unsloth's own tokens.
-                            _run = list(run_cmd)
+                            _run = _without_subsequence(run_cmd, _image_detail_flags)
                             if "--fit" in _run:
                                 _run[_run.index("--fit") + 1] = "on"
                             if self._mixed_split_flags:
@@ -68584,12 +68690,16 @@ _FITTER_MARKERS = (
     *_FIT_MEASURES_BORROWED_DRAFT_MARKERS,
     *_INKLING_LOOP_FIT_MARKERS,
     b"draft shares compute buffers with target",
+    *_IMAGE_CAP_MARKERS,
 )
 _LINKED_LIB_MARKERS = tuple(
-    n.encode() for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES) for n in names
+    n.encode()
+    for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES, _MTMD_LIB_NAMES)
+    for n in names
 )
 for _globs in (("llama-server", "llama-server.exe"), _LLAMA_SERVER_IMPL_LIB_NAMES):
     _binary_scan.register(_globs, *_FITTER_MARKERS, *_LINKED_LIB_MARKERS)
+_binary_scan.register(_MTMD_LIB_NAMES, *_IMAGE_CAP_MARKERS)
 # A static build carries libllama's code in the server itself.
 _binary_scan.register(
     ("llama-server", "llama-server.exe"),

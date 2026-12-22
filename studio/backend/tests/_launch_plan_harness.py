@@ -356,6 +356,11 @@ PROFILES = {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
     },
     # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
+    # Picture-cap cells: image_cap_lib fakes a build with the lower default picture cap.
+    "px_lib": {"image_cap_lib": True},
+    "px_lib_off": {"image_cap_lib": True, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
+    "px_lib_user": {"image_cap_lib": True, "extra_args": ("--image-max-tokens", "1500")},
+    "px_lib_txt": {"image_cap_lib": True, "disable_vision": True},
     "mmsib_off": {"env": {"UNSLOTH_MMPROJ_SMALL_SIBLING": "0"}},
     "mmsib_noq4": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",)},
     "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
@@ -380,6 +385,8 @@ PROFILES["spark_win_mmap_off"] = {
     **PROFILES["spark_win"],
     "env": {"UNSLOTH_WINDOWS_IGPU_SPILL_MMAP": "0"},
 }
+PROFILES["gb10_px"] = {**PROFILES["gb10_linux"], "image_cap_lib": True}
+PROFILES["gb10_px_off"] = {**PROFILES["gb10_px"], "env": {"UNSLOTH_IMAGE_DETAIL": "0"}}
 PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
@@ -663,6 +670,12 @@ def cells(full = None):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for vram in (12, 16, 24, 32, 48):
+        for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
+            add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("cuda-linux", "qwen38_27b_q4kxl", 32, 4, 64, "px_lib")
+    for profile in ("gb10_px", "gb10_px_off"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -1911,6 +1924,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):
+        L._build_caps_image_tokens = lambda *_a, **_k: True
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -2057,6 +2072,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if flag(a, "--image-max-tokens"):
+        parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):
         parts.append("kvr=%s" % flag(a, "--kv-resident"))
     if spec.startswith("dspark") and isinstance(flag(a, "-md", "--model-draft"), str):
