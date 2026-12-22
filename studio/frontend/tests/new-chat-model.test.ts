@@ -19,6 +19,7 @@ const {
   isOnNewChatModel,
   noteLoadedModelForNewChat,
   readLoadedStatus,
+  trackNewChatModelEject,
   useChatRuntimeStore,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
@@ -209,6 +210,38 @@ test("a saved chat's pick that lands in New chat leaves it off its own model unt
   store().setCheckpoint(LOCAL, "Q4_K_M");
   store().setCheckpoint(LOCAL, "Q8_0");
   assert.equal(isOnNewChatModel(store()), true);
+});
+
+test("ejecting one quant leaves New chat on the other", () => {
+  const loaded = (...quants: string[]) =>
+    useChatRuntimeStore.setState({
+      loadedModels: quants.map((quant) => ({
+        id: LOCAL,
+        quant,
+        checkpoint: quants.length > 1 ? `${LOCAL}:${quant}` : LOCAL,
+      })) as ReturnType<typeof store>["loadedModels"],
+    });
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  openSavedChat();
+  store().setCheckpoint(CLOUD, null);
+
+  loaded("Q4_K_M", "Q8_0");
+  let ejected = trackNewChatModelEject();
+  loaded("Q4_K_M");
+  ejected([`${LOCAL}:Q8_0`, LOCAL]);
+  assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
+
+  loaded("Q4_K_M", "Q8_0");
+  ejected = trackNewChatModelEject();
+  ejected([`${LOCAL}:Q4_K_M`, LOCAL]);
+  assert.deepEqual(store().newChatModel, NONE);
+
+  leaveSavedChat();
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  loaded("Q4_K_M");
+  trackNewChatModelEject()([LOCAL]);
+  assert.deepEqual(store().newChatModel, NONE);
+  useChatRuntimeStore.setState({ loadedModels: [] });
 });
 
 test("a local model does not keep the cloud model's hosted tools", () => {

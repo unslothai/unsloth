@@ -78,7 +78,9 @@ import {
   getPresetSource,
 } from "../presets/preset-policy";
 import {
+  modelIdsMatch,
   normalizeModelIdentity,
+  servedCheckpoint,
   withoutNamedQuant,
 } from "../../hub/lib/model-identity";
 import { normalizePresetLoadConfig } from "../presets/preset-load-config";
@@ -8687,6 +8689,23 @@ export function forgetNewChatModel(gone: (modelId: string) => boolean = () => tr
   if (!(modelId && gone(modelId))) return;
   if (isExternalModelId(modelId)) saveLastExternalCheckpoint(null);
   useChatRuntimeStore.setState({ newChatModel: NO_NEW_CHAT_MODEL });
+}
+
+/** Call before an eject and its result after: unloading one quant renames the other. */
+export function trackNewChatModelEject(): (ejected: readonly string[]) => void {
+  const { loadedModels, newChatModel } = useChatRuntimeStore.getState();
+  const { modelId, ggufVariant } = newChatModel;
+  const served = servedCheckpoint(loadedModels, modelId, ggufVariant);
+  const copies = loadedModels.filter((m) =>
+    modelIdsMatch(withoutNamedQuant(m.checkpoint ?? m.id, m.quant), modelId),
+  );
+  return (ejected) =>
+    forgetNewChatModel(
+      (id) =>
+        id === modelId &&
+        !isExternalModelId(id) &&
+        ejected.some((name) => (copies.length > 1 ? name === served : modelIdsMatch(id, name))),
+    );
 }
 
 /** Forget the live and remembered picker selections when their connection was removed. */

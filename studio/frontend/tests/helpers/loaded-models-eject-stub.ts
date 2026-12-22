@@ -106,8 +106,10 @@ export function requestScopedLocalPromptQueueStop(threadIds: string[]) {
 export const useChatRuntimeStore = {
   getState: () => ({ params: { checkpoint: null }, clearCheckpoint() {} }),
 };
-export function forgetNewChatModel(gone: (modelId: string) => boolean) {
-  if (gone(state.newChatModel)) state.newChatModel = "";
+export function trackNewChatModelEject() {
+  return (ejected: readonly string[]) => {
+    if (ejected.includes(state.newChatModel)) state.newChatModel = "";
+  };
 }
 
 export async function getDiffusionStatus() {
