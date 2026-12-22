@@ -21,7 +21,6 @@ import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
 import { externalModelLabel } from "../lib/external-model-label";
-import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { minPSamplingPayload } from "../lib/min-p-policy";
 import {
   createMinPRecoveryGuard,
@@ -300,6 +299,8 @@ import {
   resolveExternalRouting,
 } from "../utils/chat-title";
 import {
+  committedReasoningBudget,
+  loadedModelState,
   reasoningCapsFromLoad,
   resolveInferenceCheckpointId,
   tryAdoptServerActiveModel,
@@ -357,9 +358,7 @@ import {
   type PendingImageEditReference,
   type RagAutoInject,
   GPU_LAYERS_AUTO,
-  loadedGpuMemoryFields,
   reconcilePersistedGpuIds,
-  resolveLoadedSpeculativeSettings,
   resolveSpeculativeSettingsForLoad,
   persistGpuMemoryModeOnLoad,
   resolvePreserveThinkingOnLoad,
@@ -3072,6 +3071,10 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "activeLoadId",
   "activeGgufVariant",
   "activeModelIsLocal",
+  "loadedEngine",
+  "loadedEnginePrecision",
+  "loadedEngineParallelism",
+  "loadedEngineLaunch",
   "loadedContextLength",
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
@@ -4428,47 +4431,13 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         const committedNUbatch =
           (loadResp.is_diffusion ?? false) ? null : (config.nUbatch ?? null);
         useChatRuntimeStore.setState({
-          ...loadedContextFields(loadResp),
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget:
-            (loadResp.is_diffusion ?? false)
-              ? -1
-              : (loadResp.reasoning_budget ?? config.reasoningBudget),
-          loadedReasoningBudget:
-            (loadResp.is_diffusion ?? false)
-              ? -1
-              : (loadResp.reasoning_budget ?? config.reasoningBudget),
-          reasoningBudgetMessage:
-            (loadResp.is_diffusion ?? false)
-              ? ""
-              : (loadResp.reasoning_budget_message ??
-                config.reasoningBudgetMessage),
-          loadedReasoningBudgetMessage:
-            (loadResp.is_diffusion ?? false)
-              ? ""
-              : (loadResp.reasoning_budget_message ??
-                config.reasoningBudgetMessage),
-          loadedReasoningBudgetRequested: loadResp.is_diffusion
-            ? -1
-            : (loadResp.requested_reasoning_budget ?? config.reasoningBudget),
-          loadedReasoningBudgetMessageRequested: loadResp.is_diffusion
-            ? ""
-            : (loadResp.requested_reasoning_budget_message ?? config.reasoningBudgetMessage),
+          ...committedReasoningBudget(loadResp, config),
           nBatch: committedNBatch,
           loadedNBatch: committedNBatch,
           nUbatch: committedNUbatch,
@@ -4479,56 +4448,24 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             loadResp.requested_llama_extra_args !== undefined
               ? (loadResp.requested_llama_extra_args ?? [])
               : (resolvedExtraArgs ?? null),
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
-          // A stale true would hide Vision over a loaded projector and be sent on next Apply.
-          disableVision: loadResp.disable_vision ?? false,
-          loadedVisionDisabledByUser: loadResp.vision_disabled_by_user ?? false,
-          ...loadedGpuMemoryFields(loadResp),
-          loadedCustomContextLength: keepCustomCtx,
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
-          // Same value as the baseline above, so the control opens undirtied.
+          // One value for both, so the control opens undirtied.
           customContextLength: keepCustomCtx,
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
-          ...resolveLoadedSpeculativeSettings(loadResp),
+          loadedCustomContextLength: keepCustomCtx,
         });
       } else {
         // An MLX load applied the remembered settings, so mirror them; other loads reset.
         const mlx = candidateIsMlx && !(loadResp.is_diffusion ?? false);
-        const budget = mlx ? (loadResp.reasoning_budget ?? config.reasoningBudget ?? -1) : -1;
-        const budgetMessage = mlx
-          ? (loadResp.reasoning_budget_message ?? config.reasoningBudgetMessage ?? "")
-          : "";
         const nBatch = mlx ? (config.nBatch ?? null) : null;
         const nUbatch = mlx ? (config.nUbatch ?? null) : null;
         useChatRuntimeStore.setState({
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget: budget,
-          loadedReasoningBudget: budget,
-          loadedReasoningBudgetRequested: budget,
-          reasoningBudgetMessage: budgetMessage,
-          loadedReasoningBudgetMessage: budgetMessage,
-          loadedReasoningBudgetMessageRequested: budgetMessage,
+          ...committedReasoningBudget(loadResp, mlx ? config : null),
           nBatch,
           loadedNBatch: nBatch,
           nUbatch,
@@ -4536,29 +4473,15 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...(mlx ? committedMlxServerTuningState(config) : clearedServerTuningState()),
           // Clear the baseline so a rollback to this model does not resend a GGUF's arguments.
           loadedLlamaExtraArgs: null,
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
           // Safetensors loads have no projector; a stale true would carry to the next model.
           disableVision: mlx ? (loadResp.disable_vision ?? false) : false,
-          loadedVisionDisabledByUser:
-            loadResp.vision_disabled_by_user ?? false,
-          // Non-GGUF response: clears any stale GPU baseline a prior manual-GPU GGUF load left.
-          ...loadedGpuMemoryFields(loadResp),
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
           // Clear the previous model's serving state, but keep this model's own pin.
           customContextLength: autoLoadPin,
           loadedCustomContextLength: autoLoadPin,
-          ...loadedContextFields(loadResp),
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,
-          ...resolveLoadedSpeculativeSettings(loadResp),
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
         });
       }
       if (!(loadResp.is_lora ?? false) && missedNote === null) {
@@ -4866,50 +4789,19 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           is_gguf: loadResp.is_gguf ?? true,
         });
         useChatRuntimeStore.setState({
-          ...loadedContextFields(loadResp),
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           // n_parallel was omitted, so a staged override would look applied and be re-sent.
           nParallel: null,
           loadedNParallel: null,
-          reasoningBudget: -1,
-          loadedReasoningBudget: -1,
-          loadedReasoningBudgetRequested: -1,
-          reasoningBudgetMessage: "",
-          loadedReasoningBudgetMessage: "",
-          loadedReasoningBudgetMessageRequested: "",
+          ...committedReasoningBudget(loadResp, null),
           nBatch: null,
           loadedNBatch: null,
           nUbatch: null,
           loadedNUbatch: null,
           ...clearedServerTuningState(),
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
-          // The request above omits disable_vision, so the echo is what the load ran with.
-          disableVision: loadResp.disable_vision ?? false,
-          loadedVisionDisabledByUser:
-            loadResp.vision_disabled_by_user ?? false,
-          ...loadedGpuMemoryFields(loadResp),
-          // Drives the GPU Memory controls' diffusion gate; set on every load path so the gate cannot read stale.
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: null,
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
-          ...resolveLoadedSpeculativeSettings(loadResp),
         });
         if (rememberedMiss.current === null) {
           recordLastLocalModelLoad({
