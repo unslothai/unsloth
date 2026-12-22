@@ -102,7 +102,8 @@ test("an image picked during a run takes the stage from the live preview until t
     page,
     /pickedDuringRun &&\s*pickReleased\(\{\s*statusKnown: generateProbed && imageQueue\.polled,\s*generating: busy === "generating",\s*queueBusy: queueBusy\(imageQueue\.jobs\),/,
   );
-  assert.ok(page.includes("if (res.images[0] && !pickedDuringRunRef.current) setSelectedId(res.images[0].id);"));
+  assert.match(page, /const archived = await setGalleryImageFlags\(id, \{ archived: true \}\);[\s\S]{0,180}pendingGallery\.current\?\.remove\(id, archived\)/);
+  assert.ok(page.includes("if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);"));
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) refreshLoadedGallery();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
   const refresh = between(page, "const refreshLoadedGallery = useCallback(() => {", "}, [loadGallery, resyncWindow]);");

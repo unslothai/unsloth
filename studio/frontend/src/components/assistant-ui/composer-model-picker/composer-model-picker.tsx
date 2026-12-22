@@ -3515,20 +3515,21 @@ export function ComposerModelPicker({
     },
   });
   // No thinking controls: nothing to collapse to, whatever the quants.
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const noThinking =
-    !(pane || modelLoading) &&
-    !(
-      reasoning.supportsReasoning ||
-      reasoning.supportsPreserve ||
-      reasoning.supportsFast
-    );
+    !modelLoading &&
+    !(pane
+      ? ownsReasoning && reasoning.supportsReasoning
+      : reasoning.supportsReasoning ||
+        reasoning.supportsPreserve ||
+        reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
-  // Stored, so the next pick does not load into the collapsed view.
+  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
-    if (noThinking && !expanded) {
+    if (!pane && noThinking && !expanded) {
       setExpanded(true);
     }
-  }, [noThinking, expanded, setExpanded]);
+  }, [pane, noThinking, expanded, setExpanded]);
   useAnimatedListHeight(listEl);
 
   const resetView = useCallback(() => {
@@ -3559,7 +3560,7 @@ export function ComposerModelPicker({
   // Runs once the load settles, when the store holds the new model's reasoning.
   const closeIfNoThinking = useRef(() => {});
   closeIfNoThinking.current = () => {
-    if (noThinking) {
+    if (!pane && noThinking) {
       setOpen(false);
     }
   };
@@ -4359,7 +4360,6 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const showEffort =
     ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =

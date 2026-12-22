@@ -240,11 +240,28 @@ def test_row_reads_the_switch_in_libllama():
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
 
 
-def test_lending_launch_drops_studios_shared_compute_buffers(tmp_path, monkeypatch):
+def test_lending_launch_turns_studios_shared_compute_buffers_off(tmp_path, monkeypatch):
     # llama.cpp turns lending off under LLAMA_SHARE_COMPUTE_BUFFERS=1 ("shared compute buffers ... are not audited").
     monkeypatch.delenv(SHARE, raising = False)
     done, env = _run(_build(tmp_path), G12, env = {SHARE: "1", "PATH": "/usr/bin"})
-    assert done == [ENV] and env == {ENV: "20480", "PATH": "/usr/bin"}
+    assert done == [ENV] and env == {ENV: "20480", SHARE: "0", "PATH": "/usr/bin"}
+
+
+def test_lending_launch_opts_out_of_the_shared_by_default_builds(tmp_path, monkeypatch):
+    # llama.cpp v1.2.0 shares the draft's compute buffers when the variable is unset, which the =1 check cannot see.
+    monkeypatch.delenv(SHARE, raising = False)
+    binary = _build(tmp_path)
+    for arch, args, free in (
+        ("gemma4", G12, FREE12),
+        ("inkling2", I12, FREE12),
+        ("gemma4", G16, FREE16),
+        ("qwen4exp", Q16, FREE16),
+    ):
+        done, env = _run(binary, args, arch = arch, free = free)
+        assert done == [ENV] and env == {ENV: "20480", SHARE: "0"}, (arch, free)
+    # No lending, no opt-out: every other launch keeps the build's default.
+    done, env = _run(binary, G12, free = (14500,))
+    assert done == [] and env == {}
 
 
 def test_users_shared_compute_buffers_keep_lending_off(tmp_path, monkeypatch):
@@ -285,13 +302,14 @@ def test_spawn_env_drops_shared_buffers_on_a_copy(tmp_path, monkeypatch):
     cmd = [_build(tmp_path), "-m", "m.gguf", *G12]
     out = _backend()._pin_opt_in_spawn_env(cmd, base, (0,))
     assert base == {"PATH": "/usr/bin", SHARE: "1"}
-    assert out is not None and out[ENV] == "20480" and SHARE not in out
+    assert out is not None and out[ENV] == "20480" and out[SHARE] == "0"
 
 
 def test_row_drops_only_the_shared_buffers_switch():
     row = next(r for r in lc._PIN_OPT_INS if r.env == ENV)
     assert row.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
-    assert all(r.drops == () for r in lc._PIN_OPT_INS if r.env != ENV)
+    assert row.sets == ((SHARE, "0"),)
+    assert all(r.drops == r.sets == () for r in lc._PIN_OPT_INS if r.env != ENV)
 
 
 # The 16 GB class: Studio's Auto plans on the RX 9060 XT (STUDIO_g26 / STUDIO_c16 of the measurement); the RTX 5060 Ti
@@ -383,7 +401,7 @@ def test_rocm_16gb_lending_drops_studios_shared_buffers(tmp_path, monkeypatch, a
     done, env = _run(
         _build(tmp_path), args, env = {SHARE: "1"}, arch = arch, backend = "rocm", free = FREE16
     )
-    assert done == [ENV] and env == {ENV: "20480"}
+    assert done == [ENV] and env == {ENV: "20480", SHARE: "0"}
 
 
 def test_rocm_16gb_users_shared_buffers_keep_lending_off(tmp_path, monkeypatch):
@@ -402,7 +420,7 @@ def test_rocm_16gb_spawn_env(tmp_path, monkeypatch):
         cmd = [binary, "-m", "m.gguf", *args]
         out = _backend(arch, gpu = "rocm", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,))
         assert base == {"PATH": "/usr/bin", SHARE: "1"}
-        assert out is not None and out[ENV] == "20480" and SHARE not in out, arch
+        assert out is not None and out[ENV] == "20480" and out[SHARE] == "0", arch
         assert (
             _backend(arch, gpu = "vulkan", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,)) is None
         )
@@ -417,6 +435,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     for r in rows:
         assert r.switch == SWITCH and r.value == "20480" and r.single_gpu
         assert r.when is lc._kv_lend_launch and r.drops == ((SHARE, "1"),)
+        assert r.sets == ((SHARE, "0"),)
         assert r.free_mib is not None and r.backends
     idx = [r for r in rows if "qwen4exp" in r.archs]
     assert len(idx) == 1 and idx[0].markers == (lc._KV_LEND_HYBRID_IDX_MARKER,)

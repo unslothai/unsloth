@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from core.inference.generation_ticket import bind_generation_cancel
+from core.inference.generation_ticket import bind_generation_cancel, generation_lock
 from loggers import get_logger
 from utils.account_context import current_account_id
 
@@ -675,7 +675,7 @@ class RoutedMlxEngine:
         from core.inference.diffusion_memory import UnifiedMemoryShortfallError
 
         expected = kwargs.pop("expected_load", None)
-        with self._route_lock:
+        with generation_lock(self._route_lock):
             with self._lock:
                 epoch = self._epoch
             mlx, diffusers = self._mlx(), self._diffusers()

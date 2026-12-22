@@ -1264,8 +1264,6 @@ export const id = {
     },
     navigation: {
       newChat: "Chat baru",
-      returnToChat: "Kembali ke Chat",
-      returnToChats: "Kembali ke {count} Chat",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
       chatUnread: "Belum dibaca",
@@ -1563,6 +1561,7 @@ export const id = {
       custom: "Aplikasi khusus",
       add: "Tambah",
       manageApps: "Kelola aplikasi terhubung",
+      moreAppsOn: "Aplikasi aktif lainnya ({count})",
       connect: "Hubungkan",
       signIn: "Masuk",
       signOut: "Keluar",
@@ -4604,6 +4603,11 @@ export const id = {
       requestUsage: {
         label: "Laporkan penggunaan token",
         description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
+      remoteToolsOnly: {
+        label: "Jangan pernah jalankan alat di komputer ini",
+        description:
+          "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",
@@ -8426,6 +8430,8 @@ export const id = {
     previous: "Sebelumnya",
     next: "Berikutnya",
     scrollToBottom: "Gulir ke bawah",
+    newRepliesOne: "1 balasan baru",
+    newRepliesMany: "{count} balasan baru",
     cancelled: "Dibatalkan.",
     continuingAutomatically: "Melanjutkan secara otomatis.",
     forkedFrom: "Dicabangkan dari {title}",
