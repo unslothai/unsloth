@@ -4336,7 +4336,7 @@ class ChatMessageProtectedError(RuntimeError):
 
 
 class ChatMessagesMissingError(RuntimeError):
-    """Raised when a save leaves out, as stored already, a message the thread does not hold."""
+    """Raised when a save omits an already-stored message the thread lacks."""
 
 
 class CorruptSettingsError(RuntimeError):
@@ -5553,7 +5553,6 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        # The client may resend the whole thread: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )

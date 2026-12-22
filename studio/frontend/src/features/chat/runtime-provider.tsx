@@ -3268,7 +3268,7 @@ function useStudioRuntimeAdapters(
             parentId,
             message: toThreadMessage(record),
           }));
-          // A parent worked out here is not stored yet: the next save writes it.
+          // A parent link worked out here is not stored yet: the next save writes it.
           noteMessagesStored(
             remoteId,
             messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),

@@ -1844,7 +1844,7 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
-    /** Messages left out because they are saved already; the backend refuses the save if it lacks one. */
+    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {

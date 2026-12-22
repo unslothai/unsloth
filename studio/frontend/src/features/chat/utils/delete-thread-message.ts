@@ -127,7 +127,7 @@ async function withStoredResearchMessages(
   return reconcileServerManagedMessages(records, stored);
 }
 
-/** The chat and parent each message was last saved under. Objects are replaced, never mutated, so one found here needs no upload. */
+/** Chat and parent each message was last saved under. Messages are replaced, never mutated, so a hit needs no upload. */
 const savedUnder = new WeakMap<ThreadMessage, string>();
 const saveWhole = new Set<string>();
 
@@ -168,7 +168,6 @@ export async function syncExportedRepositoryToBackend(
     );
     const sent = new Set(items);
     const reconciled = await withStoredResearchMessages(remoteId, records, exp.messages);
-    // A temporary chat's save writes nothing.
     const written = !isThreadIncognito(remoteId);
     await syncStoredChatMessages(
       remoteId,

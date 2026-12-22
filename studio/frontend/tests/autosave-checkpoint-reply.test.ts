@@ -229,7 +229,6 @@ test("a reply the server ran is read back alone, with the rest of the chat left 
   assert.deepEqual(h.reads, ["a1", "u1"]);
   assert.deepEqual([h.sent()[0], h.synced[0][0].content, h.leftOut[0]], [["a1"], "stored a1", ["u0", "a0", "u1"]]);
 
-  // An edited prompt of an older reply is the server's too.
   const prompt = { ...exp.messages[0].message };
   await h.sync("remote-1", { ...exp, messages: [{ parentId: null, message: prompt }, ...exp.messages.slice(1)] });
   assert.deepEqual(h.reads.slice(2), ["a0", "u0"]);
