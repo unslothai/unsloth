@@ -187,8 +187,6 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
-    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_on": the user's switch, "_on_nofix": without the
-    # device-lookup share.
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
     "hip_cpu_miss_lib_on_nofix": {
         "pin_oi_lib": True,
@@ -1873,7 +1871,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        # Even a host the CUDA rule accepts stays off on ROCm.
         L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env

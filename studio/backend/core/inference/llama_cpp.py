@@ -13247,8 +13247,7 @@ def _moe_cpu_miss_link_gbps(
     return values.pop() if len(values) == 1 else None
 
 
-# ROCm CPU misses (unslothai/llama.cpp#799), opt-in: on an RX 9060 XT behind a PCIe 3 slot Qwen4 UD-IQ3_XXS decodes 11 to
-# 19% slower with them.
+# Opt-in ROCm CPU misses (unslothai/llama.cpp#799): Qwen4 UD-IQ3_XXS decodes 11-19% slower on an RX 9060 XT (PCIe 3).
 _HIP_CPU_EXPERTS_ENV = "GGML_HIP_CPU_EXPERTS"
 _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV = "LLAMA_MOE_CPU_MISS_DEV_SHARE"
 # Every string #799 adds: a build missing any one predates the fix (without DEV_SHARE a full cache freezes).
