@@ -407,7 +407,6 @@ PROFILES["gfx1151_vk_off"] = {
 }
 # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
 # --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
-# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
 PROFILES["gfx1151_hip"] = {
     "card": "AMD Radeon(TM) 8060S Graphics",
     "total_mib": 100575,
@@ -1924,10 +1923,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
-        L._lib_reads_env = (
-            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
-            or _hc_reads(d, g, name, *a, **k)
-        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in (
+            "GGML_HIP_HC_PROMPT_FUSE",
+            "GGML_CUDA_MOE_REDUCE_COL_GRID",
+        ) or _hc_reads(d, g, name, *a, **k)
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):

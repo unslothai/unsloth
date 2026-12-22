@@ -14021,6 +14021,7 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 XT": "gfx1201",
     "AMD Radeon RX 9070": "gfx1201",
     "AMD Radeon RX 9070 GRE": "gfx1201",
+    "AMD Radeon RX 9060 XT": "gfx1200",
 }
 _HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
 
@@ -14650,6 +14651,8 @@ class _PinOptIn:
     cpu_types: frozenset = frozenset()
     # ggml types at least one MoE expert tensor must have; =on never lifts it
     expert_cpu_types: frozenset = frozenset()
+    # each role needs an expert tensor of these types within one layer; =on never lifts it
+    expert_layer_types: tuple = ()
     # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
     # target layers on the CPU (not merely -ot exps=CPU); =on never lifts it
@@ -14662,6 +14665,7 @@ class _PinOptIn:
     sets: tuple = ()
     # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
+    hip_archs: frozenset = frozenset()
     # byte strings none of the ``globs`` libraries may contain (a build with the fix); =on never lifts it
     absent: tuple = ()
 
@@ -14679,11 +14683,14 @@ _GGML_CPU_FP4_LIB_GLOBS = ("libggml-cpu*.so*", "ggml-cpu*.dll", "llama-server")
 
 
 @functools.lru_cache(maxsize = 64)
-def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[frozenset, frozenset]":
+def _gguf_file_weight_types(
+    path: str, _size: int, _mtime_ns: int
+) -> "tuple[frozenset, frozenset, frozenset]":
     from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
     experts: set = set()
     other: set = set()
+    layers: set = set()
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
             raise ValueError(f"not a GGUF v2+ file: {path}")
@@ -14696,22 +14703,27 @@ def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[fro
             f.seek(8 * struct.unpack("<I", f.read(4))[0], 1)
             ggml_type, _offset = struct.unpack("<IQ", f.read(12))
             block = _BLOCK_RE.match(name)
-            (experts if block and _MOE_EXPERT_RE.match(block.group(2)) else other).add(ggml_type)
-    return frozenset(experts), frozenset(other)
+            expert = _MOE_EXPERT_RE.match(block.group(2)) if block else None
+            (experts if expert else other).add(ggml_type)
+            if expert:
+                layers.add((int(block.group(1)), expert.group(1), ggml_type))
+    return frozenset(experts), frozenset(other), frozenset(layers)
+
+
+def _gguf_shard_weight_types(model_path: str) -> list:
+    """Per shard of a split; a missing shard raises, which keeps the row closed."""
+    from core.inference.offload_layout import split_shard_paths
+
+    parts = []
+    for path in split_shard_paths(model_path) or [model_path]:
+        st = os.stat(path)
+        parts.append(_gguf_file_weight_types(str(path), st.st_size, st.st_mtime_ns))
+    return parts
 
 
 def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
-    """Over every shard of a split; a missing shard raises, so the row stays closed."""
-    from core.inference.offload_layout import split_shard_paths
-
-    experts: frozenset = frozenset()
-    other: frozenset = frozenset()
-    for path in split_shard_paths(model_path) or [model_path]:
-        st = os.stat(path)
-        part_experts, part_other = _gguf_file_weight_types(str(path), st.st_size, st.st_mtime_ns)
-        experts |= part_experts
-        other |= part_other
-    return experts, other
+    parts = _gguf_shard_weight_types(model_path)
+    return frozenset().union(*(p[0] for p in parts)), frozenset().union(*(p[1] for p in parts))
 
 
 _LOOP_ARCH = "inkling2_loop"
@@ -14795,6 +14807,19 @@ def _model_has_expert_weight_types(
     if not model:
         return False
     return bool(types & _gguf_weight_types(model)[0])
+
+
+def _model_has_expert_layer_types(
+    cmd: Sequence[str], env: Mapping[str, str], roles: Sequence["tuple[str, frozenset]"]
+) -> bool:
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    layers = frozenset().union(*(p[2] for p in _gguf_shard_weight_types(model)))
+    return any(
+        all(any((block, role, t) in layers for t in types) for role, types in roles)
+        for block in {layer[0] for layer in layers}
+    )
 
 
 _GGML_TYPE_MXFP4 = 39
@@ -14998,6 +15023,8 @@ def _linux_amd_x86() -> bool:
 
 _GGML_TYPE_Q5_1 = 7
 _GGML_TYPE_Q4_K = 12
+_GGML_TYPE_Q5_K = 13
+_GGML_TYPE_Q6_K = 14
 
 
 @functools.lru_cache(maxsize = 1)
@@ -15221,7 +15248,7 @@ _PIN_OPT_INS = (
         when = _moe_cache_on,
         gpu_only = True,
     ),
-    # llama.cpp#801: the pin refuses direct I/O.
+    # llama.cpp#801: the pin refuses direct I/O and skips layers with other expert types.
     _PinOptIn(
         "LLAMA_HIP_PROMPT_DOWN_DMA",
         "UNSLOTH_HIP_PROMPT_DOWN_DMA",
@@ -15229,6 +15256,54 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
         when = _moe_cache_no_direct_io,
+        expert_layer_types = (
+            ("up", frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K})),
+            ("gate", frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K})),
+            ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
+        ),
+    ),
+    # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
+    _PinOptIn(
+        "GGML_HIP_MMVQ_MULTI",
+        "UNSLOTH_HIP_MMVQ_MULTI",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS | _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_HIP_MMVQ_DENSE_UNROLL",
+        "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS | _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_HIP_MMVQ_DENSE_UNROLL",
+        "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1200"}),
+    ),
+    _PinOptIn(
+        "GGML_CUDA_MOE_REDUCE_COL_GRID",
+        "UNSLOTH_MOE_REDUCE_COL_GRID",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
+        hip_archs = frozenset({"gfx1151"}),
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
@@ -15341,10 +15416,11 @@ def _pin_opt_in_env(
     rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
     weights_on_cpu: Union[bool, Callable[[], bool]] = False,
     gpu_free_mib: Optional[Sequence[int]] = None,
+    hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend`` and ``weights_on_cpu`` may be callables: each runs lazily, at most once."""
+    ``backend``, ``weights_on_cpu`` and ``hip_arch`` may be callables, evaluated lazily."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []
@@ -15400,6 +15476,10 @@ def _pin_opt_in_env(
                 continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
+            if switch != "on" and row.hip_archs:
+                gfx = hip_arch() if callable(hip_arch) else hip_arch
+                if str(gfx or "").split(":")[0].strip().lower() not in row.hip_archs:
+                    continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
@@ -15409,6 +15489,10 @@ def _pin_opt_in_env(
                 continue
             if row.expert_cpu_types and not _model_has_expert_weight_types(
                 cmd, env, row.expert_cpu_types
+            ):
+                continue
+            if row.expert_layer_types and not _model_has_expert_layer_types(
+                cmd, env, row.expert_layer_types
             ):
                 continue
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
@@ -39133,6 +39217,14 @@ class LlamaCppBackend:
                 return True
             return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
 
+        def _pin_hip_arch() -> Optional[str]:
+            ids = child_gpu_physical_ids
+            if ids is not None and len(ids) == 1:
+                gfx = self._rocm_arch_by_physical_id().get(ids[0])
+                if gfx or ids[0] != 0:
+                    return gfx
+            return _hip_listed_arch_for_load(cmd[0], env)
+
         _env = dict(env)
         if not _pin_opt_in_env(
             cmd,
@@ -39142,6 +39234,7 @@ class LlamaCppBackend:
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
             weights_on_cpu = _pin_weights_on_cpu,
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
+            hip_arch = _pin_hip_arch,
         ):
             return None
         return _env
