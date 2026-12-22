@@ -349,13 +349,14 @@ test("the + menu keeps 5 app rows with every app on, and a More apps on row reve
   assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g" || s.id === "a")), ["g"]);
   assert.deepEqual(hiddenActiveConnectors(rows, shown, () => false), []);
   assert.deepEqual(hiddenActiveConnectors(rows, rankMenuConnectors(rows, [], "x"), () => true), []);
+  // Unticking a revealed app keeps its row, or the next app would slide under the pointer.
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g", ["f"])), ["f", "g"]);
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const hidden = hiddenActiveConnectors\(all, shown, checked\);/);
-  assert.match(src, /<MoreAppsOn key="apps-more-on" count=\{hidden\.length\}/);
-  // Revealed rows as children of the expander would remount, and lose focus, when one moves up.
-  assert.match(src, /\(open \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
+  assert.match(src, /\(server\) => checked\(server\) && !server\.all_chat_tools_off,\n\s*held\?\.revealed,/);
+  assert.equal(src.match(/\?\.recent \?\? recentConnectorIds/g)?.length, 2);
+  assert.match(src, /\(held \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
   // The open expander renders nothing, so it must not count as a search result.
-  assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !open\)\) return rows;/);
+  assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !held\)\) return rows;/);
   assert.match(src, /t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
   assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
 });
