@@ -2231,6 +2231,8 @@ export async function ensureThreadRecord({
   // A point lookup, not a listing: must not scale with chat count.
   const existing = await getStoredChatThread(threadId);
   if (existing) {
+    // Only saving a temporary character chat passes these, so the row is from a save that failed later.
+    if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
   // After the row check, so an already-persisted thread is never tagged temporary.

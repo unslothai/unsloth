@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import ts from "@typescript/typescript6";
 import * as zustand from "zustand";
 
 import type { TemporaryCharacterChat } from "../src/features/characters/api.ts";
@@ -162,6 +163,25 @@ for (const edited of [false, true]) {
     assert.equal(writes, edited ? 2 : 1);
   });
 }
+
+test("a retried save updates the chat row the failed one created; other callers leave it alone", async () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const source = provider.slice(provider.indexOf("export async function ensureThreadRecord("), provider.indexOf("/** Parents before children"));
+  const { outputText } = ts.transpileModule(source.replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const updates: unknown[] = [];
+  const deps = {
+    isChatThreadDeleted: () => false,
+    useChatRuntimeStore: { getState: () => ({ incognito: false, params: {}, activeGgufVariant: null }) },
+    getStoredChatThread: () => Promise.resolve({ id: "t" }),
+    updateStoredChatThread: (...args: unknown[]) => Promise.resolve(updates.push(args)),
+  };
+  const ensure = new Function(...Object.keys(deps), `${outputText}; return ensureThreadRecord;`)(...Object.values(deps));
+  await ensure({ threadId: "t", modelType: "base", incognito: false });
+  assert.deepEqual(updates, []);
+  const latest = { title: "Bo", settings: { toolsEnabled: true } };
+  await ensure({ threadId: "t", modelType: "base", incognito: false, ...latest });
+  assert.deepEqual(updates, [["t", latest]]);
+});
 
 test("characters picked in a temporary chat stay temporary", () => {
   const picker = readSrc("features/characters/chat/start-picker.tsx");
