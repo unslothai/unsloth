@@ -1359,6 +1359,46 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 1000)
         self.assertLess(need.weights_mib, 6000 + 100 + 4000)
 
+    def test_an_encoder_pinned_to_an_older_snapshot_is_priced(self):
+        from dataclasses import replace
+
+        from core.inference.diffusion_te_prequant import TePrequantSource
+
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        name = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+        (self.root / name).unlink()
+        older = Path(self._tmp.name) / "older" / name
+        _sparse(older, 1500)
+        source = TePrequantSource(
+            kind = "repo", location = "unsloth/flux-3-image-klein-FP8", filename = name
+        )
+        pinned = replace(source, cached_bytes = older.stat().st_size, cached_snapshot_path = str(older))
+        # An automatic pick arrives pinned; a required one is pinned by the loader's own check.
+        for found, fields in (
+            (pinned, {"text_encoder_quant": "int8"}),
+            (source, {"require_cached_text_encoder": "int8"}),
+        ):
+            with (
+                self.subTest(fields = fields),
+                patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+                patch(
+                    "core.inference.diffusion_device.resolve_diffusion_device_target",
+                    return_value = object(),
+                ),
+                patch(
+                    "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                    return_value = {"text_encoder": found},
+                ),
+                patch(
+                    "core.inference.diffusion_te_prequant._cached_qwen_encoder",
+                    return_value = pinned,
+                ),
+                patch("core.inference.gpu_residency._cached_pick", return_value = None),
+            ):
+                need = self._need(**fields)
+                self.assertIsNotNone(need)
+                self.assertEqual(need.weights_mib, 6000 + 100 + 1500)
+
     def test_a_bf16_base_with_only_a_hosted_root_encoder_is_priced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)
         (self.root / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors").unlink()

@@ -349,10 +349,18 @@ def _planned_root_text_encoder_files(
         if kind == "repo":
             from core.inference.diffusion_prequant import _first_mirrored
             from core.inference.diffusion_te_prequant import (
+                _cached_pick_path,
+                _cached_qwen_encoder,
                 te_candidate_is_readable,
                 te_prequant_mirror_path,
             )
 
+            if getattr(request, "require_cached_text_encoder", None):
+                source = _cached_qwen_encoder(source, base, planned) or source
+            if getattr(source, "cached_snapshot_path", None):
+                # The loader pins this copy even after refs/main moved to a snapshot without it.
+                pinned = _cached_pick_path(source)
+                return {str(source.filename).lower(): pinned} if pinned else {}
             found = {}
             for name in names:
                 if not name or not te_candidate_is_readable(name):
