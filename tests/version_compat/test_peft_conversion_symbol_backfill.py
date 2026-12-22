@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.version_compat._fetch import NETWORK_ERRORS, read_url
+from tests.version_compat._fetch import NETWORK_ERRORS, fetch_text, read_url
 
 
 def _load_import_fixes():
@@ -999,21 +999,7 @@ def test_the_not_fused_list_matches_upstream():
 def _fetch_conversion_mapping_source():
     """Fetches the upstream conversion map over the network so the canary also runs in the
     pytest-only job, where transformers is absent and local comparisons skip."""
-    import os
-    import urllib.request
-
-    url = (
-        "https://raw.githubusercontent.com/huggingface/transformers/main/"
-        "src/transformers/conversion_mapping.py"
-    )
-    request = urllib.request.Request(url)
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        request.add_header("Authorization", f"Bearer {token}")
-    try:
-        return read_url(request, 15).decode("utf-8", errors = "replace")
-    except NETWORK_ERRORS:
-        return None
+    return fetch_text("huggingface/transformers", "main", "src/transformers/conversion_mapping.py")
 
 
 def test_the_fused_snapshot_matches_upstream():
