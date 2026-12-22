@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { DictationAdapter } from "@assistant-ui/react";
+
 export type DictationPhase =
   | "recording"
   | "paused"
@@ -28,6 +30,42 @@ export function dictationRecording(): boolean {
   return recording.size > 0;
 }
 
+const subscribeTo =
+  <T>(listeners: Set<T>) =>
+  (listener: T) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+export function createDictationEvents() {
+  type OnResult = (result: DictationAdapter.Result) => void;
+  const speechStart = new Set<() => void>();
+  const speech = new Set<OnResult>();
+  const speechEnd = new Set<OnResult>();
+  const end = new Set<() => void>();
+  return {
+    ended: new Promise<void>((resolve) => end.add(resolve)),
+    speechStarted: () => {
+      for (const callback of speechStart) callback();
+    },
+    spoke: (transcript: string) => {
+      for (const callback of speech) callback({ transcript, isFinal: true });
+    },
+    finish: (transcript: string) => {
+      for (const callback of speechEnd) callback({ transcript });
+      for (const callback of end) callback();
+    },
+    subscriptions: {
+      onSpeechStart: subscribeTo(speechStart),
+      onSpeech: subscribeTo(speech),
+      onSpeechEnd: subscribeTo(speechEnd),
+      onEnd: subscribeTo(end),
+    },
+  };
+}
+
 export function createDictationProgress(
   now: () => number = Date.now,
 ): DictationProgress {
@@ -43,10 +81,7 @@ export function createDictationProgress(
   };
   const progress: DictationProgress = {
     get: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe: subscribeTo(listeners),
     start: () => {
       if (state.phase !== "recording") return;
       const { startedAt, stoppedAt } = state;

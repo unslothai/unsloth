@@ -538,6 +538,19 @@ def test_gguf_converter_honors_scripts_dir(monkeypatch, tmp_path):
     assert [c[0][1] for c in calls] == [str(pinned / "convert_lora_to_gguf.py")]
 
 
+def test_gguf_converter_patches_granite_layer_types_first(monkeypatch, tmp_path):
+    import sys
+
+    backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
+    patched = []
+    sys.modules["unsloth_zoo.llama_cpp"]._patch_granite_layer_types = lambda folder: patched.append(
+        (folder, len(calls))
+    )
+    backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    assert patched == [(str(tmp_path / "home" / "llama.cpp"), 0)]
+    assert len(calls) == 1
+
+
 def test_gguf_converter_uses_loaded_snapshot(monkeypatch, tmp_path):
     backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
     snap = tmp_path / "snapshot"

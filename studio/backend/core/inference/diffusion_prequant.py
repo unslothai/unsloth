@@ -1858,7 +1858,27 @@ def _verify_packed_fingerprint(
             len(expected),
             ", ".join(differing[:5]) or "counts only",
         )
+    if path is not None:
+        _DAMAGED_FILE.path = os.fspath(path)
     return False
+
+
+# The file this load refused. Per thread: every load runs on its own, so none shows another's.
+_DAMAGED_FILE = _threading.local()
+
+
+def take_damaged_file_notice() -> Optional[str]:
+    """What to tell the user when this load refused a damaged file and used other weights instead, else None."""
+    path, _DAMAGED_FILE.path = getattr(_DAMAGED_FILE, "path", None), None
+    if path is None:
+        return None
+    *folders, name = os.path.normpath(path).split(os.sep)
+    text = f"{name} is damaged, so the model was loaded without it."
+    cached = [f[len("models--") :] for f in folders if f.startswith("models--")]
+    if cached:
+        repo = cached[-1].replace("--", "/", 1)
+        text += f" To download it again, delete {repo} in the Model hub and load the model again."
+    return text
 
 
 HEADER_PROBE_ENV = "UNSLOTH_PREQUANT_HEADER_PROBE"
