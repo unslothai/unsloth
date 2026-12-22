@@ -552,7 +552,7 @@ def test_a_result_quotes_before_the_models_own_note_about_it():
 
     text = shown(record, prompts[-1])[0]
     assert "Harbour fee: 412 euros" in text
-    ranked = turn_record._ranked(
+    ranked, _ = turn_record._ranked(
         turn_record._units(
             turn_record._exchanges(noted), [0], turn_record._features("the harbour fee")
         ),
@@ -638,3 +638,95 @@ def test_a_row_of_a_long_table_of_numbers_is_still_found():
     text = shown(record, prompts[-1])[0]
     assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
     assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
+
+
+_MET = dict(
+    zip(
+        [3, 9, 15, 21, 28, 34],
+        "weaver miller beekeeper ferryman glazier cooper".split(),
+        strict = True,
+    )
+)
+
+
+def walk(length, says = "At the well sits {0}, who greets you."):
+    """A page after page walk: every page sends the reader on in nearly the same words."""
+    out = []
+    for index in range(length):
+        who = _MET.get(index)
+        body = (
+            f"# The trail, page {index + 1}\n"
+            + (
+                says.format(f"N{index}, the {who}")
+                if who
+                else f"The path goes past field {index * 7}."
+            )
+            + "\nThe lamp by the gate is red."
+            + "".join(
+                f"\nIf the lamp by the gate is {colour}, go on to https://example.org/{index}-{colour}"
+                for colour in ("red", "green", "blue", "white")
+            )
+        )
+        out.append(call(index, body = body, url = f"https://example.org/trail/page-{index}"))
+    return out
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        "Then tell me the name of each traveller you met on the way: the "
+        + ", the ".join(_MET.values()),
+        "Then do what the last page asks",
+    ],
+    ids = ["named", "not named"],
+)
+def test_a_long_walk_keeps_what_it_met(asks):
+    record, prompts, resets = loop(
+        "Follow the trail that starts at https://example.org/trail/page-0. Open each page and go on "
+        f"to the next one it sends you to, until a page says that it is the last. {asks}.",
+        walk(44),
+    )
+
+    assert resets >= 4
+    text = json.dumps(prompts[-1])
+    assert [who for index, who in _MET.items() if f"N{index}, the {who}" not in text] == []
+
+
+def test_a_word_every_result_has_does_not_ask_for_a_quote():
+    record, prompts, _ = loop("Open each page and go on to the next page.", walk(30))
+
+    assert turn_record._QUOTES not in shown(record, prompts[-1])[0]
+
+
+def test_the_first_thing_listed_is_asked_for_as_the_others_are():
+    items = turn_record._items(
+        "Read it. Then write down the invoice number of the weaver, the miller, the cooper."
+    )
+
+    assert [{"weaver"}, {"miller"}, {"cooper"}] == [
+        item for item in items if item & {"weaver", "miller", "cooper"}
+    ]
+    # Two things are no list, and a long item says what it is about.
+    pair = turn_record._items("Compare the old harbour fee and the new one.")
+    assert {"old", "harbour", "fee"} <= pair[0]
+
+
+def test_results_that_differ_anyway_have_nothing_that_stands_out():
+    letters = "abcdefghij"
+    words = [f"river{a}{b}{c}" for a in letters for b in letters for c in letters]
+    texts = [" ".join(words[k * 11 : k * 11 + 30]) for k in range(30)]
+    exchanges = turn_record._exchanges(
+        [m for k, text in enumerate(texts) for m in call(k, body = text, query = f"q{k}")]
+    )
+    units = turn_record._units(exchanges, list(range(30)), frozenset())
+
+    assert turn_record._standing_out(units) == []
+
+
+def test_pages_read_to_the_end_share_a_line():
+    record, prompts, _ = loop("Read the notes.", walk(40))
+
+    (text,) = shown(record, prompts[-1])
+    (line,) = [line for line in text.splitlines() if "all read to the end" in line]
+    first, last = map(int, line.split(".")[0].split("-"))
+    assert line.count("https://") == last - first + 1 > 4

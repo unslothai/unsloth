@@ -33,6 +33,8 @@ _FREE_TOKENS = 1024
 # Shares of the record for the newest calls with what came of them, and for older ones by name only.
 _CALLS_SHARE = 0.3
 _NAMES_SHARE = 0.1
+# Those shares again, smaller, where the list would take the room of a quote the request needs.
+_LIST_PARTS = (1, 0.5, 0.25)
 # Shares of the text room: quotes that match the request, and the newest removed results.
 _QUOTES_SHARE = 0.4
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
@@ -48,6 +50,7 @@ _HEADER = (
     "list replaces {them}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
+_UNUSUAL = "Exact quotes that stand out, since most of the removed results read alike:"
 _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
@@ -59,7 +62,8 @@ _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
 # What separates the things one request asks for.
-_ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
+_SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
+_ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 # How Studio ends an output it cut; the model's window is what it says, not what the command wrote.
 _CUT_NOTICE = re.compile(
@@ -72,6 +76,15 @@ _DIGITS = re.compile(r"\d+")
 # This many lines in a row that differ only in their numbers are folded in a result that must be cut.
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
+# A word this many passages use, or this share of them, does not tell one passage from the others.
+_COMMON = 3
+_COMMON_SHARE = 0.25
+# Passages stand out from at least this many results, which mostly have to read alike.
+_ALIKE_RESULTS = 6
+_ALIKE_MOST = 0.35
+_STANDS_OUT = 0.5
+# A page this short is read again as a whole, so the place of a quote in it says nothing.
+_SHORT_PAGE_CHARS = 4000
 
 
 class _Exchange(NamedTuple):
@@ -258,6 +271,8 @@ class _Line(NamedTuple):
     text: str
     brief: str
     above: str = ""
+    # The address of a page that was read to its end in one go.
+    page: str = ""
 
 
 def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Line], list[int]]:
@@ -309,7 +324,8 @@ def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Li
             text += "; the next read is below"
         elif every[-1][1] is not None:
             text += f'; to read on, use "start": {every[-1][1]}'
-        lines[index] = _Line(text, f"web_search {url[:120]}: read {_span_text(gone)}")
+        whole = url[:120] if every == [[0, None]] and url not in still else ""
+        lines[index] = _Line(text, f"web_search {url[:120]}: read {_span_text(gone)}", page = whole)
     return lines, source_of
 
 
@@ -387,8 +403,9 @@ def _units(
         scanned += len(body)
         if scanned > _SCAN_CHARS:
             break
+        placed = read and (read[0] or read[1] is not None or len(body) > _SHORT_PAGE_CHARS)
         found = [
-            (source, read[0] + offset if read else None, lead, text)
+            (source, read[0] + offset if placed else None, lead, text)
             for offset, lead, text in _blocks(body)
         ]
         if exchange.note:
@@ -515,13 +532,40 @@ def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
 
 def _items(request: str) -> list[frozenset]:
     """The content words of each thing a request lists."""
-    found = [_features(part) for part in _ITEMS.split(request)]
+    found = []
+    for sentence in _SENTENCES.split(request):
+        parts = [part for part in _ITEMS.split(sentence) if _features(part)]
+        if len(parts) > 2:
+            parts[:1] = _without_lead_in(parts[0], parts[1:])
+        found += map(_features, parts)
     return list(dict.fromkeys(item for item in found if item))
 
 
-def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
-    """Most useful first. A request that lists things gets the best passage for each in turn, then
-    the next best for each: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
+def _without_lead_in(first: str, others: list[str]) -> list[str]:
+    """The first of several things listed, apart from the words that lead in to the list: "tell me who
+    won Best Song, Best Album, ..." asks for "Best Song"."""
+    from core.inference.instruction_pin import _FUNCTION_WORDS
+
+    def _starts(text):
+        return [start for word, start, _ in _words(text) if word not in _FUNCTION_WORDS]
+
+    starts = _starts(first)
+    size = sorted(len(_starts(other)) for other in others)[len(others) // 2]
+    if not 0 < size < len(starts):
+        return [first]
+    return [first[starts[-size] :], first[: starts[-size]]]
+
+
+def _telling(units: list[_Unit]) -> frozenset:
+    """The features that tell some of the passages from the rest."""
+    counts = Counter(feature for unit in units for feature in unit.features)
+    common = max(_COMMON, len(units) * _COMMON_SHARE)
+    return frozenset(feature for feature, count in counts.items() if count <= common)
+
+
+def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], int]:
+    """Most useful first, and how many things the request asks for. Each of those gets its best passage
+    in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
     wanted = frozenset().union(*items)
     counts = Counter(feature for unit in units for feature in unit.features)
     weight = {
@@ -531,7 +575,8 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
     }
     covering = _covering(units, weight)
     if len(items) < 2:
-        return covering
+        return covering, len(items)
+    telling = _telling(units)
     columns = []
     for item in items:
         whole = sum(weight.get(feature, 0) for feature in item)
@@ -543,15 +588,55 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
                 # Of two passages naming the item, the one that adds fewer words of its own.
                 extra = _extra_words(unit.text, item)
                 scored.append((unit.own, -value, extra, unit.order, unit))
-        columns.append([row[4] for row in sorted(scored, key = lambda row: row[:4])[:8]])
+        best = [row[4] for row in sorted(scored, key = lambda row: row[:4])[:8]]
+        told = [weight[f] for unit in best[:1] for f in item & unit.features & telling]
+        # "Open each page" matches every page: it must not take the room of a name that is on one.
+        if told:
+            shared = sum(weight[feature] for feature in item & best[0].features)
+            columns.append((max(told) * shared / whole, best))
+    columns = [best for _, best in sorted(columns, key = lambda column: -column[0])]
     turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
-    return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64]
+    return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64], len(columns)
 
 
 def _extra_words(text: str, item: frozenset) -> int:
     """Content words around the item on the line that names most of it."""
     best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
     return sum(type(feature) is str for feature in _features(best) - item)
+
+
+def _standing_out(units: list[_Unit]) -> list[_Unit]:
+    """The passages in words that few other results use, most unusual first, where the results mostly
+    read alike: what a walk through many pages found, though the request did not name it."""
+    from core.inference.instruction_pin import _FUNCTION_WORDS
+
+    results = len({unit.source for unit in units})
+    if results < _ALIKE_RESULTS:
+        return []
+    words = {
+        id(unit): {
+            word
+            for word, *_ in _words(_URL.sub(" ", unit.text))
+            if word not in _FUNCTION_WORDS and word.isalpha()
+        }
+        for unit in units
+    }
+    used_in: dict[str, set] = {}
+    for unit in units:
+        for word in words[id(unit)]:
+            used_in.setdefault(word, set()).add(unit.source)
+    unusual = {}
+    for unit in units:
+        # The rarer half: the words around a name are the same on every page.
+        used = sorted(len(used_in[word]) for word in words[id(unit)])
+        half = used[: (len(used) + 1) // 2]
+        if half and not unit.own:
+            rare = sum(math.log(results / count) for count in half)
+            unusual[id(unit)] = rare / (len(half) * math.log(results))
+    if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
+        return []
+    found = [unit for unit in units if unusual.get(id(unit), 0) >= _STANDS_OUT]
+    return sorted(found, key = lambda unit: (-unusual[id(unit)], unit.order))[:64]
 
 
 def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
@@ -600,7 +685,7 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
     listed: dict[int, str] = {}
     full, names = chars * _CALLS_SHARE, chars * _NAMES_SHARE
     for index in range(len(lines) - 1, -1, -1):
-        cost = len(lines[index].text) + 6
+        cost = len(lines[index].page or lines[index].text) + 6
         if cost <= full:
             full -= cost
             listed[index] = lines[index].text
@@ -615,7 +700,8 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
     """Which call a quote is from: its number, with its name when it is not listed or named yet."""
-    name = "" if unit.source in named else f". {lines[unit.source].brief}"
+    line = lines[unit.source]
+    name = "" if unit.source in named else f". {line.page or line.brief}"
     where = f", character {unit.where}" if unit.where is not None else ""
     return f"{unit.source + 1}{name}{where}"
 
@@ -645,6 +731,28 @@ def _fill(
     return picked, used
 
 
+def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
+    """The listed calls. Pages read one after the other, each to its end, share a line."""
+    out: list[str] = []
+    pages: list[int] = []
+    for index in [*sorted(listed), None]:
+        joins = index is not None and lines[index].page and listed[index] != lines[index].above
+        if pages and not (joins and index == pages[-1] + 1):
+            if len(pages) > 1:
+                urls = ", ".join(lines[page].page for page in pages)
+                out.append(
+                    f"{pages[0] + 1}-{pages[-1] + 1}. web_search, all read to the end: {urls}"
+                )
+            else:
+                out.append(f"{pages[0] + 1}. {listed[pages[0]]}")
+            pages = []
+        if joins:
+            pages.append(index)
+        elif index is not None:
+            out.append(f"{index + 1}. {listed[index]}")
+    return out
+
+
 def _render(
     count: int,
     lines: list[_Line],
@@ -652,6 +760,7 @@ def _render(
     units: Sequence[_Unit] = (),
     recent: Sequence[_Recent] = (),
     searchable: bool = False,
+    unusual: Sequence[_Unit] = (),
 ) -> str:
     many = count != 1
     out = [
@@ -664,14 +773,16 @@ def _render(
     ]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
-    hidden = set(range(len(lines))) - set(listed) - {unit.source for unit in units}
+    quoted = {unit.source for unit in (*units, *unusual)}
+    hidden = set(range(len(lines))) - set(listed) - quoted
     if hidden:
         out.append(f"({len(hidden)} older calls are not listed.)")
-    out += [f"{index + 1}. {listed[index]}" for index in sorted(listed)]
-    if units:
-        out.append(_QUOTES)
-        named = set(listed)
-        for unit in sorted(units, key = lambda unit: unit.order):
+    out += _call_lines(lines, listed)
+    named = set(listed)
+    for title, quotes in ((_QUOTES, units), (_UNUSUAL, unusual)):
+        if quotes:
+            out.append(title)
+        for unit in sorted(quotes, key = lambda unit: unit.order):
             out.append(f"[{_label(unit, lines, named)}] {unit.text}")
             named.add(unit.source)
     if recent:
@@ -771,7 +882,7 @@ class _Draft:
             return share
         if self._most is None:
             lines, source_of = _progress(self._exchanges, [])
-            ranked = _ranked(_units(self._exchanges, source_of, self._wanted), self._items)
+            ranked, _ = _ranked(_units(self._exchanges, source_of, self._wanted), self._items)
             listed = _listed(lines, share * _CHARS_PER_TOKEN)
             text = _render(len(self._exchanges), lines, listed, ranked, searchable = True)
             self._most = _FREE_TOKENS // 4 + int(len(text) / _CHARS_PER_TOKEN)
@@ -815,7 +926,12 @@ class _Draft:
             return projected, tokens
         lines, source_of = _progress(dropped, live)
         visible = _lines([m.body for m in live] + [m.note for m in live])
-        ranked = _ranked(_units(dropped, source_of, self._wanted, visible), self._items)
+        units = _units(dropped, source_of, self._wanted, visible)
+        ranked, leads = _ranked(units, self._items)
+        unusual = _standing_out(units)
+        if unusual:
+            telling = _telling(units)
+            ranked = [unit for unit in ranked if unit.features & telling]
         host = self._host(dropped)
         name = dropped[-1].name
         doing = " ".join(
@@ -826,10 +942,15 @@ class _Draft:
         focus = self._wanted | _features(doing[:8000])
 
         def compose(chars: float) -> str:
-            listed = _listed(lines, chars)
+            for part in _LIST_PARTS:
+                text, missing = compose_with(chars, _listed(lines, chars * part))
+                if not missing:
+                    break
+            return text
+
+        def compose_with(chars: float, listed: dict[int, str]) -> tuple[str, bool]:
             spare = chars - len(_render(len(dropped), lines, listed, searchable = searchable))
             spare -= len(_QUOTES) + 1
-            leads = len(self._items)
             # Quotes take their share first; what they leave unused goes to the newest results.
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
@@ -843,9 +964,20 @@ class _Draft:
                 rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
                 again = _fill(rest, share, most, leads, lines, listed)[0]
                 picked = max(picked, again, key = len)
-            return _render(len(dropped), lines, listed, picked, recent, searchable)
+            held = {id(unit) for unit in picked}
+            rest = [unit for unit in unusual if id(unit) not in held]
+            taken = sum(len(part.text) + 24 for part in recent)
+            taken += sum(
+                len(unit.text) + len(_label(unit, lines, set(listed))) + 4 for unit in picked
+            )
+            left = spare - taken - len(_UNUSUAL) - 1
+            others = _fill(rest, left, left, 0, lines, listed)[0]
+            missing = len(others) < len(rest) or any(unit not in picked for unit in ranked[:leads])
+            text = _render(len(dropped), lines, listed, picked, recent, searchable, others)
+            return text, missing
 
         best = None
+        grown = False
         chars = room * _CHARS_PER_TOKEN
         for _ in range(6):
             content = compose(chars)
@@ -857,9 +989,16 @@ class _Draft:
             except (RuntimeError, ValueError):
                 break
             if 0 < cost <= tokens + room:
-                best = candidate, pair, cost
-                break
-            if chars < _RECENT_MIN_CHARS:
+                if best is None or len(content) > len(best[1][1]["content"]):
+                    best = candidate, pair, cost
+                used = max(1, cost - tokens)
+                if grown or len(content) < 0.8 * chars or used > 0.85 * room:
+                    break
+                # These tokens are longer than guessed, so more fits.
+                grown = True
+                chars *= 0.95 * room / used
+                continue
+            if best is not None or chars < _RECENT_MIN_CHARS:
                 break
             # What this one measured, not a guess, says how much shorter the next must be.
             chars = min(chars, len(content)) * min(0.9, 0.95 * room / max(1, cost - tokens))
