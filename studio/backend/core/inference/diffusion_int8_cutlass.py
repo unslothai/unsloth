@@ -343,11 +343,10 @@ def settled_tiles(index: int) -> Optional[tuple]:
     return None if None in pair else pair
 
 
-def settled_entry(index: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> Optional[dict]:
-    """A plan entry of the settled tiles at every race point, None where the shape races."""
-    pair = settled_tiles(index)
-    if pair is None:
-        return None
+def settled_entry(
+    index: int, pair: tuple, xs_dtype: Any, ws_dtype: Any, bias: bool
+) -> Optional[dict]:
+    """A plan entry of ``pair`` (``settled_tiles``) at every race point, None where the shape races. Probes nothing."""
     import torch
 
     fam = family(torch.cuda.get_device_capability(index))

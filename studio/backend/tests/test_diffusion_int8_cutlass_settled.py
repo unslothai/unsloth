@@ -74,7 +74,7 @@ def test_a_new_row_count_races_nothing(card, monkeypatch, image):
         monkeypatch.setattr(g8, name, lambda *a: pytest.fail("raced"))
     # a CPU tensor's device index is None
     g8._CUT_PLAN[None], g8._CUT_FAMILY[None] = g8._CUT_PLAN[0], g8._CUT_FAMILY[0]
-    g8._CUT_SETTLED.update({None} if 0 in g8._CUT_SETTLED else ())
+    g8._CUT_SETTLED.update({None: g8._CUT_SETTLED[0]} if 0 in g8._CUT_SETTLED else {})
     ran = []
     monkeypatch.setattr(cut, "launch", lambda *a, **k: ran.append(a[6]) or a[0])
     g8._run(*_call(6016))
@@ -129,3 +129,82 @@ def test_the_triton_tile_race_and_the_cublas_check_are_skipped(card, monkeypatch
     assert g8.unlisted_config(0) == g8._FALLBACK_CONFIG
     assert calls == (["race", "check"] if off else [])
     assert g8.gemm_lost_latency(0) is False
+
+
+@pytest.fixture
+def unplanned(card, monkeypatch):
+    """The settled card of a MiniMax-H3 VAE: its Linears reach the op on shapes no load planned."""
+    monkeypatch.setattr(g8, "_stored_probe", lambda index, slot, fn: True)
+    assert g8.unlisted_config(0) == g8._FALLBACK_CONFIG
+    # a CPU tensor's device index is None
+    for d in (g8._CUT_PLAN, g8._CUT_FAMILY, g8._CUT_SETTLED):
+        d[None] = d[0]
+    ran = []
+    monkeypatch.setattr(cut, "launch", lambda *a, **k: ran.append(a[6]) or a[0])
+    monkeypatch.setattr(g8, "reference", lambda *a: ran.append("triton") or a[0])
+    monkeypatch.setattr(cut, "probed_tiles", lambda index: pytest.fail("probed inside a render"))
+    for name in ("_live_row_race", "_live_race_later"):
+        monkeypatch.setattr(g8, name, lambda *a: pytest.fail("raced"))
+    return ran
+
+
+def test_a_shape_no_load_planned_runs_the_settled_tile(unplanned):
+    for m in (77, 4096, 16384):
+        g8._run(*_call(m, 128))
+    assert unplanned == [0, 1, 1]
+
+
+def test_an_unplanned_shape_without_a_kernel_is_asked_once(unplanned, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cut, "has_kernel", lambda *a: asked.append(a))
+    g8._run(*_call(4096))
+    g8._run(*_call(4096))
+    assert len(asked) == 1 and unplanned == ["triton"] * 2
+
+
+@pytest.mark.parametrize("why", ["veto", "launch"])
+def test_an_unplanned_shape_stays_off_after(unplanned, why):
+    if why == "veto":
+        g8._CUT_VETOED[None] = {_key()}
+    else:
+        g8._CUT_PLAN.pop(None)
+    g8._run(*_call(4096))
+    assert unplanned == ["triton"]
+
+
+def test_a_plan_asked_under_a_compile_keeps_the_card_settled(card, monkeypatch):
+    _load()
+    monkeypatch.setattr(g8, "_thread_compiling", lambda: True)
+    _load(_rec(128, 32))
+    assert g8._CUT_SETTLED[0] == (0, 1)
+
+
+def test_the_tiles_are_probed_once_per_load(card, monkeypatch):
+    # an out-of-memory probe keeps no verdict, so each ask runs all of it again
+    asked = []
+    monkeypatch.setattr(cut, "probed_tiles", lambda index: asked.append(index) or (0, 1, 2))
+    monkeypatch.setattr(g8, "_cutlass_plan", lambda *a: {})
+    _load(*(_rec(64 * i, 32) for i in range(1, 9)))
+    assert asked == [0]
+
+
+@pytest.mark.parametrize("wins", [True, False])
+def test_the_native_epilogue_keeps_the_raced_decision(card, monkeypatch, wins):
+    raced = (256, 128, 128, 8, 8, 3)
+    monkeypatch.setattr(g8, "_stored_probe", lambda index, slot, fn: True)
+    monkeypatch.setattr(g8, "_unlisted_tile", lambda index: raced)
+    monkeypatch.setattr(g8, "_stored_latency", lambda *a: (wins, {"fused": 1.0, "stock": 1.0}))
+    monkeypatch.setattr(g8, "_UNLISTED_CARDS", {0})
+    assert g8.native_config(0) == (raced if wins else None)
+    assert g8._DEVICE_CFG[0] == g8._FALLBACK_CONFIG and not g8.gemm_lost_latency(0)
+
+
+def test_the_native_epilogue_launches_the_tile_it_probed(monkeypatch):
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    raced = (256, 128, 128, 8, 8, 3)
+    monkeypatch.setattr(g8, "_UNLISTED_CARDS", {0})
+    monkeypatch.setitem(g8._DEVICE_CFG, 0, g8._FALLBACK_CONFIG)
+    monkeypatch.setitem(native._STATE["gemm"], 0, True)
+    monkeypatch.setitem(native._STATE["gemm_cfg"], 0, raced)
+    assert native._gemm_tile(0, 4096, 4096, 4096) == raced
