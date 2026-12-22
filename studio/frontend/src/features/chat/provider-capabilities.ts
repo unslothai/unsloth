@@ -846,7 +846,7 @@ const GEMINI_RESTRICTED_GENERATION_MODEL =
 const GEMINI_NO_PRESENCE_PENALTY_MODEL =
   /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
 
-// Match OpenRouter's short ids, dated canonical slugs and routing variants.
+// Mirrors _OPENROUTER_MISTRAL_5 in external_provider.py.
 const OPENROUTER_MISTRAL_5 = /^~?mistralai\/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)/;
 
 export function getProviderCapabilities(

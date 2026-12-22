@@ -2512,8 +2512,7 @@ class ExternalProviderClient:
         if self.provider_type == "openrouter":
             normalized_or_model = model.strip().lower()
             if _OPENROUTER_MISTRAL_5.match(normalized_or_model):
-                # Both routes require reasoning and fix temperature. Omit stale controls
-                # from saved chats so OpenRouter uses the model's defaults.
+                # Mandatory reasoning, fixed temperature: a saved chat's stale controls 400 here.
                 for field in ("temperature", "top_k", "min_p", "repetition_penalty"):
                     body.pop(field, None)
                 if reasoning_effort in ("low", "high", "max"):
