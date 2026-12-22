@@ -295,6 +295,7 @@ def test_export_refuses_to_overwrite_the_database(tmp_path, suffix):
         "~/embed",
         "./embed",
         "external::p1::m",
+        "connection:My Server/embed-model",
         r"C:\embed",
         r"\\nas\embed",
     ],
@@ -372,3 +373,44 @@ def test_hardware_and_engine_choices_stay_on_their_machine():
         portable_only = True,
     )
     assert document["portable"] == {"systemone_enabled": True}
+
+
+def test_collections_keep_hub_entries_portable_and_travel_whole_as_machine_specific(tmp_path):
+    hub_alias, local_alias = (
+        {"name": "team", "model": "org/model", "load_settings": {"max_seq_length": 4096}},
+        {"name": "mine", "model": "/home/source/models/custom"},
+    )
+    rows = {
+        "openai_api_model_aliases": [hub_alias, local_alias],
+        "model_sampling_defaults": {"org/model": {"top_p": 0.9}, "/models/a.gguf": {"top_p": 1}},
+        "model_picker_pinned": ["org/model"],
+        "rag_embedding_pinned": ["/models/embed"],
+        "model_picker_pinned_connected": [],
+    }
+    document = settings_cmd.build_export_document(rows, portable_only = False)
+    assert document["portable"] == {
+        "openai_api_model_aliases": [hub_alias],
+        "model_sampling_defaults": {"org/model": {"top_p": 0.9}},
+        "model_picker_pinned": ["org/model"],
+        "model_picker_pinned_connected": [],
+    }
+    assert document["machine_specific"] == {
+        key: rows[key]
+        for key in ("model_sampling_defaults", "openai_api_model_aliases", "rag_embedding_pinned")
+    }
+    # The whole list wins over its portable part when both are applied.
+    sections = settings_cmd.parse_settings_document(json.dumps(document), "s.json")
+    assert settings_cmd.plan_import(sections, {}, include_machine = True) == rows
+
+
+def test_a_stored_null_is_exported_once(tmp_path):
+    document = settings_cmd.build_export_document(
+        {
+            "sandbox_memory_limit_gb": None,
+            "vram_budget_fraction": None,
+            "rag_embedding_model": None,
+        },
+        portable_only = False,
+    )
+    assert document["portable"] == {"rag_embedding_model": None, "sandbox_memory_limit_gb": None}
+    assert document["machine_specific"] == {"vram_budget_fraction": None}

@@ -125,12 +125,25 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
 _MODEL_REFERENCE_KEYS: frozenset[str] = frozenset(
     {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model"}
 )
+# The same, one entry at a time: a list or mapping keeps its Hub entries portable, and is exported
+# whole as machine-specific when it also has local ones.
+_MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "model_picker_pinned",
+        "model_picker_pinned_connected",
+        "rag_embedding_pinned",
+        "model_sampling_defaults",
+        "openai_api_model_aliases",
+    }
+)
 # A path, or a provider connection saved in this machine's database.
-_LOCAL_MODEL = re.compile(r"(?:external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
+_LOCAL_MODEL = re.compile(r"(?:connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
 
 _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
-    "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS | _MODEL_REFERENCE_KEYS,
+    "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS
+    | _MODEL_REFERENCE_KEYS
+    | _MODEL_COLLECTION_KEYS,
 }
 
 # Token formats that must never end up in a shared settings file, even inside an allowlisted value.
@@ -243,12 +256,25 @@ def read_studio_settings(studio_home: Path) -> dict[str, Any]:
     return settings
 
 
-def _section_of(key: str, value: Any) -> str:
+def _is_local_model(entry: Any) -> bool:
+    if isinstance(entry, dict):
+        entry = entry.get("model")
+    return isinstance(entry, str) and _LOCAL_MODEL.match(entry) is not None
+
+
+def _portable_part(key: str, value: Any) -> Any:
+    """`value` without the models only this machine has, or None when nothing is left."""
     if key in _MODEL_REFERENCE_KEYS:
-        model = value.get("model") if isinstance(value, dict) else value
-        local = isinstance(model, str) and _LOCAL_MODEL.match(model)
-        return "machine_specific" if local else "portable"
-    return "portable" if key in PORTABLE_SETTING_KEYS else "machine_specific"
+        return None if _is_local_model(value) else value
+    if key in _MODEL_COLLECTION_KEYS:
+        if isinstance(value, dict):
+            kept: Any = {name: entry for name, entry in value.items() if not _is_local_model(name)}
+        elif isinstance(value, list):
+            kept = [entry for entry in value if not _is_local_model(entry)]
+        else:
+            return value
+        return kept if kept or not value else None
+    return value if key in PORTABLE_SETTING_KEYS else None
 
 
 def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> dict[str, Any]:
@@ -261,12 +287,18 @@ def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> d
             continue
         values = {}
         for key in sorted(allowed & settings.keys()):
-            if _section_of(key, settings[key]) != section:
+            value = settings[key]
+            portable = _portable_part(key, value)
+            if section == "portable":
+                if portable is None and value is not None:
+                    continue
+                value = portable
+            elif key in PORTABLE_SETTING_KEYS and portable == value:
                 continue
-            if _find_secret(settings[key], key):
+            if _find_secret(value, key):
                 typer.echo(f"Warning: omitted '{key}' because it contains a credential.", err = True)
                 continue
-            values[key] = settings[key]
+            values[key] = value
         resolution = values.get("rag_embedding_resolution")
         if isinstance(resolution, dict) and resolution.get("download_pending"):
             # Describes this machine's cache; carried over, it would block the download elsewhere.
