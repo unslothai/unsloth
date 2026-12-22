@@ -1361,7 +1361,7 @@ def _token_target(rows, name, url, entry, provider):
     if [k for k, _ in before] != [k for k, _ in after] or len(dict(after)) != len(after):
         return None
     if any(
-        k not in mcp_local_configs.CREDENTIAL_HEADERS and v != new
+        not mcp_local_configs.is_credential_header(k) and v != new
         for (k, v), (_, new) in zip(before, after)
     ):
         return None

@@ -309,6 +309,7 @@ def _import(servers):
 
 def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
     rows = _import({"Vault": {"url": vault.url}, "VS Code": {"type": "http", "url": vault.url}})
+    rows |= _import({"Team": {"url": vault.url, "headers": {"X-Author-Team": "north"}}})
     for row in rows.values():
         assert row.use_oauth is True and row.oauth_flow == "web"
     states = asyncio.run(routes_mcp.list_auth_state(current_subject = "u"))
@@ -320,7 +321,8 @@ def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
 def test_an_imported_server_with_a_token_keeps_token_auth(vault):
     rows = _import({"Good": {"url": vault.url, "headers": GOOD}})
     rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
-    rows |= _import({"Padded": {"url": vault.url, "headers": {" X-API-Key ": "expired"}}})
+    for name in (" X-API-Key ", "CONTEXT7_API_KEY", "PRIVATE-TOKEN", "X-MCP-Capability-Token"):
+        rows |= _import({name: {"url": vault.url, "headers": {name: "expired"}}})
     for row in rows.values():
         assert row.use_oauth is False and row.oauth_flow is None
     assert rows["Good"].headers == GOOD
