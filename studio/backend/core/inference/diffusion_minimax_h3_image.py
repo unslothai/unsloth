@@ -2315,7 +2315,7 @@ _TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop
 
 @contextlib.contextmanager
 def deferred_te_stop_scope(cancel: Any):
-    """Binds this render's Stop for the encoders; reset on exit, as a later render can reuse the thread."""
+    """Reset on exit, so this render's Stop does not linger on a reused thread."""
     off = _env_off("UNSLOTH_H3_IMAGE_TE_STOP") or not image_stop_enabled()
     token = _TE_STOP.set(None if off else cancel)
     try:
@@ -2332,7 +2332,6 @@ def _check_te_stop() -> None:
 
 
 def _te_stop_calls(*modules: Any) -> Any:
-    """Stop before each forward of ``modules`` (no hooks without a bound Stop)."""
     if _TE_STOP.get() is None:
         return contextlib.nullcontext()
     return stop_before_calls(modules, _check_te_stop)
@@ -3874,7 +3873,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         stats["denoise_s"] = time.perf_counter() - job["t1"]
-        _check_te_stop()  # a Stop in the last step skips the decode
+        _check_te_stop()
         t2 = time.perf_counter()
         final = unpatchify(job["x"], job["lh"], job["lw"], job["channels"], job["patch"])
         if output_type == "latent":

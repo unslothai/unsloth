@@ -636,7 +636,6 @@ def test_h3_image_stop_on_a_host_that_keeps_the_encoder(
             assert calls["last_step"] == (6 if stage == "last_step" else 1)
         assert [len(m._forward_pre_hooks) for m in hooked] == hooks
 
-        # no partial prompt or reference is cached: the next render encodes everything again
         armed.clear()
         if stop_enabled and stage != "last_step":
             calls.update(dict.fromkeys(calls, 0))

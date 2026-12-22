@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stopped image edit ends before its next reference encode, its first denoiser pass or its decode."""
-
 import base64
 import io
 import sys
@@ -43,7 +41,7 @@ def _qwen21():
     from test_diffusion_cache_root_change_offline import _tiny_qwen21
 
     pipe = _tiny_qwen21()
-    # keep the 512 px grid: the fixture shrinks every image to at most 64 px
+    # lift the fixture's 64x64 pixel cap so the 256 px test images keep their size
     pipe.processor.image_processor.size = {"shortest_edge": 1024, "longest_edge": 2048**2}
     specials = ["image_pad", "video_pad", "vision_start", "vision_end", "im_start", "im_end"]
     pipe.processor.tokenizer.add_special_tokens(
@@ -198,14 +196,12 @@ def test_stopped_edit_ends_before_the_next_part(monkeypatch, tiny, where, enable
 
         return before
 
-    # the first layer: Ideogram 4.6 runs the layers itself on older transformers
     language = getattr(pipe.text_encoder, "model", pipe.text_encoder)
     language = getattr(language, "language_model", language)
     handles = []
     for part, module in (
         ("prompt", language.layers[0]),
         ("reference", pipe.vae.encoder),
-        # FLUX.3 ends inside the denoiser's own pre-hook: count its first block
         (
             "step",
             pipe.transformer.single_transformer_blocks[0]
@@ -228,7 +224,6 @@ def test_stopped_edit_ends_before_the_next_part(monkeypatch, tiny, where, enable
             edit()
         assert str(error.value) == d.DIFFUSION_CANCELLED_MSG
         if enabled:
-            # the part that was running when Stop came ends, and nothing after it starts
             last = [i for i, part in enumerate(full) if part == stop_at[0]][stop_at[1] - 1]
             done = [part for part in full[: last + 1] if part != "prompt"]
             assert [part for part in calls if part != "prompt"] == done

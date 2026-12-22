@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""End a stopped render before its next expensive part instead of after the image or clip is finished."""
-
 from __future__ import annotations
 
 import contextlib
@@ -12,11 +10,10 @@ from typing import Any, Iterable, Optional
 
 
 class StopRequested(RuntimeError):
-    """The cancelled message, raised where broad handlers must let it through."""
+    """Raised on Stop: broad ``except Exception`` handlers must re-raise it."""
 
 
 def record_device_event() -> Any:
-    """Returns a CUDA or MPS event or None; never synchronises, and never records inside a graph capture."""
     try:
         import torch
 
@@ -30,7 +27,7 @@ def record_device_event() -> Any:
             return None
         event.record()
         return event
-    except Exception:  # noqa: BLE001 -- progress reporting must never fail a render
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -40,8 +37,7 @@ def stop_before_calls(
     check_cancel: Any,
     record_event: Optional[Any] = None,
 ):
-    """Check Stop before each module forward. Call n waits for call n-2 to finish, so at most one earlier call is
-    pending."""
+    """Call n waits for call n-2 to finish, so at most one earlier call is pending."""
     record = record_event or record_device_event
     handles: list = []
     previous: list = []
@@ -64,9 +60,8 @@ def stop_before_calls(
         if not callable(register):
             continue
         try:
-            # first, so a stopped call has not onloaded its weights yet
             handles.append(register(before_call, prepend = True))
-        except Exception:  # noqa: BLE001 -- Stop then lands at the next check
+        except Exception:  # noqa: BLE001
             pass
     try:
         yield
@@ -89,8 +84,6 @@ def image_stop_enabled() -> bool:
 
 @contextlib.contextmanager
 def image_stop_scope(pipe: Any, cancel: Any):
-    """Any image pipeline: a stopped request ends before its next source / reference encode, its first denoiser pass
-    or its decode. The step callback covers the steps between."""
     if not image_stop_enabled():
         yield
         return
