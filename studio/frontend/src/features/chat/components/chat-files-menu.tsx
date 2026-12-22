@@ -1176,7 +1176,7 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
   }, { load: () => readProjectFile(projectId, path) });
 }
 
-function rereadProject(): void {
+export function rereadProject(): void {
   useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
   refreshChatProjects();
 }

@@ -1,0 +1,1302 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Git writes for a project's folder. The model's tools can write that folder, so nothing it
+defines may run a program: no hooks, and only filters and credential helpers from the user's own config."""
+
+import functools
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from typing import Iterable, Optional
+
+from core import project_files
+from core.project_files import ProjectPathError, _hidden_name, _worktree_args, relative_parts
+
+LOCAL_SECONDS = 120.0
+CHECKOUT_SECONDS = 600.0
+NETWORK_SECONDS = 300.0
+LOCK_SECONDS = 10.0
+LARGE_FILE_BYTES = 50 * 1024 * 1024
+DISCARD_MAX_BYTES = 200 * 1024 * 1024
+MESSAGE_MAX_CHARS = 20000
+LOG_PAGE = 30
+BRANCHES_MAX = 100
+DRAFT_MAX_BYTES = 24 * 1024
+DRAFT_MAX_FILES = 40
+# merge --no-autostash.
+MIN_VERSION = (2, 27)
+# No local paths: a push to a folder runs that folder's hooks.
+PROTOCOLS = "https:http:ssh"
+DISCARD_NOTE = "Changes discarded in Unsloth"
+
+_ENV_KEYS = (
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
+    "SSH_AUTH_SOCK",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "GH_CONFIG_DIR",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GNUPGHOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "COMSPEC",
+    "PATHEXT",
+    "USERNAME",
+    "SYSTEMDRIVE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "GIT_SSL_CAINFO",
+    *(
+        name
+        for key in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+        for name in (key, key.upper())
+    ),
+)
+_FIXED_CONFIG = (
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "core.quotePath=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "log.showSignature=false",
+    "protocol.ext.allow=never",
+    "submodule.recurse=false",
+    "push.recurseSubmodules=no",
+    "fetch.recurseSubmodules=no",
+    # Without it Git invents an address from the computer's name.
+    "user.useConfigOnly=true",
+)
+_FILTER_VARS = {"clean": "", "smudge": "", "process": "", "required": "false"}
+_LFS_FILTER = {
+    "clean": "git-lfs clean -- %f",
+    "smudge": "git-lfs smudge -- %f",
+    "process": "git-lfs filter-process",
+    "required": "true",
+}
+# An include can add any of these later, on another branch or in a new worktree.
+_RUNS_PROGRAM = re.compile(
+    r"gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|core\.(gitproxy|alternaterefscommand)"
+    r"|remote\..*\.(uploadpack|receivepack|vcs)|merge\..*\.driver|hook\..*"
+    r"|lfs\.(customtransfer\..*|extension\..*|standalonetransferagent)|include(if\..*)?\.path",
+    re.DOTALL,
+)
+# Could send the person's sign-in through someone else's proxy, or write a cookie file anywhere.
+_REROUTES = re.compile(
+    r"core\.sshcommand|remote\..*\.proxy(authmethod)?"
+    r"|http\.(?!(.*\.)?(postbuffer|lowspeedlimit|lowspeedtime|maxrequests|version)$).*",
+    re.DOTALL,
+)
+# Git writes through a link in its folder. These are only read here, or hold no names Git writes.
+_LINKS_ALLOWED = frozenset({"hooks", "info", "lfs", "modules", "worktrees"})
+_HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-push")
+_OPERATIONS = {
+    "MERGE_HEAD": "merge",
+    "rebase-merge": "rebase",
+    "rebase-apply": "rebase",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+}
+_SHA = re.compile(r"\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_REMOTE_NAME = re.compile(r"\A[A-Za-z0-9_][\w./-]*\Z")
+_EMPTY_TREES = {
+    40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
+
+class GitRefused(Exception):
+    """An action that did not happen. `code` names why, `detail` is what Git or the check said."""
+
+    def __init__(
+        self,
+        code: str,
+        detail: str = "",
+        paths: Iterable[str] = (),
+    ):
+        super().__init__(detail or code)
+        self.code = code
+        self.detail = detail
+        self.paths = list(paths)
+
+
+@dataclass(frozen = True)
+class Repo:
+    git: str
+    root: str
+    git_dir: str
+    common: str
+    config: tuple = _FIXED_CONFIG
+    settings: dict = field(default_factory = dict)
+    foreign_filters: frozenset = frozenset()
+    known_filters: frozenset = frozenset()
+    reroutes: tuple = ()
+
+    @property
+    def linked(self) -> bool:
+        return self.git_dir != self.common
+
+
+def _pointer(
+    path: str,
+    base: str,
+    prefix: str = "",
+) -> Optional[str]:
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, encoding = "utf-8") as stream:
+            text = stream.read(4097)
+    except (OSError, UnicodeDecodeError):
+        return None
+    line = text.rstrip("\r\n")
+    if len(text) > 4096 or "\n" in line or "\0" in line or not line.startswith(prefix):
+        return None
+    target = line[len(prefix) :].strip()
+    return os.path.realpath(os.path.join(base, target)) if target else None
+
+
+def _layout(root: str) -> Optional[tuple[str, str]]:
+    """(git dir, shared repository) of a checkout. Tools can rewrite a worktree's `.git` file, so
+    it counts only when the repository it names points back here."""
+    dot_git = os.path.join(root, ".git")
+    if os.path.islink(dot_git):
+        return None
+    if os.path.isdir(dot_git):
+        common = git_dir = dot_git
+        if os.path.lexists(os.path.join(dot_git, "commondir")):
+            return None
+    else:
+        git_dir = _pointer(dot_git, root, "gitdir:")
+        common = git_dir and _pointer(os.path.join(git_dir, "commondir"), git_dir)
+        if (
+            not common
+            or os.path.dirname(git_dir) != os.path.join(common, "worktrees")
+            or _pointer(os.path.join(git_dir, "gitdir"), git_dir) != os.path.realpath(dot_git)
+        ):
+            return None
+    if not os.path.isfile(os.path.join(common, "HEAD")) or not all(
+        os.path.isdir(os.path.join(common, name)) for name in ("objects", "refs")
+    ):
+        return None
+    return git_dir, common
+
+
+@functools.lru_cache(maxsize = 4)
+def _version(git: str) -> tuple:
+    try:
+        out = subprocess.run(
+            [git, "version"],
+            capture_output = True,
+            timeout = 10,
+            creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    found = re.search(rb"(\d+)\.(\d+)", out)
+    return (int(found[1]), int(found[2])) if found else ()
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """SIGTERM first: Git removes its lock files on it."""
+    if os.name == "nt":
+        process.kill()
+        process.wait()
+        return
+    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+@dataclass
+class _Result:
+    code: int
+    out: bytes
+    err: str
+
+    @property
+    def text(self) -> str:
+        return self.out.decode("utf-8", "replace").strip()
+
+
+def _env(root: str, extra: Optional[dict] = None) -> dict:
+    env = project_files._git_env(root)
+    env.update({key: os.environ[key] for key in _ENV_KEYS if key in os.environ})
+    env.update(
+        {
+            "LC_ALL": "C",
+            "GIT_ASKPASS": "",
+            "GIT_EDITOR": ":",
+            **(extra or {}),
+        }
+    )
+    return env
+
+
+def _run(
+    repo: Repo,
+    *args: str,
+    data: Optional[bytes] = None,
+    env: Optional[dict] = None,
+    timeout: float = LOCAL_SECONDS,
+    check: bool = True,
+    network: bool = False,
+) -> _Result:
+    if network:
+        env = {**(env or {}), "GIT_ALLOW_PROTOCOL": PROTOCOLS}
+    flags = [part for item in repo.config for part in ("-c", item)]
+    argv = [repo.git, *flags, *_worktree_args(repo.root), *args]
+    # Files, not pipes: an ssh connection left open for reuse would hold a pipe open.
+    with (
+        tempfile.TemporaryFile() as given,
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+    ):
+        given.write(data or b"")
+        given.seek(0)
+        process = subprocess.Popen(
+            argv,
+            cwd = repo.root,
+            env = _env(repo.root, env),
+            stdin = given,
+            stdout = out,
+            stderr = err,
+            start_new_session = os.name != "nt",
+            creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            _stop(process)
+            raise GitRefused("timeout") from None
+        except BaseException:
+            _stop(process)
+            raise
+        out.seek(0)
+        err.seek(0)
+        result = _Result(code, out.read(), _redact(err.read().decode("utf-8", "replace")).strip())
+    if check and code != 0:
+        raise _refusal(result.err or result.text)
+    return result
+
+
+def _redact(text: str) -> str:
+    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+
+
+_REFUSALS = (
+    ("busy", r"index\.lock|Unable to create '.*\.lock'|cannot lock ref|could not lock config"),
+    (
+        "identity",
+        r"Please tell me who you are|unable to auto-detect email|user\.useConfigOnly|empty ident name",
+    ),
+    ("rejected", r"\[rejected\]|non-fast-forward|fetch first"),
+    ("diverged", r"Not possible to fast-forward|Diverging branches"),
+    ("overwrite", r"would be overwritten by|untracked working tree files would be"),
+    (
+        "auth",
+        r"Authentication failed|could not read (?:Username|Password)|Permission denied|terminal prompts disabled"
+        r"|Host key verification failed|HTTP 40[13]|The requested URL returned error: 40[13]|Repository not found",
+    ),
+    (
+        "network",
+        r"Could not resolve host|Failed to connect|Connection (?:refused|timed out|reset|closed)"
+        r"|Network is unreachable|Operation timed out|unable to access",
+    ),
+    ("transport", r"transport '.*' not allowed"),
+    ("signing", r"gpg failed to sign|failed to write commit object"),
+    ("worktree_dirty", r"contains modified or untracked files|is dirty"),
+    ("worktree_locked", r"cannot remove a locked working tree"),
+    ("elsewhere", r"already (?:checked out|used by worktree) at"),
+    ("exists", r"already exists"),
+)
+
+
+def _refusal(text: str) -> GitRefused:
+    for code, pattern in _REFUSALS:
+        if re.search(pattern, text):
+            paths = [line.strip() for line in text.splitlines() if line.startswith("\t")]
+            return GitRefused(code, text[-2000:], paths if code == "overwrite" else ())
+    return GitRefused("failed", text[-2000:])
+
+
+def _config_entries(repo: Repo) -> list[tuple[str, str, str]]:
+    fields = _run(repo, "config", "--list", "-z", "--show-scope", timeout = 10).out.decode(
+        "utf-8", "surrogateescape"
+    )
+    parts = fields.split("\0")
+    entries = []
+    for scope, item in zip(parts[::2], parts[1::2]):
+        key, _, value = item.partition("\n")
+        if scope != "command":
+            entries.append((scope, key, value))
+    return entries
+
+
+def _filter_config(defined: dict, own: dict) -> tuple[list[str], set]:
+    """Values for every filter: the user's own, Git LFS's standard ones, else off."""
+    config, foreign = [], set()
+    for name in sorted({*defined, *own}):
+        if "=" in name:
+            raise GitRefused("config", f"filter.{name}")
+        values = defined.get(name)
+        mine = own.get(name, {})
+        if values is None and all(_LFS_FILTER.get(var) == mine[var] for var in mine):
+            values = mine
+        # An empty process still turns off clean and smudge, so it is only set to turn them all off.
+        if values is None or ("process" in mine and "process" not in values):
+            foreign.add(name)
+            values = _FILTER_VARS
+        config += [
+            f"filter.{name}.{var}={values.get(var, off)}"
+            for var, off in _FILTER_VARS.items()
+            if var in values or var in mine
+        ]
+    return config, foreign
+
+
+def open_repo(root: str) -> Repo:
+    root = os.path.realpath(root)
+    git = shutil.which("git")
+    layout = _layout(root)
+    if not git or layout is None or _version(git) < MIN_VERSION:
+        raise GitRefused("unsupported")
+    base = Repo(git, root, *layout)
+    helpers, defined, own, settings, reroutes = [], {}, {}, {}, []
+    ssh = None
+    for scope, key, value in _config_entries(base):
+        trusted = scope not in ("local", "worktree")
+        settings[key] = value
+        found = re.fullmatch(r"filter\.(.+)\.(clean|smudge|process|required)", key, re.DOTALL)
+        if found:
+            (defined if trusted else own).setdefault(found[1], {})[found[2]] = value
+        elif re.fullmatch(r"credential\.(.*\.)?helper", key, re.DOTALL):
+            if trusted and "=" not in key:
+                helpers.append(f"{key}={value}")
+        elif not trusted and _RUNS_PROGRAM.fullmatch(key):
+            raise GitRefused("config", key)
+        elif not trusted and _REROUTES.fullmatch(key):
+            reroutes.append(key)
+        elif key == "core.sshcommand":
+            ssh = value
+    filters, foreign = _filter_config(defined, own)
+    config = [
+        *_FIXED_CONFIG,
+        f"core.sshCommand={ssh or 'ssh -oBatchMode=yes'}",
+        # An empty helper clears every helper read so far, the repository's own included.
+        "credential.helper=",
+        *helpers,
+        *filters,
+    ]
+    return Repo(
+        git,
+        root,
+        *layout,
+        config = tuple(config),
+        settings = settings,
+        foreign_filters = frozenset(foreign),
+        known_filters = frozenset({*defined, *own} - foreign),
+        reroutes = tuple(reroutes),
+    )
+
+
+def _has_links(repo: Repo) -> bool:
+    for top in {repo.git_dir, repo.common}:
+        pending = [top]
+        while pending:
+            folder = pending.pop()
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if folder == top and entry.name in _LINKS_ALLOWED:
+                        continue
+                    if entry.is_symlink():
+                        return True
+                    if entry.is_dir() and entry.name != "objects":
+                        pending.append(entry.path)
+    return False
+
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+@contextmanager
+def writing(root: str, busy = None):
+    """The repository, held for one write. `busy(root)` says whether a tool call is running there."""
+    repo = open_repo(root)
+    if _has_links(repo):
+        raise GitRefused("unsupported")
+    with _locks_guard:
+        lock = _locks.setdefault(repo.common, threading.Lock())
+    if not lock.acquire(timeout = LOCK_SECONDS):
+        raise GitRefused("busy")
+    try:
+        if busy is not None and busy(repo.root):
+            raise GitRefused("tools_busy")
+        yield repo
+    finally:
+        lock.release()
+
+
+def operation(repo: Repo) -> Optional[str]:
+    for name, label in _OPERATIONS.items():
+        if os.path.lexists(os.path.join(repo.git_dir, name)):
+            return label
+    return None
+
+
+@dataclass
+class _Status:
+    head: Optional[str]
+    branch: Optional[str]
+    upstream: Optional[str]
+    behind: int
+    files: dict
+    new: set
+
+
+def _status(repo: Repo) -> _Status:
+    out = _run(
+        repo,
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=dirty",
+    ).out.decode("utf-8", "surrogateescape")
+    found = _Status(None, None, None, 0, {}, set())
+    for line in out.split("\0"):
+        kind, _, rest = line.partition(" ")
+        if kind == "#":
+            key, _, value = rest.partition(" ")
+            if key == "branch.oid" and value != "(initial)":
+                found.head = value
+            elif key == "branch.head" and value != "(detached)":
+                found.branch = value
+            elif key == "branch.upstream":
+                found.upstream = value
+            elif key == "branch.ab":
+                found.behind = int(value.split(" -")[1])
+        elif kind == "?":
+            # A trailing slash is another repository inside this one.
+            if not rest.endswith("/"):
+                found.files[rest] = "untracked"
+                found.new.add(rest)
+        elif kind == "1":
+            fields = rest.split(" ", 7)
+            found.files[fields[7]] = project_files.change_status(fields[0].replace(".", " "))
+            if fields[2] == "000000":
+                found.new.add(fields[7])
+        elif kind == "u":
+            found.files[rest.split(" ", 9)[9]] = "conflicted"
+    return found
+
+
+def _hidden(path: str) -> bool:
+    return any(_hidden_name(part) for part in path.split("/"))
+
+
+def _expect(repo: Repo, status: _Status, head: Optional[str]) -> None:
+    if head != status.head:
+        raise GitRefused("changed")
+    current = operation(repo)
+    if current:
+        raise GitRefused("operation", current)
+
+
+def _chosen(status: _Status, paths: Optional[list[str]]) -> list[str]:
+    """The asked-for changes that still exist; all of them for None. Private files never."""
+    if paths is None:
+        found = [path for path in status.files if not _hidden(path)]
+    else:
+        wanted = set(paths)
+        found = [path for path in status.files if path in wanted and not _hidden(path)]
+    if not found:
+        raise GitRefused("nothing")
+    conflicted = [path for path in found if status.files[path] == "conflicted"]
+    if conflicted:
+        raise GitRefused("conflicts", paths = conflicted)
+    return found
+
+
+def _packed(paths: Iterable[str]) -> bytes:
+    return "\0".join(paths).encode("utf-8", "surrogateescape")
+
+
+_FROM_STDIN = ("--pathspec-from-file=-", "--pathspec-file-nul")
+
+
+def _refuse_filtered(repo: Repo, paths: list[str]) -> None:
+    """Files whose filter cannot run here would be saved with the wrong contents."""
+    fields = _run(repo, "check-attr", "-z", "--stdin", "filter", data = _packed(paths) + b"\0").out
+    parts = fields.decode("utf-8", "surrogateescape").split("\0")
+    for path, value in zip(parts[::3], parts[2::3]):
+        if value in repo.foreign_filters or (value == "lfs" and value not in repo.known_filters):
+            raise GitRefused("lfs" if value == "lfs" else "filter", value, [path])
+
+
+def _network(repo: Repo) -> None:
+    if repo.reroutes:
+        raise GitRefused("config", repo.reroutes[0])
+
+
+def _checkout_ready(repo: Repo) -> None:
+    """A checkout runs filters, and may download what a partial clone or Git LFS left out."""
+    if repo.foreign_filters:
+        raise GitRefused("filter", sorted(repo.foreign_filters)[0])
+    _network(repo)
+
+
+def _shown_url(url: str) -> str:
+    """host/path, without a scheme, a name or a password."""
+    if "://" in url:
+        url = url.split("://", 1)[1]
+        host, slash, path = url.partition("/")
+        url = host.rpartition("@")[2] + slash + path
+    elif re.match(r"[^/\\]+:", url) and not re.match(r"[A-Za-z]:[\\/]", url):
+        host, _, path = url.partition(":")
+        url = f"{host.rpartition('@')[2]}/{path.lstrip('/')}"
+    return url.removesuffix("/").removesuffix(".git")
+
+
+def _push_remote(repo: Repo, branch: str) -> Optional[str]:
+    names = [
+        key[len("remote.") : -len(".url")]
+        for key in repo.settings
+        if key.startswith("remote.") and key.endswith(".url")
+    ]
+    names = [name for name in names if _REMOTE_NAME.match(name)]
+    for name in (
+        repo.settings.get(f"branch.{branch}.pushremote"),
+        repo.settings.get("remote.pushdefault"),
+        repo.settings.get(f"branch.{branch}.remote"),
+        "origin",
+    ):
+        if name in names:
+            return name
+    return names[0] if len(names) == 1 else None
+
+
+def _destination(repo: Repo, remote: str) -> str:
+    """Every address a push goes to."""
+    urls = _run(repo, "remote", "get-url", "--push", "--all", remote).text.splitlines()
+    return ", ".join(_shown_url(url) for url in urls)
+
+
+def _count(repo: Repo, *args: str) -> int:
+    found = _run(repo, "rev-list", "--count", *args, check = False)
+    return int(found.text) if found.code == 0 and found.text.isdigit() else 0
+
+
+def _ref_exists(repo: Repo, ref: str) -> bool:
+    return _run(repo, "rev-parse", "--verify", "-q", ref, check = False).code == 0
+
+
+def _hooks(repo: Repo) -> bool:
+    folder = repo.settings.get("core.hookspath")
+    folder = (
+        os.path.join(repo.root, os.path.expanduser(folder))
+        if folder
+        else os.path.join(repo.common, "hooks")
+    )
+    return any(os.access(os.path.join(folder, name), os.X_OK) for name in _HOOKS)
+
+
+def _last_commit(repo: Repo) -> dict:
+    sha, parents, subject = (
+        _run(repo, "log", "-1", "--format=%H%x00%P%x00%s")
+        .out.decode("utf-8", "replace")
+        .split("\0")
+    )
+    shared = bool(_run(repo, "for-each-ref", "--count=1", f"--contains={sha}", "refs/remotes").text)
+    return {
+        "sha": sha,
+        "subject": subject.strip(),
+        "undoable": len(parents.split()) == 1 and not shared,
+    }
+
+
+def _has_identity(repo: Repo) -> bool:
+    return all(
+        _run(repo, "var", who, check = False).code == 0
+        for who in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")
+    )
+
+
+def set_identity(repo: Repo, name: str, email: str) -> None:
+    name, email = name.strip(), email.strip()
+    if (
+        not name
+        or not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", email)
+        or re.search(r"[<>\x00-\x1f]", name)
+    ):
+        raise GitRefused("identity")
+    _run(repo, "config", "--local", "user.name", name)
+    _run(repo, "config", "--local", "user.email", email)
+
+
+def state(root: str) -> dict:
+    repo = open_repo(root)
+    status = _status(repo)
+    branch = status.branch
+    remote = _push_remote(repo, branch) if branch else None
+    known = bool(remote) and _ref_exists(repo, f"refs/remotes/{remote}/{branch}")
+    ahead = 0
+    if remote and status.head:
+        since = f"refs/remotes/{remote}/{branch}" if known else f"--remotes={remote}"
+        ahead = _count(repo, "HEAD", "--not", since)
+    default = _run(
+        repo,
+        "symbolic-ref",
+        "-q",
+        "--short",
+        f"refs/remotes/{remote or 'origin'}/HEAD",
+        check = False,
+    ).text.partition("/")[2]
+    large = []
+    for path, kind in status.files.items():
+        if kind in ("untracked", "added") and not _hidden(path):
+            try:
+                if os.lstat(os.path.join(repo.root, path)).st_size > LARGE_FILE_BYTES:
+                    large.append(path)
+            except OSError:
+                pass
+    return {
+        "branch": branch,
+        "head": status.head,
+        "remote": remote,
+        "remoteUrl": _destination(repo, remote) if remote else None,
+        "published": known,
+        "upstream": status.upstream,
+        "ahead": ahead,
+        "behind": status.behind,
+        "mainBranch": bool(branch) and branch in {default, "main", "master"},
+        "operation": operation(repo),
+        "conflicts": sum(kind == "conflicted" for kind in status.files.values()),
+        "changed": sum(not _hidden(path) for path in status.files),
+        "hidden": sum(_hidden(path) for path in status.files),
+        "large": large[: project_files.CHANGES_MAX],
+        "hooks": _hooks(repo),
+        "identity": _has_identity(repo),
+        "worktree": repo.linked,
+        "last": _last_commit(repo) if status.head else None,
+    }
+
+
+@contextmanager
+def _own_index(repo: Repo, head: Optional[str]):
+    folder = tempfile.mkdtemp(prefix = "unsloth-git-")
+    try:
+        env = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
+        _run(repo, "read-tree", head or "--empty", env = env)
+        yield folder, env
+    finally:
+        shutil.rmtree(folder, ignore_errors = True)
+
+
+def commit(repo: Repo, message: str, paths: Optional[list[str]], head: Optional[str]) -> dict:
+    message = message.strip()[:MESSAGE_MAX_CHARS]
+    if not message:
+        raise GitRefused("message")
+    status = _status(repo)
+    _expect(repo, status, head)
+    if not status.branch:
+        raise GitRefused("detached")
+    chosen = _chosen(status, paths)
+    _refuse_filtered(repo, chosen)
+    if not _has_identity(repo):
+        raise GitRefused("identity")
+    gone = [path for path in chosen if status.files[path] == "deleted"]
+    here = [path for path in chosen if status.files[path] != "deleted"]
+    # An index of its own: what the person staged themselves stays staged, and out of this commit.
+    with _own_index(repo, status.head) as (folder, env):
+        if gone:
+            _run(
+                repo, "update-index", "--force-remove", "-z", "--stdin", data = _packed(gone), env = env
+            )
+        if here:
+            _run(repo, "add", "--all", "--force", *_FROM_STDIN, data = _packed(here), env = env)
+        tree = _run(repo, "write-tree", env = env).text
+        if status.head and tree == _run(repo, "rev-parse", "HEAD^{tree}").text:
+            raise GitRefused("nothing")
+        if os.path.lexists(os.path.join(repo.git_dir, "index.lock")):
+            raise GitRefused("busy")
+        note = os.path.join(folder, "message")
+        with open(note, "w", encoding = "utf-8", newline = "\n") as stream:
+            stream.write(message + "\n")
+        _run(repo, "commit", "-q", "--cleanup=whitespace", f"--file={note}", env = env)
+    _run(repo, "reset", "-q", *_FROM_STDIN, data = _packed(chosen), check = False)
+    return {**_last_commit(repo), "files": len(chosen)}
+
+
+def undo_commit(repo: Repo, head: str) -> dict:
+    """Takes back the last commit and keeps its changes. Never one a remote has."""
+    status = _status(repo)
+    _expect(repo, status, head)
+    if not status.head or not _last_commit(repo)["undoable"]:
+        raise GitRefused("shared")
+    message = _run(repo, "log", "-1", "--format=%B").text
+    _run(repo, "reset", "-q", "--soft", "HEAD~1")
+    return {"message": message}
+
+
+def push(repo: Repo, branch: str, head: str, url: str) -> dict:
+    status = _status(repo)
+    if status.branch != branch or status.head != head:
+        raise GitRefused("changed")
+    _network(repo)
+    remote = _push_remote(repo, branch)
+    if not remote:
+        raise GitRefused("no_remote")
+    if _destination(repo, remote) != url:
+        raise GitRefused("changed")
+    if os.path.isdir(os.path.join(repo.common, "lfs")):
+        # Git LFS uploads its files from a hook, and hooks do not run here.
+        raise GitRefused("lfs_push")
+    # The full name on both sides, so a branch that follows main is not pushed to main.
+    _run(
+        repo,
+        "push",
+        "--no-follow-tags",
+        *([] if status.upstream else ["--set-upstream"]),
+        remote,
+        f"refs/heads/{branch}:refs/heads/{branch}",
+        timeout = NETWORK_SECONDS,
+        network = True,
+    )
+    return {"remote": remote}
+
+
+def pull(repo: Repo, branch: str) -> dict:
+    """Brings in the branch's upstream when nothing here has to be merged with it."""
+    status = _status(repo)
+    if status.branch != branch:
+        raise GitRefused("changed")
+    _expect(repo, status, status.head)
+    _checkout_ready(repo)
+    remote = repo.settings.get(f"branch.{branch}.remote", "")
+    if not status.upstream or not _REMOTE_NAME.match(remote):
+        raise GitRefused("no_remote")
+    _run(repo, "fetch", "-q", remote, timeout = NETWORK_SECONDS, network = True)
+    _run(
+        repo,
+        "merge",
+        "-q",
+        "--ff-only",
+        "--no-autostash",
+        "--no-overwrite-ignore",
+        "@{upstream}",
+        timeout = CHECKOUT_SECONDS,
+        network = True,
+    )
+    after = _status(repo).head
+    return {"commits": _count(repo, after, "--not", status.head) if status.head and after else 0}
+
+
+def _real_file(
+    repo: Repo,
+    path: str,
+    create: bool = False,
+) -> str:
+    """The file a Git path names, never through a link."""
+    # Only "/" separates here: elsewhere than Windows a name may hold a backslash.
+    *folders, name = path.split("/")
+    if _hidden(path) or not name or (os.name == "nt" and re.search(r"[\\:]", path)):
+        raise ProjectPathError(path)
+    current = repo.root
+    for part in folders:
+        if part in ("", ".", "..") or part.lower() == ".git":
+            raise ProjectPathError(path)
+        current = os.path.join(current, part)
+        if create and not os.path.lexists(current):
+            os.mkdir(current)
+        if os.path.islink(current) or not os.path.isdir(current):
+            raise ProjectPathError(path)
+    return os.path.join(current, name)
+
+
+def _delete_files(repo: Repo, paths: Iterable[str]) -> None:
+    for path in paths:
+        try:
+            target = _real_file(repo, path)
+            os.unlink(target)
+            folder = os.path.dirname(target)
+            while folder != repo.root:
+                os.rmdir(folder)
+                folder = os.path.dirname(folder)
+        except (OSError, ProjectPathError):
+            continue
+
+
+def _hash_files(repo: Repo, paths: list[str]) -> list[tuple[str, str, str]]:
+    """(mode, blob, path) of each file's exact bytes: a filter may not give back what it took."""
+    found, plain = [], []
+    for path in paths:
+        target = _real_file(repo, path)
+        mode = os.lstat(target).st_mode
+        if stat.S_ISLNK(mode):
+            link = os.fsencode(os.readlink(target))
+            found.append(
+                ("120000", _run(repo, "hash-object", "-w", "--stdin", data = link).text, path)
+            )
+        else:
+            plain.append((path, "100755" if mode & stat.S_IXUSR else "100644"))
+    if plain:
+        # A name that starts with a quote is read as a quoted one.
+        names = [
+            '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if path[0] == '"' else path
+            for path, _ in plain
+        ]
+        blobs = _run(
+            repo,
+            "hash-object",
+            "-w",
+            "--no-filters",
+            "--stdin-paths",
+            data = "\n".join([*names, ""]).encode("utf-8", "surrogateescape"),
+        ).text.split()
+        found += [(mode, blob, path) for (path, mode), blob in zip(plain, blobs)]
+    return found
+
+
+def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict:
+    """Puts files back to the last commit. What they held is kept in a loose commit that
+    `restore` reads; Git drops it after about two weeks."""
+    status = _status(repo)
+    _expect(repo, status, head)
+    if not status.head:
+        raise GitRefused("nothing")
+    size, chosen, present = 0, [], []
+    for path in _chosen(status, paths):
+        try:
+            info = os.lstat(_real_file(repo, path))
+        except (OSError, ProjectPathError):
+            chosen.append(path)
+            continue
+        # A folder here is a submodule, or now holds other files.
+        if status.files[path] == "deleted" or not stat.S_ISDIR(info.st_mode):
+            chosen.append(path)
+        if not stat.S_ISDIR(info.st_mode):
+            present.append(path)
+            size += info.st_size
+    if not chosen:
+        raise GitRefused("nothing")
+    if size > DISCARD_MAX_BYTES:
+        raise GitRefused("too_large")
+    _refuse_filtered(repo, chosen)
+    if "lfs" in repo.known_filters:
+        _network(repo)
+    kept = set(present)
+    entries = [f"0 {'0' * len(status.head)}\t{path}" for path in chosen if path not in kept]
+    entries += [f"{mode} {blob}\t{path}" for mode, blob, path in _hash_files(repo, present)]
+    with _own_index(repo, status.head) as (_, env):
+        env.update(
+            {
+                f"GIT_{who}_{part}": value
+                for who in ("AUTHOR", "COMMITTER")
+                for part, value in (("NAME", "Unsloth"), ("EMAIL", "unsloth@localhost"))
+            }
+        )
+        _run(
+            repo,
+            "update-index",
+            "--add",
+            "--replace",
+            "-z",
+            "--index-info",
+            data = _packed(entries) + b"\0",
+            env = env,
+        )
+        tree = _run(repo, "write-tree", env = env).text
+        saved = _run(repo, "commit-tree", tree, "-p", status.head, "-m", DISCARD_NOTE, env = env).text
+    # From here on the copy exists, so a file that will not budge is reported, not raised.
+    added = [path for path in chosen if path in status.new]
+    back = [path for path in chosen if path not in status.new]
+    if added:
+        _run(repo, "reset", "-q", *_FROM_STDIN, data = _packed(added), check = False)
+        _delete_files(repo, [path for path in added if path in kept])
+    if back:
+        _run(
+            repo,
+            "checkout",
+            "-q",
+            "HEAD",
+            *_FROM_STDIN,
+            data = _packed(back),
+            timeout = CHECKOUT_SECONDS,
+            check = False,
+        )
+    left = _status(repo).files
+    return {"saved": saved, "failed": [path for path in chosen if path in left]}
+
+
+def restore(repo: Repo, saved: str) -> dict:
+    if (
+        not _SHA.match(saved)
+        or _run(repo, "log", "-1", "--format=%s", saved, "--", check = False).text != DISCARD_NOTE
+    ):
+        raise GitRefused("changed")
+    fields = (
+        _run(
+            repo,
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            f"{saved}^",
+            saved,
+        )
+        .out.decode("utf-8", "surrogateescape")
+        .split("\0")
+    )
+    changed = {path: meta.split(" ") for meta, path in zip(fields[::2], fields[1::2])}
+    status = _status(repo)
+    # Git lists no ignored file, and one may sit where a discarded file was.
+    since = [
+        path
+        for path, meta in changed.items()
+        if path in status.files
+        or (meta[4] == "A" and os.path.lexists(os.path.join(repo.root, path)))
+    ]
+    if since:
+        raise GitRefused("changed", paths = since)
+    _delete_files(repo, [path for path, meta in changed.items() if meta[4] == "D"])
+    for path, (_, mode, _, blob, letter) in changed.items():
+        if letter == "D":
+            continue
+        data = _run(repo, "cat-file", "blob", blob).out
+        target = _real_file(repo, path, create = True)
+        if letter != "A":
+            os.unlink(target)
+        if mode == "120000":
+            os.symlink(os.fsdecode(data), target)
+            continue
+        with open(target, "xb") as stream:
+            stream.write(data)
+        if mode == "100755":
+            os.chmod(target, os.stat(target).st_mode | 0o111)
+    return {"files": len(changed)}
+
+
+def branches(root: str, query: str = "") -> dict:
+    repo = open_repo(root)
+    out = _run(
+        repo,
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)%00%(worktreepath)%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+    ).out.decode("utf-8", "replace")
+    wanted = query.strip().casefold()
+    local, remote = [], []
+    for line in out.splitlines():
+        ref, here, date, path, symref = line.split("\0")
+        name = ref.split("/", 2)[2]
+        if symref:
+            continue
+        entry = {"name": name, "date": int(date or 0), "current": here == "*"}
+        if ref.startswith("refs/heads/"):
+            elsewhere = path and os.path.realpath(path) != repo.root
+            local.append({**entry, "worktree": path if elsewhere else None})
+        else:
+            remote.append({**entry, "remote": name.partition("/")[0]})
+    have = {entry["name"] for entry in local}
+    found = [*local, *(entry for entry in remote if entry["name"].partition("/")[2] not in have)]
+    found = [entry for entry in found if wanted in entry["name"].casefold()]
+    found.sort(key = lambda entry: not entry["current"])
+    return {"branches": found[:BRANCHES_MAX], "truncated": len(found) > BRANCHES_MAX}
+
+
+def _checked_name(repo: Repo, name: str) -> str:
+    name = name.strip()
+    asked = _run(repo, "check-ref-format", "--branch", name, check = False)
+    if name.startswith("-") or asked.code != 0 or asked.text != name or name == "HEAD":
+        raise GitRefused("branch_name")
+    return name
+
+
+def switch(
+    repo: Repo,
+    name: str,
+    create: bool = False,
+    remote: Optional[str] = None,
+) -> dict:
+    """Uncommitted changes come along; Git refuses when the other branch would overwrite them."""
+    current = operation(repo)
+    if current:
+        raise GitRefused("operation", current)
+    _checkout_ready(repo)
+    if remote is not None:
+        if not _REMOTE_NAME.match(remote) or not _ref_exists(repo, f"refs/remotes/{remote}/{name}"):
+            raise GitRefused("changed")
+        args = ["--create", _checked_name(repo, name), "--track", f"{remote}/{name}"]
+    elif create:
+        args = ["--create", _checked_name(repo, name)]
+    elif _ref_exists(repo, f"refs/heads/{name}"):
+        args = ["--no-guess", _checked_name(repo, name)]
+    else:
+        raise GitRefused("changed")
+    _run(
+        repo,
+        "switch",
+        "-q",
+        "--no-overwrite-ignore",
+        *args,
+        timeout = CHECKOUT_SECONDS,
+        network = True,
+    )
+    return {"branch": name}
+
+
+def _checkouts(repo: Repo) -> dict:
+    found, path = {}, ""
+    out = _run(repo, "worktree", "list", "--porcelain").out.decode("utf-8", "surrogateescape")
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree ") :]
+        elif line.startswith("branch refs/heads/"):
+            found[line[len("branch refs/heads/") :]] = os.path.realpath(path)
+    return found
+
+
+def _main_folder(repo: Repo) -> str:
+    if os.path.basename(repo.common) != ".git":
+        raise GitRefused("unsupported")
+    return os.path.dirname(repo.common)
+
+
+def add_worktree(repo: Repo, branch: str) -> dict:
+    """A second folder for `branch`, next to the repository. An existing one is handed back."""
+    _checkout_ready(repo)
+    branch = _checked_name(repo, branch)
+    there = _checkouts(repo).get(branch)
+    if there and os.path.isdir(there):
+        return {"path": there, "created": False, "newBranch": False}
+    if there:
+        # Deleted by hand: Git still counts the branch as checked out there.
+        _run(repo, "worktree", "remove", there)
+    main = _main_folder(repo)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip(".-")[:60] or "worktree"
+    parent = f"{main}-worktrees"
+    path = os.path.join(parent, slug)
+    number = 2
+    while os.path.lexists(path):
+        path = os.path.join(parent, f"{slug}-{number}")
+        number += 1
+    new = not _ref_exists(repo, f"refs/heads/{branch}")
+    try:
+        os.makedirs(parent, exist_ok = True)
+    except OSError as exc:
+        raise GitRefused("failed", str(exc)) from exc
+    start = "HEAD"
+    remote = _push_remote(repo, branch)
+    if new and remote and _ref_exists(repo, f"refs/remotes/{remote}/{branch}"):
+        start = f"{remote}/{branch}"
+    track = "--no-track" if start == "HEAD" else "--track"
+    _run(
+        repo,
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        *([track, "-b", branch, path, start] if new else [path, branch]),
+    )
+    try:
+        # Its own settings are checked before any of its files are written.
+        made = open_repo(path)
+        _checkout_ready(made)
+        _run(made, "reset", "-q", "--hard", timeout = CHECKOUT_SECONDS, network = True)
+    except BaseException:
+        _run(repo, "worktree", "remove", "--force", path, check = False)
+        if new:
+            _run(repo, "branch", "-q", "-D", "--", branch, check = False)
+        raise
+    return {"path": made.root, "created": True, "newBranch": new}
+
+
+def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
+    """Deletes this linked folder and keeps its branch. Git refuses one with uncommitted files."""
+    if not repo.linked:
+        raise GitRefused("unsupported")
+    # Git checks this folder for changes first, with the filters its own settings name.
+    main = replace(open_repo(_main_folder(repo)), config = repo.config)
+    _run(main, "worktree", "remove", repo.root, timeout = CHECKOUT_SECONDS)
+    if forget_branch:
+        _run(main, "branch", "-q", "-D", "--", forget_branch, check = False)
+    try:
+        os.rmdir(os.path.dirname(repo.root))
+    except OSError:
+        pass
+
+
+def _read(root: str, *args: str) -> bytes:
+    """Read only, and confined for a managed account like the rest of project_files."""
+    git = shutil.which("git")
+    root = os.path.realpath(root)
+    if not git or not os.path.lexists(os.path.join(root, ".git")):
+        raise GitRefused("unsupported")
+    deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
+    config = ["log.showSignature=false", *project_files._disabled_filters(git, root, deadline)]
+    try:
+        return project_files._run_git(git, root, [*_worktree_args(root), *args], config, deadline)
+    except subprocess.CalledProcessError as exc:
+        raise GitRefused("changed") from exc
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise GitRefused("failed") from exc
+
+
+def log(root: str, skip: int = 0) -> dict:
+    out = _read(
+        root,
+        "log",
+        "-z",
+        f"--skip={max(0, skip)}",
+        f"--max-count={LOG_PAGE + 1}",
+        "--format=%H%x1f%an%x1f%at%x1f%s",
+        "HEAD",
+        "--",
+    ).decode("utf-8", "replace")
+    commits = []
+    for record in filter(None, out.split("\0")):
+        sha, author, date, subject = record.split("\x1f", 3)
+        commits.append({"sha": sha, "author": author, "date": int(date), "subject": subject})
+    local: set = set()
+    if commits and _read(root, "for-each-ref", "--count=1", "refs/remotes"):
+        local = set(
+            _read(root, "rev-list", "--max-count=1000", "HEAD", "--not", "--remotes")
+            .decode()
+            .split()
+        )
+    for entry in commits:
+        entry["local"] = entry["sha"] in local
+    return {"commits": commits[:LOG_PAGE], "more": len(commits) > LOG_PAGE}
+
+
+def _commit_range(root: str, sha: str) -> tuple[str, str]:
+    if not _SHA.match(sha):
+        raise GitRefused("changed")
+    found = _read(root, "rev-list", "--parents", "--max-count=1", sha, "--").decode().split()
+    if not found:
+        raise GitRefused("changed")
+    return (found[1] if len(found) > 1 else _EMPTY_TREES[len(sha)]), found[0]
+
+
+def commit_changes(root: str, sha: str) -> dict:
+    """One commit's files, against its first parent."""
+    since, until = _commit_range(root, sha)
+    diff = ("diff", *project_files._DIFF_FLAGS, "-M", "-z")
+    names = (
+        _read(root, *diff, "--name-status", since, until, "--")
+        .decode("utf-8", "replace")
+        .split("\0")
+    )
+    counts, _ = project_files._parse_numstat(_read(root, *diff, "--numstat", since, until, "--"))
+    changes = []
+    fields = iter(names)
+    for letter in fields:
+        if not letter:
+            continue
+        old = next(fields, "") if letter[0] in "RC" else None
+        path = next(fields, "")
+        change = {
+            "path": path,
+            "status": project_files.change_status(f"{letter[0]} ") or "modified",
+        }
+        if letter[0] == "R" and not _hidden(old):
+            change["oldPath"] = old
+        elif letter[0] == "R":
+            change["status"] = "added"
+        if path in counts:
+            change["added"], change["removed"] = counts[path]
+        if not _hidden(path):
+            changes.append(change)
+    cap = project_files.CHANGES_MAX
+    return {
+        "repo": True,
+        "branch": None,
+        "base": None,
+        "changes": changes[:cap],
+        "truncated": len(changes) > cap,
+    }
+
+
+def commit_file_diff(root: str, sha: str, path: str) -> dict:
+    rel = "/".join(relative_parts(path))
+    change = next((c for c in commit_changes(root, sha)["changes"] if c["path"] == rel), None)
+    if change is None:
+        raise ProjectPathError(path)
+    since, until = _commit_range(root, sha)
+    old = change.get("oldPath")
+    out = _read(
+        root,
+        "diff",
+        *project_files._DIFF_FLAGS,
+        "-M" if old else "--no-renames",
+        since,
+        until,
+        "--",
+        *([old] if old else []),
+        rel,
+    )
+    text, truncated = project_files._capped_text(out)
+    lines = "\n@@ " in text
+    return {
+        "diff": text if lines else "",
+        "binary": not lines and "\nBinary files " in text,
+        "truncated": truncated,
+    }
+
+
+def draft(root: str, paths: list[str]) -> str:
+    """The chosen changes as text for a model to describe, shortened to fit a small context."""
+    parts, left = [], DRAFT_MAX_BYTES
+    for path in paths[:DRAFT_MAX_FILES]:
+        try:
+            diff = project_files.git_file_diff(root, path)
+        except (ProjectPathError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        body = "\n".join(
+            line
+            for line in diff["diff"].splitlines()
+            if not line.startswith(("diff --git", "index ", "--- ", "+++ "))
+        )
+        hunk = re.search(r"^@@ -(\S+) \+(\S+)", body, re.MULTILINE)
+        kind = "changed"
+        if hunk:
+            kind = {hunk[1]: "new", hunk[2]: "deleted"}.get("0,0", kind)
+        text = f"### {path} ({kind})\n{body or '(no text to show)'}\n".encode()
+        # One large file must not crowd out the rest.
+        share = max(512, left // 2)
+        parts.append(text[:share].decode("utf-8", "ignore"))
+        left -= min(len(text), share)
+        if left <= 512:
+            break
+    if len(parts) < len(paths):
+        parts.append("Other changed files:\n" + "\n".join(paths[len(parts) :][:100]))
+    return "\n".join(parts)

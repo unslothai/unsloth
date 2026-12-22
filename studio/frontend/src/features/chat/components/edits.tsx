@@ -2,12 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
+import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { type EditedFile, chatEdits } from "../lib/chat-edits";
 import { useChatActive } from "../runtime-provider";
 import { useEditsStore } from "../stores/chat-edits-store";
@@ -85,5 +92,40 @@ export function RowAction({
         {label}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+export function MenuIcon({ icon }: { icon: IconSvgElement }) {
+  return <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />;
+}
+
+export function MoreMenu({
+  children,
+  className,
+}: { children: ReactNode; className?: string }) {
+  const t = useT();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={t("browser.more")}
+          className={cn(CHAT_FILE_ICON_BUTTON, className)}
+        >
+          <HugeiconsIcon
+            icon={MoreHorizontalIcon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={4}
+        className="browser-menu library-actions-menu w-56"
+      >
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
