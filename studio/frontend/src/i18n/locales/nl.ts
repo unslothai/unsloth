@@ -8181,8 +8181,8 @@ export const nl = {
   chatComposer: {
     workspace: {
       label: "Werkruimte",
-      host: "Studio-host",
-      hostTitle: "De machine waarop Studio draait, waar de tools van deze chat werken",
+      host: "Unsloth-host",
+      hostTitle: "De machine waarop Unsloth draait, waar de tools van deze chat werken",
       noProject: "Niet in een project werken",
       openFolder: "Map openen…",
       browse: "Bestanden in {name} bekijken",

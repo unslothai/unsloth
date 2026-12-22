@@ -8219,8 +8219,8 @@ export const es419 = {
   chatComposer: {
     workspace: {
       label: "Espacio de trabajo",
-      host: "Host de Studio",
-      hostTitle: "La computadora que ejecuta Studio, donde funcionan las herramientas de este chat",
+      host: "Host de Unsloth",
+      hostTitle: "La computadora que ejecuta Unsloth, donde funcionan las herramientas de este chat",
       noProject: "No trabajar en un proyecto",
       openFolder: "Abrir carpeta…",
       browse: "Explorar archivos en {name}",

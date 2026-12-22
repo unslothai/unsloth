@@ -8095,8 +8095,8 @@ export const fa = {
   chatComposer: {
     workspace: {
       label: "فضای کاری",
-      host: "میزبان Studio",
-      hostTitle: "دستگاهی که Studio را اجرا می‌کند و ابزارهای این گفتگو روی آن کار می‌کنند",
+      host: "میزبان Unsloth",
+      hostTitle: "دستگاهی که Unsloth را اجرا می‌کند و ابزارهای این گفتگو روی آن کار می‌کنند",
       noProject: "بدون پروژه کار کن",
       openFolder: "باز کردن پوشه…",
       browse: "مرور فایل‌ها در {name}",

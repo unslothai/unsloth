@@ -7750,8 +7750,8 @@ export const ptBR = {
   chatComposer: {
     workspace: {
       label: "Espaço de trabalho",
-      host: "Host do Studio",
-      hostTitle: "A máquina que executa o Studio, onde as ferramentas deste chat funcionam",
+      host: "Host do Unsloth",
+      hostTitle: "A máquina que executa o Unsloth, onde as ferramentas deste chat funcionam",
       noProject: "Não trabalhar em um projeto",
       openFolder: "Abrir pasta…",
       browse: "Navegar pelos arquivos em {name}",

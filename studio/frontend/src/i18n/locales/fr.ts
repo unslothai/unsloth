@@ -7810,8 +7810,8 @@ export const fr = {
   chatComposer: {
     workspace: {
       label: "Espace de travail",
-      host: "Hôte Studio",
-      hostTitle: "La machine qui exécute Studio, où fonctionnent les outils de ce chat",
+      host: "Hôte Unsloth",
+      hostTitle: "La machine qui exécute Unsloth, où fonctionnent les outils de ce chat",
       noProject: "Ne pas travailler dans un projet",
       openFolder: "Ouvrir un dossier…",
       browse: "Parcourir les fichiers de {name}",

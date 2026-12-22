@@ -7730,8 +7730,8 @@ export const hi = {
   chatComposer: {
     workspace: {
       label: "वर्कस्पेस",
-      host: "Studio होस्ट",
-      hostTitle: "वह मशीन जिस पर Studio चल रहा है, जहाँ इस चैट के टूल काम करते हैं",
+      host: "Unsloth होस्ट",
+      hostTitle: "वह मशीन जिस पर Unsloth चल रहा है, जहाँ इस चैट के टूल काम करते हैं",
       noProject: "किसी प्रोजेक्ट में काम न करें",
       openFolder: "फ़ोल्डर खोलें…",
       browse: "{name} में फ़ाइलें ब्राउज़ करें",

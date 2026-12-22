@@ -1307,7 +1307,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : // Studio's menu surface around the sidebar's sections and rows.
+            : // Unsloth's menu surface around the sidebar's sections and rows.
               "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
         )}
         style={

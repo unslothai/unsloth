@@ -104,7 +104,7 @@ export async function projectForFolder(
       selection.serverPath,
     );
   } catch (error) {
-    // Refused (a Studio folder, read-only, remote access on): the empty project and its managed folder go too.
+    // Refused (an Unsloth folder, read-only, remote access on): the empty project and its managed folder go too.
     await deleteChatProject(project.id, { deleteFiles: true }).catch(
       () => undefined,
     );

@@ -7600,8 +7600,8 @@ export const zhCN = {
   chatComposer: {
     workspace: {
       label: "工作区",
-      host: "Studio 主机",
-      hostTitle: "运行 Studio 的机器，此聊天的工具在这里工作",
+      host: "Unsloth 主机",
+      hostTitle: "运行 Unsloth 的机器，此聊天的工具在这里工作",
       noProject: "不在项目中工作",
       openFolder: "打开文件夹…",
       browse: "浏览 {name} 中的文件",

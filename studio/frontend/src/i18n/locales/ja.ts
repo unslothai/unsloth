@@ -7653,8 +7653,8 @@ export const ja = {
   chatComposer: {
     workspace: {
       label: "ワークスペース",
-      host: "Studio ホスト",
-      hostTitle: "Studio を実行しているマシン。このチャットのツールはここで動作します",
+      host: "Unsloth ホスト",
+      hostTitle: "Unsloth を実行しているマシン。このチャットのツールはここで動作します",
       noProject: "プロジェクトを使わない",
       openFolder: "フォルダーを開く…",
       browse: "{name} のファイルを参照",

@@ -475,7 +475,7 @@ test("closed tabs come back latest first, reopening the panel", () => {
   assert.deepEqual(urls(), ["/1", "/2"]);
 });
 
-test("blank tabs, tabs Studio closed and other chats' tabs don't reopen", () => {
+test("blank tabs, tabs Unsloth closed and other chats' tabs don't reopen", () => {
   startWith("/1");
   state().newTab();
   closeActive();

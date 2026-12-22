@@ -7749,8 +7749,8 @@ export const ru = {
   chatComposer: {
     workspace: {
       label: "Рабочее пространство",
-      host: "Хост Studio",
-      hostTitle: "Компьютер, на котором запущен Studio и где работают инструменты этого чата",
+      host: "Хост Unsloth",
+      hostTitle: "Компьютер, на котором запущен Unsloth и где работают инструменты этого чата",
       noProject: "Работать без проекта",
       openFolder: "Открыть папку…",
       browse: "Просмотреть файлы в {name}",

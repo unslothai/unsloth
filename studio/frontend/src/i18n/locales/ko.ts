@@ -7691,8 +7691,8 @@ export const ko = {
   chatComposer: {
     workspace: {
       label: "작업 공간",
-      host: "Studio 호스트",
-      hostTitle: "Studio를 실행하는 컴퓨터로, 이 채팅의 도구가 작동하는 곳입니다",
+      host: "Unsloth 호스트",
+      hostTitle: "Unsloth를 실행하는 컴퓨터로, 이 채팅의 도구가 작동하는 곳입니다",
       noProject: "프로젝트 없이 작업",
       openFolder: "폴더 열기…",
       browse: "{name}의 파일 찾아보기",

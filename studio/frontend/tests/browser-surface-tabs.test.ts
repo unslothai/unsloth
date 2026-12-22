@@ -24,7 +24,7 @@ test.beforeEach(() => {
   for (const tab of chatTabs(state())) state().closeTab(tab.id);
 });
 
-test("a Studio view opens once per chat, research once per run", () => {
+test("an Unsloth view opens once per chat, research once per run", () => {
   state().openSurface({ surface: "files" });
   const files = active();
   state().openUrl("https://a.example/", { newTab: true });
@@ -49,7 +49,7 @@ test("picking a view on a new tab turns that tab into it, or closes it when the 
   assert.deepEqual(shown(), ["files", "web", "research:r9"]);
 });
 
-test("a reload keeps Studio view tabs, a research tab with its run id; unknown views are dropped", () => {
+test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown views are dropped", () => {
   const base = { title: "", favicon: null, documentType: null, displayUrl: null, loading: false, reloadKey: 0, zoom: 1, nativeHistory: null, nativeError: null, customTitle: null, muted: false, pinnedId: null, chat: "single:a" };
   const tabs = [["files"], ["plan"], ["side"], ["research", "r1"], ["terminal"], ["research"]].map(([surface, runId], index) => ({
     ...base,

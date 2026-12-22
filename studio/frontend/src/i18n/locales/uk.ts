@@ -8167,8 +8167,8 @@ export const uk = {
   chatComposer: {
     workspace: {
       label: "Робочий простір",
-      host: "Хост Studio",
-      hostTitle: "Комп'ютер, на якому запущено Studio і де працюють інструменти цього чату",
+      host: "Хост Unsloth",
+      hostTitle: "Комп'ютер, на якому запущено Unsloth і де працюють інструменти цього чату",
       noProject: "Працювати без проєкту",
       openFolder: "Відкрити папку…",
       browse: "Переглянути файли в {name}",

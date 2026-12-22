@@ -8145,7 +8145,7 @@ export const cs = {
     workspace: {
       label: "Pracovní prostor",
       host: "Hostitel Studia",
-      hostTitle: "Počítač, na kterém běží Studio a kde pracují nástroje tohoto chatu",
+      hostTitle: "Počítač, na kterém běží Unsloth a kde pracují nástroje tohoto chatu",
       noProject: "Nepracovat v projektu",
       openFolder: "Otevřít složku…",
       browse: "Procházet soubory v {name}",

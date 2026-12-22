@@ -8121,8 +8121,8 @@ export const vi = {
   chatComposer: {
     workspace: {
       label: "Không gian làm việc",
-      host: "Máy chủ Studio",
-      hostTitle: "Máy đang chạy Studio, nơi các công cụ của cuộc trò chuyện này hoạt động",
+      host: "Máy chủ Unsloth",
+      hostTitle: "Máy đang chạy Unsloth, nơi các công cụ của cuộc trò chuyện này hoạt động",
       noProject: "Không làm việc trong dự án",
       openFolder: "Mở thư mục…",
       browse: "Duyệt tệp trong {name}",

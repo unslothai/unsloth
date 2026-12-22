@@ -7963,8 +7963,8 @@ export const sv = {
   chatComposer: {
     workspace: {
       label: "Arbetsyta",
-      host: "Studio-värd",
-      hostTitle: "Datorn som kör Studio, där den här chattens verktyg arbetar",
+      host: "Unsloth-värd",
+      hostTitle: "Datorn som kör Unsloth, där den här chattens verktyg arbetar",
       noProject: "Arbeta inte i ett projekt",
       openFolder: "Öppna mapp…",
       browse: "Bläddra bland filer i {name}",

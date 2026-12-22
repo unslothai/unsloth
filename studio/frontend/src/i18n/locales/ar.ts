@@ -7720,8 +7720,8 @@ export const ar = {
   chatComposer: {
     workspace: {
       label: "مساحة العمل",
-      host: "مضيف Studio",
-      hostTitle: "الجهاز الذي يشغّل Studio، حيث تعمل أدوات هذه المحادثة",
+      host: "مضيف Unsloth",
+      hostTitle: "الجهاز الذي يشغّل Unsloth، حيث تعمل أدوات هذه المحادثة",
       noProject: "لا تعمل في مشروع",
       openFolder: "فتح مجلد…",
       browse: "تصفح الملفات في {name}",

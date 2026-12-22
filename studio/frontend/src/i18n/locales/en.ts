@@ -7783,8 +7783,8 @@ export const en = {
   chatComposer: {
     workspace: {
       label: "Workspace",
-      host: "Studio host",
-      hostTitle: "The machine running Studio, where this chat's tools work",
+      host: "Unsloth host",
+      hostTitle: "The machine running Unsloth, where this chat's tools work",
       noProject: "Don't work in a project",
       openFolder: "Open folder…",
       browse: "Browse files in {name}",

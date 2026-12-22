@@ -8178,8 +8178,8 @@ export const pl = {
   chatComposer: {
     workspace: {
       label: "Obszar roboczy",
-      host: "Host Studio",
-      hostTitle: "Komputer, na którym działa Studio i na którym pracują narzędzia tego czatu",
+      host: "Host Unsloth",
+      hostTitle: "Komputer, na którym działa Unsloth i na którym pracują narzędzia tego czatu",
       noProject: "Nie pracuj w projekcie",
       openFolder: "Otwórz folder…",
       browse: "Przeglądaj pliki w {name}",

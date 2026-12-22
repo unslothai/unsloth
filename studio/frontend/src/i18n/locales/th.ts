@@ -7841,8 +7841,8 @@ export const th = {
   chatComposer: {
     workspace: {
       label: "พื้นที่ทำงาน",
-      host: "โฮสต์ Studio",
-      hostTitle: "เครื่องที่รัน Studio ซึ่งเป็นที่ที่เครื่องมือของแชตนี้ทำงาน",
+      host: "โฮสต์ Unsloth",
+      hostTitle: "เครื่องที่รัน Unsloth ซึ่งเป็นที่ที่เครื่องมือของแชตนี้ทำงาน",
       noProject: "ไม่ทำงานในโปรเจกต์",
       openFolder: "เปิดโฟลเดอร์…",
       browse: "เรียกดูไฟล์ใน {name}",

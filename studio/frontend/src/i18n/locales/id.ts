@@ -8125,8 +8125,8 @@ export const id = {
   chatComposer: {
     workspace: {
       label: "Ruang kerja",
-      host: "Host Studio",
-      hostTitle: "Mesin yang menjalankan Studio, tempat alat obrolan ini bekerja",
+      host: "Host Unsloth",
+      hostTitle: "Mesin yang menjalankan Unsloth, tempat alat obrolan ini bekerja",
       noProject: "Jangan bekerja di proyek",
       openFolder: "Buka folder…",
       browse: "Jelajahi file di {name}",

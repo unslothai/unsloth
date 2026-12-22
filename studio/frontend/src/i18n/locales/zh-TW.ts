@@ -7776,8 +7776,8 @@ export const zhTW = {
   chatComposer: {
     workspace: {
       label: "工作區",
-      host: "Studio 主機",
-      hostTitle: "執行 Studio 的機器，此聊天的工具在這裡運作",
+      host: "Unsloth 主機",
+      hostTitle: "執行 Unsloth 的機器，此聊天的工具在這裡運作",
       noProject: "不在專案中工作",
       openFolder: "開啟資料夾…",
       browse: "瀏覽 {name} 中的檔案",

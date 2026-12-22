@@ -7799,8 +7799,8 @@ export const de = {
   chatComposer: {
     workspace: {
       label: "Arbeitsbereich",
-      host: "Studio-Host",
-      hostTitle: "Der Rechner, auf dem Studio läuft und auf dem die Tools dieses Chats arbeiten",
+      host: "Unsloth-Host",
+      hostTitle: "Der Rechner, auf dem Unsloth läuft und auf dem die Tools dieses Chats arbeiten",
       noProject: "Nicht in einem Projekt arbeiten",
       openFolder: "Ordner öffnen…",
       browse: "Dateien in {name} durchsuchen",

@@ -7809,8 +7809,8 @@ export const he = {
   chatComposer: {
     workspace: {
       label: "סביבת עבודה",
-      host: "מארח Studio",
-      hostTitle: "המחשב שמריץ את Studio, שבו פועלים הכלים של הצ'אט הזה",
+      host: "מארח Unsloth",
+      hostTitle: "המחשב שמריץ את Unsloth, שבו פועלים הכלים של הצ'אט הזה",
       noProject: "לא לעבוד בפרויקט",
       openFolder: "פתיחת תיקייה…",
       browse: "עיון בקבצים ב-{name}",
