@@ -2,12 +2,12 @@
 //! hands them to a navigation delegate callback wry lacks, so they never started. Route them
 //! through the panel's download path as a save-as.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, ptr, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ffi::CStr, path::PathBuf, ptr, rc::Rc};
 
 use objc2::{
     define_class, ffi, msg_send,
     rc::Retained,
-    runtime::{AnyObject, Imp, NSObject, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, Imp, NSObject, ProtocolObject, Sel},
     sel, MainThreadOnly,
 };
 use objc2_foundation::{
@@ -81,12 +81,11 @@ pub(crate) fn watch<R: Runtime>(webview: &Webview<R>, tab: &str) {
         let Some(view) = (unsafe { (platform.inner() as *const WKWebView).as_ref() }) else {
             return;
         };
-        let Some(navigation) = (unsafe { view.navigationDelegate() }) else {
-            return;
-        };
-        add_hook((*navigation).as_ref());
-        // WebKit caches which callbacks a delegate has when it is set: set it again.
-        unsafe { view.setNavigationDelegate(Some(&navigation)) };
+        let created: Hook = context_menu_did_create_download;
+        // Safety: the signature matches the "v@:@@" encoding.
+        let created = unsafe { std::mem::transmute::<Hook, Imp>(created) };
+        let name = sel!(_webView:contextMenuDidCreateDownload:);
+        add_callbacks(view, &[(name, created, c"v@:@@")]);
         let request_app = app.clone();
         let request: Request = Rc::new(move |url, destination, save_as| {
             let Some(page) = request_app.get_webview(&label) else {
@@ -112,23 +111,27 @@ fn key<T>(object: &T) -> usize {
     object as *const T as usize
 }
 
-/// Give wry's navigation delegate class the private callback WebKit calls for context menu downloads.
-fn add_hook(ui: &AnyObject) {
-    let class = ui.class();
-    let name = sel!(_webView:contextMenuDidCreateDownload:);
-    if class.responds_to(name) {
+pub(crate) fn add_callbacks(view: &WKWebView, callbacks: &[(Sel, Imp, &CStr)]) {
+    let Some(delegate) = (unsafe { view.navigationDelegate() }) else {
         return;
+    };
+    let object: &AnyObject = (*delegate).as_ref();
+    let class = object.class();
+    for &(name, callback, types) in callbacks {
+        if !class.responds_to(name) {
+            // Safety: each callback matches its encoding.
+            unsafe {
+                ffi::class_addMethod(
+                    (class as *const AnyClass).cast_mut(),
+                    name,
+                    callback,
+                    types.as_ptr(),
+                );
+            }
+        }
     }
-    let hook: Hook = context_menu_did_create_download;
-    // Safety: the signature matches the "v@:@@" encoding.
-    unsafe {
-        ffi::class_addMethod(
-            (class as *const objc2::runtime::AnyClass).cast_mut(),
-            name,
-            std::mem::transmute::<Hook, Imp>(hook),
-            c"v@:@@".as_ptr(),
-        );
-    }
+    // WebKit caches which callbacks a delegate has when it is set: set it again.
+    unsafe { view.setNavigationDelegate(Some(&delegate)) };
 }
 
 unsafe extern "C-unwind" fn context_menu_did_create_download(
