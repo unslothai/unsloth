@@ -19,6 +19,7 @@ import { sameFolder } from "../lib/folder-path";
 import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
+import { isQueryDraftId } from "../utils/composer-draft";
 import { useChatHasMessages } from "./chat-summary";
 import {
   type WorkingFolderSelection,
@@ -67,7 +68,14 @@ export function useStartInProject(): (id: string | null) => Promise<void> {
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    return navigate({ to: "/chat", search: id ? { project: id } : {} });
+    // A link's prompt is filed under its nonce.
+    return navigate({
+      to: "/chat",
+      search: ({ new: draft }: { new?: string }) => ({
+        ...(isQueryDraftId(draft) ? { new: draft } : {}),
+        ...(id ? { project: id } : {}),
+      }),
+    });
   };
 }
 

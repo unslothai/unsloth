@@ -256,7 +256,6 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
 
 export const MAX_TAB_TITLE_CHARS = 120;
 
-// A copy of each entry, so the copy keeps its own cached pages and native view.
 export const reopenedFrom = new Map<string, string>();
 const closedSessions = new Set<string>();
 
@@ -268,6 +267,7 @@ function dropClosedSessions(closed: readonly ClosedTab[]): void {
   }
 }
 
+// A copy of each entry, so the copy keeps its own cached pages and native view.
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
   return {
     ...createTab({ kind: "newtab" }),

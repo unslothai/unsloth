@@ -28,19 +28,18 @@ import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { Folder02Icon, FolderOpenIcon } from "@/lib/folder-icons";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   Activity01Icon,
-  ArrowTurnBackwardIcon,
-  ArrowUp02Icon,
   Cancel01Icon,
   CheckListIcon,
   CheckmarkCircle02Icon,
   CircleIcon,
-  Clock01Icon,
   ComputerTerminal01Icon,
   Edit03Icon,
+  File02Icon,
   FilterIcon,
   FolderLibraryIcon,
   GitBranchIcon,
@@ -49,13 +48,10 @@ import {
   LayoutAlignRightIcon,
   LayoutTwoColumnIcon,
   ListIcon,
-  MessageAdd01Icon,
   MessageCirclePlusIcon,
-  PictureInPictureOnIcon,
+  PlusMinusSquare01Icon,
   PlusSignIcon,
-  QuoteUpIcon,
   Search01Icon,
-  Telescope02Icon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -117,24 +113,24 @@ const EDGE =
   "ring-1 ring-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-edge-gain,1)),transparent)]";
 const SHEET = cn(EDGE, "bg-white shadow-[var(--popup-shadow)] dark:bg-card");
 const CLOSE =
-  "flex cursor-pointer items-center justify-center rounded-full bg-background/60 text-foreground/70 backdrop-blur-md transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-accent dark:hover:bg-accent dark:hover:text-foreground";
+  "flex cursor-pointer items-center justify-center rounded-full bg-background/60 dark:bg-background/40 text-foreground/70 backdrop-blur-md transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const INSET =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
 
 const Backdrop: FC<{ className?: string }> = ({ className }) => (
   <span
     className={cn(
-      "absolute inset-0 block overflow-hidden bg-[#97e8ca] dark:bg-[color-mix(in_oklab,var(--background)_82%,black)]",
+      "absolute inset-0 block overflow-hidden bg-[#97e8ca] dark:bg-[#1f3f35]",
       className,
     )}
   >
-    <span className="absolute inset-0 block blur-[14px] dark:opacity-[0.035]">
-      <span className="absolute -top-[10%] -left-[10%] h-[45%] w-[55%] rounded-full bg-[#82e4b8] blur-[18px]" />
-      <span className="absolute -bottom-[15%] -left-[10%] h-[75%] w-[50%] rounded-full bg-[#abecdf] blur-[22px]" />
-      <span className="absolute -top-[45%] -right-[12%] h-[88%] w-[72%] rotate-[8deg] rounded-[50%] bg-[#e0f8e8] blur-[14px]" />
-      <span className="absolute top-[22%] left-[33%] h-[115%] w-[17%] -rotate-[34deg] rounded-[50%] bg-[#d9f6e2] blur-[12px]" />
-      <span className="absolute -top-[18%] left-[27%] h-[62%] w-[4%] -rotate-[38deg] rounded-[50%] bg-[#b5efbf] blur-[4px]" />
-      <span className="absolute top-[42%] left-[58%] h-[70%] w-[30%] rounded-full bg-[#89e3c6] blur-[20px]" />
+    <span className="absolute inset-0 block blur-[14px]">
+      <span className="absolute -top-[10%] -left-[10%] h-[45%] w-[55%] rounded-full bg-[#82e4b8] dark:bg-[#25513f] blur-[18px]" />
+      <span className="absolute -bottom-[15%] -left-[10%] h-[75%] w-[50%] rounded-full bg-[#abecdf] dark:bg-[#234a43] blur-[22px]" />
+      <span className="absolute -top-[45%] -right-[12%] h-[88%] w-[72%] rotate-[8deg] rounded-[50%] bg-[#e0f8e8] dark:bg-[#39695a] blur-[14px]" />
+      <span className="absolute top-[22%] left-[33%] h-[115%] w-[17%] -rotate-[34deg] rounded-[50%] bg-[#d9f6e2] dark:bg-[#335f50] blur-[12px]" />
+      <span className="absolute -top-[18%] left-[27%] h-[62%] w-[4%] -rotate-[38deg] rounded-[50%] bg-[#b5efbf] dark:bg-[#3f6d50] blur-[4px]" />
+      <span className="absolute top-[42%] left-[58%] h-[70%] w-[30%] rounded-full bg-[#89e3c6] dark:bg-[#1b3a32] blur-[20px]" />
     </span>
   </span>
 );
@@ -175,7 +171,7 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
   { icon: Activity01Icon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
-  { icon: Edit03Icon, label: "browser.surfaces.edits" },
+  { icon: PlusMinusSquare01Icon, label: "browser.surfaces.edits" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
 ];
 
@@ -397,52 +393,82 @@ const EditsScene: FC = () => (
   </div>
 );
 
-const SideScene: FC = () => {
+const TREE: readonly {
+  name: string;
+  depth: number;
+  open?: boolean;
+  mark?: "M" | "U";
+}[] = [
+  { name: "docs", depth: 0, open: false },
+  { name: "src", depth: 0, open: true },
+  { name: "sales.py", depth: 1, mark: "M" },
+  { name: "charts.py", depth: 1 },
+  { name: "notes.md", depth: 0, mark: "U" },
+];
+
+const FolderScene: FC = () => {
   const t = useT();
   return (
-    <>
-      <div
-        className={cn(
-          SHEET,
-          "absolute start-12 top-14 -bottom-4 flex w-[58%] flex-col gap-2.5 rounded-xl p-4",
-        )}
-      >
-        <Bubble className="mb-1.5 w-1/2" />
-        <Bar className="w-3/5" />
-        <Bar className="w-1/2" />
-        <span className="-ms-1 my-0.5 block w-[55%] rounded-md bg-muted-foreground/15 p-1">
-          <Bar className="w-full bg-muted-foreground/50" />
-        </span>
-        <Bar className="w-1/2" />
-        <Bar className="w-2/5" />
-      </div>
-      <div
-        className={cn(
-          SHEET,
-          "absolute end-12 top-9 bottom-6 flex w-[52%] flex-col gap-2.5 rounded-xl p-3.5",
-        )}
-      >
-        <span className="flex items-center gap-2 font-medium text-foreground text-ui-12">
-          <Icon icon={MessageCirclePlusIcon} />
-          <span className="truncate">{t("browser.surfaces.side")}</span>
-        </span>
-        <Bubble className="mb-1 w-3/5" />
-        <Bar className="w-full" />
-        <Bar className="w-11/12" />
-        <Bar className="w-1/2" />
+    <div
+      className={cn(
+        SHEET,
+        "absolute inset-x-16 top-9 -bottom-4 flex flex-col overflow-hidden rounded-xl px-3.5 pt-3.5 text-foreground text-ui-12",
+      )}
+    >
+      <div className="flex items-center gap-2 px-1">
+        <Icon icon={Folder02Icon} />
+        <span className="flex-1 font-medium">sales-report</span>
         <span
           className={cn(
-            EDGE,
-            "mt-auto flex items-center justify-between rounded-full p-1.5 ps-3.5",
+            INSET,
+            "flex items-center gap-1.5 rounded-full px-2.5 py-1 text-muted-foreground text-ui-11",
           )}
         >
-          <Bar className="w-1/3" />
-          <span className="flex size-5 items-center justify-center rounded-full bg-foreground text-background">
-            <Icon icon={ArrowUp02Icon} className="size-3" />
-          </span>
+          <Icon icon={GitBranchIcon} className="size-3" />
+          main
         </span>
       </div>
-    </>
+      <span
+        className={cn(
+          EDGE,
+          "mt-3 mb-1.5 flex items-center gap-2 rounded-full px-3 py-1.5 text-muted-foreground text-ui-11",
+        )}
+      >
+        <Icon icon={Search01Icon} className="size-3" />
+        <span className="truncate">{t("chatExtras.projectFiles.search")}</span>
+      </span>
+      {TREE.map(({ name, depth, open, mark }) => (
+        <span
+          key={name}
+          className={cn(
+            "flex items-center gap-2 rounded-full px-2 py-1.25",
+            depth > 0 && "ps-7",
+            name === "sales.py" && INSET,
+          )}
+        >
+          {open === undefined ? (
+            <Icon icon={File02Icon} className="ms-5 text-muted-foreground" />
+          ) : (
+            <>
+              <Icon
+                icon={open ? ChevronDownStandardIcon : ChevronRightStandardIcon}
+                className="size-3 text-muted-foreground"
+              />
+              <Icon
+                icon={open ? FolderOpenIcon : Folder02Icon}
+                className="text-muted-foreground"
+              />
+            </>
+          )}
+          <span className="flex-1">{name}</span>
+          {mark ? (
+            <span className="pe-1 text-muted-foreground text-ui-11">
+              {mark}
+            </span>
+          ) : null}
+        </span>
+      ))}
+    </div>
   );
 };
 
@@ -469,15 +495,30 @@ const PAGES: readonly Page[] = [
         label: "composerModelPicker.announcement.features.runSettings",
       },
       {
-        icon: Search01Icon,
-        label: "composerModelPicker.announcement.features.suggestions",
-      },
-      {
-        icon: PictureInPictureOnIcon,
-        label: "composerModelPicker.announcement.features.floating",
+        icon: MessageCirclePlusIcon,
+        label: "composerModelPicker.announcement.features.sideQuestion",
       },
     ],
     scene: <PanelScene />,
+  },
+  {
+    title: "composerModelPicker.announcement.folderTitle",
+    description: "composerModelPicker.announcement.folderDescription",
+    features: [
+      {
+        icon: Folder02Icon,
+        label: "composerModelPicker.announcement.features.chooseFolder",
+      },
+      {
+        icon: Search01Icon,
+        label: "composerModelPicker.announcement.features.projectFiles",
+      },
+      {
+        icon: GitBranchIcon,
+        label: "composerModelPicker.announcement.features.gitChanges",
+      },
+    ],
+    scene: <FolderScene />,
   },
   {
     title: "composerModelPicker.announcement.stepsTitle",
@@ -494,10 +535,6 @@ const PAGES: readonly Page[] = [
       {
         icon: ListIcon,
         label: "composerModelPicker.announcement.features.summary",
-      },
-      {
-        icon: Telescope02Icon,
-        label: "composerModelPicker.announcement.features.research",
       },
     ],
     scene: <StepsScene />,
@@ -518,35 +555,8 @@ const PAGES: readonly Page[] = [
         icon: FilterIcon,
         label: "composerModelPicker.announcement.features.jumpToFile",
       },
-      {
-        icon: FolderLibraryIcon,
-        label: "composerModelPicker.announcement.features.projectFiles",
-      },
     ],
     scene: <EditsScene />,
-  },
-  {
-    title: "composerModelPicker.announcement.sideTitle",
-    description: "composerModelPicker.announcement.sideDescription",
-    features: [
-      {
-        icon: MessageAdd01Icon,
-        label: "composerModelPicker.announcement.features.newSide",
-      },
-      {
-        icon: QuoteUpIcon,
-        label: "composerModelPicker.announcement.features.askAbout",
-      },
-      {
-        icon: ArrowTurnBackwardIcon,
-        label: "composerModelPicker.announcement.features.addReply",
-      },
-      {
-        icon: Clock01Icon,
-        label: "composerModelPicker.announcement.features.earlier",
-      },
-    ],
-    scene: <SideScene />,
   },
 ];
 
@@ -595,11 +605,11 @@ const CardArt: FC = () => (
     aria-hidden="true"
     className="absolute inset-y-0 end-0 block w-[calc(196px*var(--ui-space-scale,1))]"
   >
-    <Backdrop className="dark:hidden [mask-image:linear-gradient(to_right,transparent,black_60%)]" />
+    <Backdrop className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
     <span
       className={cn(
         SHEET,
-        "absolute start-8 end-11 top-6 -bottom-3 flex overflow-hidden rounded-lg dark:bg-muted",
+        "absolute start-8 end-11 top-6 -bottom-3 flex overflow-hidden rounded-lg",
       )}
     >
       <span className="flex flex-1 flex-col gap-1.5 p-2.5">

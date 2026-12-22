@@ -77,7 +77,9 @@ const ERROR_PREFIXES = [
   "No query provided",
 ];
 
-const RUN_FAILED = /^Exit code -?\d+:|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
+// A run that worked returns what it printed, "Error: 0.02" included, so only the app's own wordings count.
+const RUN_FAILED =
+  /^(?:Exit code -?\d+:|Execution error:|Blocked command\(s\) for safety:|Error: (?:unsafe code detected|the (?:code|command)\b))|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
 const RUN_TOOLS = new Set(["python", "code_execution", "terminal"]);
 
 function resultText(result: unknown): string {
@@ -92,7 +94,7 @@ function resultText(result: unknown): string {
 function failed(part: PartLike): boolean {
   if (part.isError === true) return true;
   const text = resultText(part.result).trimStart();
-  if (RUN_TOOLS.has(part.toolName as string) && RUN_FAILED.test(text)) return true;
+  if (RUN_TOOLS.has(part.toolName as string)) return RUN_FAILED.test(text);
   return ERROR_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
 
@@ -256,6 +258,9 @@ export function describeCall(
 
 const settled = new WeakMap<object, ToolActivity[]>();
 
+// A streamed token makes a new message out of the same parts, so each part is read once.
+const known = new WeakMap<object, ToolActivity>();
+
 function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
   const items: ToolActivity[] = [];
   message.content.forEach((raw, index) => {
@@ -266,10 +271,21 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       isHiddenTool(part.toolName)
     )
       return;
+    // Local tool ids ("call_0") restart each turn.
+    const id = `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`;
+    const waiting = live ? "running" : "stopped";
     const pending = part.result === undefined;
-    items.push({
-      // Local tool ids ("call_0") restart each turn.
-      id: `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`,
+    const last = known.get(part);
+    if (
+      last?.id === id &&
+      last.part === index &&
+      (!pending || last.state === waiting)
+    ) {
+      items.push(last);
+      return;
+    }
+    const item: ToolActivity = {
+      id,
       messageId: message.id,
       ...(typeof part.toolCallId === "string"
         ? { callId: part.toolCallId }
@@ -277,14 +293,10 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      state: pending
-        ? live
-          ? "running"
-          : "stopped"
-        : failed(part)
-          ? "failed"
-          : "done",
-    });
+      state: pending ? waiting : failed(part) ? "failed" : "done",
+    };
+    known.set(part, item);
+    items.push(item);
   });
   return items;
 }

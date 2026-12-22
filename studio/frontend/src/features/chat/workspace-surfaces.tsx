@@ -18,9 +18,9 @@ import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
   CheckListIcon,
-  Edit03Icon,
   FolderLibraryIcon,
   MessageCirclePlusIcon,
+  PlusMinusSquare01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect } from "react";
@@ -141,7 +141,7 @@ registerSurface("side", {
 const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
-  icon: Edit03Icon,
+  icon: PlusMinusSquare01Icon,
   title: "browser.surfaces.edits",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",

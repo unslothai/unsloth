@@ -107,14 +107,14 @@ function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
   return null;
 }
 
-function SideChatInboxReader({ chat }: { chat: string }) {
+function SideChatInboxReader({ tabId }: { tabId: string }) {
   const aui = useAui();
-  const waiting = useSideChatInbox((state) => (state.byChat[chat]?.length ?? 0) > 0);
+  const waiting = useSideChatInbox((state) => (state.byTab[tabId]?.length ?? 0) > 0);
   useEffect(() => {
     if (!waiting) return;
     const key = aui.threadListItem().getState().id;
-    for (const text of takeSideChatQuotes(chat)) useSelectionQuotes.getState().add(key, text, null);
-  }, [aui, chat, waiting]);
+    for (const text of takeSideChatQuotes(tabId)) useSelectionQuotes.getState().add(key, text, null);
+  }, [aui, tabId, waiting]);
   return null;
 }
 
@@ -430,7 +430,7 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
       listThreads={false}
     >
       <SideChatLink tabId={tabId} chat={chat} />
-      <SideChatInboxReader chat={chat} />
+      <SideChatInboxReader tabId={tabId} />
       <SideChatMemory tabId={tabId} chat={chat} />
       <SideChatOriginContext.Provider value={origin}>
         {slot ? createPortal(<SideChatView active={active} tabId={tabId} chat={chat} />, slot) : null}
