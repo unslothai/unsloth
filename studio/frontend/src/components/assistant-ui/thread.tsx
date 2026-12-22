@@ -185,6 +185,7 @@ import {
   insertAtCaret,
   pasteAsMarkdown,
   richPasteMarkdown,
+  activeStudioDictation,
   currentDictationEntryMode,
   isStudioDictationAvailable,
   micRecordsForModel,
@@ -462,6 +463,14 @@ import {
   dictationSendBlocked,
   shouldSubmitDictation,
 } from "@/features/chat/utils/dictation-send";
+import {
+  appendTranscript,
+  bindDictation,
+  dictationFor,
+  leaveDictation,
+  setDictationComposer,
+} from "@/features/chat/utils/composer-dictation";
+import { registerStopReadingButton } from "@/features/chat/voice/active-speech";
 import {
   micSendsAudioToModel,
   pickAudioForModel,
@@ -6020,10 +6029,12 @@ const Composer: FC<{
     }
     try {
       aui.composer().startDictation();
+      const session = activeStudioDictation();
+      if (session) bindDictation(composerIdentity, session);
     } catch {
       notifyStudioDictationUnavailable();
     }
-  }, [aui, audioUpload, dictationEntryDisabled]);
+  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled]);
   useEffect(
     () =>
       setMicAudioClipTarget({
@@ -6039,6 +6050,42 @@ const Composer: FC<{
     // Per chat: the old chat's unregister discards its unfinished clip.
     [aui, composerIdentity],
   );
+  useEffect(
+    () =>
+      setDictationComposer({
+        id: composerIdentity,
+        draftKey: () => draftKeyRef.current,
+        append: (transcript) => {
+          const composer = aui.composer();
+          composer.setText(
+            appendTranscript(composer.getState().text, transcript),
+          );
+        },
+      }),
+    [aui, composerIdentity],
+  );
+  // Leaving takes the bar off screen; a recording left running would hold a microphone nobody sees.
+  useEffect(() => {
+    if (!chatActive) return;
+    return () => {
+      const session = dictationFor(composerIdentity);
+      const phase = session?.progress?.get().phase;
+      const draftKeyLeft = draftKeyRef.current;
+      if (!session || phase === "ended") return;
+      // A temporary chat keeps no draft to put the text in.
+      if (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || !draftKeyLeft) {
+        session.cancel();
+        return;
+      }
+      leaveDictation(session, {
+        composerId: composerIdentity,
+        draftKey: draftKeyLeft,
+      });
+      if (phase !== "recording") return;
+      toast.info(translate("settings.voice.dictation.leftChat"));
+      void session.stop();
+    };
+  }, [chatActive, composerIdentity]);
   const sendAfterDictation = useCallback(() => {
     sendAfterDictationRef.current = true;
     dictationComposerRef.current = composerIdentity;
@@ -6733,6 +6780,7 @@ const Composer: FC<{
         </div>
         {isDictating ? (
           <ChatDictationBar
+            session={dictationFor(composerIdentity)}
             onSend={sendAfterDictation}
             // Every state handleSubmit would reject after transcription; text comes from the transcript.
             sendDisabled={dictationBlocked}
@@ -9491,6 +9539,13 @@ const useThreadResearchActive = (): boolean => {
   });
 };
 
+const StopReadingOnScreen: FC = () => {
+  // False for the single chat kept mounted behind Compare.
+  const active = useChatActive();
+  useEffect(() => (active ? registerStopReadingButton() : undefined), [active]);
+  return null;
+};
+
 function useDeleteMessage() {
   const aui = useAui();
   const messageId = useAuiState(({ message }) => message.id);
@@ -9812,6 +9867,7 @@ const AssistantActionBar: FC = () => {
         )}
         {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
         <MessagePrimitive.If speaking={true}>
+          <StopReadingOnScreen />
           <ActionBarPrimitive.StopSpeaking asChild={true}>
             <TooltipIconButton
               tooltip={t("messageActions.stopReading")}

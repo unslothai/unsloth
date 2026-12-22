@@ -28,9 +28,11 @@ import {
   sttContextBody,
   sttListedQuantDownloaded,
   sttModelVariant,
+  sttVocabularyHeader,
   useVoiceSettingsStore,
   withSttVariant,
 } from "@/features/settings/stores/voice-settings-store";
+import { translate } from "@/i18n";
 import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
 import { withAbort } from "../../hub/lib/abort-signals";
@@ -38,18 +40,22 @@ import { encryptProviderApiKey } from "../api/providers-api";
 import { getExternalProviderApiKey } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { startDictationLevelMeter } from "./dictation-level";
+import { createDictationProgress } from "./dictation-progress";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
 // re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
+  clearDictationFailed,
   markDictationFailed,
   markDictationTranscript,
 } from "./dictation-outcome";
 import {
   type StudioDictationSession,
+  describeMediaError,
   isMissingDeviceError,
+  onMicrophoneLost,
   resolveDictationChatId,
 } from "./studio-web-speech-dictation-adapter";
 
@@ -144,6 +150,8 @@ export async function transcribeAudioBlob(
     /** package-folder quant; defaults to the saved quant when `model` is also omitted */
     ggufVariant?: string | null;
     providerId?: string;
+    /** Words Qwen3-ASR should expect; other engines take none. */
+    vocabulary?: readonly string[];
     signal?: AbortSignal;
     /** Asks for segment timings; called only when the engine reports them. */
     onSegments?: (segments: TranscriptSegment[]) => void;
@@ -236,7 +244,10 @@ export async function transcribeAudioBlob(
     `/api/inference/audio/transcribe/raw?${params.toString()}`,
     {
       method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
+      headers: {
+        "Content-Type": blob.type || "application/octet-stream",
+        ...(engine === "mtmd" ? sttVocabularyHeader(options.vocabulary) : {}),
+      },
       body: blob,
       signal: options.signal,
     },
@@ -575,7 +586,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     );
   }
 
-  listen(): DictationAdapter.Session {
+  listen(): StudioDictationSession {
     if (!StudioModelDictationAdapter.isSupported()) {
       throw new Error("Recording is not supported in this browser.");
     }
@@ -594,7 +605,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
       );
     }
-    beginDictationSession();
+    const outcome = beginDictationSession();
     const sessionLanguage = this.sessionLanguage(
       sessionModel,
       usesExternalEndpoint,
@@ -607,6 +618,10 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
+    // Only the single chat has a recording bar to retry from; the other surfaces get a toast.
+    const hasRecordingBar = this.chatId !== null;
+    const sessionVocabulary = settings.dictionary;
+    const progress = createDictationProgress();
 
     const speechStartCallbacks = new Set<() => void>();
     const speechEndCallbacks = new Set<
@@ -643,6 +658,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     };
     const results: string[] = [];
     const queue: { index: number; blob: Blob }[] = [];
+    let failedSegments: { index: number; blob: Blob }[] = [];
+    let retryToast: string | number | undefined;
     let worker = false;
     let currentSeg: Segment | null = null;
     let segCounter = 0;
@@ -666,7 +683,9 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         error instanceof SttModelNotDownloadedError
       ) {
         requestSttDownload(sessionModel, { ggufVariant: sessionVariant });
-        finishSession("cancelled");
+        // The preload answers as recording starts, so nothing was said yet.
+        if (stage === "preload") finishSession("cancelled");
+        else void session.stop();
         return;
       }
       const message =
@@ -679,8 +698,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           onClick: () => useSettingsDialogStore.getState().openDialog("voice"),
         },
       });
-      // cache-only preload failures make the session unusable, so stop before more audio is lost
-      if (stage === "preload") finishSession("cancelled");
+      // The model will not load, so stop recording; what was said is transcribed or kept for a retry.
+      if (stage === "preload") void session.stop();
     };
 
     const buildTranscript = () =>
@@ -704,11 +723,14 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         }
       }
       session.status = { type: "ended", reason };
+      progress.setPhase("ended");
+      failedSegments = [];
+      if (retryToast !== undefined) toast.dismiss(retryToast);
       stopStream(stream);
       stream = null;
       const corrected = transcript ? applyDictationDictionary(transcript) : "";
       if (reason !== "cancelled" && corrected) {
-        markDictationTranscript();
+        markDictationTranscript(outcome);
         for (const callback of speechCallbacks) {
           callback({ transcript: corrected, isFinal: true });
         }
@@ -724,9 +746,45 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     // Finish once the final segment has been cut and the queue has drained.
     const maybeComplete = () => {
       if (ended || cancelled || !finalizing || !finalCutDone) return;
-      if (pendingRecorders === 0 && queue.length === 0 && !worker) {
-        finishSession("stopped", buildTranscript());
+      if (pendingRecorders > 0 || queue.length > 0 || worker) return;
+      if (failedSegments.length > 0) {
+        holdForRetry();
+        return;
       }
+      const transcript = buildTranscript();
+      if (!transcript && progress.get().startedAt !== null) {
+        toast.info(translate("settings.voice.dictation.noSpeech"));
+      }
+      finishSession("stopped", transcript);
+    };
+
+    const retryFailedSegments = () => {
+      if (ended || failedSegments.length === 0 || worker) return;
+      queue.push(...failedSegments.sort((a, b) => a.index - b.index));
+      failedSegments = [];
+      reportedTranscriptionError = false;
+      clearDictationFailed(outcome);
+      progress.setPhase("transcribing");
+      processQueue();
+    };
+
+    const holdForRetry = () => {
+      progress.setPhase("failed");
+      if (hasRecordingBar) return;
+      retryToast = toast.error(
+        translate("settings.voice.dictation.audioUploadFailed"),
+        {
+          id: retryToast,
+          duration: Number.POSITIVE_INFINITY,
+          action: {
+            label: translate("settings.voice.dictation.audioUploadRetry"),
+            onClick: retryFailedSegments,
+          },
+          onDismiss: () => {
+            if (progress.get().phase === "failed") session.cancel();
+          },
+        },
+      );
     };
 
     // serialize segment transcription to avoid flooding the backend
@@ -746,13 +804,14 @@ export class StudioModelDictationAdapter implements DictationAdapter {
             engine: sessionEngine,
             ggufVariant: sessionVariant,
             providerId: sessionProviderId,
+            vocabulary: sessionVocabulary,
             signal: abortController.signal,
           });
           if (!cancelled) results[item.index] = text;
         } catch (error) {
           if (!cancelled && !abortController.signal.aborted) {
-            // only a lost segment is partial; preload failures cost no recorded audio
-            markDictationFailed();
+            failedSegments.push(item);
+            markDictationFailed(outcome);
             reportTranscriptionError(error);
           }
         } finally {
@@ -856,9 +915,12 @@ export class StudioModelDictationAdapter implements DictationAdapter {
 
     const session: StudioDictationSession = {
       status: { type: "starting" },
+      progress,
+      retry: retryFailedSegments,
       stop: async () => {
         if (!ended && !finalizing) {
           finalizing = true;
+          progress.setPhase("transcribing");
           // Stop publishing zero-valued frames at once so the UI can switch to its transcription shimmer.
           stopLevelMeter();
           const seg = currentSeg;
@@ -889,6 +951,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       },
       cancel: () => {
         if (ended) return;
+        // Discarding what failed must not take the part that did transcribe with it.
+        if (progress.get().phase === "failed") {
+          finishSession("stopped", buildTranscript());
+          return;
+        }
         cancelled = true;
         finalizing = true;
         abortController.abort();
@@ -949,6 +1016,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           stream = null;
           return;
         }
+        onMicrophoneLost(stream, () => {
+          if (ended || finalizing) return;
+          toast.warning(translate("settings.voice.dictation.micDisconnected"));
+          void session.stop();
+        });
         if (!usesExternalEndpoint && sessionEngine) {
           // warm the model only after mic access; the backend never downloads here
           void loadSttModel(
@@ -966,13 +1038,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         });
         startSegment();
         session.status = { type: "running" };
+        progress.start();
         for (const callback of speechStartCallbacks) callback();
       } catch (error) {
-        const message = isMissingDeviceError(error)
-          ? "No microphone was found for dictation."
-          : "Dictation could not access the microphone.";
         console.error("STT microphone error:", error);
-        toast.error(message);
+        toast.error(describeMediaError(error));
         finishSession("error");
       }
     })();

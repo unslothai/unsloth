@@ -2491,6 +2491,10 @@ export const pl = {
         audioUploadTooLarge: "Wybierz nagranie mniejsze niż {size}.",
         audioUploadVideoUnsupported: "Wybierz nagranie audio, a nie wideo.",
         audioUploadNoSpeech: "Model nie usłyszał mowy w tym nagraniu.",
+        noSpeech: "Nie wykryto mowy. Sprawdź, czy wybrano właściwy mikrofon.",
+        micDisconnected: "Mikrofon został odłączony. Nagrywanie zatrzymano.",
+        leftChat:
+          "Nagrywanie zatrzymano. Tekst znajdziesz w czacie, w którym zaczęto.",
         audioUploadFailed: "Nie udało się przetranskrybować nagrania.",
         audioUploadCancel: "Anuluj transkrypcję",
         audioUploadTranscribing: "Transkrybowanie dźwięku…",
@@ -8119,6 +8123,7 @@ export const pl = {
     dictate: "Dyktuj",
     stopDictation: "Zatrzymaj dyktowanie",
     cancelTranscription: "Anuluj transkrypcję",
+    discardRecording: "Odrzuć nagranie",
     stopGenerating: "Zatrzymaj generowanie",
     stopPromptQueue: "Zatrzymaj kolejkę promptów",
     stopQueue: "Zatrzymaj kolejkę {current}/{total}",

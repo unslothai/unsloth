@@ -699,7 +699,7 @@ export {
 } from "./adapters/dictation-outcome";
 export {
   StudioDictationAdapter,
-  cancelActiveStudioDictation,
+  activeStudioDictation,
   isStudioDictationAvailable,
   micRecordsForModel,
   notifyStudioDictationUnavailable,

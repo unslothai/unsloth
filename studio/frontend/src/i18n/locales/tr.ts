@@ -2470,6 +2470,10 @@ export const tr = {
         audioUploadTooLarge: "{size} boyutundan küçük bir kayıt seçin.",
         audioUploadVideoUnsupported: "Video değil, bir ses kaydı seçin.",
         audioUploadNoSpeech: "Model bu kayıtta konuşma algılamadı.",
+        noSpeech:
+          "Konuşma duyulmadı. Doğru mikrofonun seçili olduğunu kontrol edin.",
+        micDisconnected: "Mikrofonun bağlantısı kesildi. Kayıt durdu.",
+        leftChat: "Kayıt durdu. Metin, başladığınız sohbette olacak.",
         audioUploadFailed: "Kayıt metne dönüştürülemedi.",
         audioUploadCancel: "Metne dönüştürmeyi iptal et",
         audioUploadTranscribing: "Ses metne dönüştürülüyor…",
@@ -8062,6 +8066,7 @@ export const tr = {
     dictate: "Dikte et",
     stopDictation: "Dikteyi durdur",
     cancelTranscription: "Metne dönüştürmeyi iptal et",
+    discardRecording: "Kaydı sil",
     stopGenerating: "Üretmeyi durdur",
     stopPromptQueue: "İstem sırasını durdur",
     stopQueue: "Sırayı durdur {current}/{total}",

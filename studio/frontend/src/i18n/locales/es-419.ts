@@ -2491,6 +2491,11 @@ export const es419 = {
         audioUploadVideoUnsupported:
           "Elige una grabación de audio, no un video.",
         audioUploadNoSpeech: "El modelo no detectó voz en esa grabación.",
+        noSpeech:
+          "No se escuchó ninguna voz. Verifica que esté seleccionado el micrófono correcto.",
+        micDisconnected: "El micrófono se desconectó. La grabación se detuvo.",
+        leftChat:
+          "La grabación se detuvo. El texto estará en el chat donde empezaste.",
         audioUploadFailed: "No se pudo transcribir la grabación.",
         audioUploadCancel: "Cancelar transcripción",
         audioUploadTranscribing: "Transcribiendo audio…",
@@ -8160,6 +8165,7 @@ export const es419 = {
     dictate: "Dictar",
     stopDictation: "Detener el dictado",
     cancelTranscription: "Cancelar transcripción",
+    discardRecording: "Descartar grabación",
     stopGenerating: "Detener generación",
     stopPromptQueue: "Detener la cola de mensajes",
     stopQueue: "Detener la cola {current}/{total}",

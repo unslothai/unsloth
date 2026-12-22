@@ -2484,6 +2484,10 @@ export const uk = {
         audioUploadTooLarge: "Виберіть запис, менший за {size}.",
         audioUploadVideoUnsupported: "Виберіть аудіозапис, а не відео.",
         audioUploadNoSpeech: "Модель не розпізнала мовлення в цьому записі.",
+        noSpeech:
+          "Мовлення не виявлено. Перевірте, чи вибрано правильний мікрофон.",
+        micDisconnected: "Мікрофон від’єднано. Запис зупинено.",
+        leftChat: "Запис зупинено. Текст буде в чаті, де ви почали.",
         audioUploadFailed: "Не вдалося транскрибувати запис.",
         audioUploadCancel: "Скасувати транскрибування",
         audioUploadTranscribing: "Транскрибування аудіо…",
@@ -8108,6 +8112,7 @@ export const uk = {
     dictate: "Диктувати",
     stopDictation: "Зупинити диктування",
     cancelTranscription: "Скасувати транскрибування",
+    discardRecording: "Відхилити запис",
     stopGenerating: "Зупинити генерування",
     stopPromptQueue: "Зупинити чергу запитів",
     stopQueue: "Зупинити чергу {current}/{total}",

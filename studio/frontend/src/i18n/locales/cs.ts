@@ -2478,6 +2478,11 @@ export const cs = {
         audioUploadTooLarge: "Vyberte nahrávku menší než {size}.",
         audioUploadVideoUnsupported: "Vyberte zvukovou nahrávku, nikoli video.",
         audioUploadNoSpeech: "Model v této nahrávce nerozpoznal žádnou řeč.",
+        noSpeech:
+          "Nebyla zachycena žádná řeč. Zkontrolujte, zda je vybrán správný mikrofon.",
+        micDisconnected: "Mikrofon byl odpojen. Nahrávání se zastavilo.",
+        leftChat:
+          "Nahrávání se zastavilo. Text najdete v chatu, ve kterém jste začali.",
         audioUploadFailed: "Nahrávku se nepodařilo přepsat.",
         audioUploadCancel: "Zrušit přepis",
         audioUploadTranscribing: "Přepisování zvuku…",
@@ -8085,6 +8090,7 @@ export const cs = {
     dictate: "Diktovat",
     stopDictation: "Zastavit diktování",
     cancelTranscription: "Zrušit přepis",
+    discardRecording: "Zahodit nahrávku",
     stopGenerating: "Zastavit generování",
     stopPromptQueue: "Zastavit frontu promptů",
     stopQueue: "Zastavit frontu {current}/{total}",

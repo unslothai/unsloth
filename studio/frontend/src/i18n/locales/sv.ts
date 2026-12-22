@@ -2413,6 +2413,10 @@ export const sv = {
         audioUploadTooLarge: "Välj en inspelning som är mindre än {size}.",
         audioUploadVideoUnsupported: "Välj en ljudinspelning, inte en video.",
         audioUploadNoSpeech: "Modellen hörde inget tal i inspelningen.",
+        noSpeech: "Inget tal hördes. Kontrollera att rätt mikrofon är vald.",
+        micDisconnected: "Mikrofonen kopplades från. Inspelningen stoppades.",
+        leftChat:
+          "Inspelningen stoppades. Texten hamnar i chatten där du började.",
         audioUploadFailed: "Inspelningen kunde inte transkriberas.",
         audioUploadCancel: "Avbryt transkribering",
         audioUploadTranscribing: "Transkriberar ljud…",
@@ -7904,6 +7908,7 @@ export const sv = {
     dictate: "Diktera",
     stopDictation: "Stoppa dikteringen",
     cancelTranscription: "Avbryt transkribering",
+    discardRecording: "Släng inspelningen",
     stopGenerating: "Stoppa genereringen",
     stopPromptQueue: "Stoppa uppmaningskön",
     stopQueue: "Stoppa kön {current}/{total}",

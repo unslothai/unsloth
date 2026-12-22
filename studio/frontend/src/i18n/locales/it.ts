@@ -2095,6 +2095,12 @@ export const it = {
         audioUploadVideoUnsupported:
           "Scegli una registrazione audio, non un video.",
         audioUploadNoSpeech: "Il modello non ha rilevato alcuna voce nella registrazione.",
+        noSpeech:
+          "Non è stata rilevata alcuna voce. Controlla che sia selezionato il microfono giusto.",
+        micDisconnected:
+          "Il microfono è stato scollegato. La registrazione si è interrotta.",
+        leftChat:
+          "Registrazione interrotta. Il testo sarà nella chat in cui hai iniziato.",
         audioUploadFailed: "Non è stato possibile trascrivere la registrazione.",
         audioUploadCancel: "Annulla trascrizione",
         audioUploadTranscribing: "Trascrizione audio in corso…",
@@ -7732,6 +7738,7 @@ export const it = {
     dictate: "Detta",
     stopDictation: "Interrompi dettatura",
     cancelTranscription: "Annulla trascrizione",
+    discardRecording: "Elimina registrazione",
     stopGenerating: "Interrompi generazione",
     stopPromptQueue: "Interrompi la coda dei messaggi",
     stopQueue: "Interrompi la coda {current}/{total}",

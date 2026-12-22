@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 
 import * as dictationOutcome from "../src/features/chat/adapters/dictation-outcome.ts";
+import * as dictationProgress from "../src/features/chat/adapters/dictation-progress.ts";
 import * as micClipState from "../src/features/chat/adapters/mic-clip-state.ts";
 import * as micTarget from "../src/features/chat/utils/mic-target.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -52,6 +53,7 @@ class FakeRecorder {
 
 const stream = { getTracks: () => [{ stop() {} }] };
 let micOpens = 0;
+let loseMicrophone = () => {};
 let micDeviceId = "default";
 Object.defineProperty(globalThis, "navigator", {
   value: {
@@ -79,16 +81,23 @@ const { discardClipOnRelease, discardClipWhenModelChanges, listenForAudioClip } 
       toast: {
         info: (message: string) => toasts.push(message),
         error: (message: string) => toasts.push(message),
+        warning: (message: string) => toasts.push(message),
       },
     },
+    "@/i18n": { translate: (key: string) => key },
     "../utils/mic-target": micTarget,
     "./dictation-level": { startDictationLevelMeter: () => () => {} },
     "./dictation-outcome": dictationOutcome,
+    "./dictation-progress": dictationProgress,
     "./mic-clip-state": micClipState,
     "./pcm-recorder": { PcmRecorder: FakeRecorder },
     "./studio-web-speech-dictation-adapter": {
       isMissingDeviceError: (error: unknown) =>
         (error as Error)?.name === "NotFoundError",
+      describeMediaError: (error: unknown) => (error as Error).message,
+      onMicrophoneLost: (_stream: unknown, lost: () => void) => {
+        loseMicrophone = lost;
+      },
     },
   },
 );
@@ -407,4 +416,16 @@ test("a finished recording is not discarded by a later chat switch", async () =>
   assert.equal(clips.length, 1);
   assert.equal(onRelease.size, 0);
   assert.deepEqual(toasts, []);
+});
+
+test("a clip is kept when the microphone is unplugged mid-recording", async () => {
+  toasts.length = 0;
+  const clips: File[] = [];
+  const session = listenForAudioClip((file) => clips.push(file));
+  await flush();
+  loseMicrophone();
+  await flush();
+  assert.equal(session.status.type, "ended");
+  assert.equal(clips.length, 1);
+  assert.deepEqual(toasts, ["settings.voice.dictation.micDisconnected"]);
 });

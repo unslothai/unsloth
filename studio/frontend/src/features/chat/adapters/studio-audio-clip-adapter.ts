@@ -3,10 +3,12 @@
 
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { MAX_AUDIO_SIZE, MAX_AUDIO_SIZE_LABEL } from "@/lib/audio-utils";
+import { translate } from "@/i18n";
 import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
 import { type MicClipRoom, micClipFilename } from "../utils/mic-target";
 import { startDictationLevelMeter } from "./dictation-level";
+import { createDictationProgress } from "./dictation-progress";
 import {
   beginDictationSession,
   markDictationClip,
@@ -16,7 +18,9 @@ import { holdMicClipRoom, releaseMicClipRoom } from "./mic-clip-state";
 import { PcmRecorder } from "./pcm-recorder";
 import {
   type StudioDictationSession,
+  describeMediaError,
   isMissingDeviceError,
+  onMicrophoneLost,
 } from "./studio-web-speech-dictation-adapter";
 
 // WAV, not MediaRecorder webm: the attachment path routes webm as video.
@@ -24,7 +28,8 @@ export function listenForAudioClip(
   onClip: (file: File) => Promise<unknown> | unknown,
   room: MicClipRoom = { maxBytes: MAX_AUDIO_SIZE },
 ): StudioDictationSession {
-  beginDictationSession();
+  const outcome = beginDictationSession();
+  const progress = createDictationProgress();
   const speechStartCallbacks = new Set<() => void>();
   const speechEndCallbacks = new Set<
     (result: DictationAdapter.Result) => void
@@ -51,6 +56,7 @@ export function listenForAudioClip(
     if (ended) return;
     ended = true;
     release();
+    progress.setPhase("ended");
     session.status = { type: "ended", reason };
     for (const callback of speechEndCallbacks) callback({ transcript: "" });
     for (const callback of endCallbacks) callback();
@@ -59,7 +65,9 @@ export function listenForAudioClip(
 
   const session: StudioDictationSession = {
     status: { type: "starting" },
+    progress,
     stop: async () => {
+      if (!ended) progress.setPhase("transcribing");
       const active = recorder;
       recorder = null;
       if (ended || !active || active.state === "inactive") {
@@ -81,11 +89,11 @@ export function listenForAudioClip(
           void Promise.resolve()
             .then(() => onClip(file))
             .then(
-              () => markDictationClip(file),
+              () => markDictationClip(file, outcome),
               (error: unknown) => {
                 // The attachment adapter already toasts its own refusals.
                 console.error("Could not attach the recording:", error);
-                markDictationFailed();
+                markDictationFailed(outcome);
               },
             )
             .finally(() => finish("stopped"));
@@ -119,7 +127,7 @@ export function listenForAudioClip(
 
   if ("reason" in room) {
     toast.error(room.reason);
-    markDictationFailed();
+    markDictationFailed(outcome);
     queueMicrotask(() => finish("error"));
     return session;
   }
@@ -159,7 +167,7 @@ export function listenForAudioClip(
         toast.error(
           `Audio files together exceed the ${MAX_AUDIO_SIZE_LABEL} per-message limit`,
         );
-        markDictationFailed();
+        markDictationFailed(outcome);
         finish("error");
         return;
       }
@@ -170,18 +178,20 @@ export function listenForAudioClip(
         void session.stop();
       }, recorder.secondsWithin(maxBytes) * 1000);
       stopLevelMeter = startDictationLevelMeter(stream);
+      onMicrophoneLost(stream, () => {
+        if (ended || recorder === null) return;
+        toast.warning(translate("settings.voice.dictation.micDisconnected"));
+        void session.stop();
+      });
       session.status = { type: "running" };
+      progress.start();
       for (const callback of speechStartCallbacks) callback();
     } catch (error) {
       // Cancelled already: the outcome flags now belong to the next session.
       if (ended) return;
       console.error("Microphone error:", error);
-      toast.error(
-        isMissingDeviceError(error)
-          ? "No microphone was found."
-          : "Could not access the microphone.",
-      );
-      markDictationFailed();
+      toast.error(describeMediaError(error));
+      markDictationFailed(outcome);
       finish("error");
     }
   })();

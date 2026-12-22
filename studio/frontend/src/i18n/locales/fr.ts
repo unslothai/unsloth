@@ -2317,6 +2317,12 @@ export const fr = {
         audioUploadVideoUnsupported:
           "Choisissez un enregistrement audio, pas une vidéo.",
         audioUploadNoSpeech: "Le modèle n'a détecté aucune parole dans cet enregistrement.",
+        noSpeech:
+          "Aucune parole n’a été détectée. Vérifiez que le bon microphone est sélectionné.",
+        micDisconnected:
+          "Le microphone a été déconnecté. L’enregistrement s’est arrêté.",
+        leftChat:
+          "Enregistrement arrêté. Le texte sera dans la discussion où vous avez commencé.",
         audioUploadFailed: "Impossible de transcrire l'enregistrement.",
         audioUploadCancel: "Annuler la transcription",
         audioUploadTranscribing: "Transcription audio en cours…",
@@ -7751,6 +7757,7 @@ export const fr = {
     dictate: "Dicter",
     stopDictation: "Arrêter la dictée",
     cancelTranscription: "Annuler la transcription",
+    discardRecording: "Supprimer l’enregistrement",
     stopGenerating: "Arrêter la génération",
     stopPromptQueue: "Arrêter la file d'attente des messages",
     stopQueue: "Arrêter la file {current}/{total}",

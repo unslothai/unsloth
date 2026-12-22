@@ -2461,6 +2461,10 @@ export const fa = {
         audioUploadTooLarge: "ضبطی کوچک‌تر از {size} انتخاب کنید.",
         audioUploadVideoUnsupported: "یک ضبط صوتی انتخاب کنید، نه ویدیو.",
         audioUploadNoSpeech: "مدل در آن ضبط هیچ گفتاری نشنید.",
+        noSpeech:
+          "گفتاری شنیده نشد. بررسی کنید که میکروفون درست انتخاب شده باشد.",
+        micDisconnected: "اتصال میکروفون قطع شد. ضبط متوقف شد.",
+        leftChat: "ضبط متوقف شد. متن در گفتگویی که شروع کردید قرار می‌گیرد.",
         audioUploadFailed: "ضبط رونویسی نشد.",
         audioUploadCancel: "لغو رونویسی",
         audioUploadTranscribing: "در حال رونویسی صدا…",
@@ -8036,6 +8040,7 @@ export const fa = {
     dictate: "دیکته",
     stopDictation: "توقف دیکته",
     cancelTranscription: "لغو رونویسی",
+    discardRecording: "دور انداختن ضبط",
     stopGenerating: "توقف تولید",
     stopPromptQueue: "توقف صف پرامپت",
     stopQueue: "توقف صف {current}/{total}",

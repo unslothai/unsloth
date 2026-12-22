@@ -2479,6 +2479,11 @@ export const vi = {
         audioUploadVideoUnsupported: "Chọn một bản ghi âm, không phải video.",
         audioUploadNoSpeech:
           "Mô hình không nghe thấy giọng nói nào trong bản ghi âm đó.",
+        noSpeech:
+          "Không nghe thấy giọng nói. Hãy kiểm tra xem đã chọn đúng micrô chưa.",
+        micDisconnected: "Micrô đã bị ngắt kết nối. Đã dừng ghi âm.",
+        leftChat:
+          "Đã dừng ghi âm. Văn bản sẽ nằm trong cuộc trò chuyện bạn đã bắt đầu.",
         audioUploadFailed: "Không thể chép lời bản ghi âm.",
         audioUploadCancel: "Hủy chép lời",
         audioUploadTranscribing: "Đang chép lời âm thanh…",
@@ -8062,6 +8067,7 @@ export const vi = {
     dictate: "Đọc chính tả",
     stopDictation: "Dừng đọc chính tả",
     cancelTranscription: "Hủy chép lời",
+    discardRecording: "Hủy bản ghi",
     stopGenerating: "Dừng tạo",
     stopPromptQueue: "Dừng hàng đợi lời nhắc",
     stopQueue: "Dừng hàng đợi {current}/{total}",

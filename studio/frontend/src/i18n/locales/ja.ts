@@ -2296,6 +2296,9 @@ export const ja = {
         audioUploadVideoUnsupported:
           "動画ではなく、音声録音を選択してください。",
         audioUploadNoSpeech: "この録音から音声を検出できませんでした。",
+        noSpeech: "音声が検出されませんでした。正しいマイクが選択されているか確認してください。",
+        micDisconnected: "マイクが切断されました。録音を停止しました。",
+        leftChat: "録音を停止しました。テキストは録音を始めたチャットに入ります。",
         audioUploadFailed: "録音を文字起こしできませんでした。",
         audioUploadCancel: "文字起こしをキャンセル",
         audioUploadTranscribing: "音声を文字起こし中…",
@@ -7594,6 +7597,7 @@ export const ja = {
     dictate: "音声入力",
     stopDictation: "音声入力を停止",
     cancelTranscription: "文字起こしをキャンセル",
+    discardRecording: "録音を破棄",
     stopGenerating: "生成を停止",
     stopPromptQueue: "メッセージキューを停止",
     stopQueue: "キューを停止 {current}/{total}",

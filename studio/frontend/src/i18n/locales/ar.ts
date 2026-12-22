@@ -2307,6 +2307,9 @@ export const ar = {
         audioUploadVideoUnsupported:
           "اختر تسجيلاً صوتياً، وليس مقطع فيديو.",
         audioUploadNoSpeech: "لم يسمع النموذج أي كلام في ذلك التسجيل.",
+        noSpeech: "لم يُسمع أي كلام. تأكد من اختيار الميكروفون الصحيح.",
+        micDisconnected: "انقطع اتصال الميكروفون. توقف التسجيل.",
+        leftChat: "توقف التسجيل. ستجد النص في الدردشة التي بدأت فيها.",
         audioUploadFailed: "تعذّر نسخ التسجيل.",
         audioUploadCancel: "إلغاء التفريغ النصي",
         audioUploadTranscribing: "جارٍ التفريغ النصي للصوت…",
@@ -7661,6 +7664,7 @@ export const ar = {
     dictate: "إملاء",
     stopDictation: "إيقاف الإملاء",
     cancelTranscription: "إلغاء التفريغ النصي",
+    discardRecording: "تجاهل التسجيل",
     stopGenerating: "إيقاف التوليد",
     stopPromptQueue: "إيقاف طابور الرسائل",
     stopQueue: "إيقاف الطابور {current}/{total}",

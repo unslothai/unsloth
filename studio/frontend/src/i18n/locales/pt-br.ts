@@ -2310,6 +2310,12 @@ export const ptBR = {
         audioUploadVideoUnsupported:
           "Escolha uma gravação de áudio, não um vídeo.",
         audioUploadNoSpeech: "O modelo não detectou fala nessa gravação.",
+        noSpeech:
+          "Nenhuma fala foi ouvida. Verifique se o microfone correto está selecionado.",
+        micDisconnected:
+          "O microfone foi desconectado. A gravação foi interrompida.",
+        leftChat:
+          "Gravação interrompida. O texto estará no chat em que você começou.",
         audioUploadFailed: "Não foi possível transcrever a gravação.",
         audioUploadCancel: "Cancelar transcrição",
         audioUploadTranscribing: "Transcrevendo áudio…",
@@ -7691,6 +7697,7 @@ export const ptBR = {
     dictate: "Ditar",
     stopDictation: "Parar ditado",
     cancelTranscription: "Cancelar transcrição",
+    discardRecording: "Descartar gravação",
     stopGenerating: "Parar geração",
     stopPromptQueue: "Parar fila de mensagens",
     stopQueue: "Parar fila {current}/{total}",

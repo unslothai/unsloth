@@ -2295,6 +2295,9 @@ export const ko = {
         audioUploadVideoUnsupported:
           "동영상이 아닌 오디오 녹음을 선택하세요.",
         audioUploadNoSpeech: "모델이 해당 녹음에서 음성을 감지하지 못했습니다.",
+        noSpeech: "음성이 감지되지 않았습니다. 올바른 마이크가 선택되었는지 확인하세요.",
+        micDisconnected: "마이크 연결이 끊어졌습니다. 녹음이 중지되었습니다.",
+        leftChat: "녹음이 중지되었습니다. 텍스트는 녹음을 시작한 채팅에 들어갑니다.",
         audioUploadFailed: "녹음을 전사하지 못했습니다.",
         audioUploadCancel: "전사 취소",
         audioUploadTranscribing: "오디오 전사 중…",
@@ -7632,6 +7635,7 @@ export const ko = {
     dictate: "받아쓰기",
     stopDictation: "받아쓰기 중지",
     cancelTranscription: "전사 취소",
+    discardRecording: "녹음 삭제",
     stopGenerating: "생성 중지",
     stopPromptQueue: "메시지 대기열 중지",
     stopQueue: "대기열 중지 {current}/{total}",

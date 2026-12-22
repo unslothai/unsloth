@@ -2314,6 +2314,11 @@ export const en = {
         audioUploadVideoUnsupported:
           "Choose an audio recording, not a video.",
         audioUploadNoSpeech: "The model heard no speech in that recording.",
+        noSpeech:
+          "No speech was heard. Check that the right microphone is selected.",
+        micDisconnected: "The microphone was disconnected. Recording stopped.",
+        leftChat:
+          "Recording stopped. The text will be in the chat you started in.",
         audioUploadFailed: "The recording could not be transcribed.",
         audioUploadCancel: "Cancel transcription",
         audioUploadTranscribing: "Transcribing audio…",
@@ -7724,6 +7729,7 @@ export const en = {
     dictate: "Dictate",
     stopDictation: "Stop dictation",
     cancelTranscription: "Cancel transcription",
+    discardRecording: "Discard recording",
     stopGenerating: "Stop generating",
     stopPromptQueue: "Stop prompt queue",
     stopQueue: "Stop queue {current}/{total}",

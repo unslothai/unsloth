@@ -23,6 +23,7 @@ import {
   sttEngineStatusFor,
   sttQuantDownloaded,
 } from "./studio-model-dictation-adapter";
+import { stopActiveSpeech } from "../voice/active-speech";
 import { PcmRecorder } from "./pcm-recorder";
 import {
   discardClipOnRelease,
@@ -34,14 +35,19 @@ import {
   StudioWebSpeechDictationAdapter,
 } from "./studio-web-speech-dictation-adapter";
 
-// one live session lets Escape cancel because assistant-ui only exposes stop, which transcribes.
+// assistant-ui only exposes stop, which transcribes; the newest session is kept so it can be cancelled.
 let activeSession: StudioDictationSession | null = null;
 
-/** discards the active dictation without transcribing; safe when idle. */
-export function cancelActiveStudioDictation(): void {
+export function activeStudioDictation(): StudioDictationSession | null {
+  return activeSession;
+}
+
+/** Only a session still recording: one transcribing for a chat the user left keeps its words. */
+function cancelActiveRecording(): void {
   const session = activeSession;
   activeSession = null;
-  session?.cancel();
+  const phase = session?.progress?.get().phase ?? "recording";
+  if (phase === "recording") session?.cancel();
 }
 
 type AudioClipTarget = {
@@ -121,8 +127,9 @@ export class StudioDictationAdapter implements DictationAdapter {
 
   listen(): StudioDictationSession {
     const session = this.createSession();
-    // Cancel the old session so it cannot hold the mic or save an undiscardable transcript.
-    cancelActiveStudioDictation();
+    cancelActiveRecording();
+    // The mic would record a reply being read aloud.
+    stopActiveSpeech();
     activeSession = session;
     const clear = () => {
       if (activeSession === session) {
