@@ -242,6 +242,7 @@ class _FakeHub:
         self.server.server_close()
 
 
+# The worker as the app starts it, minus huggingface_hub's retry sleeps; every retry is still made.
 _WORKER_NO_BACKOFF = """
 import os, runpy, sys, time
 sleep = time.sleep

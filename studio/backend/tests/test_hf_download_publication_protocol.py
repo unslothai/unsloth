@@ -115,6 +115,7 @@ def test_every_publication_interleaving(workers, orderings, previous):
     from hub.workers import hf_download as w
 
     canonical_starts = workers == 3
+    # Per worker: (phase, commit, outcome, sequence).
     begin = (((0, None, None, None),) * workers, (), w._MainRefState(published_commit = previous))
     layer = {begin: [1, ()]}
     for _step in range(4 * workers):

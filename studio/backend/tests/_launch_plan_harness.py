@@ -1483,7 +1483,7 @@ def _hide_sidecars(
     out,
     profiles = None,
 ):
-    """Hard links to the repo root's files minus sidecars, made before headers are read: header memos key on ctime."""
+    """Hard links to the repo root's files minus the hidden sidecars, made before headers are read: header memos key on ctime."""
     hide = {**PROFILES, **(profiles or {})}[cell["profile"]]["hide"]
     rel = load_manifest()["models"][cell["model"]]["weights"][0]
     root = rel.split("/")[0]
@@ -2042,6 +2042,7 @@ def run_plans(
     profiles = None,
     timeout = 1800,
 ):
+    """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}
