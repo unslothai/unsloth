@@ -1489,6 +1489,134 @@ def _h3_preload_host_shortfall(target: Any) -> Optional[str]:
         return None
 
 
+def h3_gguf_host_shortfall(
+    repo_id: str,
+    gguf_filename: Optional[str],
+    *,
+    memory_mode: Optional[str] = None,
+    gpu_ordinal: Optional[int] = None,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    sizes: Optional[dict[str, int]] = None,
+) -> Optional[str]:
+    """Why a MiniMax-H3 GGUF load would be refused for host RAM once its ~34 GB are on disk (``h3_native_memory_fit``,
+    the loader's own rule), or None. Runs before anything is evicted, installed or fetched, so every reading is the
+    best the load could meet, and whatever cannot be read lets the load go on. ``sizes`` are file sizes the caller
+    already has; the rest come from disk, else from one Hub listing per repo. Never raises."""
+    try:
+        import psutil
+        from huggingface_hub import HfApi
+        from utils import host_memory
+        from utils.hardware import get_visible_gpu_utilization
+
+        from . import gpu_arbiter as arbiter
+        from . import video_minimax_h3 as h3
+        from .diffusion_engine_router import _install_accelerator_for
+        from .gpu_residency import _cached_pick
+        from .sd_cpp_args import forces_cpu_backend, offload_flags
+        from .sd_cpp_backend import (
+            h3_gpu_build_expected,
+            h3_install_accelerator,
+            preferred_accelerator,
+            selected_card_identity,
+        )
+        from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
+
+        mode = normalize_memory_mode(memory_mode) or "auto"
+        if not gguf_filename or mode == "fast" or not h3.h3_native_fit_check_enabled():
+            return None
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target()
+                if gpu_ordinal is None
+                else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            )
+        # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
+        if target.device not in ("cuda", "mps") or forces_cpu_backend(target.device):
+            return None
+        binary = find_sd_cpp_binary()
+        card = selected_card_identity(gpu_ordinal)
+        wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
+        accelerator = preferred_accelerator(wanted, card)
+        if (binary and not is_managed_binary(binary)) or accelerator == "cpu":
+            return None
+
+        parts: list[int] = []
+        listings: dict[str, dict[str, int]] = {}
+        for repo, name in VideoBackend._h3_native_requests(
+            repo_id, gguf_filename, h3.h3_text_encoder_filename(gguf_filename)
+        ):
+            size = (sizes or {}).get(name)
+            path = None if size else _cached_pick(repo, name)
+            if path:
+                size = os.path.getsize(path)
+            elif not size and not local_files_only and not Path(repo).expanduser().exists():
+                listed = h3.h3_component_metadata_repo(repo)
+                if listed not in listings:
+                    api = hub_reachability.guarded(HfApi(token = hf_token or None))
+                    info = api.model_info(listed, files_metadata = True)
+                    listings[listed] = {s.rfilename: int(s.size or 0) for s in info.siblings or []}
+                size = listings[listed].get(name)
+            if not size:
+                return None
+            parts.append(size)
+        dit, te, vae = parts[0], parts[1], parts[2] + parts[3]
+
+        total_mib = host_memory.host_ram_capacity_mib()
+        if total_mib is None:
+            return None
+        ram, swap = total_mib << 20, int(psutil.swap_memory().total)
+        # The load evicts a loaded model and its memory comes back (pinned pages are in no RSS): then only the whole
+        # RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
+        if not (
+            arbiter.residents()
+            or arbiter._chat_occupied()
+            or arbiter._media_occupied(arbiter.DIFFUSION)
+            or arbiter._media_occupied(arbiter.VIDEO)
+        ):
+            live, live_swap = h3.h3_native_host_budgets()
+            if live is not None:
+                ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
+
+        def refusal(te_bytes: int, ram_bytes: int) -> Optional[str]:
+            return h3.h3_native_memory_fit(
+                offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False),
+                # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
+                accelerator = "cuda" if target.backend == "cuda" else "vulkan",
+                pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
+                pageable_offload = target.backend != "cuda",
+                memory_mode = mode,
+                dit_bytes = dit,
+                te_bytes = te_bytes,
+                vae_bytes = vae,
+                host_ram_bytes = ram_bytes,
+                host_swap_bytes = swap,
+            ).refusal
+
+        if refusal(te, ram) is None:
+            return None
+        # No GPU build for this host, or one that finds no GPU: the loader renders on the CPU. It never asks on a Mac.
+        if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
+            return None
+        if target.device == "cuda":
+            devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
+            # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
+            if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
+                return None
+            if len(cards) > 1:
+                te = 0
+        # Idle helpers (prompt upsampler, sidecars) may be released by the load too.
+        helpers = sum(p.memory_info().rss for p in psutil.Process().children(recursive = True))
+        found = refusal(te, min(ram + helpers, total_mib << 20))
+        if found:
+            logger.error("video.h3_host_ram: refusing load: %s", found)
+        return found
+    except Exception as exc:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        logger.debug("video.h3_host_ram: not checked before the download: %s", exc)
+        return None
+
+
 def video_transformer_quant_request(
     transformer_quant: Optional[str], speed_mode: Optional[str]
 ) -> Optional[str]:
@@ -11545,7 +11673,23 @@ class VideoBackend:
         from .video_minimax_h3 import is_h3_native
 
         if is_h3_native(fam, kind):
-            return self._h3_native_download_plan(repo_id, gguf_filename or "", hf_token = hf_token)
+            sizes: dict[str, int] = {}
+            plan = self._h3_native_download_plan(
+                repo_id, gguf_filename or "", hf_token = hf_token, sizes_out = sizes
+            )
+            # Reported, not raised: the page stages this plan first and answers a failed one with the load itself.
+            if allow_device_probe and load_kwargs.get("memory_verdict", True):
+                shortfall = h3_gguf_host_shortfall(
+                    repo_id,
+                    gguf_filename,
+                    memory_mode = load_kwargs.get("memory_mode"),
+                    gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                    local_files_only = True,
+                    sizes = sizes,
+                )
+                if shortfall:
+                    plan["incompatible_reason"] = shortfall
+            return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
@@ -11918,7 +12062,11 @@ class VideoBackend:
 
     @staticmethod
     def _h3_native_download_plan(
-        repo_id: str, gguf_filename: str, *, hf_token: Optional[str]
+        repo_id: str,
+        gguf_filename: str,
+        *,
+        hf_token: Optional[str],
+        sizes_out: Optional[dict[str, int]] = None,
     ) -> dict[str, Any]:
         from huggingface_hub import HfApi
 
@@ -11952,6 +12100,8 @@ class VideoBackend:
                         f"Required MiniMax-H3 component is missing: {meta_repo}/{filename}"
                     )
                 size = int(match.size or 0)
+                if sizes_out is not None:
+                    sizes_out[filename] = size
                 required_total += size
                 if repo == repo_id and filename == gguf_filename:
                     checkpoint_bytes = size
