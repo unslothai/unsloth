@@ -4517,6 +4517,24 @@ def _unsloth_rank_consistent_image_log(function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
 
 
+def rl_trainer_single_bos_prompts(function_name, function):
+    """Rewrite TRL's text-prompt call so rendered prompts keep one BOS; TRL 0.26 (RLOO: 0.27) and newer add another."""
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
+        return function
+    return re.sub(
+        r"self\.processing_class\((\s*)text=prompts(?=\)|, (?:padding|return_tensors)=)",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, prompts",
+        function,
+    )
+
+
+for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_single_bos_trainer].append(rl_trainer_single_bos_prompts)
+    RL_PRE_ITEMS[_single_bos_trainer].append(
+        "from unsloth.utils.single_bos import tokenize_prompts as _unsloth_tokenize_prompts\n"
+    )
+
+
 def _unsloth_rollout_copies(self):
     rollout = getattr(self, "rollout_func", None)
     if getattr(self, "use_vllm", False) or (
