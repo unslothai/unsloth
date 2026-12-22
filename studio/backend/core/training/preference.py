@@ -110,7 +110,6 @@ def _iso_text(value: Any) -> str:
 
 
 def _tool_calls(calls: Any) -> list[dict]:
-    """Calls with JSON string arguments, so every tool fits one Arrow type."""
     from utils.datasets.chat_templates import _drop_none_values, _json_cell
 
     # Only a JSON string can hold a null the dataset wrote; Arrow adds nulls to loaded dicts.
@@ -135,14 +134,13 @@ def _tool_calls(calls: Any) -> list[dict]:
 
 
 def _same_turn(left: dict, right: dict) -> bool:
-    """Equal turns. Arrow types each column on its own, so 5 may be 5.0 or the keys reordered."""
+    """Arrow types each column on its own, so 5 may be 5.0 or the keys reordered."""
     from core.inference.chat_template_helpers import _normalize_tool_call_arguments
     return _normalize_tool_call_arguments([left]) == _normalize_tool_call_arguments([right])
 
 
 def _nine_char_call_ids(turns: list[dict]) -> list[dict]:
-    """Every call and result with a nine-alphanumeric id. An id depends only on the turns before it,
-    so a prompt renders the same alone and in front of a reply."""
+    """An id depends only on earlier turns, so a prompt renders the same alone as before a reply."""
     from core.inference.chat_template_helpers import _NINE_CHAR_ID, _nine_char_id
 
     def fixed(value):
@@ -159,7 +157,6 @@ def _nine_char_call_ids(turns: list[dict]) -> list[dict]:
             turn = {**turn, "tool_calls": calls}
         elif turn["role"] == "tool":
             result_id = turn.get("tool_call_id")
-            # A result without an id answers the oldest open call.
             result_id = fixed(result_id) if result_id else (pending[0] if pending else "call00000")
             if result_id in pending:
                 pending.remove(result_id)
@@ -178,7 +175,6 @@ def _null_call_content(turns: list[dict]) -> list[dict]:
 
 
 def _call_reasoning_in_content(turns: list[dict]) -> list[dict]:
-    """The reasoning of each call turn joined to its text, for templates that take only one."""
     out = []
     for turn in turns:
         reasoning = turn.get("reasoning_content") or turn.get("thinking")
@@ -191,8 +187,6 @@ def _call_reasoning_in_content(turns: list[dict]) -> list[dict]:
 
 
 def _tool_call_form(render):
-    """How this chat template takes tool calls: arguments as objects, as strings, one call per
-    message (Llama 3, gpt-oss), or with null content (DeepSeek R1). None when it renders no tool calls."""
     from core.inference.chat_template_helpers import (
         _normalize_tool_call_arguments,
         _split_parallel_tool_calls,
@@ -253,9 +247,6 @@ def _without_tool_calls(turns: list[dict]) -> list[dict]:
 
 
 def _check_pairs_render_apart(dataset, render) -> None:
-    """Refuse a pair whose difference the chat template drops: calls it does not render, or the text
-    next to a call (Llama 3). Renders only pairs that differ in nothing but their call turns."""
-
     def only_call_turns_differ(chosen, rejected):
         return len(chosen) == len(rejected) and all(
             left == right
@@ -272,7 +263,6 @@ def _check_pairs_render_apart(dataset, render) -> None:
         if "chosen" in row:
             pair = row["chosen"], row["rejected"]
         elif (row["prompt"], row["label"]) == (previous.get("prompt"), not previous.get("label")):
-            # KTO splits a pair into two rows next to each other.
             pair = previous["completion"], row["completion"]
         else:
             pair = None
@@ -294,8 +284,6 @@ def _check_pairs_render_apart(dataset, render) -> None:
 
 @contextmanager
 def tool_call_rendering(tokenizer, dataset):
-    """While TRL renders the pairs, give the chat template tool calls in the form it takes and
-    without the nulls Arrow fills in."""
     from utils.datasets.chat_templates import _drop_none_values
 
     features = str(getattr(dataset, "features", None))
@@ -330,7 +318,6 @@ def tool_call_rendering(tokenizer, dataset):
 
 
 def _messages(value: Any) -> Optional[list[dict]]:
-    """Normalize roles and content, retaining the reasoning and tool calls for the chat template."""
     messages = _chat_messages(value)
     if messages is None:
         return None

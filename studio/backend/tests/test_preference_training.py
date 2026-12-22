@@ -395,7 +395,6 @@ def test_preference_pairs_keep_their_tool_calls(prompt_column):
             return {"prompt": [user], **sides}
         return {key: [user, *turns] for key, turns in sides.items()}
 
-    # Different tools on each side, and a reply that is only a call.
     refund, cancel = _call("refund", {"order": "71"}), _call("cancel", {"now": True})
     as_text = [_call("refund", '{"order": "71"}'), _call("cancel", '{"now": true}')]
     ds = _dataset([pair(refund, cancel, "On it."), pair(cancel, refund, None)])
@@ -428,7 +427,6 @@ def test_a_tool_history_after_the_first_map_batch_keeps_its_fields():
 
 
 def test_a_shared_tool_turn_matches_across_column_types():
-    # chosen also calls with 5.5, so Arrow reads its 5 as 5.0.
     def look(n):
         return {"role": "assistant", "content": "Look.", "tool_calls": [_call("w", {"n": n})]}
 
@@ -471,11 +469,11 @@ def test_tool_arguments_from_a_json_file_keep_their_dates(tmp_path):
     assert row["chosen"][0]["tool_calls"] == [_call("book", '{"on": "2024-05-01"}')]
 
 
-def _template_with_string_arguments(call):  # DeepSeek V3
+def _template_with_string_arguments(call):
     return call["function"]["name"] + call["function"]["arguments"]
 
 
-def _template_with_object_arguments(call):  # Qwen
+def _template_with_object_arguments(call):
     function = call["function"]
     return function["name"] + "".join(f"{k}={v}" for k, v in function["arguments"].items())
 
@@ -495,8 +493,8 @@ def _render_chosen(row, tokenizer):
     [
         (_template_with_object_arguments, 9, "fx=1gx=2"),
         (_template_with_string_arguments, 9, 'f{"x": 1}g{"x": 2}'),
-        (_template_with_object_arguments, 1, "fx=1|gx=2"),  # Llama 3: one call per message
-        (None, 9, ""),  # Gemma 3: no tool calls
+        (_template_with_object_arguments, 1, "fx=1|gx=2"),
+        (None, 9, ""),
     ],
 )
 def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, expected):
@@ -520,7 +518,6 @@ def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, ex
     with pref.tool_call_rendering(tokenizer, mapped):
         assert tokenizer.apply_chat_template(mapped[0]["chosen"]) == "Hm " + expected
         if show is None:
-            # TRL 1.x hands a vision processor content parts instead of a string.
             for empty in ("", [{"type": "text", "text": ""}]):
                 call_only = [dict(mapped[0]["chosen"][0], content = empty)]
                 with pytest.raises(pref.PreferenceConfigError, match = "only a tool call"):
@@ -531,9 +528,7 @@ def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, ex
 @pytest.mark.parametrize(
     "use_calls, call_only, same_calls, same_text",
     [
-        # Llama 3: a call hides the text next to it.
         (lambda turn: bool(turn.get("tool_calls")), "f", "refused", "f"),
-        # DeepSeek R1: a call shows only with null content.
         (lambda turn: turn["content"] is None, "f", "a", "refused"),
     ],
 )
@@ -577,7 +572,7 @@ def test_templates_that_render_either_the_call_or_its_text(
 def test_text_a_template_drops_once_a_final_answer_follows_is_refused():
     pref = _pref()
 
-    def render(turns, **kwargs):  # gpt-oss shows the text next to a call only on the last turn
+    def render(turns, **kwargs):
         return "|".join(
             ("" if turn.get("tool_calls") and i < len(turns) - 1 else turn["content"])
             + "".join(call["function"]["name"] for call in turn.get("tool_calls") or [])
@@ -626,7 +621,7 @@ def test_gpt_oss_call_turns_keep_text_and_reasoning(names, fills_thinking):
     compiled = env.from_string(template)
 
     def render(turns, **kwargs):
-        if fills_thinking:  # transformers 5
+        if fills_thinking:
             turns = [
                 {"thinking": turn["reasoning_content"], **turn}
                 if turn.get("reasoning_content")
@@ -707,7 +702,6 @@ def test_call_ids_a_mistral_template_refuses_are_rewritten():
     def call(name, call_id):
         return {**_call(name, {"x": 1}), "id": call_id}
 
-    # One valid id, one missing id, and results that name the first call and nothing.
     prompt = [
         {"role": "user", "content": "q"},
         {
@@ -811,7 +805,6 @@ def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
     with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
         with pref.tool_call_rendering(tokenizer, build("Checking.")):
             pass
-    # Only the chosen side calls.
     chosen = [_reply("Checking.", 1)]
     row = {"prompt": "q", "chosen": chosen, "rejected": [{**chosen[0], "tool_calls": None}]}
     one_sided = pref.build_preference_dataset(_dataset([row]), method)[0]
@@ -1505,7 +1498,6 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert config["max_length"] == 1024 and config["max_prompt_length"] == 512
     assert config["loraplus_lr_ratio"] == 16.0
     assert config["learning_rate"] == 5e-6
-    # TRL renders the pairs while it is built: tool arguments as objects, no Arrow nulls.
     assert json.loads(recorded["rendered"]) == [
         {"role": "assistant", "tool_calls": [_call("f", {"x": 1})]}
     ]
