@@ -18,6 +18,8 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("pin_opt_ins_launch")
+
 CELLS = {
     "g12": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib",
     "g12_ot": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_ot",
@@ -51,6 +53,7 @@ KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
 EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
+SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
 FA_TILES = "GGML_CPU_FA_QUERY_TILES"
 FA_PACK8 = "GGML_CPU_FA_PACK_K8"
 PINS = (
@@ -139,7 +142,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
     }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
@@ -324,12 +327,12 @@ def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
     # Without the opt-in build the Auto launch still shares; with it, lending replaces the sharing.
     assert _env(plans["g16_rocm_hip_stock"], share) == "1"
     assert _env(plans["g16_rocm_hip_stock"], KV_LEND) is None
-    assert _env(plans["g16_rocm_hip"], share) is None
+    assert _env(plans["g16_rocm_hip"], share) == "0"
     stock = {k: v for k, v in plans["g16_rocm_hip_stock"]["env_added"].items() if k != share}
     lend = {
         k: v
         for k, v in plans["g16_rocm_hip"]["env_added"].items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, share)
     }
     assert lend == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}

@@ -1166,8 +1166,6 @@ export const hi = {
     },
     navigation: {
       newChat: "नई चैट",
-      returnToChat: "चैट पर लौटें",
-      returnToChats: "{count} चैट पर लौटें",
       chatGenerating: "जनरेट हो रहा है",
       chatAwaitingApproval: "अनुमति की प्रतीक्षा में",
       chatUnread: "अपठित",
@@ -1462,6 +1460,7 @@ export const hi = {
       custom: "कस्टम ऐप",
       add: "जोड़ें",
       manageApps: "कनेक्टेड ऐप्स प्रबंधित करें",
+      moreAppsOn: "और चालू ऐप्स ({count})",
       connect: "कनेक्ट करें",
       signIn: "साइन इन करें",
       signOut: "साइन आउट करें",
@@ -4424,6 +4423,11 @@ export const hi = {
       requestUsage: {
         label: "टोकन उपयोग रिपोर्ट करें",
         description: "एंडपॉइंट से सटीक टोकन गिनती मांगता है ताकि कॉन्टेक्स्ट बार असली उपयोग दिखाए। अगर एंडपॉइंट अनुरोध अस्वीकार करे तो इसे बंद करें।",
+      },
+      remoteToolsOnly: {
+        label: "इस कंप्यूटर पर टूल कभी न चलाएँ",
+        description:
+          "अगर रिमोट Unsloth कोई टूल नहीं चला सकता, तो आपका संदेश नहीं भेजा जाता।",
       },
       firstTokenWait: {
         useSettings: "सेटिंग्स सीमा",

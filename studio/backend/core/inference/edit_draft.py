@@ -3,6 +3,8 @@
 
 """A draft belongs to one request, and only a complete submit_lines call can commit it."""
 
+from __future__ import annotations
+
 import json
 import os
 import re
