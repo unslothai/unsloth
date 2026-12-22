@@ -842,7 +842,7 @@ def test_pin_log_line_reports_verify6():
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
 
 
-POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
@@ -890,6 +890,19 @@ def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
 @pytest.mark.parametrize("value", ["0", "", "1"])
 def test_inherited_cpu_pool_value_wins(value):
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_expert_pin_wins(value):
+    env = {"GGML_CPU_EXPERT_PIN": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}
+    assert env == {"GGML_CPU_EXPERT_PIN": value}
+
+
+def test_expert_pin_only_with_our_pool():
+    # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
 
 
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
