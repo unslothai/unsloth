@@ -510,3 +510,24 @@ test("the bookmark key on a file doesn't wait for the next page", () => {
   state().bookmarkPage();
   assert.equal(state().bookmarkSequence, before + 1);
 });
+
+test("a reopened tab stays muted", () => {
+  startWith("/1");
+  state().setMuted(state().tabs[0].id, true);
+  closeActive();
+  state().reopenTab();
+  assert.equal(state().tabs[0].muted, true);
+});
+
+test("refreshing a file keeps the older bytes a closed copy still needs", async () => {
+  startWith();
+  const open = (text: string) => state().openFile({ blob: new Blob([text]), name: "a.txt", key: "chat/copied" });
+  open("old");
+  state().duplicateTab(state().activeTabId ?? "");
+  closeActive();
+  open("new");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  state().reopenTab();
+  const entry = currentEntry(state().tabs.find((tab) => tab.id === state().activeTabId) ?? state().tabs[0]);
+  assert.equal(entry.kind === "file" && (await browserFile(entry.fileId)?.text()), "old");
+});

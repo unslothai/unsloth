@@ -675,3 +675,16 @@ test("a router's page is a visit of its own, and its early title doesn't rename 
   stop();
   assert.deepEqual(["a", "b"].map((page) => seen.nativeViewTitles?.get(`https://app.example/${page}`)), ["A", "B"]);
 });
+
+test("a muted tab is muted before its page opens, whatever the app remembers", async () => {
+  useBrowserStore.getState().openUrl("https://loud.example/", { newTab: true });
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  useBrowserStore.getState().setMuted(tabId, true);
+  const from = calls.length;
+  const stop = startNativeViews();
+  await frame();
+  await frame();
+  stop();
+  const order = calls.slice(from).filter(({ args }) => args?.tabId === tabId).map(({ command }) => command);
+  assert.deepEqual(order.slice(0, 2), ["browser_view_mute", "browser_view_show"]);
+});
