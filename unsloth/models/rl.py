@@ -25,6 +25,7 @@ import importlib.util
 import collections
 import contextvars
 import inspect
+import math
 import os
 import re
 import sys
@@ -1117,6 +1118,38 @@ def _wrap_ppo_train(trainer_cls):
     functools.update_wrapper(wrapped, original)
     wrapped._unsloth_ppo_train_wrapped = True
     trainer_cls.train = wrapped
+
+
+def _wrap_nonfinite_loss_log(trainer_cls):
+    """One NaN loss (fp16 overflow, the GradScaler skips that step) shows in its own log line only. transformers
+    clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN, so every later line and the final
+    train_loss read NaN while training goes on; its own logging_nan_inf_filter would hide the line and costs one
+    device sync per micro batch, so Unsloth's configs turn it off. UNSLOTH_CLEAR_NAN_LOSS=0 keeps transformers' way."""
+    original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
+    if (
+        original is None
+        or getattr(original, "_unsloth_nonfinite_loss_log", False)
+        or os.environ.get("UNSLOTH_CLEAR_NAN_LOSS", "1") == "0"
+    ):
+        return
+
+    @functools.wraps(original)
+    def wrapped(self, tr_loss, *args, **kwargs):
+        total = getattr(self, "_total_loss_scalar", 0.0)
+        logged = getattr(self, "_globalstep_last_logged", None)
+        try:
+            return original(self, tr_loss, *args, **kwargs)
+        finally:
+            if getattr(self, "_globalstep_last_logged", None) != logged:
+                if isinstance(tr_loss, torch.Tensor):
+                    tr_loss.zero_()
+                if math.isfinite(total) and not math.isfinite(self._total_loss_scalar):
+                    self._total_loss_scalar = (
+                        total  # train_loss: the mean of the finite windows' sum
+                    )
+
+    wrapped._unsloth_nonfinite_loss_log = True
+    trainer_cls._maybe_log_save_evaluate = wrapped
 
 
 def _wrap_distillation_padding_mask(trainer_cls):
@@ -4983,6 +5016,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    try:
+        _wrap_nonfinite_loss_log(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(f"Unsloth: Could not wrap the loss log of {RLTrainer_name}: {e}")
     if trainer_file == "dpo_trainer":
         try:
             from .dpo import wrap_dpo_label_smoothing_warning
