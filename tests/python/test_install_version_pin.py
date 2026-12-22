@@ -122,7 +122,7 @@ def _sh_pin(
         + '"$_unsloth_zoo_install_spec"\n',
         encoding = "utf-8",
     )
-    return subprocess.run(["sh", str(script)], capture_output = True, text = True, timeout = 300)
+    return subprocess.run(["sh", str(script)], capture_output = True, encoding = "utf-8", timeout = 300)
 
 
 @needs_uv
@@ -233,7 +233,7 @@ def test_sh_interrupted_fetch_leaves_no_download_behind(tmp_path):
     result = subprocess.run(
         ["sh", str(script)],
         capture_output = True,
-        text = True,
+        encoding = "utf-8",
         timeout = 60,
         env = dict(os.environ, TMPDIR = tmp_path.as_posix()),
     )
@@ -317,7 +317,7 @@ def test_the_pinned_pair_is_what_uv_installs(release_index, tmp_path):
         ],
         input = "unsloth==2026.10.6\nunsloth-zoo==2026.10.5\n",
         capture_output = True,
-        text = True,
+        encoding = "utf-8",
         check = True,
     ).stdout
     assert dict(re.findall(r"^(unsloth(?:-zoo)?)==(\S+)", out, re.MULTILINE)) == {
@@ -336,7 +336,7 @@ def _run_install_sh(
     return subprocess.run(
         ["sh", str(INSTALL_SH), *args],
         capture_output = True,
-        text = True,
+        encoding = "utf-8",
         timeout = 60,
         env = env,
         cwd = tmp_path,
@@ -489,7 +489,7 @@ def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, exp
         + "_bootstrap_packaged_mlx_override\n",
         encoding = "utf-8",
     )
-    result = subprocess.run(["sh", str(script)], capture_output = True, text = True, timeout = 60)
+    result = subprocess.run(["sh", str(script)], capture_output = True, encoding = "utf-8", timeout = 60)
 
     assert result.returncode == 0, result.stderr
     args = args_file.read_text(encoding = "utf-8").split()
@@ -510,7 +510,7 @@ def test_apple_silicon_names_the_pinned_release_it_could_not_fetch(tmp_path, pin
         + "_bootstrap_packaged_mlx_override\necho continued\n",
         encoding = "utf-8",
     )
-    result = subprocess.run(["sh", str(script)], capture_output = True, text = True, timeout = 60)
+    result = subprocess.run(["sh", str(script)], capture_output = True, encoding = "utf-8", timeout = 60)
 
     assert result.returncode == 2
     assert "continued" not in result.stdout
