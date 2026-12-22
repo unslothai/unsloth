@@ -710,7 +710,7 @@ function formatText(text: string, rawCode: string | undefined): string {
     .join("");
 }
 
-function columnIndex(ref: string): number {
+export function columnIndex(ref: string): number {
   let index = 0;
   for (const char of ref) {
     const code = char.charCodeAt(0) & ~32;

@@ -11,6 +11,8 @@ export type FileText = {
   drawn: () => [item: string, element: Element][];
   show: (item: string) => void;
   ahead: (item: string) => boolean;
+  /** A sheet's cell as an item; `row` from 1, null where the mark is a whole row or column. */
+  cell?: (sheet: string, row: number | null, column: string | null) => string;
   index?: (element: Element) => FindTextIndex;
 };
 

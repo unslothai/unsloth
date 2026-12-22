@@ -41,6 +41,7 @@ import {
   type SheetLimits,
   type Slide,
   type SlideBox,
+  columnIndex,
   columnName,
   picturePixels,
   readDelimited,
@@ -457,6 +458,10 @@ function SheetView({
               const spot = spotOf(item);
               setActive(spot.sheet);
               setTarget(spot);
+            },
+            cell: (name, row, column) => {
+              const sheet = Math.max(0, sheets.findIndex((sheet) => sheet.name === name));
+              return [sheet, row === null ? (drawn.current?.firstRow ?? 0) : row - 1, column === null ? -1 : columnIndex(column)].join(":");
             },
             ahead: (item) => {
               const { sheet, row } = spotOf(item);

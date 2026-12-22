@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { fileTextIn } from "@/components/file-viewer/file-text";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type AnnotationLocation, publicUrl } from "@/features/chat/utils/document-annotations";
 import { annotationPlace } from "@/features/chat/utils/annotation-place";
@@ -605,6 +606,10 @@ function bringIntoView(scene: Scene, anchor: MarkAnchor, read: () => Scene, cach
   if (typeof hit !== "string" && content) {
     const scroller = scrollerOf(hit);
     const view = scroller?.getBoundingClientRect();
+    if (hit.kind === "cells" && view && (content.left < view.left || content.right > view.right) && tries < MAX_NUDGES) {
+      nudge(scene, anchor, tab);
+      return;
+    }
     if (!scroller || !view || (content.top >= view.top + ROOM && content.bottom <= view.bottom - ROOM)) return;
     scroller.scrollBy({ top: content.top - view.top - Math.max(ROOM, (view.height - content.height) / 3) });
     return;
@@ -625,13 +630,11 @@ function scrollerOf(hit: Hit): Element | null {
 }
 
 function nudge({ root, kind }: Scene, anchor: MarkAnchor, tab: BrowserTab): boolean {
-  const row = anchor.kind === "cells" ? anchor.rows?.[0] : undefined;
-  if (row !== undefined) {
-    const shown = [...root.querySelectorAll<HTMLTableRowElement>("tbody tr")].find((candidate) => Number(candidate.cells[0]?.textContent) > 0);
-    const scroller = shown?.closest(".overflow-auto");
-    if (!shown || !scroller) return false;
-    scroller.scrollBy({ top: (row - Number(shown.cells[0]!.textContent)) * shown.getBoundingClientRect().height });
-    return true;
+  if (anchor.kind === "cells") {
+    const text = fileTextIn(root);
+    const item = text?.cell?.(anchor.sheet, anchor.rows?.[0] ?? null, anchor.columns?.[0] ?? null);
+    if (item !== undefined) text!.show(item);
+    return item !== undefined;
   }
   const item = anchor.kind === "area" ? anchor.on.item : anchor.kind === "text" ? (anchor.places[0]?.item ?? "") : "";
   if (item === "") return false;
