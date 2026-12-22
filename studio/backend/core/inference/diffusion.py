@@ -639,6 +639,7 @@ from .diffusion_prequant import (
     prequant_unreadable_reason,
     resolve_prequant_source,
     scoped_local_files_only,
+    take_damaged_file_notice,
     usable_prequant_source,
 )
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
@@ -2377,6 +2378,8 @@ class _LoadState:
     calibrated_placement: bool = False
     # Unified memory only: frees the text encoders during each denoise and reloads them before they run again.
     te_releaser: Any = None
+    # A damaged model file this load refused, for the user.
+    load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
 @dataclass
@@ -8617,6 +8620,7 @@ class DiffusionBackend:
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
                 try:
+                    take_damaged_file_notice()  # one left by a failed load
                     self.load_pipeline(**kwargs)
                 finally:
                     _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
@@ -9145,6 +9149,7 @@ class DiffusionBackend:
                     )
                 ):
                     kwargs["_krea_staged_dir"] = staged
+                take_damaged_file_notice()  # one left by a failed load
                 self.load_pipeline(**kwargs)
 
             try:
@@ -22842,6 +22847,7 @@ class DiffusionBackend:
             "cfg_batch": cfg_batch_status(state.pipe),
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
+            "load_notice": getattr(state, "load_notice", None),
             "generation_defaults": _generation_defaults_for(
                 state.repo_id,
                 state.gguf_filename,
