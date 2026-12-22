@@ -84,6 +84,7 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    original_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -2810,7 +2811,11 @@ def _archive_and_recall(
             before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        gone = [_without_recall(message, prefixes) for message in evicted_messages(before, fitted)]
+        # A call whose arguments were elided is archived as the model wrote it.
+        gone = [
+            original_of(message, branch_messages or []) or _without_recall(message, prefixes)
+            for message in evicted_messages(before, fitted)
+        ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -62917,6 +62922,7 @@ class LlamaCppBackend:
         _live_branch: list[dict] = list(conversation)
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
+        _open_reply: Optional[OpenReply] = None
 
         def _new_to_branch(current: list[dict]) -> list[dict]:
             return [
@@ -62925,6 +62931,9 @@ class LlamaCppBackend:
                 if id(message) not in _live_branch_ids
                 and id(message) not in _projected
                 and not _turn_record.owns(message)
+                # A half-written reply joins once it is whole, a call with its arguments elided never.
+                and not (_open_reply and message is _open_reply.message)
+                and original_of(message, _live_branch) is None
             ]
 
         def _extend_live_branch(current: list[dict]) -> list[dict]:
@@ -63650,7 +63659,6 @@ class LlamaCppBackend:
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
 
         _edit_draft = None
-        _open_reply: Optional[OpenReply] = None
         _calls_go_on = self._reopens_replies(context_overflow)
         _reply_room = ReplyRoom(self._effective_context_length)
         _cut_calls_in_a_row = _cut_reply_tokens = 0

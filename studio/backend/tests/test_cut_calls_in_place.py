@@ -378,3 +378,45 @@ def test_a_long_value_keeps_an_outline_of_its_start():
 def test_a_text_without_blocks_keeps_only_its_end(text):
     short = cut_calls._in_short(text, 4000)
     assert text.endswith(short) and 3500 < len(short) <= 4000
+
+
+def test_the_saved_history_holds_the_call_once_and_whole(monkeypatch, tmp_path):
+    from core.inference import compaction_transcript
+    from core.rag import conversation_archive
+
+    archived, written = [], []
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_search_recall", lambda *_a, **_k: None)
+    answers = {"enabled": True, "can_archive": True, "reachable": True, "note_branch": None}
+    for name, answer in answers.items():
+        monkeypatch.setattr(conversation_archive, name, lambda *_a, answer = answer, **_k: answer)
+    monkeypatch.setattr(
+        conversation_archive, "archive_turns", lambda _id, gone, **_k: archived.extend(gone) or 1
+    )
+    monkeypatch.setattr(
+        compaction_transcript, "write", lambda _id, branch, **_k: written.append(list(branch))
+    )
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: "a file\n" * 500)
+    raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
+    looks = [f"ls {n}" for n in range(6)]
+    listings = [_pieces("terminal", json.dumps({"command": look}), [], tokens = 20) for look in looks]
+    for index, (reply,) in enumerate(listings):
+        reply[0] = reply[0].replace("srv0", f"look{index}")
+    page = _pieces("terminal", raw, [4000, 9000, 14000])
+    _run(
+        monkeypatch,
+        tmp_path,
+        [*sum(listings[:2], []), *page, *sum(listings[2:], []), _ANSWER],
+        thread_id = "t",
+    )
+
+    def _commands(messages):
+        calls = (call for message in messages for call in message.get("tool_calls") or ())
+        return [json.loads(call["function"]["arguments"])["command"] for call in calls]
+
+    wanted = [*looks[:2], json.loads(raw)["command"], *looks[2:]]
+    # Not the shortened copy the model is shown, and no half-written reply as something it said.
+    for messages in (written[-1], archived):
+        assert _commands(messages) == wanted[: len(_commands(messages))]
+        assert len(_commands(messages)) > 3
+        assert not any("row 1" in str(m["content"]) for m in messages if m["role"] == "assistant")

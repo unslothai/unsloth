@@ -630,6 +630,33 @@ def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[d
     return _compact_one_call(messages, call_id, _REFUSED_PHRASE)
 
 
+def original_of(message: dict, branch: list[dict]) -> Optional[dict]:
+    """The message of ``branch`` that ``message`` is a copy of with its call arguments elided."""
+
+    def signature(candidate: dict) -> list[tuple]:
+        return [
+            (call.get("id"), (call.get("function") or {}).get("name"))
+            for call in candidate.get("tool_calls") or ()
+            if isinstance(call, dict)
+        ]
+
+    if not any(
+        _RECEIPT_LEAF.search(str((call.get("function") or {}).get("arguments") or ""))
+        for call in message.get("tool_calls") or ()
+        if isinstance(call, dict)
+    ):
+        return None
+    calls = signature(message)
+    return next(
+        (
+            earlier
+            for earlier in reversed(branch)
+            if earlier.get("role") == "assistant" and signature(earlier) == calls
+        ),
+        None,
+    )
+
+
 def _last_index_with_call(messages: list[dict], call_id: str) -> int:
     """Call ids repeat across turns (call_0 each turn), so take only the last match."""
     for index in range(len(messages) - 1, -1, -1):
