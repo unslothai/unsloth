@@ -518,8 +518,7 @@ def _windows_batch_argument_is_unsafe(argument: str) -> bool:
 
 
 def _without_value(exe: str) -> str:
-    """A pasted ``API_KEY=x npx ...``, or a whole command in the Command field, puts a key in the executable."""
-    # A full path can hold spaces, as in "C:\\Program Files": there only an option ends it.
+    # A path can hold spaces, as in "C:\\Program Files", so only " -" or "=" ends it there.
     is_path = re.match(r"[/~\\]|[A-Za-z]:", exe)
     cut = re.search(r"=|\s-" if is_path else r"[=\s]", exe)
     return f"{exe[: cut.end()]}..." if cut else exe
@@ -555,7 +554,6 @@ def _host_only(match) -> str:
 
 
 def _rewrite_error(error: BaseException, rewrite) -> None:
-    """In place, so no log, traceback or tool result carries the original text."""
     for item in _error_chain(error):
         item.args = tuple(rewrite(arg) if isinstance(arg, str) else arg for arg in item.args)
         if isinstance(getattr(item, "filename", None), str):
@@ -566,13 +564,11 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
             data.message = rewrite(data.message)
 
 
-# A command's flags, its files and packages, and words such as "mcp-server".
 _NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._:/-]+(@.*)?")
 
 
 def _address_hider(url: str):
-    """Hides what could be a key: each key-like piece of the app's address wherever it appears, and all but the
-    host of a URL with a login or a query. Other URLs stay: a docs link, or the address a redirect says to use."""
+    """Hides key-like pieces of the address wherever they appear; a URL with a login or query keeps only its host."""
     exe, urls, words, values = "", [url], [], []
     try:
         if is_stdio(url):
@@ -580,7 +576,6 @@ def _address_hider(url: str):
             urls = [match[0] for arg in args for match in _URL_IN_TEXT.finditer(arg)]
             others = " ".join(_URL_IN_TEXT.sub(" ", arg) for arg in args)
             words = re.split(r"[\s\"'{}]", others)
-            # A key can hold these itself, so look for it whole and in parts.
             words += [word.partition("=")[2] for word in words] + re.split(r"[=:,\s\"'{}]", others)
         for parts in map(urlsplit, urls):
             userinfo = parts.netloc.rpartition("@")[0]
@@ -618,12 +613,10 @@ async def _log_from_server(url: str, message) -> None:
 
 
 class _HideAddresses(logging.Filter):
-    """The libraries' own lines name the address: one refused, redirected, or opened for sign-in."""
-
     def filter(self, record: logging.LogRecord) -> bool:
         text = record.getMessage()
         if record.exc_info and record.exc_info[1]:
-            # Only the log: the error itself still goes to the user, who may need a redirect's target.
+            # Log only: the error itself keeps its text, since the user may need a redirect's target.
             text += "\n" + logging.Formatter().formatException(record.exc_info)
             record.exc_info = None
         record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
