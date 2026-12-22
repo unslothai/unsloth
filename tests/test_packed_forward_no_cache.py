@@ -130,3 +130,69 @@ def test_peft_wrapper_and_its_base_are_hooked():
     for target in (wrapped, model):
         errors = _per_document_errors(target, inputs)
         assert max(errors) < 1e-4, errors
+
+
+@pytest.mark.parametrize("peft_task", ["no peft", None, "CAUSAL_LM"])
+def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, peft_task):
+    import unsloth.models._block_compile as block_compile
+    import unsloth.trainer as trainer_module
+
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    class SFTTrainer:
+        def __init__(self, model, args):
+            self.model, self.args = model, args
+            self.data_collator = DataCollatorForLanguageModeling(pad_token_id = 0, padding_free = True)
+
+    trl = SimpleNamespace(SFTTrainer = SFTTrainer)
+    trainer_module._patch_sft_trainer_auto_packing(trl)
+    args = dict(packing = False, padding_free = True, max_length = 64, remove_unused_columns = True)
+    base = model = _tiny()
+    if peft_task != "no peft":
+        # Trained once before it is wrapped, so the base model is hooked too.
+        trl.SFTTrainer(model, SimpleNamespace(**args, neftune_noise_alpha = 5.0))
+        peft = pytest.importorskip("peft")
+        lora = peft.LoraConfig(r = 4, target_modules = ["q_proj"], task_type = peft_task)
+        model = peft.get_peft_model(base, lora)
+    trainer = trl.SFTTrainer(model, SimpleNamespace(**args, neftune_noise_alpha = 5.0))
+
+    embed, seen = base.get_input_embeddings(), {}
+    embed.neftune_noise_alpha = 5.0
+    embed.register_forward_hook(neftune_post_forward_hook)
+    base.model.layers[0].register_forward_pre_hook(
+        lambda _, args: seen.update(hidden = args[0], alpha = embed.neftune_noise_alpha)
+    )
+
+    def noise(batch):
+        with torch.no_grad():
+            model(**batch, use_cache = False)
+        assert (
+            seen["alpha"] == 5.0
+        )  # a layer-major window starts its next micro-batch at the layers
+        return (seen["hidden"] - embed.weight[batch["input_ids"]]).abs().max().item()
+
+    width = max(map(len, DOCS))
+    padded = {"input_ids": torch.tensor([d + [0] * (width - len(d)) for d in DOCS])}
+
+    def pack():
+        batch = trainer.data_collator([{"input_ids": d} for d in DOCS])
+        return {k: batch[k] for k in ("input_ids", "position_ids", "packed_seq_lengths")}
+
+    packed = pack()
+    trainer.data_collator.pad_to_multiple_of = 64  # pads the row outside its lengths
+    tailed = pack()
+    assert tailed["input_ids"].shape[1] == 64 > int(tailed["packed_seq_lengths"].sum())
+    monkeypatch.setattr(block_compile, "graph_buckets_wanted", lambda: True)
+    monkeypatch.setattr(block_compile, "_packed_rows_graphable_here", lambda: True)
+    bucketed = block_compile.bucket_training_inputs(model, packed, training = True)
+    assert bucketed["packed_seq_lengths"].tolist() == [*map(len, DOCS), 64 - sum(map(len, DOCS))]
+
+    bound = 5.0 / (width * embed.embedding_dim) ** 0.5
+    model.train()
+    for batch in (padded, packed, packed, tailed, bucketed):
+        assert 0.98 * bound < noise(batch) <= bound * 1.0001
+    model.eval()
+    assert noise(packed) == 0
