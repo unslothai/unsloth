@@ -61,6 +61,7 @@ mod studio_home;
 mod tcp_listeners;
 mod update;
 mod webview_permissions;
+mod window_visibility;
 mod windows_job;
 mod x11_threads;
 
@@ -2543,15 +2544,13 @@ fn main() {
     #[cfg(windows)]
     {
         let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
-        if gpu_args.is_some() {
+        if gpu_setting == gpu_rendering::GpuRendering::Off {
             gpu_rendering::set_pages_disable_gpu(true);
         }
         // Main window only: browser-panel pages have their own profile and keep the system language.
         let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
-        if let Some(args) = args {
-            if let Some(window) = context.config_mut().app.windows.get_mut(0) {
-                window.additional_browser_args = Some(args);
-            }
+        if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+            window.additional_browser_args = Some(args);
         }
     }
     let spellcheck_launch = spellcheck_language::LaunchState {
@@ -2945,6 +2944,8 @@ fn main() {
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]
             renderer_recovery::install(app)?;
+            #[cfg(windows)]
+            window_visibility::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;
