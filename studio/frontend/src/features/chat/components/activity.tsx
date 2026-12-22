@@ -59,6 +59,7 @@ import {
   toolDetail,
   withoutResearchCall,
 } from "../lib/activity";
+import { stableList } from "../lib/stable-list";
 import type { TaskItem } from "../lib/task-list";
 import { useChatActive } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -87,7 +88,7 @@ const useClearedStore = create<{
 }>(() => ({ cleared: {}, unfolded: {} }));
 const NONE: ReadonlySet<string> = new Set();
 
-// Here, not in the rows: a step that finishes, or joins a group, moves to another list and remounts.
+// Not in the rows: a finished step moves to another list and remounts.
 const useOpenStore = create<{ open: Record<string, boolean> }>(() => ({
   open: {},
 }));
@@ -128,14 +129,15 @@ const firstSeen = new Map<string, number>();
 
 export function ActivityBridge() {
   const aui = useAui();
-  const serialized = useAuiState(({ thread }) => {
+  const [stable] = useState(() => stableList<ToolActivity>());
+  const calls = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
-    return JSON.stringify(chatToolActivity(thread.messages, live));
+    return stable(chatToolActivity(thread.messages, live));
   });
-  // Compare keeps this runtime mounted behind it; its hidden chat's calls must not show there.
+  // Compare keeps this runtime mounted, hidden.
   const shown = useChatActive();
   useEffect(() => {
-    const items = shown ? (JSON.parse(serialized) as ToolActivity[]) : [];
+    const items = shown ? [...calls] : [];
     const running = new Set(
       items.filter((item) => item.state === "running").map((item) => item.id),
     );
@@ -144,7 +146,7 @@ export function ActivityBridge() {
     for (const id of running)
       if (!firstSeen.has(id)) firstSeen.set(id, Date.now());
     useToolActivityStore.setState({ items });
-  }, [serialized, shown]);
+  }, [calls, shown]);
   useEffect(() => {
     if (!shown) return;
     const read = (messageId: string, part: number) =>
@@ -285,7 +287,6 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
           <span
             dir="auto"
             className={cn(
-              // text-left: dir only orders the words, or a right-to-left line leaves its icon.
               "min-w-0 flex-1 truncate text-left text-sm",
               item.state === "failed" && "text-destructive",
               item.state === "stopped" && "text-muted-foreground",

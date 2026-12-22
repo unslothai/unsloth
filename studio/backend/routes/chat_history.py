@@ -1794,7 +1794,6 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
 
 @router.get("/device", response_model = StudioDevice)
 def get_studio_device(current_subject: str = Depends(get_current_subject)):
-    """The machine chats' tools run on, as the composer's Work in menu names it."""
     from core.device_name import device_name, device_platform
     return StudioDevice(
         name = device_name() if is_owner_context() else None, platform = device_platform()
@@ -1908,7 +1907,7 @@ def search_project_files(
     return ProjectFileSearch(**project_files.search_files(root, q, limit))
 
 
-# Images keep their type; anything else is an opaque download, so a file in the folder never runs as a page.
+# Anything but an image is a download, so a file never runs as a page.
 _PROJECT_FILE_IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -1926,7 +1925,6 @@ def read_project_file(
     path: str = Query(..., min_length = 1, max_length = 4096),
     current_subject: str = Depends(get_current_subject),
 ):
-    """A file in the folder the project's tools run in, at any depth. Paths outside it are 404."""
     from urllib.parse import quote
 
     from core import project_files
@@ -1957,7 +1955,7 @@ def read_project_file(
         )
 
     def _read():
-        # Exactly Content-Length: a running tool can still append to the file.
+        # Never past Content-Length: a tool can still append.
         remaining = size
         with os.fdopen(handle, "rb") as opened:
             while remaining > 0:
@@ -1995,7 +1993,6 @@ def get_project_file_diff(
     scope: Literal["uncommitted", "branch"] = "uncommitted",
     current_subject: str = Depends(get_current_subject),
 ):
-    """One changed file against the last commit, or the default branch. Paths outside the folder are 404."""
     import subprocess
 
     from core import project_files

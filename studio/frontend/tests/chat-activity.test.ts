@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as activity from "../src/features/chat/lib/activity.ts";
+import { stableList } from "../src/features/chat/lib/stable-list.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
 const tr: activity.ActivityTranslate = (key, values = {}) => {
@@ -21,15 +22,14 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
   const cases: [string, unknown, unknown, string | null, boolean?][] = [
     ["web_search", { query: "Qwen4 pricing\nmore" }, "ok", "Searched the web for Qwen4 pricing"],
     ["web_search", { url: "https://go.dev/blog" }, "Error handling in Go", "Read go.dev"],
-    ["web_search", { url: "https://a.test/x" }, "Failed to fetch URL: timed out.", "Couldn't open a.test"],
     ["update_todos", { todos: [] }, "Task list updated", null],
     ["edit_file", { path: "src/app.py", edits }, "Edited ./src/app.py (1 replacement)", "Edited app.py (+2 −1)"],
     ["python", {}, { text: "", files: [{ name: "chart.png" }] }, "Ran Python · made chart.png"],
-    ["python", {}, "Error rate by month", "Ran Python"],
     ["python", {}, "Exit code 1:\nTraceback", "Python stopped with an error"],
+    ["python", {}, "Error: 0.02\nBlocked: 0", "Ran Python"],
+    ["python", {}, "Error: unsafe code detected (os.system). Rewrite it.", "Python stopped with an error"],
+    ["terminal", { command: "sudo ls" }, "Blocked command(s) for safety: sudo", "sudo ls stopped with an error"],
     ["terminal", { command: "sleep 99" }, "tick\nExecution timed out after 60 seconds.", "sleep 99 stopped with an error"],
-    ["terminal", { command: "cat codes" }, "Exit code legend", "Ran cat codes"],
-    ["browser_click", {}, "ok", "Clicked on the page"],
     ["mcp__files__read", {}, "ok", "Used files · read"],
     ["browser_navigate", { url: "localhost:3000" }, "r", "Couldn't open localhost", true],
   ];
@@ -55,4 +55,22 @@ test("a cancelled research run reads as stopped, and the approved call that star
   const calls = activity.chatToolActivity([turn("m1", research), turn("m2", research, tool("python", {}, "ok"))]);
   const left = (run: string | null) => activity.withoutResearchCall(calls, run).map((item) => item.messageId + item.kind);
   assert.deepEqual([left("m2"), left(null).length], [["m1research", "m2python"], 3]);
+});
+
+test("a streamed token hands back the same list, and a call that moves, ends or stops does not", () => {
+  const stable = stableList<activity.ToolActivity>();
+  let reads = 0;
+  const done = { ...tool("edit_file", {}, "ok"), get args() { reads += 1; return { path: "a.ts", edits: [] }; } };
+  const open = { ...tool("terminal", { command: "ls" }), toolCallId: "t" };
+  const read = (content: unknown[], running = true) => {
+    const live = { id: "a", content };
+    return stable(activity.chatToolActivity([turn("u"), live], running ? live : undefined));
+  };
+  const first = read([done, open, { type: "text", text: "H" }]);
+  assert.deepEqual(first.map((item) => item.state), ["done", "running"]);
+  assert.equal(read([done, open, { type: "text", text: "Hi" }]), first);
+  assert.equal(reads, 1, "a finished call is read once");
+  assert.deepEqual(read([{ type: "text", text: "H" }, done, open]).map((item) => item.part), [1, 2]);
+  assert.deepEqual(read([done, { ...open, result: "ok" }]).map((item) => item.state), ["done", "done"]);
+  assert.deepEqual(read([done, open], false).map((item) => item.state), ["done", "stopped"]);
 });

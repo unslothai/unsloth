@@ -80,7 +80,6 @@ test("compare hides the shared provider instead of unmounting it", () => {
 
   assert.match(page, /backgrounded=\{baseBackgrounded\}/);
   for (const gated of [
-    // ownsActiveChat folds in !backgrounded (and a detached side chat's !detached).
     /const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;/,
     /<ActiveThreadSync\s+enabled=\{ownsActiveChat[\s\S]*?\}/,
     /<ThreadScopedSettingsSync\s+enabled=\{ownsActiveChat\}/,

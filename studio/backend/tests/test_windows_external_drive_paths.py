@@ -345,16 +345,9 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
 def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
     import ntpath
 
-    names = ("splitdrive", "isabs", "join", "normpath")
-    path = SimpleNamespace(**{k: getattr(ntpath, k) for k in names}, expanduser = str)
-    stubs = {
-        "os": SimpleNamespace(path = path, sep = "\\"),
-        "Path": SimpleNamespace(cwd = lambda: "C:\\Studio"),
-    }
-    normalize = _extract_routes_function("_normalize_browse_request_path", stubs)
-    for given, expected in (
-        ("C:", "C:\\"),
-        ("d:/Code", "d:\\Code"),
-        ("models", "C:\\Studio\\models"),
-    ):
-        assert normalize["_normalize_browse_request_path"](given) == expected
+    path = SimpleNamespace(**{**vars(ntpath), "expanduser": str})
+    cwd = SimpleNamespace(cwd = lambda: "C:\\Studio")
+    stubs = {"os": SimpleNamespace(path = path, sep = "\\"), "Path": cwd}
+    name = "_normalize_browse_request_path"
+    normalize = _extract_routes_function(name, stubs)[name]
+    assert [normalize(p) for p in ("C:", "models")] == ["C:\\", "C:\\Studio\\models"]

@@ -193,7 +193,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("reopenBrowserTab", "Mod+Shift+KeyT"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),
-  // macOS only: off macOS Ctrl+Alt is AltGr, which types characters on many layouts.
+  // Elsewhere Ctrl+Alt is AltGr.
   def("openSidePanelPlan", "Ctrl+Alt+KeyP", { nonMacDefaultBinding: null }),
   def("openSidePanelActivity", "Ctrl+Alt+KeyA", { nonMacDefaultBinding: null }),
   def("openSidePanelFiles", "Ctrl+Alt+KeyF", { nonMacDefaultBinding: null }),

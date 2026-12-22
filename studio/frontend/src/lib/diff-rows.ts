@@ -34,7 +34,6 @@ export function diffRows(diff: string): DiffRow[] {
       const end = rows.length ? after : 1;
       before = hunk[1] === undefined ? null : Number(hunk[1]);
       after = hunk[2] === undefined ? null : Number(hunk[2]);
-      // One edit above an earlier one, and no later gap can be counted.
       counted &&= end !== null && after !== null && (after || 1) >= end;
       const skipped = counted ? (after || 1) - (end ?? 0) : null;
       rows.push({

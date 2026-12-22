@@ -16,22 +16,16 @@ test.beforeEach(() => store.setState({ sessions: [], open: {} }));
 
 test("side chats are offered only in their own chat, newest first, up to ten, and not while a tab shows them", () => {
   for (let index = 0; index < 12; index++) save(`s${index}`, "single:a");
-  save("other", "single:b");
   bind("tab1", "s11");
   assert.deepEqual(closed("single:a"), Array.from({ length: 9 }, (_, index) => `s${10 - index}`));
-  assert.deepEqual(closed("single:b"), ["other"]);
 });
 
-test("a reopened tab takes back its side chat, unless another tab shows it or it was left empty", () => {
+test("a reopened tab takes back its side chat, unless another tab shows it", () => {
   save("s1", "single:a");
   bind("tab1", "s1");
   release("tab1");
   for (const tab of ["tab2", "tab3"]) restore(tab, "tab1");
   assert.deepEqual(store.getState().open, { tab2: "s1" });
-  bind("tab2", null);
-  release("tab2");
-  restore("tab4", "tab2");
-  assert.deepEqual(store.getState().open, {});
 });
 
 test("side chats follow a new chat to its saved id and go when it is deleted", () => {

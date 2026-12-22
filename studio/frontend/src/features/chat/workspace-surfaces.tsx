@@ -18,9 +18,9 @@ import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
   CheckListIcon,
-  Edit03Icon,
   FolderLibraryIcon,
   MessageCirclePlusIcon,
+  PlusMinusSquare01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect } from "react";
@@ -33,7 +33,6 @@ import {
 import {
   ChatFilesPanel,
   FilesProjectBridge,
-  useChatHasFiles,
   useFilesProjectId,
 } from "./components/chat-files-menu";
 import { SummaryBridge } from "./components/chat-summary";
@@ -61,7 +60,6 @@ import {
 const chatHost: SurfaceHost = {
   useHasCalls: useHasToolActivity,
   useHasSteps: () => Boolean(useTaskList()),
-  useHasFiles: useChatHasFiles,
   useHasEdits: () => {
     const edited = useHasChatEdits();
     const projectId = useFilesProjectId();
@@ -105,7 +103,7 @@ registerSurface("files", {
   description: "browser.surfaces.filesDescription",
   empty: "browser.surfaces.filesEmpty",
   shortcut: "openSidePanelFiles",
-  useTarget: (given) => (useSurfaceHost(given).useHasFiles() ? FILES : null),
+  useTarget: () => FILES,
   component: ChatFilesPanel,
 });
 
@@ -143,7 +141,7 @@ registerSurface("side", {
 const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
-  icon: Edit03Icon,
+  icon: PlusMinusSquare01Icon,
   title: "browser.surfaces.edits",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
@@ -187,11 +185,7 @@ function WorkspaceShortcuts() {
     openView(ACTIVITY),
     viewShortcut(activity),
   );
-  useShortcut(
-    "openSidePanelFiles",
-    openView(FILES),
-    viewShortcut(host.useHasFiles()),
-  );
+  useShortcut("openSidePanelFiles", openView(FILES), viewShortcut(true));
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
   return null;
 }

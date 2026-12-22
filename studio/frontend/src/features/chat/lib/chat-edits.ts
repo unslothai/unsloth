@@ -169,7 +169,6 @@ export function folderPath(path: string): string | null {
   return parts.length && !parts.includes("..") ? parts.join("/") : null;
 }
 
-// studio/backend/core/inference/tools.py: "Edited ./src/a.py (2 replacements)", "Created a.py (3 lines)".
 const RECEIPT = /^(Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
 
 function createdPath(result: unknown): string | null {
@@ -200,7 +199,7 @@ function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | nul
   const context = rest.findIndex((line) => !line.startsWith(" "));
   const changed = rest[context];
   const own = diff[first] as DiffLine;
-  // Both diffs must agree on the first changed line, or the numbers belong to another one.
+  // Else the numbers belong to another change.
   if (
     changed?.[0] !== own.kind ||
     !changed.includes(own.text.trim().slice(0, 40))
@@ -229,7 +228,7 @@ function resultSession(result: unknown): string | undefined {
   return typeof session === "string" ? session : undefined;
 }
 
-type Found = { path: string; session?: string; edit: FileEdit };
+export type FoundEdit = { path: string; session?: string; edit: FileEdit };
 
 function callEdit(
   id: string,
@@ -237,7 +236,7 @@ function callEdit(
   tool: string,
   args: Args,
   result: unknown,
-): Found | null {
+): FoundEdit | null {
   const path = writtenPath(result, args);
   if (!path) return null;
   let pairs: { old: string; new: string; all: boolean }[];
@@ -286,10 +285,12 @@ function callEdit(
   };
 }
 
-const settled = new WeakMap<object, Found[]>();
+const settled = new WeakMap<object, FoundEdit[]>();
+// A streamed token makes a new message out of the same parts, so each part is diffed once.
+const known = new WeakMap<object, FoundEdit>();
 
-function messageEdits(message: MessageLike): Found[] {
-  const found: Found[] = [];
+function messageEdits(message: MessageLike): FoundEdit[] {
+  const found: FoundEdit[] = [];
   message.content.forEach((raw, index) => {
     const part = raw as PartLike;
     if (
@@ -301,17 +302,19 @@ function messageEdits(message: MessageLike): Found[] {
     if (!applied(part)) return;
     const callId =
       typeof part.toolCallId === "string" ? part.toolCallId : String(index);
+    const id = `${message.id}:${callId}`;
+    const last = known.get(part);
+    if (last?.edit.id === id) {
+      found.push(last);
+      return;
+    }
     const args = (
       part.args && typeof part.args === "object" ? part.args : {}
     ) as Args;
-    const entry = callEdit(
-      `${message.id}:${callId}`,
-      message.id,
-      part.toolName,
-      args,
-      part.result,
-    );
-    if (entry) found.push(entry);
+    const entry = callEdit(id, message.id, part.toolName, args, part.result);
+    if (!entry) return;
+    known.set(part, entry);
+    found.push(entry);
   });
   return found;
 }
@@ -335,41 +338,56 @@ export function editsOfMessage(
   });
 }
 
+export function foundEdits(
+  messages: readonly MessageLike[],
+  live?: MessageLike,
+): FoundEdit[] {
+  return messages.flatMap((message) => {
+    if (message === live) return messageEdits(message);
+    let found = settled.get(message);
+    if (!found) {
+      found = messageEdits(message);
+      settled.set(message, found);
+    }
+    return found;
+  });
+}
+
+export function editsByFile(
+  found: readonly FoundEdit[],
+  session: string,
+): EditedFile[] {
+  const byPath = new Map<string, EditedFile>();
+  for (const { path, session: ran, edit } of found) {
+    if (ran !== undefined && ran !== session) continue;
+    let file = byPath.get(path);
+    if (!file) {
+      const slash = path.lastIndexOf("/");
+      file = {
+        path,
+        name: path.slice(slash + 1),
+        dir: slash > 0 ? path.slice(0, slash) : "",
+        created: edit.created,
+        added: 0,
+        removed: 0,
+        edits: [],
+      };
+    }
+    byPath.delete(path);
+    byPath.set(path, file);
+    file.edits.push(edit);
+    file.added += edit.added;
+    file.removed += edit.removed;
+  }
+  return [...byPath.values()].reverse();
+}
+
 export function chatEdits(
   messages: readonly MessageLike[],
   session: string,
   live?: MessageLike,
 ): EditedFile[] {
-  const byPath = new Map<string, EditedFile>();
-  for (const message of messages) {
-    let found = message === live ? undefined : settled.get(message);
-    if (!found) {
-      found = messageEdits(message);
-      if (message !== live) settled.set(message, found);
-    }
-    for (const { path, session: ran, edit } of found) {
-      if (ran !== undefined && ran !== session) continue;
-      let file = byPath.get(path);
-      if (!file) {
-        const slash = path.lastIndexOf("/");
-        file = {
-          path,
-          name: path.slice(slash + 1),
-          dir: slash > 0 ? path.slice(0, slash) : "",
-          created: edit.created,
-          added: 0,
-          removed: 0,
-          edits: [],
-        };
-      }
-      byPath.delete(path);
-      byPath.set(path, file);
-      file.edits.push(edit);
-      file.added += edit.added;
-      file.removed += edit.removed;
-    }
-  }
-  return [...byPath.values()].reverse();
+  return editsByFile(foundEdits(messages, live), session);
 }
 
 export function unifiedDiff(file: EditedFile): string {

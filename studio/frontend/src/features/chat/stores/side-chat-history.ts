@@ -54,7 +54,7 @@ export function mergeSideChats(
   );
 }
 
-// Per window, like the tabs: a stale binding would hide its side chat from Reopen.
+// Per window, like the tabs.
 const OPEN_KEY = "unsloth_side_chat_tabs";
 
 function sessionStore(): Storage | null {
@@ -107,7 +107,7 @@ export const useSideChatHistory = create<State>()(
   }),
 );
 
-// Every save writes the whole list, so a stale one would erase another window's side chats.
+// A stale list would erase another window's side chats.
 globalThis.addEventListener?.("storage", (event) => {
   if (event.key === HISTORY_KEY) void useSideChatHistory.persist.rehydrate();
 });

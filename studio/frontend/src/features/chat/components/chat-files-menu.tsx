@@ -118,6 +118,7 @@ import {
   ChatFileIcon,
 } from "./chat-file-icon";
 import { CHAT_MENU_TRIGGER } from "./chat-header-menu";
+import { ChooseFolder, useCanAddFolder } from "./folder-chooser";
 import {
   ChatSummaryPage,
   SUMMARY_ICON,
@@ -1021,22 +1022,27 @@ function ChatFilesList() {
   );
 }
 
-const useFilesSource = create<{ source: "chat" | "project" }>(() => ({ source: "chat" }));
+const useFilesSource = create<{ source: "chat" | "project" | null }>(() => ({ source: null }));
 
 export function openProjectFolderFiles(): void {
   useFilesSource.setState({ source: "project" });
-  useBrowserStore.getState().openSurface({ surface: "files" });
+  const { activeTabId, openSurface } = useBrowserStore.getState();
+  openSurface({ surface: "files" }, activeTabId ?? undefined);
 }
 
 export function ChatFilesPanel() {
   const t = useT();
-  // The published scope, not context: the mobile and project overlays render outside the runtime.
   const projectId = useFilesProject((state) => state.projectId);
-  const source = useFilesSource((state) => state.source);
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  const canAddFolder = useCanAddFolder();
+  const source = useFilesSource((state) => state.source) ?? (hasFiles ? "chat" : "project");
   const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
   const edits = useChatEdits();
   const turns = useFilesProject((state) => state.turns);
-  if (!projectId) return <ChatFilesList />;
+  if (!projectId && !hasFiles) {
+    return <ChooseFolder title={t("browser.surfaces.filesEmpty")} onChosen={openProjectFolderFiles} />;
+  }
+  if (!projectId && !canAddFolder) return <ChatFilesList />;
   return (
     <div className="flex size-full min-h-0 flex-col">
       <div className="flex shrink-0 px-3 pt-3">
@@ -1055,6 +1061,8 @@ export function ChatFilesPanel() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {source === "chat" ? (
           <ChatFilesList />
+        ) : !projectId ? (
+          <ChooseFolder onChosen={openProjectFolderFiles} />
         ) : (
           <Suspense fallback={null}>
             <div className="p-3">
@@ -1118,7 +1126,6 @@ export async function openEditedFile(
   );
 }
 
-/** A diff past the server's limit ends in a note, which every view of it shows as its last row. */
 export async function readProjectDiff(
   ...args: Parameters<typeof getProjectFileDiff>
 ): Promise<ProjectFileDiff> {
@@ -1193,11 +1200,6 @@ export function FilesProjectBridge() {
   return null;
 }
 
-export function useChatHasFiles(): boolean {
-  const projectId = useFilesProject((state) => state.projectId);
-  return useChatFiles((state) => state.files.length > 0) || projectId !== null;
-}
-
 function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: JumpToMessage; onOpened: () => void }) {
   const t = useT();
   const { save, jump } = useFileActions(file, onJump);
@@ -1253,6 +1255,23 @@ function SummaryOutputs({
         />
       ) : null}
     </>
+  );
+}
+
+/** The menu clips its rounded corners, so the list scrolls inside it under its own thumb. */
+function SummaryScroll({ children }: { children: ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  return (
+    <div className="relative flex min-h-0 flex-col">
+      <div
+        ref={list}
+        data-summary-scroll=""
+        className="chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]"
+      >
+        {children}
+      </div>
+      <ListScrollbar target={list} edge={true} inset={20} />
+    </div>
   );
 }
 
@@ -1346,7 +1365,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
+            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-hidden !p-0",
         )}
         style={
           filesPage
@@ -1365,20 +1384,22 @@ export function ChatFilesMenu() {
             onBack={() => setPage("summary")}
           />
         ) : (
-          <ChatSummaryPage
-            outputs={
-              files.some((file) => !isAttachmentCopy(file)) ? (
-                <SummaryOutputs
-                  files={files}
-                  onJump={jump}
-                  onOpened={() => setOpen(false)}
-                  onViewAll={() => setPage("files")}
-                />
-              ) : null
-            }
-            onJump={(messageId) => jump(messageId)}
-            onClose={() => setOpen(false)}
-          />
+          <SummaryScroll>
+            <ChatSummaryPage
+              outputs={
+                files.some((file) => !isAttachmentCopy(file)) ? (
+                  <SummaryOutputs
+                    files={files}
+                    onJump={jump}
+                    onOpened={() => setOpen(false)}
+                    onViewAll={() => setPage("files")}
+                  />
+                ) : null
+              }
+              onJump={(messageId) => jump(messageId)}
+              onClose={() => setOpen(false)}
+            />
+          </SummaryScroll>
         )}
       </PopoverContent>
     </Popover>
