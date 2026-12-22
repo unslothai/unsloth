@@ -4,6 +4,7 @@
 """MiniMax-H3 GGUF on a host short of RAM: the download plan and the load say so before anything is evicted, installed
 or fetched, and every load the loader itself could accept still goes on."""
 
+import platform as host_platform
 import types
 
 import psutil
@@ -56,6 +57,9 @@ def host(monkeypatch):
         cards = (8,),
         loaded = False,
         binary = None,
+        managed = False,
+        listing = None,
+        platform = ("Linux", "x86_64"),
     ):
         target = types.SimpleNamespace(
             backend = backend, device = {"rocm": "cuda"}.get(backend, backend), dtype = None
@@ -77,6 +81,10 @@ def host(monkeypatch):
         monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: loaded)
         monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
         monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: binary)
+        monkeypatch.setattr(sd_cpp_engine, "is_managed_binary", lambda b: managed)
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: listing)
+        monkeypatch.setattr(host_platform, "system", lambda: platform[0])
+        monkeypatch.setattr(host_platform, "machine", lambda: platform[1])
 
     _set()
     return _set
@@ -115,11 +123,22 @@ def test_auto_switch_and_training_plans_are_not_judged(host):
         (dict(total = 47.0, available = 40.0), None),
         (dict(total = 47.0, available = 10.0, loaded = True), None),  # comes back with the eviction
         (dict(binary = "/opt/mine/sd-cli"), None),  # SD_CLI_PATH may be a CPU build
+        # Installed, but it finds no GPU (or cannot say): the loader renders on the CPU.
+        (dict(binary = "/m/sd-cli", managed = True, listing = "CPU\tRyzen\n"), None),
+        (dict(binary = "/m/sd-cli", managed = True), None),
+        # No CUDA build exists for arm64.
+        (dict(platform = ("Linux", "aarch64")), None),
+        (dict(platform = ("Windows", "ARM64")), None),
         (dict(backend = "cpu"), None),
         (dict(backend = "xpu"), None),
         # Locked pages exceed RAM, but these builds may keep them pageable.
         (dict(backend = "rocm", total = 15.5, available = 13.0, swap = 24.0), None),
-        (dict(backend = "mps", total = 16.0, available = 12.0, swap = 24.0), None),
+        (
+            dict(
+                backend = "mps", platform = ("Darwin", "arm64"), total = 16.0, available = 12.0, swap = 24.0
+            ),
+            None,
+        ),
     ],
 )
 def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
@@ -131,13 +150,15 @@ def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
     "setup, memory_mode",
     [
         (dict(), None),
+        (dict(binary = "/m/sd-cli", managed = True, listing = "CUDA0\tRTX 4070\n"), None),
+        (dict(platform = ("Windows", "AMD64")), None),
         (dict(cards = (48,)), "low_vram"),  # an explicit offload mode never goes resident
         (dict(swap = 4.0), None),
         (dict(loaded = True), None),
         (dict(total = 15.5, available = 13.0, swap = 24.0), None),  # locked pages cannot be swapped
         (dict(total = 15.5, available = 13.0, cards = (16, 16)), None),
         (dict(backend = "rocm"), None),
-        (dict(backend = "mps"), None),
+        (dict(backend = "mps", platform = ("Darwin", "arm64")), None),
     ],
 )
 def test_a_host_that_can_never_hold_it_is_refused(host, setup, memory_mode):

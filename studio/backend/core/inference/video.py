@@ -1515,6 +1515,7 @@ def h3_gguf_host_shortfall(
         from .gpu_residency import _cached_pick
         from .sd_cpp_args import forces_cpu_backend, offload_flags
         from .sd_cpp_backend import (
+            h3_gpu_build_expected,
             h3_install_accelerator,
             preferred_accelerator,
             selected_card_identity,
@@ -1536,9 +1537,8 @@ def h3_gguf_host_shortfall(
         binary = find_sd_cpp_binary()
         card = selected_card_identity(gpu_ordinal)
         wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
-        if (binary and not is_managed_binary(binary)) or preferred_accelerator(
-            wanted, card
-        ) == "cpu":
+        accelerator = preferred_accelerator(wanted, card)
+        if (binary and not is_managed_binary(binary)) or accelerator == "cpu":
             return None
 
         parts: list[int] = []
@@ -1594,6 +1594,9 @@ def h3_gguf_host_shortfall(
             ).refusal
 
         if refusal(te, ram) is None:
+            return None
+        # No GPU build for this host, or one that finds no GPU: the loader renders on the CPU. It never asks on a Mac.
+        if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
