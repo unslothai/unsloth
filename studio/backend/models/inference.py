@@ -8786,7 +8786,14 @@ class VideoLoadProgressResponse(BaseModel):
     """Download/finalize progress for an in-flight video load."""
 
     phase: Optional[
-        Literal["downloading", "finalizing", "saving_chat_context", "ready", "error"]
+        Literal[
+            "downloading",
+            "waiting_for_previous_load",
+            "finalizing",
+            "saving_chat_context",
+            "ready",
+            "error",
+        ]
     ] = Field(None, description = "Load phase; null when idle")
     downloaded_bytes: int = Field(0, description = "Bytes present in the HF cache so far")
     expected_bytes: Optional[int] = Field(

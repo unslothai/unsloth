@@ -672,8 +672,9 @@ def test_the_dense_placement_is_fenced_on_the_load_token():
         and isinstance(n.ctx, ast.Load)
     )
     fence = _line(
-        lambda n: isinstance(n, ast.Compare)
-        and "_load_token" in ast.dump(n)
+        # stop_check() compares the load token; test_video_load_stop.py stops a load at each of these calls.
+        lambda n: isinstance(n, ast.Call)
+        and getattr(n.func, "id", None) == "stop_check"
         and n.lineno > load_components
     )
     placement = _line(
