@@ -8965,9 +8965,6 @@ def _mmproj_drafter_kind(
     mla: bool,
     fast_mla: bool,
 ) -> Optional[str]:
-    """The drafter the projector may give way to:
-    a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
-    only for a small context trim."""
     if not studio_drafter:
         return None
     if effective == "dspark":
@@ -42451,7 +42448,6 @@ class LlamaCppBackend:
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                        # Move the projector only to keep a dropped Auto drafter, or to give a picked one Auto's context.
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
                             studio_drafter = bool(_mm_mtp_on_gpu and _auto_studio_mtp),
