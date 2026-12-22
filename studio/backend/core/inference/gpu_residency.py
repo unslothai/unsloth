@@ -568,6 +568,17 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        # The loader can still read the bf16 denoiser over a cached seed (Speed off): counting the root seed twice
+        # covers it.
+        seed_root = (
+            {
+                rel: size
+                for rel, size in files.items()
+                if "/" not in rel and "text_encoder" not in rel.lower()
+            }
+            if prequant
+            else {}
+        )
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
@@ -620,7 +631,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
             logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
             return None
-        files = {rel: size for rel, size in files.items() if "/" in rel}
+        files = {rel: size for rel, size in files.items() if "/" in rel} | seed_root
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib

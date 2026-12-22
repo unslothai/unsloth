@@ -909,6 +909,71 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 16000)
         self.assertLess(need.weights_mib, 18000, need.weights_mib)
 
+    def _fp8_repo_with_only_the_int8_denoiser(self, repo, seed, dense_te, vae):
+        """The cache an int8 load leaves: root denoiser file, dense encoder and VAE, no transformer/ weights."""
+        import json
+
+        from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
+        from core.inference.diffusion_families import detect_family
+
+        fam = detect_family(repo)
+        root = Path(self._tmp.name) / repo.split("/")[1]
+        folders = _fixed_component_folders(fam) or ()
+        manifest = {"_class_name": "Pipeline"} | {
+            name: ["diffusers", "Component"] for name in ("transformer", "text_encoder", "vae")
+        }
+        for name in {*folders, "transformer", "text_encoder", "vae"}:
+            (root / name).mkdir(parents = True, exist_ok = True)
+            for asset in (
+                "config.json",
+                "tokenizer_config.json",
+                "tokenizer.json",
+                "preprocessor_config.json",
+            ):
+                (root / name / asset).write_text("{}")
+        (root / _base_manifest_name(fam)).write_text(json.dumps(manifest))
+        _sparse(root / "text_encoder" / "model.safetensors", dense_te)
+        _sparse(root / "vae" / "diffusion_pytorch_model.safetensors", vae)
+        seed_name = f"{root.name.removesuffix('-FP8')}-INT8-ConvRot.safetensors"
+        _sparse(root / seed_name, seed)
+        self.root = root
+        source = SimpleNamespace(kind = "repo", location = str(root), candidate_filenames = (seed_name,))
+        return fam, source
+
+    def test_speed_off_is_never_priced_below_the_bf16_denoiser_the_loader_reads(self):
+        from core.inference.diffusion import DiffusionBackend
+
+        # MiB of the published files: int8 denoiser, bf16 denoiser, dense encoder, VAE.
+        for repo, seed, bf16, dense_te, vae in (
+            ("unsloth/flux-3-image-klein-FP8", 6144, 10583, 8465, 321),
+            ("unsloth/MOSS-Image-SFT-FP8", 5164, 9694, 16008, 238),
+        ):
+            with self.subTest(repo = repo):
+                fam, source = self._fp8_repo_with_only_the_int8_denoiser(repo, seed, dense_te, vae)
+                self.assertIsNone(
+                    DiffusionBackend()._pipeline_planned_denoiser_scheme(
+                        fam,
+                        base = repo,
+                        kind = "pipeline",
+                        transformer_quant = None,
+                        speed_mode = "off",
+                        repo_id = repo,
+                    )
+                )
+                with (
+                    patch(
+                        "core.inference.diffusion_families.detect_family_for_pick",
+                        return_value = fam,
+                    ),
+                    patch(
+                        "core.inference.diffusion_prequant.resolve_prequant_source",
+                        return_value = source,
+                    ),
+                ):
+                    need = self._need(speed_mode = "off")
+                self.assertIsNotNone(need)
+                self.assertGreaterEqual(need.weights_mib, bf16 + dense_te + vae)
+
     def test_a_root_only_transformer_with_root_only_encoder_stays_unpriced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
