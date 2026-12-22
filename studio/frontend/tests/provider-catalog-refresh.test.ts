@@ -205,3 +205,35 @@ test("an unreachable llama.cpp server does not hold up the other connections", a
     catalog.clearProviderModelCatalog("openrouter");
   }
 });
+
+test("picking a llama.cpp model whose server came up after Studio opened reads its thinking controls", async () => {
+  const { ensureServedWindow } = await vite.ssrLoadModule(
+    "/src/features/chat/served-window-refresh.ts",
+  );
+  const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
+    "/src/features/chat/provider-capabilities.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const connection = { id: "late", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8081/v1" };
+  const model = "my-finetune";
+  const caps = () =>
+    getExternalReasoningCapabilities("llama_cpp", model, { baseUrl: connection.baseUrl });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    Response.json([
+      String(input).includes("model-capabilities")
+        ? { id: model, reasoning: { supported_efforts: ["low", "high"] } }
+        : { id: model, context_length: 4096 },
+    ])) as typeof fetch;
+  try {
+    assert.equal(caps().supportsReasoning, false);
+    ensureServedWindow(connection);
+    for (let i = 0; i < 50 && !caps().supportsReasoning; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual([...caps().reasoningEffortLevels], ["none", "low", "high"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
+  }
+});

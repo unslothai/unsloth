@@ -966,7 +966,7 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
 
 
 def _template_default_effort(served_template: str, efforts: list[str]) -> Optional[str]:
-    """The one level that renders the same prompt as sending none."""
+    """The level that renders the same prompt as sending none; the strongest of a group that shares it."""
     from core.inference.chat_template_helpers import compile_runtime_chat_template
 
     def render(**controls) -> Optional[str]:
@@ -988,7 +988,8 @@ def _template_default_effort(served_template: str, efforts: list[str]) -> Option
     if unset is None:
         return None
     same = [effort for effort in efforts if render(reasoning_effort = effort) == unset]
-    return same[0] if len(same) == 1 else None
+    # All of them rendering alike says nothing about the default.
+    return same[-1] if same and (len(efforts) == 1 or len(same) < len(efforts)) else None
 
 
 def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, Any]]:

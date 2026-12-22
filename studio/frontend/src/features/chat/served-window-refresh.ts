@@ -8,6 +8,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { listingReportsServedWindow } from "./provider-capabilities";
+import { refreshServedModelCatalog } from "./served-model-catalog";
 import { learnServedWindows, servedWindowBaseUrl } from "./served-windows";
 
 const SERVED_WINDOW_FRESH_MS = 5 * 60 * 1000;
@@ -30,6 +31,9 @@ export function ensureServedWindow(
     baseUrl: provider.baseUrl || null,
     extraHeaders: provider.extraHeaders,
   })
-    .then((listed) => learnServedWindows(provider, listed))
+    .then((listed) => {
+      learnServedWindows(provider, listed);
+      if (provider.providerType === "llama_cpp") return refreshServedModelCatalog(provider);
+    })
     .catch(() => {});
 }

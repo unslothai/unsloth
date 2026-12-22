@@ -200,6 +200,13 @@ GLM_TEMPLATE = (
             "high",
         ),
         (GLM_TEMPLATE, "max"),
+        # Strata's Qwen template reads high as xhigh, its default, so both render alike.
+        (
+            "{%- set effort = reasoning_effort|default('xhigh') -%}"
+            "{%- if effort == 'high' -%}{%- set effort = 'xhigh' -%}{%- endif -%}"
+            "{%- if enable_thinking and effort in ('xhigh', 'medium', 'low') -%}{{ effort }}{%- endif -%}",
+            "xhigh",
+        ),
         (EFFORT_ONLY_TEMPLATE, "medium"),
         # Every level renders alike, so none of them is the default.
         (QWEN4_TEMPLATE, None),
