@@ -19,7 +19,13 @@ from hub.routes import inventory as inventory_routes  # noqa: E402
 from hub.services.models import account_access, cache_inventory  # noqa: E402
 
 
-def _cached(cache: Path, repo_id: str, filename: str, kind = "adapter", commit = "a" * 40) -> Path:
+def _cached(
+    cache: Path,
+    repo_id: str,
+    filename: str,
+    kind = "adapter",
+    commit = "a" * 40,
+) -> Path:
     """One finished file in an HF cache, laid out as a blob plus its snapshot link."""
     repo = cache / f"models--{repo_id.replace('/', '--')}"
     blob = repo / "blobs" / f"{commit}-{filename.replace('/', '-')}"

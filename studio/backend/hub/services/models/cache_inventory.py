@@ -949,7 +949,9 @@ def _scan_cached_lora_adapters(
         if str(repo_info.repo_type) == "model"
         for revision in repo_info.revisions
     ]
-    revisions.sort(key = lambda item: snapshot_selection_key(Path(item[1].snapshot_path)), reverse = True)
+    revisions.sort(
+        key = lambda item: snapshot_selection_key(Path(item[1].snapshot_path)), reverse = True
+    )
     adapters: dict[tuple[str, str], dict] = {}
     for repo_id, revision in revisions:
         for f in cached_repo_files(revision):
