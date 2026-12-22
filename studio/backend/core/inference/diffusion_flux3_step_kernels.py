@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Fused FLUX.3 int8 ConvRot kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` /
+``..._QKV`` / ``..._GATE`` one."""
+
 from __future__ import annotations
 
 import os
@@ -262,6 +265,7 @@ def ops() -> Any:
 
 
 def bind_ops() -> None:
+    """Before any trace: Dynamo cannot inline the registration, so ``run`` reads plain globals."""
     global _PRE_OP, _QKV_OP, _GATE_OP
     ns = ops()
     _PRE_OP, _QKV_OP, _GATE_OP = ns.flux3_pre, ns.flux3_qkv, ns.flux3_gate
