@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 DECODE_BT709_ENV = "UNSLOTH_VIDEO_DECODE_BT709"
+# BT.709, unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
 _MATRICES = (1, 2, 5, 6, 7, 9, 10)
 _RANGE_JPEG = 2
 

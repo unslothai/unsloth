@@ -406,7 +406,7 @@ def test_h3_reference_video_limited_bt2020(tmp_path, monkeypatch, clip, width):
         np.testing.assert_allclose(image.getpixel((64, 48)), (red, green, blue), atol = 2)
 
 
-# FCC (4) is left untagged: PyAV 15.1 reads it as BT.601, which is close enough.
+# 4 is FCC: PyAV 15.1 reads it as BT.601, within a level of right
 @pytest.mark.parametrize("matrix,color_range", [(6, 1), (6, 0), (5, 1), (2, 1), (2, 0), (4, 1)])
 def test_h3_reference_video_limited_bt601_keeps_its_pixels(monkeypatch, matrix, color_range):
     frame = av.VideoFrame(160, 96, "yuv420p")
