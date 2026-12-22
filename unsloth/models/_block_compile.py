@@ -615,9 +615,8 @@ def _new_cudagraph_state():
     }
 
 
-# What auto mode saw before its verdict. first: shape to the layer whose call starts a forward pass at that shape;
-# uses: passes per shape; seen: passes in all; layers: the block layers called; saved_per_token: bytes one block saves
-# for its backward per token; kept_layers: blocks that hold them all at once (no checkpoint recomputes them).
+# What auto mode saw before its verdict. first: the layer whose call starts a pass at that shape; uses: passes per shape;
+# seen: passes in all; kept_layers: blocks no checkpoint recomputes, so they hold their saved tensors at once.
 def _new_shape_plan():
     return {
         "first": {},
@@ -2103,8 +2102,7 @@ def _graph_memory_need(total):
     return max(_AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * total)
 
 
-# The graph pool holds what the blocks save for backward: every kept layer's at once, one layer's under a checkpoint.
-# Shapes share the pool, so the largest one counts. Measured on the plain passes before the verdict.
+# The pool holds what kept layers save for backward (one layer's under a checkpoint); shapes share it: the largest counts.
 _POOL_MARGIN = 1.25
 
 
@@ -2145,30 +2143,25 @@ def _graph_pool_bytes(shapes):
     return _POOL_MARGIN * tokens * (saved + outputs)
 
 
-# One verdict for the whole run, dense and MoE blocks alike. Recording one batch shape takes a second or more (every
-# block's forward and backward, warmed up and captured), a replay saves milliseconds per block: graphs go on when the
-# forward passes the run still has save more than compiling the graphed blocks and _SHAPE_PAYBACK times the recording of
-# the shapes seen so far cost (more shapes may follow), and the pool fits. Then every shape is recorded: a shape run
-# without graphs needs its plain memory next to the pool (1.1 to 1.7 GB more reserved, Qwen3-0.6B). A pool that no longer
-# fits turns graphs off. UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
+# Graphs go on when the passes left save more than compiling plus _SHAPE_PAYBACK times recording the shapes seen so far
+# (more may follow). Then every shape is recorded: a plain one needs its memory next to the pool.
+# UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
 try:
     _SHAPE_PAYBACK = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK"]))
 except (KeyError, ValueError):
     _SHAPE_PAYBACK = 1.3
-# Seconds a replayed block saves per pass (forward and backward) for each second its launches outlast the GPU.
-# Measured on an RTX 4090: 1.2 to 1.8 (Qwen3-0.6B, LoRA and QLoRA, padded and packed), 1.4 (Qwen3 MoE LoRA, packed).
+# Seconds a replay saves (forward and backward) per second launches outlast the GPU; the low end measured on an RTX 4090.
 _SAVING_PER_LAUNCH = 1.2
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
-# Compiling the graphed blocks takes 0.5 (LoRA) to 0.6 (QLoRA) of the seconds compiled so far on an RTX 4090.
+# Compiling the graphed blocks, as a share of the seconds compiled so far (RTX 4090).
 _GRAPH_COMPILE_SHARE = 0.6
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
 _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
 _FORWARDS_UNKNOWN = (
     240  # forward passes assumed left without a Trainer (60 steps of 4 micro batches)
 )
-# compile: seconds dynamo / Inductor spent compiling; graphs, seconds: captured graphs and the time they took.
 _GRAPH_COSTS = {"compile": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
 _TRAINER = [None]
 
@@ -2196,9 +2189,8 @@ def _watch_compile_time():
         pass
 
 
-# A capture looks up every input and output of its graph among all outputs of the graphs before it on the path, one
-# Python call per output: with a forward pass of kept layers on the path that scan is most of a capture's time. The
-# lookups below go by data pointer and return the same answers. UNSLOTH_BLOCK_CUDAGRAPHS_FAST_RECORD=0 keeps torch's.
+# torch scans every output recorded before for each input and output of a capture: most of its time. These lookups go by
+# data pointer and return the same answers. UNSLOTH_BLOCK_CUDAGRAPHS_FAST_RECORD=0 keeps torch's.
 _FAST_RECORD = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FAST_RECORD", "1").strip().lower() not in (
     "0",
     "false",
@@ -2389,8 +2381,7 @@ def _auto_restart_probe(auto):
 
 
 def _auto_new_run():
-    """A verdict about one run's length does not bind the next run of the same model (one process: under DDP every
-    rank already agreed)."""
+    """A too-short verdict binds one run, not the model's next (under DDP it stays: every rank agreed)."""
     auto = _CUDAGRAPH_STATE["auto"]
     if auto["phase"] == "off" and auto["why"] == _SHORT_RUN_WHY and not auto["ddp"]:
         _auto_restart_probe(auto)
