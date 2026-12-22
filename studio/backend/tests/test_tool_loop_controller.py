@@ -232,36 +232,27 @@ def test_truncated_web_search_args_keep_the_unparsed_sentinel():
     assert "cut off" in execute_tool("web_search", decision.arguments)
 
 
-def test_web_search_url_mode_ignores_unused_args_for_duplicate_key():
+def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
     controller = ToolLoopController(tools = [_tool("web_search")])
+    page, looked_for = "https://example.com/page", "opening hours"
     first = controller.prepare_call(
         _call(
-            "web_search",
-            {
-                "url": "https://example.com/page",
-                "query": "unused",
-                "image_queries": ["unused"],
-            },
-            "call_a",
+            "web_search", {"url": page, "query": looked_for, "image_queries": ["unused"]}, "call_a"
         )
     )
-    assert first.arguments == {"url": "https://example.com/page"}
+    assert first.arguments == {"url": page, "query": looked_for}
     controller.record_result(first, "page")
 
-    duplicate = controller.prepare_call(
-        _call(
-            "web_search",
-            {
-                "href": "https://example.com/page",
-                "query": "different",
-                "image_queries": ["different"],
-            },
-            "call_b",
-        )
-    )
+    def again(query):
+        arguments = {"href": page, "query": query, "image_queries": ["different"]}
+        return controller.prepare_call(_call("web_search", arguments, "call_b"))
+
+    duplicate = again(looked_for)
     assert duplicate.action == "duplicate"
     assert duplicate.arguments == first.arguments
     assert duplicate.key == first.key
+    # A page that was cut shows other passages for other words.
+    assert again("ticket prices").action == "execute"
 
 
 def test_repeated_successful_duplicate_becomes_terminal_after_one_recovery_nudge():

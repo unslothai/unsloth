@@ -35,9 +35,11 @@ def _read(
     **arguments,
 ):
     monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
+    # As the tool loops send it on.
+    arguments = {"url": "https://example.com/harbour", **arguments}
     return tools.execute_tool(
         "web_search",
-        {"url": "https://example.com/harbour", **arguments},
+        tools.canonicalize_web_search_arguments(arguments),
         context_tokens = ctx,
         result_budget_tokens = room,
         request_text = request,

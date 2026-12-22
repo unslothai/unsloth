@@ -14032,12 +14032,13 @@ def _web_search_start(arguments) -> int:
 
 
 def canonicalize_web_search_arguments(arguments) -> dict:
-    # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
+    # A page is read without image_queries; the query picks which passages of a cut page are shown.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
     if url:
         start = _web_search_start(args)
-        return {"url": url, "start": start} if start else {"url": url}
+        canonical = {"url": url, "start": start} if start else {"url": url}
+        return {**canonical, "query": query} if query and query != url else canonical
     canonical: dict = {}
     if query:
         canonical["query"] = query
