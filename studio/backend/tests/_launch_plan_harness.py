@@ -2086,6 +2086,52 @@ def run_plans(
     ]
 
 
+def cell_from_id(cid):
+    group, model, vram, gen, ram, profile = cid.split("|")
+    return dict(
+        id = cid,
+        group = group,
+        model = model,
+        vram_gb = int(vram[1:]),
+        gen = int(gen[1:]),
+        ram_gb = int(ram[1:]),
+        profile = profile,
+    )
+
+
+def usable_cpus(lo = 2, hi = 8):
+    """CPUs this process may run on (affinity / cpuset), not the host's count."""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or lo
+    return max(lo, min(hi, cpus))
+
+
+def plan_variants(workdir, variants):
+    """Plan cells under several environments with one Studio import. ``variants`` holds
+    (cell ids, Studio variables[, harness variables]); returns, per variant, {cell id: (row, summary,
+    argv)} with this run's own paths taken out."""
+    workdir = str(workdir)
+    models_dir = os.path.join(workdir, "models")
+    if not os.path.exists(models_dir):
+        materialize(models_dir)
+    runs = [
+        ([cell_from_id(cid) for cid in cids], env, dict(*harness_env))
+        for cids, env, *harness_env in variants
+    ]
+    own = re.compile(re.escape(workdir) + r"/(?!models/)[^/]+(/home)?[0-9]*")
+    out = []
+    for results in run_plans(runs, models_dir, workdir, usable_cpus()):
+        out.append({})
+        for cid, row in results.items():
+            for key in ("env_added", "retry_env_added"):
+                row[key] = {k: own.sub(r"<RUN>\1", str(v)) for k, v in (row.get(key) or {}).items()}
+            assert row.get("argv"), (cid, row.get("error"), row.get("tb"))
+            out[-1][cid] = (row, summary(row, models_dir), normalize(row["argv"], models_dir))
+    return out
+
+
 def run_matrix(
     jobs = None,
     only = None,
