@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Keyed by hash, so the stored list names no file.
-
 import type { FilePlace } from "@/components/file-viewer";
 import { accountDatabaseName } from "@/lib/account-transition";
 
 const MAX_PLACES = 200;
 const STORAGE_KEY = accountDatabaseName("unsloth_file_places");
 
-function store(): Storage | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
+/** So the stored list names no file. */
 export function placeHash(key: string): string {
   const half = (seed: number) => {
     let hash = seed;
@@ -30,7 +21,7 @@ const isPlace = (value: unknown): value is FilePlace => typeof value === "object
 
 function stored(): Map<string, FilePlace> {
   try {
-    const saved: unknown = JSON.parse(store()?.getItem(STORAGE_KEY) ?? "[]");
+    const saved: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "[]");
     if (!Array.isArray(saved)) return new Map();
     return new Map(
       saved.filter((entry): entry is [string, FilePlace] => Array.isArray(entry) && typeof entry[0] === "string" && isPlace(entry[1])),
@@ -56,7 +47,7 @@ export function keepFilePlace(key: string, place: FilePlace, lasting: boolean): 
   places.delete(id);
   places.set(id, place);
   try {
-    store()?.setItem(STORAGE_KEY, JSON.stringify([...places].slice(-MAX_PLACES)));
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...places].slice(-MAX_PLACES)));
   } catch {
     passing.set(key, place);
   }

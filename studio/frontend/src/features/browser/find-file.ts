@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { type FileText, fileTextIn, onFileText } from "@/components/file-viewer/file-text";
 import type { FindTargetResult } from "@/features/find-in-page";
 import { EMPTY_FIND_RESULT } from "@/features/find-in-page";
@@ -18,6 +17,7 @@ import {
   supportsHighlightApi,
 } from "@/features/find-in-page/lib/find-dom";
 import {
+  BLOCK_SEPARATOR,
   type FindElementLike,
   type FindTextIndex,
   MAX_MATCHES,
@@ -32,11 +32,25 @@ type Place = { item: string; nth: number };
 
 const indexOf = (element: Element) => buildTextIndex(element as unknown as FindElementLike);
 
+/** The lines' own text nodes: asking for each element's style again on every recolour is slow in a long diff. */
+function diffPieces(diff: Element) {
+  const pieces: { node: Text | null; data: string }[] = [];
+  for (const row of diff.querySelectorAll("[data-diff-row]")) {
+    const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode() as Text | null; node; node = texts.nextNode() as Text | null) pieces.push({ node, data: node.data });
+    pieces.push({ node: null, data: BLOCK_SEPARATOR });
+  }
+  return pieces;
+}
+
 function indexOfCode(root: Element): FindTextIndex {
   const shown = (selector: string) => [...root.querySelectorAll(selector)].find((element) => element.getClientRects().length > 0);
   const body = shown('[data-streamdown="code-block-body"]');
-  const plain = body || shown("[data-diff-view]") ? null : shown('pre:not([aria-hidden="true"])')?.firstChild;
-  return plain instanceof Text ? indexPieces([{ node: plain, data: plain.data }], true) : indexOf(body ?? root);
+  if (body) return indexOf(body);
+  const diff = shown("[data-diff-view]");
+  if (diff) return indexPieces(diffPieces(diff), true);
+  const plain = shown('pre:not([aria-hidden="true"])')?.firstChild;
+  return plain instanceof Text ? indexPieces([{ node: plain, data: plain.data }], true) : indexOf(root);
 }
 
 export type FileFind = { step: (delta: -1 | 1) => void; stop: () => void };

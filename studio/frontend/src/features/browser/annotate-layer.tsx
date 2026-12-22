@@ -112,19 +112,51 @@ async function markedPictures(
 
 type Listed = { mark: SavedMark; number: number; lost: boolean };
 
+type Draft = { id: number | null; tab: BrowserTab; mark: Omit<SavedMark, "id" | "request"> };
+
+const exit = () => useBrowserStore.getState().setAnnotating(null);
+
+/** A document's marks and the comment being written, which is kept when another begins or the layer goes. */
 function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: string; url?: string }) {
   const t = useT();
   const key = marksKey(tab) ?? "";
   const marks = useAnnotateMarks((state) => marksOf(key, state.documents));
-  const [sending, setSending] = useState(false);
   const canPost = useBrowserStore((state) => state.sendAnnotations !== null);
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState("");
+  const [listOpen, setListOpen] = useState(false);
+  const write = (mark: Draft["mark"], id: number | null = null, request = "") => {
+    setPending({ id, tab, mark });
+    setDraft(request);
+  };
+  const close = () => {
+    setPending(null);
+    setDraft("");
+  };
   const remove = (ids: number[], from = key) => {
     const undo = removeMarks(from, ids);
     toast(t(ids.length === 1 ? "browser.annotate.removed" : "browser.annotate.cleared"), {
       action: { label: t("browser.annotate.undo"), onClick: undo },
     });
   };
+  const save = () => {
+    if (!pending) return;
+    const request = draft.trim();
+    const from = marksKey(pending.tab) ?? key;
+    if (pending.id === null) {
+      if (request) addMark(pending.tab, { ...pending.mark, request }, isTemporary(pending.tab));
+    } else if (request) commentOn(from, pending.id, request);
+    else remove([pending.id], from);
+    close();
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => () => saveRef.current(), []);
   const send = async (lost: (mark: SavedMark) => boolean, scene: Scene | null): Promise<SavedMark[]> => {
+    save();
     const { sendAnnotations, chat } = useBrowserStore.getState();
     const outgoing = marksOf(key)
       .map((mark, index) => ({ mark, number: index + 1 }))
@@ -150,8 +182,39 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
       setSending(false);
     }
   };
-  return { key, marks, remove, send, sending, canPost };
+  const stepBack = () => {
+    if (pending) close();
+    else if (listOpen) setListOpen(false);
+    else exit();
+  };
+  useEscape(page, stepBack);
+  useLayerFocus(layerRef, inputRef, pending);
+  // A first comment still being typed can go too: Send commits it.
+  const typed = pending?.id === null && draft.trim() !== "";
+  return {
+    key,
+    marks,
+    layerRef,
+    inputRef,
+    pending,
+    draft,
+    setDraft,
+    listOpen,
+    setListOpen,
+    write,
+    close,
+    remove,
+    save,
+    saveRef,
+    send,
+    stepBack,
+    typed,
+    canSend: canPost && !sending,
+    count: marks.length + (typed ? 1 : 0),
+  };
 }
+
+type Own = ReturnType<typeof useMarks>;
 
 function useEscape(page: HTMLElement | null, onEscape: () => void) {
   const latest = useRef(onEscape);
@@ -185,12 +248,12 @@ function useLayerFocus(layerRef: RefObject<HTMLDivElement | null>, inputRef: Ref
 }
 
 function useSettled(restart: unknown): boolean {
-  const [settled, setSettled] = useState<unknown>(null);
+  const [settled, setSettled] = useState<{ restart: unknown } | null>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => setSettled({ restart }), SETTLE_MS);
     return () => window.clearTimeout(timer);
   }, [restart]);
-  return settled !== null && (settled as { restart: unknown }).restart === restart;
+  return settled !== null && settled.restart === restart;
 }
 
 function unionOf(rects: readonly DOMRect[]): DOMRect | null {
@@ -281,65 +344,33 @@ function dragFrame(hit: Hit, area: DOMRect): DragFrame | undefined {
   };
 }
 
-type Draft = {
-  id: number | null;
-  tab: BrowserTab;
-  mark: Omit<SavedMark, "id" | "request">;
-};
-
 export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; page: HTMLElement; fileName: string; url?: string }) {
   const t = useT();
-  const layerRef = useRef<HTMLDivElement | null>(null);
   const cursorRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const lastHoverBox = useRef<Box | null>(null);
   const [cache] = useState(() => new PlaceCache());
   const [area, setArea] = useState<Box | null>(null);
   const [hover, setHover] = useState<Hit | null>(null);
-  const [pending, setPending] = useState<Draft | null>(null);
-  const [draft, setDraft] = useState("");
-  const [listOpen, setListOpen] = useState(false);
   const [, setFrame] = useState(0);
-  const { key, marks, remove, send, sending, canPost } = useMarks(tab, page, { file: fileName, url });
+  const own = useMarks(tab, page, { file: fileName, url });
+  const { key, marks, layerRef, inputRef, pending, draft, setListOpen, write, saveRef } = own;
   const { kind, view, paper = false } = shownAs(tab, useBrowserStore((state) => state.fileViews[tab.id]?.mode));
   const readRef = useRef(() => readScene(page, kind, view));
   readRef.current = () => readScene(page, kind, view);
   const settled = useSettled(view);
   const { zoom } = tab;
 
-  const exit = () => useBrowserStore.getState().setAnnotating(null);
-
-  const close = () => {
-    setPending(null);
-    setDraft("");
-  };
-  const save = () => {
-    if (!pending) return;
-    const request = draft.trim();
-    if (pending.id === null) {
-      if (request) addMark(pending.tab, { ...pending.mark, request }, isTemporary(pending.tab));
-    } else if (request) commentOn(marksKey(pending.tab) ?? key, pending.id, request);
-    else remove([pending.id], marksKey(pending.tab) ?? key);
-    close();
-  };
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => () => saveRef.current(), []);
-
   const sendAll = async () => {
-    save();
     const scene = readRef.current();
-    const sent = await send((mark) => locate(scene, mark.anchor, cache) === "missing", scene);
+    const sent = await own.send((mark) => locate(scene, mark.anchor, cache) === "missing", scene);
     if (sent.length > 0) exit();
   };
 
   const open = (mark: SavedMark) => {
     saveRef.current();
     setListOpen(false);
-    setPending({ id: mark.id, tab, mark });
-    setDraft(mark.request);
-    const scene = readRef.current();
-    bringIntoView(scene, mark.anchor, () => readRef.current(), cache, tab);
+    write(mark, mark.id, mark.request);
+    bringIntoView(readRef.current(), mark.anchor, () => readRef.current(), cache, tab);
   };
 
   useEffect(() => {
@@ -358,9 +389,11 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
     page.addEventListener("transitionend", zoomed, true);
     const resize = new ResizeObserver(redraw);
     resize.observe(page);
-    // A remounted page renders its text later; marks are found again then.
+    // A remounted page renders its text later; marks are found again then. A diff's rows only change colour.
     const added = new MutationObserver((records) => {
-      if (!records.some((record) => record.addedNodes.length && !layerRef.current?.contains(record.target))) return;
+      const moves = ({ target, addedNodes }: MutationRecord) =>
+        addedNodes.length > 0 && !layerRef.current?.contains(target) && !(target as Element).closest?.("[data-diff-row]");
+      if (!records.some(moves)) return;
       cache.changed();
       redraw();
     });
@@ -391,8 +424,7 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
     const image = surface instanceof HTMLImageElement;
     const alt = image && surface.alt !== fileName ? surface.alt : "";
     const name = surface && hit.kind === "area" ? alt || t(image ? "browser.annotate.imageQuote" : "browser.annotate.areaQuote") : quote;
-    setPending({ id: null, tab, mark: { quote: name, anchor, ...(location && { location }) } });
-    setDraft("");
+    write({ quote: name, anchor, ...(location && { location }) });
   };
   const beginRef = useRef(begin);
   beginRef.current = begin;
@@ -509,13 +541,6 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
     };
   }, [page]);
 
-  useEscape(page, () => {
-    if (pending) close();
-    else if (listOpen) setListOpen(false);
-    else exit();
-  });
-  useLayerFocus(layerRef, inputRef, pending);
-
   const origin = layerRef.current?.getBoundingClientRect() ?? new DOMRect();
   const hoverBox = hover ? boxOf(hover, origin) : null;
   if (hoverBox) lastHoverBox.current = hoverBox;
@@ -530,10 +555,8 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
     const { hit, ...place } = drawn(saved.anchor);
     return { mark: { ...saved, location: locationNow(hit, saved.location) }, number: index + 1, ...place };
   });
-  const pendingBox = pending && (drawn(pending.mark.anchor).box ?? (pending.id === null ? null : offscreenBox(origin)));
-  // A first comment still being typed can go too: Send commits it.
-  const typed = pending?.id === null && draft.trim() !== "";
-  const listed = placed.map(({ mark, number, lost }) => ({ mark, number, lost: lost && settled }));
+  const shownBox = pending && drawn(pending.mark.anchor).box;
+  const pendingBox = shownBox ?? (typeof pending?.id === "number" ? offscreenBox(origin) : null);
 
   return (
     <div
@@ -567,24 +590,18 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
       )}
       {pending && pendingBox ? (
         <>
-          {drawn(pending.mark.anchor).box ? (
-            <Mark box={pendingBox} edge={origin.width} onPaper={paper} label={draft} number={markNumber(marks, pending.id)} />
+          {shownBox ? (
+            <Mark box={shownBox} edge={origin.width} onPaper={paper} label={draft} number={markNumber(marks, pending.id)} />
           ) : null}
-          <CommentForm inputRef={inputRef} box={pendingBox} layer={origin} draft={draft} onDraft={setDraft} onSave={save} />
+          <CommentForm inputRef={inputRef} box={pendingBox} layer={origin} draft={draft} onDraft={own.setDraft} onSave={own.save} />
         </>
       ) : null}
-      {marks.length > 0 || typed ? (
+      {own.count > 0 ? (
         <AnnotateBar
-          count={marks.length + (typed ? 1 : 0)}
-          listed={listed}
-          listOpen={listOpen}
-          onListOpen={setListOpen}
+          own={own}
+          listed={placed.map(({ mark, number, lost }) => ({ mark, number, lost: lost && settled }))}
+          allLost={placed.every(({ lost }) => lost)}
           onOpen={open}
-          onRemove={(ids) => {
-            if (pending) close();
-            remove(ids);
-          }}
-          sendDisabled={!canPost || sending || (!typed && placed.every(({ lost }) => lost))}
           onSend={() => void sendAll()}
         />
       ) : null}
@@ -707,23 +724,19 @@ function MarkList({ listed, onOpen, onRemove }: { listed: readonly Listed[]; onO
 }
 
 function AnnotateBar({
-  count,
+  own: { count, typed, pending, listOpen, setListOpen, close, remove, canSend },
   listed,
-  listOpen,
-  onListOpen,
+  allLost,
+  onListOpen = setListOpen,
   onOpen,
-  onRemove,
-  sendDisabled,
   onSend,
   besidePage = false,
 }: {
-  count: number;
+  own: Own;
   listed: readonly Listed[];
-  listOpen: boolean;
-  onListOpen: (open: boolean) => void;
+  allLost: boolean;
+  onListOpen?: (open: boolean) => void;
   onOpen: (mark: SavedMark) => void;
-  onRemove: (ids: number[]) => void;
-  sendDisabled: boolean;
   onSend: () => void;
   /** Over a native view: the page ends above the bar, so it only slides sideways. */
   besidePage?: boolean;
@@ -757,7 +770,11 @@ function AnnotateBar({
   const endDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (drag.current?.id === event.pointerId) drag.current = null;
   };
-  const lost = listed.filter((entry) => entry.lost).length;
+  const onRemove = (ids: number[]) => {
+    if (pending) close();
+    remove(ids);
+  };
+  const lost = listed.some((entry) => entry.lost);
   const shown = listOpen && listed.length > 0;
   const layer = barRef.current?.parentElement?.getBoundingClientRect();
   const above = !layer || offset.y > -layer.height / 2;
@@ -813,7 +830,7 @@ function AnnotateBar({
         className="flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent dark:hover:bg-neutral-700"
       >
         {t(count === 1 ? "browser.annotate.countOne" : "browser.annotate.countMany", { count })}
-        {lost > 0 ? (
+        {lost ? (
           <span role="img" aria-label={t("browser.annotate.lost")} title={t("browser.annotate.lost")} className="size-2 rounded-full bg-amber-500" />
         ) : null}
       </button>
@@ -830,7 +847,7 @@ function AnnotateBar({
       <button
         type="button"
         onClick={onSend}
-        disabled={sendDisabled}
+        disabled={!canSend || (!typed && allLost)}
         className="cursor-pointer whitespace-nowrap rounded-full bg-action px-3 py-2 font-medium text-background outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
       >
         {t("browser.annotate.send")}
@@ -854,14 +871,7 @@ function accentColor(): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-type WebDraft = {
-  id: number | null;
-  webId: number;
-  tab: BrowserTab;
-  mark: Omit<SavedMark, "id" | "request">;
-};
-
-const webIdOf = ({ anchor }: Pick<SavedMark, "anchor">) => (anchor.kind === "web" ? anchor.id : null);
+const webIdOf = ({ anchor }: Pick<SavedMark, "anchor">) => (anchor.kind === "web" ? anchor.id : 0);
 
 /** Ask about a web page: the page's own script tracks the pointer and draws marks (`annotation` in routes/browser.py); this layer holds the comments and the bar.
  *  Framed pages are driven through their shell, native views through `startNativeAnnotate`. */
@@ -874,24 +884,18 @@ export function WebAnnotateLayer({
 }: { tab: BrowserTab; title: string; url?: string; page: HTMLElement | null; native?: boolean }) {
   const t = useT();
   const tabId = tab.id;
-  const layerRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   // The tab this layer annotates while mounted; a code fetch finishing after it left sends nothing.
   const liveTab = useRef<string | null>(null);
   const [rects, setRects] = useState<ReadonlyMap<number, AnnotateRect | null>>(new Map());
   const [lostIds, setLostIds] = useState<ReadonlySet<number>>(new Set());
   const [loads, setLoads] = useState(0);
   const [reported, setReported] = useState(false);
-  const [pending, setPending] = useState<WebDraft | null>(null);
-  const [draft, setDraft] = useState("");
-  const [listOpen, setListOpen] = useState(false);
   const [, setLayout] = useState(0);
-  const { zoom } = tab;
-  const { key, marks, remove, send, sending, canPost } = useMarks(tab, page, { file: title || (url && publicUrl(url)) || "", url });
+  const own = useMarks(tab, page, { file: title || (url && publicUrl(url)) || "", url });
+  const { marks, layerRef, inputRef, pending, listOpen, setListOpen, write, save, saveRef } = own;
   const settled = useSettled(loads);
   const nativeSend = useRef<((command: FrameCommand) => void) | null>(null);
 
-  const exit = () => useBrowserStore.getState().setAnnotating(null);
   const command = (next: FrameCommand) =>
     native ? nativeSend.current?.(next) : sendFrameCommand(tabId, next);
   const forget = (id: number) => command({ command: "annotateForget", id });
@@ -912,34 +916,16 @@ export function WebAnnotateLayer({
   const numberedRef = useRef(numbered);
   numberedRef.current = numbered;
 
-  const close = () => {
-    setPending(null);
-    setDraft("");
-  };
-  const save = () => {
-    if (!pending) return;
-    const request = draft.trim();
-    if (pending.id === null) {
-      if (request) addMark(pending.tab, { ...pending.mark, request }, isTemporary(pending.tab));
-    } else if (request) commentOn(marksKey(pending.tab) ?? key, pending.id, request);
-    else remove([pending.id], marksKey(pending.tab) ?? key);
-    close();
-  };
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => () => saveRef.current(), []);
-
   const isLost = (mark: SavedMark) => {
     const id = webIdOf(mark);
-    return id !== null && (lostIds.has(id) || (reported && settled && !rects.has(id)));
+    return id > 0 && (lostIds.has(id) || (reported && settled && !rects.has(id)));
   };
   const sendAll = async () => {
-    // Keep the open comment and close its form, so a native view shows again for the screenshot.
-    save();
+    // With the comment's form also closed, a native view shows again for the screenshot.
     setListOpen(false);
-    const sent = await send(isLost, null);
+    const sent = await own.send(isLost, null);
     if (sent.length === 0) return;
-    for (const mark of sent) forget(webIdOf(mark) ?? 0);
+    for (const mark of sent) forget(webIdOf(mark));
     exit();
   };
 
@@ -951,10 +937,8 @@ export function WebAnnotateLayer({
   const open = (mark: SavedMark, scroll = false) => {
     saveRef.current();
     setListOpen(false);
-    setPending({ id: mark.id, webId: webIdOf(mark) ?? 0, tab, mark });
-    setDraft(mark.request);
-    const id = webIdOf(mark);
-    if (scroll && id !== null) command({ command: "annotateNumbers", numbers: [[id, SCROLL_TO + markNumber(marks, mark.id)]] });
+    write(mark, mark.id, mark.request);
+    if (scroll) command({ command: "annotateNumbers", numbers: [[webIdOf(mark), SCROLL_TO + markNumber(marks, mark.id)]] });
     takeKeys();
   };
 
@@ -974,13 +958,7 @@ export function WebAnnotateLayer({
     const { element, box } = event;
     const location: AnnotationLocation | undefined = element && { element, ...(box && { box }) };
     setRects((current) => new Map(current).set(event.id, event.rect));
-    setPending({
-      id: null,
-      webId: event.id,
-      tab,
-      mark: { quote, anchor: { kind: "web", id: event.id, saved: event.anchor ?? null }, ...(location && { location }) },
-    });
-    setDraft("");
+    write({ quote, anchor: { kind: "web", id: event.id, saved: event.anchor ?? null }, ...(location && { location }) });
     takeKeys();
   };
 
@@ -1000,7 +978,7 @@ export function WebAnnotateLayer({
         save();
         break;
       case "escape":
-        stepBack();
+        own.stepBack();
         break;
       case "open": {
         const known = marks.find((entry) => webIdOf(entry) === event.id);
@@ -1057,18 +1035,10 @@ export function WebAnnotateLayer({
     return () => observer.disconnect();
   }, []);
 
-  const stepBack = () => {
-    if (pending) close();
-    else if (listOpen) setListOpen(false);
-    else exit();
-  };
-  useEscape(page, stepBack);
-  useLayerFocus(layerRef, inputRef, pending);
-
   const drawnIds = useRef<readonly number[]>([]);
   useEffect(() => {
     const numbers = numberedRef.current();
-    if (pending?.id === null) numbers.push([pending.webId, marks.length + 1]);
+    if (pending?.id === null) numbers.push([webIdOf(pending.mark), marks.length + 1]);
     const ids = numbers.map(([id]) => id);
     for (const id of drawnIds.current) if (!ids.includes(id)) forget(id);
     drawnIds.current = ids;
@@ -1079,8 +1049,8 @@ export function WebAnnotateLayer({
   // Native views report CSS pixels; scale by their zoom.
   const bounds = native ? nativeViewBounds(tabId) : null;
   const frame = bounds ? { left: bounds.x, top: bounds.y } : (frameRect(tabId) ?? origin);
-  const scale = bounds ? zoom : frameScale(tabId);
-  const rect = pending ? rects.get(pending.webId) : null;
+  const scale = bounds ? tab.zoom : frameScale(tabId);
+  const rect = pending ? rects.get(webIdOf(pending.mark)) : null;
   const pendingBox: Box | null = rect
     ? {
         left: rect.left * scale + frame.left - origin.left,
@@ -1091,7 +1061,6 @@ export function WebAnnotateLayer({
     : pending && pending.id !== null
       ? offscreenBox(origin)
       : null;
-  const typed = pending?.id === null && draft.trim() !== "";
   const covered = native && (pending !== null || listOpen);
 
   return (
@@ -1111,31 +1080,26 @@ export function WebAnnotateLayer({
       ) : null}
       {pending && pendingBox ? (
         <CommentForm
-          key={pending.webId}
+          key={webIdOf(pending.mark)}
           inputRef={inputRef}
           box={pendingBox}
           layer={origin}
-          draft={draft}
-          onDraft={setDraft}
+          draft={own.draft}
+          onDraft={own.setDraft}
           onSave={save}
           placeholder={t("browser.annotate.pagePlaceholder")}
         />
       ) : null}
-      {marks.length > 0 || typed ? (
+      {own.count > 0 ? (
         <AnnotateBar
-          count={marks.length + (typed ? 1 : 0)}
-          listed={marks.map((entry, index) => ({ mark: entry, number: index + 1, lost: settled && isLost(entry) }))}
-          listOpen={listOpen}
+          own={own}
+          listed={marks.map((mark, index) => ({ mark, number: index + 1, lost: settled && isLost(mark) }))}
+          allLost={marks.every(isLost)}
           onListOpen={(next) => {
             save();
             setListOpen(next);
           }}
-          onOpen={(entry) => open(entry, true)}
-          onRemove={(ids) => {
-            if (pending) close();
-            remove(ids);
-          }}
-          sendDisabled={!canPost || sending || (!typed && marks.every(isLost))}
+          onOpen={(mark) => open(mark, true)}
           onSend={() => void sendAll()}
           besidePage={native}
         />

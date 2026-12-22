@@ -7067,8 +7067,6 @@ export const zhTW = {
       emptyDocument: "此檔案是空的。",
       cannotPreview: "無法在此預覽這個檔案。請下載後開啟。",
       locked: "此檔案受密碼保護。",
-      password: "密碼",
-      unlock: "開啟",
       wrongPassword: "密碼錯誤，請再試一次。",
       noPreview: "此檔案類型無法預覽。",
       tooLargeToPreview: "此檔案太大，無法在此預覽。請下載後開啟。",

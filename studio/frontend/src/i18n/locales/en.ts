@@ -7056,8 +7056,6 @@ export const en = {
       emptyDocument: "This file is empty.",
       cannotPreview: "This file can't be previewed here. Download it to open it.",
       locked: "This file is password protected.",
-      password: "Password",
-      unlock: "Open",
       wrongPassword: "Wrong password. Try again.",
       noPreview: "No preview for this file type.",
       tooLargeToPreview: "This file is too large to preview here. Download it to open it.",

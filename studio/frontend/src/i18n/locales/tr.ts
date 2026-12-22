@@ -7383,8 +7383,6 @@ export const tr = {
       emptyDocument: "Bu dosya boş.",
       cannotPreview: "Bu dosya burada önizlenemiyor. Açmak için indirin.",
       locked: "Bu dosya parola korumalı.",
-      password: "Parola",
-      unlock: "Aç",
       wrongPassword: "Yanlış parola. Tekrar deneyin.",
       noPreview: "Bu dosya türü için önizleme yok.",
       tooLargeToPreview:

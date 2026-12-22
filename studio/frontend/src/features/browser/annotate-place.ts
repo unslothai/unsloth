@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import type { AnnotationLocation, PercentBox } from "@/features/chat/utils/document-annotations";
 import type { ElementPlace, MarkAnchor, Place, TextPlace } from "./annotate-marks";
 import { drawsBeyondText } from "./annotate-picture.ts";
@@ -41,7 +40,6 @@ export function readScene(page: Element, kind: ShownKind, view: string): Scene {
   return { root, kind, view, lines: kind === "code" ? lineView(root) : null, indexes: new Map() };
 }
 
-
 export type LineView = {
   count: number;
   text: (line: number) => string;
@@ -49,9 +47,9 @@ export type LineView = {
   place: (first: number, last: number) => Pick<AnnotationLocation, "lines" | "removed"> | null;
 };
 
-function elementLines(
-  elements: readonly Element[],
-  text: (element: Element) => string,
+function elementLines<T extends Element>(
+  elements: readonly T[],
+  text: (element: T) => string,
   place: LineView["place"],
 ): LineView {
   return {
@@ -95,25 +93,21 @@ function textLines(node: Text): LineView {
 
 const filePlace: LineView["place"] = (first, last) => ({ lines: [first + 1, last + 1] });
 
-const rowNumber = (cell: Element | undefined) => Number.parseInt(cell?.textContent ?? "", 10) || null;
+const rowNumber = (text: string | null | undefined) => Number.parseInt(text ?? "", 10) || null;
 
 const SIGNS: Record<string, string> = { add: "+", remove: "-" };
 
-function diffLines(rows: Element[]): LineView {
-  const entries = rows.map((row) => {
-    const [, before, after] = row.children.length === 4 ? row.children : [];
-    return { kind: row.getAttribute("data-diff-row") ?? "", before: rowNumber(before), after: rowNumber(after) };
-  });
-  const code = rows.map((row) => row.lastElementChild ?? row);
-  const signs = new Map(code.map((element, index) => [element, SIGNS[entries[index]!.kind] ?? " "]));
+function diffLines(rows: readonly HTMLElement[]): LineView {
   return elementLines(
-    code,
-    (element) => `${signs.get(element)}${element.textContent ?? ""}`,
+    rows,
+    (row) => `${SIGNS[row.dataset.diffRow ?? ""] ?? " "}${row.textContent ?? ""}`,
     (first, last) => {
-      const marked = entries.slice(first, last + 1);
-      const kept = marked.filter((row) => row.kind !== "remove");
+      const marked = rows.slice(first, last + 1);
+      const kept = marked.filter((row) => row.dataset.diffRow !== "remove");
       const removed = kept.length === 0;
-      const numbers = (removed ? marked.map((row) => row.before) : kept.map((row) => row.after)).filter((number) => number !== null);
+      const numbers = (removed ? marked.map((row) => row.dataset.before) : kept.map((row) => row.dataset.after))
+        .map(rowNumber)
+        .filter((number) => number !== null);
       return numbers.length > 0 ? { lines: [numbers[0]!, numbers.at(-1)!], ...(removed && { removed }) } : null;
     },
   );
@@ -121,7 +115,7 @@ function diffLines(rows: Element[]): LineView {
 
 function lineView(root: Element): LineView | null {
   const diffView = [...root.querySelectorAll("[data-diff-view]")].find(shown);
-  if (diffView) return diffLines([...diffView.querySelectorAll("[data-diff-row]")]);
+  if (diffView) return diffLines([...diffView.querySelectorAll<HTMLElement>("[data-diff-row]")]);
   const code = [...root.querySelectorAll('[data-streamdown="code-block-body"] code')].find(shown);
   if (code) {
     const diff = code.closest('[data-language="diff"]') !== null;
@@ -163,7 +157,6 @@ export function findLines(view: Pick<LineView, "count" | "text">, first: number,
   return null;
 }
 
-
 const gridOf = (root: Element) => [...root.querySelectorAll<HTMLTableElement>("table")].find(shown) ?? null;
 const sheetName = (root: Element) =>
   [...root.querySelectorAll<HTMLElement>("[data-sheet]")].find(shown)?.dataset.sheet ?? "";
@@ -179,7 +172,7 @@ function cellsIn(root: Element, rows: [number, number] | null, columns: [string,
   if (!grid) return [];
   const letters = shownColumns(grid);
   return [...grid.tBodies].flatMap((body) => [...body.rows]).flatMap((row) => {
-    const number = rowNumber(row.cells[0]);
+    const number = rowNumber(row.cells[0]?.textContent);
     if (number === null || (rows && (number < rows[0] || number > rows[1]))) return [];
     return [...row.cells].filter((_, index) => {
       const letter = letters[index];
@@ -202,7 +195,7 @@ function cellAt(target: Element, root: Element): Hit | null {
   const row = cell?.parentElement as HTMLTableRowElement | null | undefined;
   if (!grid || !cell || !row || !grid.contains(cell)) return null;
   const letter = shownColumns(grid)[cell.cellIndex];
-  const number = row.parentElement === grid.tHead ? null : rowNumber(row.cells[0]);
+  const number = row.parentElement === grid.tHead ? null : rowNumber(row.cells[0]?.textContent);
   const rows: [number, number] | null = number === null ? null : [number, number];
   const columns: [string, string] | null = letter ? [letter, letter] : null;
   if (!rows && !columns) return null;
@@ -217,7 +210,7 @@ function cellsUnder(root: Element, area: DOMRect): Hit | null {
   const first = found[0] as HTMLTableCellElement | undefined;
   const last = found.at(-1) as HTMLTableCellElement | undefined;
   if (!first || !last) return null;
-  const number = (cell: HTMLTableCellElement) => rowNumber((cell.parentElement as HTMLTableRowElement).cells[0])!;
+  const number = (cell: HTMLTableCellElement) => rowNumber((cell.parentElement as HTMLTableRowElement).cells[0]?.textContent)!;
   const rows: [number, number] = [number(first), number(last)];
   const columns: [string, string] = [letters[first.cellIndex]!, letters[last.cellIndex]!];
   return { kind: "cells", rows, columns, cells: found };
@@ -231,7 +224,6 @@ function cellsText(cells: readonly HTMLElement[]): string {
   }
   return [...rows.values()].map((row) => row.join("\t").trimEnd()).join("\n").replace(/\n+$/, "");
 }
-
 
 export const overlaps = (a: DOMRect, b: DOMRect) =>
   a.width > 0 && a.height > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -278,7 +270,6 @@ function blankSurface(target: Element, root: Element): Element {
   }
   return root;
 }
-
 
 const BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, img";
 const NESTED_BLOCK = "ul, ol, table, pre, blockquote, div";
@@ -480,7 +471,6 @@ function boxOn(surface: Element, box: PercentBox): DOMRect {
   );
 }
 
-
 function codeOf([range, ...others]: Range[]): string | null {
   const block = range?.commonAncestorContainer;
   const code = others.length === 0 && block instanceof Element && block.matches("pre") ? block.firstElementChild : null;
@@ -565,7 +555,6 @@ export function describe(scene: Scene, hit: Hit): Described {
     }
   }
 }
-
 
 export type TextIndex = { nodes: Text[]; starts: number[]; at: Map<Node, number>; length: number };
 

@@ -7085,8 +7085,6 @@ export const es = {
       emptyDocument: "Este archivo está vacío.",
       cannotPreview: "No se puede previsualizar este archivo aquí. Descárgalo para abrirlo.",
       locked: "Este archivo está protegido con contraseña.",
-      password: "Contraseña",
-      unlock: "Abrir",
       wrongPassword: "Contraseña incorrecta. Inténtalo de nuevo.",
       noPreview: "No hay vista previa para este tipo de archivo.",
       tooLargeToPreview: "Este archivo es demasiado grande para previsualizarlo aquí. Descárgalo para abrirlo.",

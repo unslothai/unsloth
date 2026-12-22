@@ -6978,8 +6978,6 @@ export const ko = {
       emptyDocument: "이 파일은 비어 있습니다.",
       cannotPreview: "이 파일은 여기에서 미리 볼 수 없습니다. 다운로드해서 여세요.",
       locked: "이 파일은 비밀번호로 보호되어 있습니다.",
-      password: "비밀번호",
-      unlock: "열기",
       wrongPassword: "비밀번호가 올바르지 않습니다. 다시 시도하세요.",
       noPreview: "이 파일 형식은 미리보기를 지원하지 않습니다.",
       tooLargeToPreview: "파일이 너무 커서 여기에서 미리 볼 수 없습니다. 다운로드해서 여세요.",

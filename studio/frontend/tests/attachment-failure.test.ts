@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ReadingTexts } from "../src/features/chat/add-while-reading.ts";
+import type { Readings } from "../src/features/chat/add-while-reading.ts";
 import { attachmentFailure, failedAttachment, firstFailedFile, isLockedOfficeFile } from "../src/features/chat/attachment-failure.ts";
 import { pdfPassword, rememberPdfPassword } from "../src/lib/pdf-passwords.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
@@ -44,7 +44,7 @@ test("a pdf's password is remembered for copies of that file only", async () => 
 test("a file is shown while it is read, then ready, marked as failed, or gone if removed", async () => {
   const file = new File(["x"], "a.docx");
   const add = async (read: () => Promise<string>, removed = false) => {
-    const texts: ReadingTexts = new Map();
+    const texts: Readings = new Map();
     const states: string[] = [];
     for await (const attachment of addWhileReading(file, texts, read)) {
       states.push(attachment.status.type);

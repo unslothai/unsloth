@@ -7244,8 +7244,6 @@ export const sv = {
       cannotPreview:
         "Den här filen kan inte förhandsvisas här. Hämta den för att öppna den.",
       locked: "Den här filen är lösenordsskyddad.",
-      password: "Lösenord",
-      unlock: "Öppna",
       wrongPassword: "Fel lösenord. Försök igen.",
       noPreview: "Ingen förhandsvisning för den här filtypen.",
       tooLargeToPreview:

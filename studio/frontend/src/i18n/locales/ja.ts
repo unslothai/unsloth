@@ -6940,8 +6940,6 @@ export const ja = {
       emptyDocument: "このファイルは空です。",
       cannotPreview: "このファイルはここではプレビューできません。ダウンロードして開いてください。",
       locked: "このファイルはパスワードで保護されています。",
-      password: "パスワード",
-      unlock: "開く",
       wrongPassword: "パスワードが違います。もう一度お試しください。",
       noPreview: "この種類のファイルはプレビューできません。",
       tooLargeToPreview: "このファイルは大きすぎるため、ここではプレビューできません。ダウンロードして開いてください。",

@@ -7380,8 +7380,6 @@ export const vi = {
       cannotPreview:
         "Không thể xem trước tệp này tại đây. Hãy tải xuống để mở.",
       locked: "Tệp này được bảo vệ bằng mật khẩu.",
-      password: "Mật khẩu",
-      unlock: "Mở",
       wrongPassword: "Sai mật khẩu. Hãy thử lại.",
       noPreview: "Không có bản xem trước cho loại tệp này.",
       tooLargeToPreview:

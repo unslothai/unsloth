@@ -7385,8 +7385,6 @@ export const id = {
       cannotPreview:
         "File ini tidak dapat dipratinjau di sini. Unduh untuk membukanya.",
       locked: "File ini dilindungi kata sandi.",
-      password: "Kata sandi",
-      unlock: "Buka",
       wrongPassword: "Kata sandi salah. Coba lagi.",
       noPreview: "Tidak ada pratinjau untuk jenis file ini.",
       tooLargeToPreview:

@@ -7091,8 +7091,6 @@ export const he = {
       cannotPreview:
         "לא ניתן להציג תצוגה מקדימה של קובץ זה כאן. הורד אותו כדי לפתוח.",
       locked: "הקובץ הזה מוגן בסיסמה.",
-      password: "סיסמה",
-      unlock: "פתיחה",
       wrongPassword: "הסיסמה שגויה. נסו שוב.",
       noPreview: "אין תצוגה מקדימה לסוג קובץ זה.",
       tooLargeToPreview:

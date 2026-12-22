@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import type { AnnotationLocation, PercentBox } from "@/features/chat/utils/document-annotations";
 import { accountDatabaseName } from "@/lib/account-transition";
 import { create } from "zustand";
@@ -60,14 +59,6 @@ export function marksKey(tab: MarkedTab): string | null {
   return document === null ? null : `${tab.id} ${document}`;
 }
 
-function sessionStore(): Storage | null {
-  try {
-    return globalThis.sessionStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
 const ANCHORS = new Set<unknown>(["text", "lines", "cells", "area", "web"]);
 
 function isMark(value: unknown): value is SavedMark {
@@ -110,15 +101,13 @@ export function serializeMarks(documents: Record<string, MarkedDocument>): strin
 
 type MarksState = { documents: Record<string, MarkedDocument> };
 
-export const useAnnotateMarks = create<MarksState>(() => ({
-  documents: parseMarks(readStored()),
-}));
+export const useAnnotateMarks = create<MarksState>(() => ({ documents: storedMarks() }));
 
-function readStored(): string | null {
+function storedMarks(): MarksState["documents"] {
   try {
-    return sessionStore()?.getItem(STORAGE_KEY) ?? null;
+    return parseMarks(globalThis.sessionStorage?.getItem(STORAGE_KEY) ?? null);
   } catch {
-    return null;
+    return {};
   }
 }
 
@@ -128,8 +117,8 @@ useAnnotateMarks.subscribe(({ documents }) => {
   if (next === written) return;
   written = next;
   try {
-    if (next === null) sessionStore()?.removeItem(STORAGE_KEY);
-    else sessionStore()?.setItem(STORAGE_KEY, next);
+    if (next === null) globalThis.sessionStorage?.removeItem(STORAGE_KEY);
+    else globalThis.sessionStorage?.setItem(STORAGE_KEY, next);
   } catch {
     // Quota or private mode.
   }

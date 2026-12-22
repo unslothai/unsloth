@@ -7407,8 +7407,6 @@ export const cs = {
       cannotPreview:
         "Náhled tohoto souboru zde nelze zobrazit. Chcete-li ho otevřít, stáhněte si ho.",
       locked: "Tento soubor je chráněný heslem.",
-      password: "Heslo",
-      unlock: "Otevřít",
       wrongPassword: "Nesprávné heslo. Zkuste to znovu.",
       noPreview: "Pro tento typ souboru není k dispozici náhled.",
       tooLargeToPreview:

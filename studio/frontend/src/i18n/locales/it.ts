@@ -7080,8 +7080,6 @@ export const it = {
       emptyDocument: "Questo file è vuoto.",
       cannotPreview: "Impossibile visualizzare l'anteprima di questo file qui. Scaricalo per aprirlo.",
       locked: "Questo file è protetto da password.",
-      password: "Password",
-      unlock: "Apri",
       wrongPassword: "Password errata. Riprova.",
       noPreview: "Nessuna anteprima per questo tipo di file.",
       tooLargeToPreview: "Questo file è troppo grande per l'anteprima. Scaricalo per aprirlo.",

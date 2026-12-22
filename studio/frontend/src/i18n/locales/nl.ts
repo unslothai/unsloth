@@ -7440,8 +7440,6 @@ export const nl = {
       cannotPreview:
         "Van dit bestand kan hier geen voorbeeld worden getoond. Download het om het te openen.",
       locked: "Dit bestand is beveiligd met een wachtwoord.",
-      password: "Wachtwoord",
-      unlock: "Openen",
       wrongPassword: "Onjuist wachtwoord. Probeer het opnieuw.",
       noPreview: "Geen voorbeeld voor dit bestandstype.",
       tooLargeToPreview:

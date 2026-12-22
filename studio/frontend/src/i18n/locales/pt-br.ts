@@ -7040,8 +7040,6 @@ export const ptBR = {
       emptyDocument: "Este arquivo está vazio.",
       cannotPreview: "Não é possível visualizar este arquivo aqui. Baixe-o para abri-lo.",
       locked: "Este arquivo é protegido por senha.",
-      password: "Senha",
-      unlock: "Abrir",
       wrongPassword: "Senha incorreta. Tente novamente.",
       noPreview: "Não há prévia para este tipo de arquivo.",
       tooLargeToPreview: "Este arquivo é grande demais para ser visualizado aqui. Baixe-o para abri-lo.",

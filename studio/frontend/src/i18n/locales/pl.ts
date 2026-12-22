@@ -7440,8 +7440,6 @@ export const pl = {
       cannotPreview:
         "Nie można tu wyświetlić podglądu tego pliku. Pobierz go, aby go otworzyć.",
       locked: "Ten plik jest chroniony hasłem.",
-      password: "Hasło",
-      unlock: "Otwórz",
       wrongPassword: "Nieprawidłowe hasło. Spróbuj ponownie.",
       noPreview: "Brak podglądu dla tego typu pliku.",
       tooLargeToPreview:

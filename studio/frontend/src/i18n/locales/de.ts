@@ -7089,8 +7089,6 @@ export const de = {
       emptyDocument: "Diese Datei ist leer.",
       cannotPreview: "Für diese Datei ist hier keine Vorschau möglich. Laden Sie sie herunter, um sie zu öffnen.",
       locked: "Diese Datei ist passwortgeschützt.",
-      password: "Passwort",
-      unlock: "Öffnen",
       wrongPassword: "Falsches Passwort. Versuchen Sie es erneut.",
       noPreview: "Keine Vorschau für diesen Dateityp.",
       tooLargeToPreview: "Diese Datei ist zu groß für eine Vorschau. Laden Sie sie herunter, um sie zu öffnen.",

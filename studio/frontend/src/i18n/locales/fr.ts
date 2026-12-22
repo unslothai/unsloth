@@ -7100,8 +7100,6 @@ export const fr = {
       emptyDocument: "Ce fichier est vide.",
       cannotPreview: "Impossible d'afficher un aperçu de ce fichier ici. Téléchargez-le pour l'ouvrir.",
       locked: "Ce fichier est protégé par un mot de passe.",
-      password: "Mot de passe",
-      unlock: "Ouvrir",
       wrongPassword: "Mot de passe incorrect. Réessayez.",
       noPreview: "Aucun aperçu pour ce type de fichier.",
       tooLargeToPreview: "Ce fichier est trop volumineux pour être prévisualisé ici. Téléchargez-le pour l'ouvrir.",

@@ -41,8 +41,8 @@ export function PdfPasswordForm({
         // Inside the composer's form, Enter would send the message.
         if (compact && event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
       }}
-      placeholder={t("library.preview.password")}
-      aria-label={t("library.preview.password")}
+      placeholder={t("auth.password")}
+      aria-label={t("auth.password")}
       aria-invalid={wrong}
       aria-describedby={messageId}
       className={compact ? "h-7 w-full rounded-lg px-2 text-ui-12" : "h-9 w-48"}
@@ -66,7 +66,7 @@ export function PdfPasswordForm({
       <div className="flex items-center gap-2">
         {field}
         <Button type="submit" size="sm" className="h-9" disabled={!password}>
-          {t("library.preview.unlock")}
+          {t("browser.surfaces.open")}
         </Button>
       </div>
     </form>

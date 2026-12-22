@@ -6887,8 +6887,6 @@ export const zhCN = {
       emptyDocument: "此文件为空。",
       cannotPreview: "无法在此预览该文件。请下载后打开。",
       locked: "此文件受密码保护。",
-      password: "密码",
-      unlock: "打开",
       wrongPassword: "密码错误，请重试。",
       noPreview: "此文件类型不支持预览。",
       tooLargeToPreview: "文件过大，无法在此预览。请下载后打开。",
