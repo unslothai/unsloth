@@ -957,6 +957,27 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         source = SimpleNamespace(kind = "repo", location = str(root), candidate_filenames = (seed_name,))
         return fam, source
 
+    def test_cache_only_denoiser_plan_scopes_nested_probes(self):
+        from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+
+        fam, source = self._fp8_repo_with_only_the_int8_denoiser(
+            "unsloth/flux-3-image-klein-FP8", 6144, 8465, 321
+        )
+        seen = []
+
+        def plan(fam, **kwargs):
+            seen.append((kwargs["local_files_only"], _LOCAL_FILES_ONLY.get()))
+            return "int8"
+
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch("core.inference.diffusion_prequant.resolve_prequant_source", return_value = source),
+            patch.object(DiffusionBackend, "_pipeline_planned_denoiser_scheme", side_effect = plan),
+        ):
+            self._need(local_files_only = True)
+            self._need(local_files_only = False)
+        self.assertEqual(seen, [(True, True), (False, False)])
+
     def test_speed_off_is_never_priced_below_the_bf16_denoiser_the_loader_reads(self):
         import json
 
@@ -1307,10 +1328,11 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
 
-    def _auto_root_only_need(self, memory_kind):
+    def _auto_root_only_need(self, memory_kind, *, local_files_only = False):
         fam = self._flux3_snapshot(text_encoder_weights = False)
         fam.te_quant_auto = "int8"
         with (
+            patch("core.inference.diffusion_prequant.hub_offline", return_value = False),
             patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
             patch(
                 "core.inference.diffusion_device.resolve_diffusion_device_target",
@@ -1330,7 +1352,11 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 },
             ),
         ):
-            return self._need()
+            return self._need(local_files_only = local_files_only)
+
+    def test_cache_only_auto_pick_on_discrete_vram_prices_only_the_root_encoder(self):
+        need = self._auto_root_only_need("discrete_vram", local_files_only = True)
+        self.assertEqual(need.weights_mib, 6000 + 100 + 4000)
 
     def test_an_auto_pick_on_discrete_vram_without_the_dense_encoder_budgets_for_it(self):
         # There the loader may keep the 8.9 GB bf16 encoder and fetch it.

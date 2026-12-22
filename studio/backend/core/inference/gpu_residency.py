@@ -522,24 +522,27 @@ def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool
         return True
     from core.inference.diffusion import get_diffusion_backend
     from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import _cache_only_scope
 
-    te_quant, _auto = resolve_te_quant_request(
-        _te_quant_request(request), getattr(fam, "te_quant_auto", None)
-    )
-    scheme = get_diffusion_backend()._pipeline_planned_denoiser_scheme(
-        fam,
-        base = request.model_path,
-        kind = "pipeline",
-        transformer_quant = raw,
-        speed_mode = getattr(request, "speed_mode", None),
-        memory_mode = getattr(request, "memory_mode", None),
-        cpu_offload = bool(getattr(request, "cpu_offload", False)),
-        gpu_ordinal = gpu_ordinal,
-        repo_id = request.model_path,
-        fast_accum = getattr(request, "transformer_quant_fast_accum", None),
-        text_encoder_quant = te_quant,
-        local_files_only = bool(getattr(request, "local_files_only", False)),
-    )
+    local_files_only = bool(getattr(request, "local_files_only", False))
+    with _cache_only_scope(local_files_only):
+        te_quant, _auto = resolve_te_quant_request(
+            _te_quant_request(request), getattr(fam, "te_quant_auto", None)
+        )
+        scheme = get_diffusion_backend()._pipeline_planned_denoiser_scheme(
+            fam,
+            base = request.model_path,
+            kind = "pipeline",
+            transformer_quant = raw,
+            speed_mode = getattr(request, "speed_mode", None),
+            memory_mode = getattr(request, "memory_mode", None),
+            cpu_offload = bool(getattr(request, "cpu_offload", False)),
+            gpu_ordinal = gpu_ordinal,
+            repo_id = request.model_path,
+            fast_accum = getattr(request, "transformer_quant_fast_accum", None),
+            text_encoder_quant = te_quant,
+            local_files_only = local_files_only,
+        )
     return scheme == "int8"
 
 
@@ -648,7 +651,10 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 }
                 encoder_bytes = te_root
                 try:
-                    from core.inference.diffusion_precision import resolve_te_quant_request
+                    from core.inference.diffusion_precision import (
+                        resolve_te_quant_request,
+                        te_bf16_auto_can_fetch,
+                    )
 
                     _planned, _auto = resolve_te_quant_request(
                         _te_quant_request(request),
@@ -661,6 +667,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                     keep_bf16 = (
                         _auto
                         and not dense_cached
+                        and te_bf16_auto_can_fetch(getattr(request, "local_files_only", False))
                         and _auto_te_may_keep_bf16(fam, request, gpu_ordinal)
                     )
                 except Exception as exc:  # noqa: BLE001 - conservative fallback on resolver error
