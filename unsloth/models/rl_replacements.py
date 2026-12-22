@@ -3640,13 +3640,20 @@ def _unsloth_vision_prompt_kwargs(processing_class, prompts_text):
 def rl_trainer_align_vision_prompts(function_name, function):
     """TRL >= 0.24 takes token_type_ids (Gemma 3's image attention) and mm_token_type_ids (RLOO's M-RoPE positions) from a
     second processor call that pads on the tokenizer's side, right under Unsloth, so shorter rows marked the wrong tokens."""
-    if function_name != "_generate_and_score_completions":
+    if function_name == "_generate_single_turn":
+        # TRL 0.24 only. Its own generate call sets the BOS rule; vLLM and paged generation use the tokenizer's default.
+        layout = 'padding_side="left", '
+        if "add_special_tokens=False" in function:
+            layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+    elif function_name == "_generate_and_score_completions":
+        layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
+    else:
         return function
     # TRL after 1.20 spreads the call over lines and passes its own add_special_tokens.
     return re.sub(
         r"(prompt_inputs = self\.processing_class\(\s*(?:images=images,\s*)?text=prompts_text,\s*padding=True,\s*)"
         r"(return_tensors=\"pt\")(?:,\s*add_special_tokens=add_special_tokens)?",
-        r"\1**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), \2",
+        rf"\1{layout}\2",
         function,
     )
 
