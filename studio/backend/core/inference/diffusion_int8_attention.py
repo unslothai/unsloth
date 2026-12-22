@@ -2186,6 +2186,17 @@ def _prebuild(device: Any, dtype: Any, heads: int, head_dim: int, timed: bool) -
         pass
 
 
+def prebuild_check_kernels(index: int, heads: int, head_dim: int) -> None:
+    """``_prebuild`` ahead of the load that will run the check (bf16, timed). Never raises."""
+    try:
+        import torch
+        if implementation(index, head_dim) == "triton":
+            with torch.cuda.device(index):
+                _prebuild(torch.device("cuda", index), torch.bfloat16, heads, head_dim, True)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
+
+
 def _check(
     device: Any,
     dtype: Any,

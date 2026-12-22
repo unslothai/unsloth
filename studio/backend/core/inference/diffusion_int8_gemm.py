@@ -5236,6 +5236,7 @@ def start_early_probe_prewarm(
     producer: bool,
     logger: Any = None,
     gelu: bool = False,
+    attention: Optional[tuple] = None,
 ) -> bool:
     """Run ``_prewarm_probes``' compiles in a thread during the disk-bound load (saved 10-14 s on a new L4).
 
@@ -5248,7 +5249,7 @@ def start_early_probe_prewarm(
         import torch
 
         if is_rocm_torch(torch):
-            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index, attention)
         if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
@@ -5282,21 +5283,37 @@ def start_early_probe_prewarm(
         return False
 
 
-def _rdna_parity_run(index: int) -> None:
+def _rdna_parity_run(index: int, attention: Optional[tuple] = None) -> None:
+    builds = None
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import prepare
+        from .diffusion_native_w8a8_rdna import first_start, prepare
 
-        prepare(torch.device("cuda", int(index)))
+        device = torch.device("cuda", int(index))
+        if attention is not None and first_start(device):
+            from .diffusion_int8_attention import prebuild_check_kernels
+            builds = threading.Thread(
+                target = prebuild_check_kernels,
+                args = (index, *attention),
+                name = "unsloth-int8-attention-early",
+                daemon = True,
+            )
+            builds.start()
+        prepare(device)
         _EARLY_DONE[index] = ("rdna_parity",)
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        # joined with this thread, so no timed check runs beside a build
+        if builds is not None and builds.ident is not None:
+            builds.join()
 
 
-def _start_rdna_parity_prewarm(index: int) -> bool:
+def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
     """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
-    makes the load's own call wait for it. Never raises."""
+    makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
+    follows: its kernels are built beside it on a first start. Never raises."""
     try:
         from .diffusion_native_w8a8_rdna import rdna_triton_disabled
 
@@ -5307,7 +5324,7 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
                 return False
             thread = threading.Thread(
                 target = _rdna_parity_run,
-                args = (index,),
+                args = (index, attention),
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )

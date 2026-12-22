@@ -114,6 +114,11 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
+# (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
+FIRST_START_ATTENTION: dict = {
+    "Flux3Transformer2DModel": (24, 128),
+    "QwenImage21Transformer2DModel": (32, 128),
+}
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
 # Blocks kept native under Auto (forced or NATIVE_BLOCKS_ENV=0 routes them): Qwen-Image-2.1 block 0 INT8 rel L2 error

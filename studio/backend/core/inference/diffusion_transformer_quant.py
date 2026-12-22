@@ -1790,8 +1790,8 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    """``rdna_auto_w8a8_reason`` before its compile probe."""
     name = str(family or "").strip().lower()
     reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
@@ -1808,9 +1808,13 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)

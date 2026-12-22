@@ -690,6 +690,7 @@ from .diffusion_transformer_quant import (
     RDNA_AUTO_W8A8_CACHED_BUILD,
     RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
+    rdna_auto_w8a8_row,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
@@ -5755,6 +5756,50 @@ def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], 
         return False
 
 
+def _rdna_int8_planned(fam: Any, kwargs: dict, target: Any) -> bool:
+    """A ROCm RDNA pipeline load that will most likely run its denoiser as W8A8 (AUTO or an explicit int8 pick), asked
+    before the plan's own compile probe. Only starts the first-start builds early. Never raises."""
+    try:
+        if fam is None or _has_active_lora(kwargs.get("loras")):
+            return False
+        if _memory_request_forces_offload(
+            kwargs.get("memory_mode"), bool(kwargs.get("cpu_offload"))
+        ):
+            return False
+        speed = kwargs.get("speed_mode")
+        if speed is not None and normalize_speed_mode(speed) not in (SPEED_DEFAULT, SPEED_MAX):
+            return False
+        raw = kwargs.get("transformer_quant")
+        if raw is not None and str(raw).strip().lower() not in ("", "auto"):
+            if normalize_transformer_quant(raw) != TQ_INT8:
+                return False
+        return rdna_auto_w8a8_row(target, getattr(fam, "name", None)) is not None
+    except Exception:  # noqa: BLE001 - an early start only
+        return False
+
+
+def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
+    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on ROCm card ``index`` by
+    default, else None: a first start then builds the race's kernels early. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_int8_attention_dispatch as dispatch
+        from .diffusion_int8_attention import mode
+        from .rocm_bf16 import _device_gfx_arch
+
+        cls = getattr(fam, "transformer_class", None)
+        if not dispatch.enabled() or mode() == "off":
+            return None
+        if cls not in dispatch.ROCM_AUTO_DITS.get(
+            (_device_gfx_arch(torch, index), sys.platform), ()
+        ):
+            return None
+        return dispatch.FIRST_START_ATTENTION.get(cls)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
     """Compile the int8 probe kernels beside the weight reads, not after them. Never raises."""
     try:
@@ -5773,6 +5818,9 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
         producer = fused_on and cls in ("Flux2Transformer2DModel", "Flux3Transformer2DModel")
         gelu = fused_on and cls == "FluxTransformer2DModel"
         extra = {"gelu": True} if gelu else {}
+        attention = _first_start_attention(fam, index)
+        if attention is not None:
+            extra["attention"] = attention
         return start_early_probe_prewarm(
             index, rotated = rotated, producer = producer, logger = logger, **extra
         )
@@ -6419,6 +6467,27 @@ class DiffusionBackend:
         target = resolve_diffusion_device_target(ordinal = ordinal)
         # The INDEXED string, so _resolve_device_target can rebuild a selection an override would erase.
         return target.torch_device, target.dtype
+
+    def _kick_rdna_first_start(self, fam: Any, kwargs: dict, token: Any, cancel_event: Any) -> None:
+        """ROCm RDNA int8: a first start builds its check kernels beside the plan's own compile probe and the weight
+        reads, not after them. Same rules as the kick after the plan (idle engine, live load). Never raises."""
+        try:
+            target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+            if not _rdna_int8_planned(fam, kwargs, target):
+                return
+            from . import diffusion_int8_gemm  # noqa: F401 - its cold imports outside the lock
+
+            with self._load_cancel_lock:
+                if (
+                    self._state is None
+                    and self._active_generate_cancel is None
+                    and self._load_token == token
+                    and not self._unload_waiters
+                    and not (cancel_event is not None and cancel_event.is_set())
+                ):
+                    _kick_early_probe_prewarm(fam, target)
+        except Exception:  # noqa: BLE001 - an early start only
+            pass
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone.
@@ -8589,6 +8658,8 @@ class DiffusionBackend:
                 if checkpoint_base:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
+            if kind == "pipeline":
+                self._kick_rdna_first_start(fam, kwargs, token, cancel_event)
             # The plan already priced the dense encoder. Never repeat its online probes offline.
             planned_bf16 = kwargs.pop("planned_te_bf16_auto", False) and local_files_only
             required_te = kwargs.pop("require_cached_text_encoder", None)

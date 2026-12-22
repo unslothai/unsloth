@@ -1071,6 +1071,34 @@ def _probe_oom(torch: Any, exc: BaseException) -> bool:
         return False
 
 
+def _parity_slot(arch: str) -> str:
+    # a probe with the packed kernel off by env never checks it: keep its verdict apart
+    slot = f"parity:{arch}" + (":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else "")
+    if any(
+        zero_tail(_mm_cfg(m, k, arch)) for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
+    ):
+        slot += ":zero_tail"
+    return slot
+
+
+def first_start(device: Any = None) -> bool:
+    """No parity result of this card in this process nor on disk: ``prepare`` will build and probe. Never raises."""
+    if rdna_triton_disabled():
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        key = _key(device)
+        arch = _device_gfx_arch(torch, key.index)
+        if key in _STATE["devices"] or not _ARCH.match(arch):
+            return False
+        return _stored_parity(key, _parity_slot(arch)) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def prepare(device: Any = None) -> bool:
     if rdna_triton_disabled():
         return False
@@ -1102,15 +1130,7 @@ def prepare(device: Any = None) -> bool:
         elif _ops() is None:
             why = "no torch.library.custom_op"
         else:
-            # a probe with the packed kernel off by env never checks it: keep its verdict apart
-            slot = f"parity:{arch}" + (
-                ":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else ""
-            )
-            if any(
-                zero_tail(_mm_cfg(m, k, arch))
-                for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
-            ):
-                slot += ":zero_tail"
+            slot = _parity_slot(arch)
             stored = _stored_parity(key, slot)
             if stored is not None:
                 why = stored[0]
