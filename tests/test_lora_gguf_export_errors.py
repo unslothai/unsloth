@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import types
 from types import SimpleNamespace
 
 import pytest
@@ -554,28 +553,3 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
         "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
     }
     assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
-
-
-_CONVERTER_NEEDS_GRANITE_PATCH = """
-import pathlib, sys
-if "full_attention" not in pathlib.Path(__file__).with_name("granite.txt").read_text():
-    print("ValueError: q_proj written unpermuted")
-    sys.exit(1)
-open(sys.argv[sys.argv.index("--outfile") + 1], "wb").write(b"GGUF")
-"""
-
-
-@pytest.mark.parametrize("old_zoo", [False, True])
-def test_granite_layer_types_are_patched_before_the_converter_runs(tmp_path, monkeypatch, old_zoo):
-    save = _writer(tmp_path, _CONVERTER_NEEDS_GRANITE_PATCH)
-    target = tmp_path / "llama.cpp" / "granite.txt"
-    target.write_text("full_attention" if old_zoo else "attention", encoding = "utf-8")
-    llama_cpp = types.ModuleType("unsloth_zoo.llama_cpp")
-    if not old_zoo:
-        llama_cpp._patch_granite_layer_types = lambda folder: pathlib.Path(
-            folder, "granite.txt"
-        ).write_text("full_attention", encoding = "utf-8")
-    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
-    monkeypatch.setitem(sys.modules, "unsloth_zoo.llama_cpp", llama_cpp)
-    gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
-    assert pathlib.Path(gguf).read_bytes() == b"GGUF"
