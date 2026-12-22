@@ -265,6 +265,8 @@ def test_numeric_match_scientific_notation_spellings_agree(notation):
         (r"\log_{10} 10^3", 3.0),
         (r"\lg\left(10^3\right)", 3.0),
         (r"\sqrt{10^6}", 6.0),
+        (r"\sqrt[3]{10^6}", 6.0),
+        (r"\sqrt{\left(10^6\right)}", 6.0),
         ("1/(10^3)", 3.0),
         ("110^2", 2.0),
         ("2^{10}", 10.0),
@@ -290,6 +292,7 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score(spec, ["0.0010000005", r"1 \times 10^{-3}"], ["0.001", "0.001"]) == [1, 1]
     wide = {"type": "numeric_match", "tolerance": 5e6}
     assert _score(wide, ["7000000", "9000000"], [r"3 \times 10^{6}"] * 2) == [1, 0]
+    assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
 
 
 def test_numeric_match_preserves_math_minus():

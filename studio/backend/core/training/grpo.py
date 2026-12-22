@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - transformers always brings it
 REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
 # Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
+DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; the same default as the request model
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
 LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
 MAX_REWARDS = 8
@@ -167,8 +168,8 @@ _POWER_OF_TEN = _re.compile(
 # What makes the power only part of a larger expression: 2 - 10^3, \sqrt{2} \times 10^3, \frac{1}{10^3}, 1{,}200.
 _INSIDE_EXPRESSION = _re.compile(
     r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div)|\}\s*\{|\{,\}"
-    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\}))?)"
-    rf"{_TEX_SPACE}(?:\\left)?[({{]?{_TEX_SPACE}$"
+    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
+    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*$"
 )
 
 
@@ -289,7 +290,7 @@ def _exact_match(spec: dict) -> Callable:
 
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
-    tolerance = float(spec.get("tolerance", 1e-6) or 0.0)
+    tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
 
     def reward(
         prompts = None,
@@ -308,11 +309,11 @@ def _numeric_match(spec: dict) -> Callable:
                 scores.append(0.0)
                 continue
             limit = tolerance
-            # An absolute tolerance above 1.6 \times 10^{-19} would accept 0 and any other tiny value.
-            if 0 < abs(want) <= tolerance and (
+            # The default would accept 0 for 1.6 \times 10^{-19}. A wider tolerance is a choice: keep it absolute.
+            if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
                 _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
             ):
-                limit = tolerance * min(1.0, abs(want))
+                limit = tolerance * abs(want)
             scores.append(1.0 if abs(got - want) <= limit else 0.0)
         return scores
 
