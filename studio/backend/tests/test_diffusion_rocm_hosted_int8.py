@@ -157,8 +157,8 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
     [
         (FLUX3, "gfx1151", True),
         (FLUX3, "gfx1100", False),
-        (FLUX3, "gfx1200", False),
-        (FLUX3, "gfx1201", False),
+        (FLUX3, "gfx1200", True),
+        (FLUX3, "gfx1201", True),
         (FLUX3, "gfx1101", False),
         (FLUX3, "", False),
         (QWEN21, "gfx1151", True),
@@ -167,6 +167,8 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
         (QWEN21, "gfx1201", True),
         (QWEN21, "gfx1101", False),
         (QWEN21, "", False),
+        (ZIMAGE, "gfx1151", True),
+        (ZIMAGE, "gfx1201", False),
     ],
 )
 def test_only_measured_archs_read_the_hosted_file(monkeypatch, pair, arch, engaged):
@@ -358,8 +360,10 @@ def test_planner_seeds_auto_where_auto_picks_w8a8_on_gfx1151(planner_host):
     assert planner.calls == ["int8"]
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201"])
-def test_planner_keeps_auto_off_the_hosted_file_off_gfx1151(planner_host, monkeypatch, arch):
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101"])
+def test_planner_keeps_auto_off_the_hosted_file_on_unmeasured_archs(
+    planner_host, monkeypatch, arch
+):
     _host(monkeypatch, rocm = True, arch = arch)
     planner = _Planner(types.SimpleNamespace(offload_policy = OFFLOAD_NONE))
     assert _seed(planner, raw = None) is None

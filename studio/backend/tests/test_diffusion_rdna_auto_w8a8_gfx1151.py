@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein and Z-Image on gfx1151 only (rdna_auto_w8a8); Krea-2's row
-also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
+"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein (also RDNA4) and Z-Image on gfx1151 (rdna_auto_w8a8); Krea-2's
+row also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
 
 AMD CI measured the explicit int8 W8A8 build faster than AUTO's bf16 transformer on gfx1151 Linux and Windows for both
-families. Every other arch, every other family and every non-ROCm host must resolve exactly as before. CPU only:
+families; FLUX.3 Klein was also measured on the RX 9060 XT and R9700. Every other arch, every other family and every non-ROCm host must resolve exactly as before. CPU only:
 ROCm, the card's gfx arch and the kernel readiness are monkeypatched."""
 
 from __future__ import annotations
@@ -74,7 +74,13 @@ def test_family_names_are_normalised(monkeypatch, family):
 @pytest.mark.parametrize("family", NEW)
 def test_other_rocm_archs_keep_bf16_for_the_new_rows(monkeypatch, arch, family):
     _rocm(monkeypatch, arch = arch)
-    assert tq.rdna_auto_w8a8_reason(_target(), family) is None
+    # FLUX.3 Klein is measured on the RDNA4 cards too, on the compiled tier.
+    takes = family == "flux.3-klein" and arch in ("gfx1200", "gfx1201")
+    assert (tq.rdna_auto_w8a8_reason(_target(), family) is not None) is takes
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is takes
+    monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
+    monkeypatch.setattr(tq._sys, "platform", "win32")
+    assert tq.rdna_eager_w8a8_reason(_target(), family) is None
 
 
 def test_unreadable_arch_keeps_bf16(monkeypatch):
