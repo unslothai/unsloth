@@ -1029,6 +1029,8 @@ def _loop_gguf(
     kvs.append(s("inkling2_loop.loop.varying") + struct.pack("<I?", 7, False))
     tensors = []
     for il, layout in enumerate(layouts):
+        if layout is None:
+            continue
         ggml_type, rows = layout if isinstance(layout, tuple) else (layout, scale)
         tensors.append(
             s(f"blk.{il}.ffn_down_exps.weight")
@@ -1043,18 +1045,33 @@ def _loop_gguf(
 
 
 def _lone(path: str) -> tuple:
-    st = Path(path).stat()
-    return lc._gguf_lone_loop_layers(path, st.st_size, st.st_mtime_ns)
+    return lc._gguf_lone_loop_layers(lc._gguf_shard_stats(path))
 
 
 def test_lone_loop_layers_from_the_header(tmp_path):
-    # Blocks 1..3 loop. Block 0 shares block 2's layout but runs once, so block 2 stays the only looped one.
+    # Blocks 1..3 loop; block 0 shares block 2's layout but runs once.
     assert _lone(_loop_gguf(tmp_path / "a.gguf", (40, 16, 40, 16, 40))) == (2,)
     assert _lone(_loop_gguf(tmp_path / "b.gguf", (16, 40, 40, 40, 16))) == ()
     assert _lone(_loop_gguf(tmp_path / "c.gguf", (40, 40, 40, 40), count = 1)) == ()
     assert _lone(_loop_gguf(tmp_path / "d.gguf", (40, 16, 17, 18), count = 1)) == ()
     # Same type, another scale row length: another cache group.
     assert _lone(_loop_gguf(tmp_path / "e.gguf", (40, 40, (40, 64), 40))) == (2,)
+
+
+def test_lone_loop_layers_over_every_shard(tmp_path):
+    def split(name, first, second):
+        paths = [tmp_path / f"{name}-{i:05d}-of-00002.gguf" for i in (1, 2)]
+        for path, layouts in zip(paths, (first, second)):
+            _loop_gguf(path, layouts)
+        return paths
+
+    # None: the block is in the other shard. Shard 1 alone would say () for the first model and (1,) for the second.
+    paths = split("lone", (40, 40, 40, None), (None, None, None, 16))
+    assert _lone(str(paths[0])) == (3,)
+    assert _lone(str(split("even", (16, 40, None, None), (None, None, 40, 40))[0])) == ()
+    paths[1].unlink()
+    with pytest.raises(FileNotFoundError):
+        _lone(str(paths[0]))
 
 
 def test_looped_layer_alone_in_its_cache_group_turns_the_refill_off(tmp_path, monkeypatch):

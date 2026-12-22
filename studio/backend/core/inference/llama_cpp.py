@@ -14649,36 +14649,37 @@ _MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
 
 
 @functools.lru_cache(maxsize = 64)
-def _gguf_lone_loop_layers(path: str, _size: int, _mtime_ns: int) -> tuple:
-    """Looped layers whose expert tensors no other looped layer matches in type and shape: llama.cpp caches equal
-    layouts as one group, so each of these is the only looped layer of its group."""
+def _gguf_lone_loop_layers(shards: tuple) -> tuple:
+    """Looped layers whose expert layout no other looped layer has: llama.cpp caches equal layouts as one group.
+    ``shards``: (path, size, mtime_ns) of every file of the model."""
     from core.inference.offload_layout import _BLOCK_RE
 
     loop = dict.fromkeys(("start", "end", "count"), 0)
     layouts: dict = {}
-    with open(path, "rb") as f:
-        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
-            raise ValueError(f"not a GGUF v2+ file: {path}")
-        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
-        for _ in range(n_kv):
-            key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
-            vtype = struct.unpack("<I", f.read(4))[0]
-            name = key.removeprefix(f"{_LOOP_ARCH}.loop.")
-            if name != key and name in loop and vtype == 4:  # UINT32
-                loop[name] = struct.unpack("<I", f.read(4))[0]
-            else:
-                LlamaCppBackend._gguf_skip_value(f, vtype)
-        for _ in range(n_tensors):
-            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
-            n_dims = struct.unpack("<I", f.read(4))[0]
-            shape = f.read(8 * n_dims)
-            ggml_type, _offset = struct.unpack("<IQ", f.read(12))
-            block = _BLOCK_RE.match(name)
-            # The per-expert .scale rows count too: they are part of llama.cpp's group key.
-            if block and "_exps." in block.group(2):
-                layouts.setdefault(int(block.group(1)), set()).add(
-                    (block.group(2), ggml_type, shape)
-                )
+    for path, _size, _mtime_ns in shards:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+                raise ValueError(f"not a GGUF v2+ file: {path}")
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            for _ in range(n_kv):
+                key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+                vtype = struct.unpack("<I", f.read(4))[0]
+                name = key.removeprefix(f"{_LOOP_ARCH}.loop.")
+                if name != key and name in loop and vtype == 4:  # UINT32
+                    loop[name] = struct.unpack("<I", f.read(4))[0]
+                else:
+                    LlamaCppBackend._gguf_skip_value(f, vtype)
+            for _ in range(n_tensors):
+                name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+                n_dims = struct.unpack("<I", f.read(4))[0]
+                shape = f.read(8 * n_dims)
+                ggml_type, _offset = struct.unpack("<IQ", f.read(12))
+                block = _BLOCK_RE.match(name)
+                # The per-expert .scale rows are part of llama.cpp's group key too.
+                if block and "_exps." in block.group(2):
+                    layouts.setdefault(int(block.group(1)), set()).add(
+                        (block.group(2), ggml_type, shape)
+                    )
     if loop["count"] < 2:
         return ()
     looped = {
@@ -14688,14 +14689,19 @@ def _gguf_lone_loop_layers(path: str, _size: int, _mtime_ns: int) -> tuple:
     return tuple(il for il, layout in looped.items() if seen.count(layout) == 1)
 
 
+def _gguf_shard_stats(model: str) -> tuple:
+    from core.inference.offload_layout import split_shard_paths
+    stats = ((path, os.stat(path)) for path in split_shard_paths(model) or [model])
+    return tuple((path, st.st_size, st.st_mtime_ns) for path, st in stats)
+
+
 def _moe_cache_lone_loop_layer(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if not _moe_cache_on(cmd, env):
         return False
     model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
     if not model:
         return False
-    st = os.stat(model)
-    return bool(_gguf_lone_loop_layers(str(model), st.st_size, st.st_mtime_ns))
+    return bool(_gguf_lone_loop_layers(_gguf_shard_stats(str(model))))
 
 
 def _cpu_runs_weight_types(
@@ -15158,9 +15164,8 @@ _PIN_OPT_INS = (
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_MXFP4}),
     ),
-    # Not a speed switch: up to r14.2 a looped layer that is alone in its expert cache group reads the slot table from
-    # before the prompt refilled the cache, so its second and third pass use other experts' weights. No refill, no
-    # stale table. The cache itself stays on, and builds with the fix keep the refill.
+    # Correctness, not speed: up to r14.2 the later passes of a looped layer alone in its cache group read the slot
+    # table from before the end-of-prompt refill, so they use other experts' weights.
     _PinOptIn(
         "LLAMA_MOE_CACHE_SEED",
         "UNSLOTH_INKLING_CACHE_REFILL_GUARD",
