@@ -390,6 +390,7 @@ class ReplicaPool:
     ``_start_replica(state, ordinal, mmap)`` and ``_stop_server(server)``."""
 
     LOG_NAME = "sd_cpp.replicas"
+    _splits: Any = ()
 
     def __init__(self, owner: Any, state: Any, plan: ReplicaLoadPlan, token: int) -> None:
         self._owner = owner
@@ -561,8 +562,7 @@ class ReplicaPool:
         """``_Split.progress`` of the caller's own split request, else of the oldest one; None without any."""
         from utils.account_context import current_account_id
 
-        with self._cond:
-            splits = list(self._splits)
+        splits = list(self._splits)  # no lock: a progress poll never waits for the line
         if not splits:
             return None
         account = current_account_id()
@@ -624,7 +624,7 @@ class ReplicaPool:
 
     def has_waiting(self) -> bool:
         """Lock-free check for progress and liveness probes."""
-        return bool(getattr(self, "_waiting_cancels", None) or getattr(self, "_splits", None))
+        return bool(getattr(self, "_waiting_cancels", None) or self._splits)
 
     def has_waiting_account(self, account_id: str) -> bool:
         with self._cond:
@@ -640,7 +640,7 @@ class ReplicaPool:
     def _cancels_locked(self) -> list[tuple[threading.Event, Optional[str]]]:
         """(cancel event, account) of every waiting request and every split one, also between two of its parts."""
         waiting = getattr(self, "_waiting_cancels", None) or {}
-        return [*waiting.items(), *((s.stop, s.account) for s in getattr(self, "_splits", ()))]
+        return [*waiting.items(), *((s.stop, s.account) for s in self._splits)]
 
     def cancel_waiting(self, expected_account: Optional[str] = None) -> bool:
         with self._cond:
