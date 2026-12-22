@@ -6828,6 +6828,7 @@ def _spec_draft_sampling_flags(
 # On Metal each extra token the target checks costs real time, so an unsure draft is a loss. M5 Max, UD-Q4_K_XL,
 # depth 3, temperature 0, 0.5 vs no cut, short / 16K / chat decode: Qwen4-35B-A3B 1.10x / 1.12x / 1.03x,
 # Gemma-4-26B-A4B 1.13x / 1.06x / 1.02x, Qwen3.5-9B 1.04x / 1.04x / 1.00x; prompt speed equal.
+# At each model's chat temperature: 1.05x / 1.07x / 1.00x, 1.06x / 1.08x / 1.01x, 1.02x / 1.02x / 0.98x.
 _METAL_MTP_P_MIN = "0.5"
 _METAL_MTP_P_MIN_ENV = "UNSLOTH_METAL_MTP_P_MIN"  # 0 / off drops the cut
 _SPEC_DRAFT_LENGTH_FLAGS = frozenset(
