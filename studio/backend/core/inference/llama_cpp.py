@@ -665,6 +665,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -8958,17 +8959,17 @@ def _mmproj_q8_mode(mode: str) -> bool:
 
 def _mmproj_drafter_kind(
     *,
-    auto_drafter: bool,
+    studio_drafter: bool,
     effective: Optional[str],
     draft_file: bool,
     embedded_mtp: bool,
     mla: bool,
     fast_mla: bool,
 ) -> Optional[str]:
-    """The Auto drafter the projector may give way to, named as the planner's drop rule names it:
+    """The drafter the projector may give way to:
     a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
-    only for a small context trim. None: no Auto drafter (or an MLA head Auto does not keep)."""
-    if not auto_drafter:
+    only for a small context trim."""
+    if not studio_drafter:
         return None
     if effective == "dspark":
         return "DSpark drafter"
@@ -9863,7 +9864,12 @@ def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) ->
     return _FIT_REFUSED_AT_CTX_MARKER in (output or "")
 
 
-def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
+def _halved_ctx_after_oom(
+    cmd: Sequence[str],
+    output: str,
+    is_memory_failure,
+    floor: int = _CTX_HALVE_FLOOR,
+) -> Optional[int]:
     """Half the -c after a memory or fit-refusal failure; callers pass only Studio-chosen contexts."""
     if "-c" not in cmd:
         return None
@@ -9876,7 +9882,7 @@ def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) ->
     except (IndexError, ValueError):
         return None
     half = (ctx // 2) // 256 * 256
-    return half if half >= _CTX_HALVE_FLOOR else None
+    return half if half >= floor else None
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -16346,6 +16352,7 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
+_LISTED_ROCM_FREE_TIMEOUT_S = 10.0
 # WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
 _WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
 _WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
@@ -17601,6 +17608,7 @@ class LlamaCppBackend:
         self._mmproj_projector_type: Optional[str] = None
         # Image tokens per (width, height) as llama-server counts them; None once it can't say.
         self._image_token_counts: Optional[dict] = {}
+        self._clip_token_counts: dict = {}
         # clip.has_vision_encoder, set at load; True keeps an undeclared projector capable.
         self._mmproj_accepts_image: bool = True
         # Set in _kill_process (monotonic); load_model reads it to decide whether to wait for VRAM reclaim.
@@ -17854,6 +17862,21 @@ class LlamaCppBackend:
         return counts[(width, height)]
 
     def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        return self._clip_tokens(
+            {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        )
+
+    def video_tokens(self, video_b64: str) -> Optional[int]:
+        return self._clip_tokens({"type": "input_video", "input_video": {"data": video_b64}})
+
+    def _clip_tokens(self, clip: dict) -> Optional[int]:
+        """Cached per load: counting decodes the whole clip, and each turn resends it."""
+        counts = self._clip_token_counts
+        media = clip[clip["type"]]
+        key = (media.get("format"), hashlib.sha256(media["data"].encode()).digest())
+        if key in counts:
+            return counts[key]
+
         def tokens(client, content) -> Optional[int]:
             reply = client.post(
                 f"{self.base_url}/v1/chat/completions/input_tokens",
@@ -17862,8 +17885,7 @@ class LlamaCppBackend:
             count = reply.json().get("input_tokens") if reply.status_code == 200 else None
             return count if type(count) is int else None
 
-        text = {"type": "text", "text": "audio"}
-        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        text = {"type": "text", "text": "clip"}
         try:
             with httpx.Client(
                 timeout = 30,
@@ -17874,9 +17896,12 @@ class LlamaCppBackend:
                 base = tokens(client, [text])
                 count = tokens(client, [text, clip]) if base is not None else None
         except Exception as exc:  # noqa: BLE001
-            logger.debug("audio token count failed: %s", exc)
+            logger.debug("%s token count failed: %s", clip["type"], exc)
             return None
-        return None if count is None or count <= base else count - base
+        if count is None or count <= base:
+            return None
+        counts[key] = count - base
+        return counts[key]
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
@@ -18384,12 +18409,19 @@ class LlamaCppBackend:
     def reasoning_always_on(self) -> bool:
         return self._reasoning_always_on
 
-    def _answer_stops(self, stop, enable_thinking) -> Optional[AnswerStops]:
+    def _answer_stops(self, stop, enable_thinking, reasoning_kw) -> Optional[AnswerStops]:
         """Stops this reply applies to its answer itself: llama-server would also match them in reasoning."""
         if not stop or not self._supports_reasoning:
             return None
         if enable_thinking is False and not self._reasoning_always_on:
-            return None
+            # gpt-oss renders an effort of "none" and still thinks: off needs a level the template names.
+            if self._reasoning_style != "reasoning_effort" or (
+                reasoning_effort_is_off((reasoning_kw or {}).get("reasoning_effort"))
+                and _extract_reasoning_effort_levels(
+                    _rendered_chat_template(self) or "", ("none", *_TEMPLATE_OFF_EFFORT_ALIASES)
+                )
+            ):
+                return None
         return AnswerStops(stop)
 
     @property
@@ -22171,7 +22203,9 @@ class LlamaCppBackend:
 
     @staticmethod
     def _run_list_device_rows(
-        binary: str, env: Optional[Mapping[str, str]] = None
+        binary: str,
+        env: Optional[Mapping[str, str]] = None,
+        timeout: float = 30,
     ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
@@ -22197,7 +22231,7 @@ class LlamaCppBackend:
                 capture_output = True,
                 encoding = "utf-8",
                 errors = "replace",
-                timeout = 30,
+                timeout = timeout,
                 env = utf8_child_env(probe_env),
                 **_windows_hidden_subprocess_kwargs(),
             )
@@ -27688,6 +27722,123 @@ class LlamaCppBackend:
         carve_out_free_mib = max(0, carve_out - used) / (1024 * 1024)
         shared_mib = int(rows[0][1]) + _IGPU_HOST_RESERVE_MIB - carve_out_free_mib
         return float(min(_IGPU_PAGED_FIT_HEADROOM_MIB, max(0, math.ceil(shared_mib))))
+
+    # (key, monotonic time, residency generation, MiB)
+    _LISTED_ROCM_FREE: Optional[tuple[tuple, float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _listed_rocm_free_mib(binary: str, env: Optional[Mapping[str, str]]) -> Optional[int]:
+        """Free MiB llama.cpp reads for the one ROCm device this child lists, or None. PyTorch ships its
+        own HIP runtime, whose reading differs (78470 against 100303 MiB on one gfx1151)."""
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        source = os.environ if env is None else env
+        key = (
+            LlamaCppBackend._binary_stamp(_resolve_llama_binary(binary)),
+            str(binary),
+            tuple(source.get(name) for name in _DEVICE_VISIBILITY_ENV),
+        )
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._LISTED_ROCM_FREE
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[0] == key
+            and cached[2] == generation
+            and time.monotonic() - cached[1] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[3]
+        rows = LlamaCppBackend._run_list_device_rows(
+            binary, env, timeout = _LISTED_ROCM_FREE_TIMEOUT_S
+        )
+        free = None
+        if rows and len(rows) == 1 and _LISTED_ROCM_ID_RE.match(rows[0][0]):
+            memory = _LISTED_DEVICE_MEMORY_RE.match(rows[0][1])
+            if memory and int(memory.group(3)) > 0:
+                free = int(memory.group(3))
+        LlamaCppBackend._LISTED_ROCM_FREE = (key, time.monotonic(), generation, free)
+        return free
+
+    @staticmethod
+    def _rocm_apu_unbacked_free_mib(
+        gpu_ids: Iterable[int],
+        binary: str,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> tuple[int, Optional[int]]:
+        """(unbacked, backed) MiB of the free memory llama.cpp reads on a lone Windows ROCm APU, by RAM
+        plus the unused carve-out (PAL adds the WDDM shared heap, #18316) and by the HIP shared cap;
+        (0, None) elsewhere, under managed memory, or when unreadable."""
+        ids = list(gpu_ids or ())
+        if sys.platform != "win32" or len(ids) != 1:
+            return 0, None
+        if LlamaCppBackend._managed_allocation_requested():
+            return 0, None
+        idx = ids[0]
+        if idx not in LlamaCppBackend._rocm_unified_memory_gpu_ids():
+            return 0, None
+        try:
+            free_mib = LlamaCppBackend._listed_rocm_free_mib(binary, env)
+        except Exception as e:  # noqa: BLE001 -- unreadable: leave the margin as it was
+            logger.debug("Could not read the APU's free memory from llama.cpp: %s", e)
+            free_mib = None
+        if free_mib is None:
+            return 0, None
+        avail = LlamaCppBackend._available_system_memory_mib()
+        carve_out_mib = LlamaCppBackend._windows_apu_carve_out_free_mib()
+        limits = [LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()]
+        # Unknown carve-out is not zero: a 96 GiB one would push every layer off the GPU.
+        if avail is not None and carve_out_mib is not None:
+            limits.append(avail + carve_out_mib)
+        elif avail is not None and free_mib > avail:
+            logger.info(
+                f"ROCm device {idx} reports {free_mib}MiB free over {avail}MiB of RAM, but its "
+                "unused carve-out is unreadable (more than one AMD or Intel adapter, or no GPU "
+                "memory counters?); not limiting --fit-target by RAM"
+            )
+        limits = [v for v in limits if v is not None]
+        if not limits:
+            return 0, None
+        backed_mib = min(free_mib, *limits)
+        unbacked = free_mib - backed_mib
+        if unbacked:
+            logger.info(
+                f"ROCm device {idx} reports {free_mib}MiB free, but Windows can back only "
+                f"{backed_mib}MiB of it; raising --fit-target by {unbacked}MiB"
+            )
+        return unbacked, backed_mib
+
+    @staticmethod
+    def _paged_fit_headroom_with_lift(
+        argv: Iterable[str],
+        env: Optional[Mapping[str, str]],
+        user_args: Optional[Iterable[str]],
+        rows: list,
+        headroom_mib: float,
+        *,
+        binary: str,
+        is_vulkan_backend: bool,
+    ) -> tuple[list[str], float]:
+        """``_paged_fit_headroom_flags`` plus the APU's unbacked MiB, and the headroom used.
+        llama-server is asked only when a margin is going on."""
+        flag = lambda mib: LlamaCppBackend._paged_fit_headroom_flags(
+            argv, env, user_args, gpu_count = len(rows), headroom_mib = mib
+        )
+        flags = flag(headroom_mib)
+        managed = "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in (env or {})
+        if flags and not is_vulkan_backend and not managed:
+            unbacked, backed = LlamaCppBackend._rocm_apu_unbacked_free_mib(
+                [row[0] for row in rows], binary, env
+            )
+            if backed is not None:
+                # A target at or above the backed memory makes the fitter offload no layers at all,
+                # so the headroom takes at most half of what the margin already there leaves.
+                margin = _single_device_fit_margin(argv, None)
+                base = _LLAMA_FIT_TARGET_DEFAULT_MIB if margin is None else margin
+                headroom_mib = min(headroom_mib, max(0, int(backed - base) // 2)) + unbacked
+                flags = flag(headroom_mib)
+        return flags, headroom_mib
 
     @staticmethod
     def _igpu_dedicated_used_bytes() -> Optional[int]:
@@ -39546,8 +39697,7 @@ class LlamaCppBackend:
                                 )
                         # Never for a user --mmproj.
                         _mm_drafter_floor_fetch = bool(
-                            _spec_canon == "auto"
-                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
+                            (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                         )
@@ -39595,7 +39745,6 @@ class LlamaCppBackend:
                             is_vision
                             and mmproj_path
                             and model_path
-                            and _spec_canon == "auto"
                             and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and not extra_args_disable_mmproj(extra_args)
@@ -42328,14 +42477,9 @@ class LlamaCppBackend:
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                        # Drafter floor: move the projector only when that turns a dropped Auto drafter into a kept one.
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
-                            auto_drafter = bool(
-                                _mm_mtp_on_gpu
-                                and _auto_studio_mtp
-                                and _spec_canon_requested == "auto"
-                            ),
+                            studio_drafter = bool(_mm_mtp_on_gpu and _auto_studio_mtp),
                             effective = _mtp_effective,
                             draft_file = bool(mtp_draft_path),
                             embedded_mtp = bool(_engaged_is_mtp and self._nextn_predict_layers),
@@ -42415,9 +42559,7 @@ class LlamaCppBackend:
                                         hi = mid - 1
                                 return lo * 256
 
-                            # The planner also keeps a drafter by dropping default slots at the
-                            # lightest KV step type (_slot_ctx_reach); mirror it, else the projector
-                            # moves for a drafter the stock plan already keeps.
+                            # Mirror _slot_ctx_reach's lightest-KV slot rescue, else the projector moves for a drafter the stock plan keeps.
                             _mm_step_type = (
                                 _KV_STEP_TYPES[-1]
                                 if (
@@ -42431,7 +42573,8 @@ class LlamaCppBackend:
                                 else None
                             )
                             _mm_slots_reducible = (
-                                n_parallel > 1
+                                _spec_canon_requested == "auto"
+                                and n_parallel > 1
                                 and intent.n_parallel_from_default
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             )
@@ -42483,7 +42626,7 @@ class LlamaCppBackend:
                                     logger.info(
                                         "Auto: using the smaller vision projector %s (%.1f GB) instead "
                                         "of %s (%.1f GB) so the %s fits beside it (%s=0 keeps the "
-                                        "stock projector and drops the drafter).",
+                                        "stock projector).",
                                         Path(_mm_q8).name,
                                         _mm_q8_bytes / 1e9,
                                         Path(launch_mmproj_path).name,
@@ -42494,7 +42637,7 @@ class LlamaCppBackend:
                                     model_size += _mm_q8_bytes - mmproj_size
                                     mmproj_size = _mm_q8_bytes
                                     launch_mmproj_path = _mm_q8
-                                else:
+                                elif _spec_canon_requested == "auto":
                                     logger.info(
                                         "Auto: the vision projector leaves no room for the %s; "
                                         "running the projector on the CPU instead to keep the "
@@ -42592,7 +42735,8 @@ class LlamaCppBackend:
                                             _cb = self._mmproj_vram_bytes(_cand)
                                             if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
                                                 return (_cand, "gpu")
-                                        return (_orig or _p, "cpu")
+                                        if _spec_canon_requested == "auto":
+                                            return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
                                 # A helper the plan without the chain never built: not comparable.
@@ -49663,6 +49807,7 @@ class LlamaCppBackend:
                 )
                 self._mmproj_projector_type = None
                 self._image_token_counts = {}
+                self._clip_token_counts = {}
                 if launch_mmproj_path or os.path.isfile(_mmproj_probe):
                     try:
                         from utils.models.gguf_metadata import (
@@ -52724,9 +52869,29 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 _paged_headroom = []
+                _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
+
+                def _launch_fit_headroom(argv: list) -> list:
+                    nonlocal _paged_headroom_mib, _ctx_halve_floor
+                    planned_mib = _paged_headroom_mib
+                    flags, _paged_headroom_mib = self._paged_fit_headroom_with_lift(
+                        argv,
+                        env,
+                        extra_args,
+                        _reachable_gpus,
+                        _paged_headroom_mib,
+                        binary = argv[0],
+                        is_vulkan_backend = is_vulkan_backend,
+                    )
+                    if _paged_headroom_mib != planned_mib:
+                        # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                        _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
+                    _paged_headroom.extend(flags)
+                    return _paged_headroom
+
                 cmd, _pageable_note = self._page_an_oversized_unmapped_load(
                     cmd,
                     env,
@@ -52735,16 +52900,7 @@ class LlamaCppBackend:
                     lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                         model_path, server_caps, argv, env
                     ),
-                    fit_headroom_flags = lambda argv: _paged_headroom.extend(
-                        self._paged_fit_headroom_flags(
-                            argv,
-                            env,
-                            extra_args,
-                            gpu_count = len(_reachable_gpus),
-                            headroom_mib = _paged_headroom_mib,
-                        )
-                    )
-                    or _paged_headroom,
+                    fit_headroom_flags = _launch_fit_headroom,
                 )
                 _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                     _fit_target_margins_by_idx,
@@ -54507,6 +54663,7 @@ class LlamaCppBackend:
                                 run_cmd,
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_gpu_memory_start_failure,
+                                _ctx_halve_floor,
                             )
                             if (
                                 _studio_chose_ctx
@@ -55390,6 +55547,25 @@ class LlamaCppBackend:
                         _retry_headroom_mib = self._paged_fit_headroom_mib(
                             _retry_rows, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                         )
+
+                        def _retry_fit_headroom(argv: list) -> list:
+                            nonlocal _retry_headroom_mib, _ctx_halve_floor
+                            planned_mib = _retry_headroom_mib
+                            flags, _retry_headroom_mib = self._paged_fit_headroom_with_lift(
+                                argv,
+                                env,
+                                extra_args,
+                                _retry_rows,
+                                _retry_headroom_mib,
+                                binary = argv[0],
+                                is_vulkan_backend = is_vulkan_backend,
+                            )
+                            if _retry_headroom_mib != planned_mib:
+                                # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                                _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
+                            _retry_headroom.extend(flags)
+                            return _retry_headroom
+
                         cmd, _retry_pageable_note = self._page_an_oversized_unmapped_load(
                             cmd,
                             env,
@@ -55398,16 +55574,7 @@ class LlamaCppBackend:
                             lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                                 model_path, server_caps, argv, env
                             ),
-                            fit_headroom_flags = lambda argv: _retry_headroom.extend(
-                                self._paged_fit_headroom_flags(
-                                    argv,
-                                    env,
-                                    extra_args,
-                                    gpu_count = len(_retry_rows),
-                                    headroom_mib = _retry_headroom_mib,
-                                )
-                            )
-                            or _retry_headroom,
+                            fit_headroom_flags = _retry_fit_headroom,
                         )
                         _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                             _fit_target_margins_by_idx,
@@ -61925,7 +62092,7 @@ class LlamaCppBackend:
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
-        answer_stops = self._answer_stops(stop, enable_thinking)
+        answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
         if answer_stops is not None:
             # Live timings price the reply if the stop closes the stream before the usage chunk.
             payload["timings_per_token"] = True
@@ -63612,7 +63779,7 @@ class LlamaCppBackend:
             if _continuation_max_tokens is not None:
                 payload["max_tokens"] = _continuation_max_tokens
                 _continuation_max_tokens = None
-            answer_stops = self._answer_stops(stop, enable_thinking)
+            answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
             if answer_stops is not None:
                 payload["timings_per_token"] = True
             elif stop:
@@ -65435,6 +65602,8 @@ class LlamaCppBackend:
                     start_event = decision.tool_start_event()
                     start_event["approval_id"] = approval_id
                     start_event["awaiting_confirmation"] = needs_confirm
+                    if connection:
+                        start_event["mcp_connection"] = connection_token(connection)
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
                     if needs_confirm:
@@ -65922,13 +66091,13 @@ class LlamaCppBackend:
                                             client_tool_names,
                                         )
                                     _pending = list(tool_calls or [])[_call_index + 1 :]
-                                    _pending_msgs = [
-                                        {
-                                            "role": "assistant",
-                                            "content": json.dumps(_call, default = str),
-                                        }
-                                        for _call in _pending
-                                    ]
+                                    # One message: llama-server refuses two trailing assistant turns.
+                                    _pending_msgs = []
+                                    if _pending:
+                                        _calls = json.dumps(_pending, default = str)
+                                        _pending_msgs.append(
+                                            {"role": "assistant", "content": _calls}
+                                        )
                                     # reserve the notice before sharing space among retained results.
                                     if _over_cap:
                                         _pending_msgs.append(
@@ -66698,7 +66867,7 @@ class LlamaCppBackend:
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
         stream_payload["max_tokens"] = _final_max_tokens
-        answer_stops = self._answer_stops(stop, enable_thinking)
+        answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
         if answer_stops is not None:
             stream_payload["timings_per_token"] = True
         elif stop:

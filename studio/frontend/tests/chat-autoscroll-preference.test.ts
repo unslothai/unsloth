@@ -119,15 +119,40 @@ test("the hold outlives runEnd briefly, so the last chunk still parks", () => {
 
 test("turning auto-scroll on mid-run releases a park", () => {
   const park = body("const parkIfHeld = (): boolean => {");
-  assert.match(park, /detach\(\);\s*parked = true;/);
+  assert.match(park, /detach\(\);\s*parkedRef\.current = true;/);
   const at = HOOK.indexOf("useChatPreferencesStore.subscribe(");
   assert.notEqual(at, -1);
   const listener = HOOK.slice(at, HOOK.indexOf("\n      );", at));
-  assert.match(listener, /!parked \|\|/);
+  assert.match(listener, /!parkedRef\.current \|\|/);
   assert.match(listener, /prev\.autoScrollWhileGenerating/);
   assert.match(
     listener,
     /userDetachedRef\.current = false;\s*extendFollow\(\);/,
   );
   assert.match(HOOK, /unsubscribePreferences\(\);/);
+});
+
+test("a run Unsloth starts by itself leaves a reader who scrolled up in place", () => {
+  const at = HOOK.indexOf('useAuiEvent("thread.runStart"');
+  const runStart = HOOK.slice(at, HOOK.indexOf("\n  });", at));
+  assert.match(
+    runStart,
+    /if \(\s*userDetachedRef\.current &&\s*!parkedRef\.current &&\s*isAutomaticRunStart\([^;]*\{[^}]*return;\s*\}[\s\S]*pinToBottom\("instant"\);/,
+  );
+});
+
+test("queued prompts, auto-continue and group speakers count as started by Unsloth", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(
+    thread,
+    /if \(automatic\) markAutomaticRunStart\(state\.id\);\s*const appendResult = thread\.append\(/,
+  );
+  assert.match(
+    thread,
+    /recordAutoContinue\(parentId\);\s*markAutomaticRunStart\([\s\S]*?startContinuation\(\)/,
+  );
+  assert.match(
+    readSrc("features/characters/chat/group-round-controller.tsx"),
+    /markAutomaticRunStart\([^;]*;\s*ask\(next, name\);/,
+  );
 });

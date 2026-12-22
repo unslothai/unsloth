@@ -21,6 +21,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("dflash_ngram_chain_plan")
+
 CHAIN = "ngram-mod,dflash:7+md"
 ALONE = "dflash:7+md"
 _TIGHT_CUT = 0.01  # below the 2.5% the chain costs on the cuda-linux 24 GB plan

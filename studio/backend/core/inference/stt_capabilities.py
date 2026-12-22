@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import re
 from typing import Optional
+from urllib.parse import unquote
 
 from core.inference.stt_details import ALWAYS_TIMESTAMPED, ON_REQUEST_TIMESTAMPS
 from loggers import get_logger
@@ -100,6 +102,15 @@ def max_seconds_for(engine: Optional[str]) -> int:
 def accent_prompt(accent: Optional[str]) -> Optional[str]:
     accent = " ".join(str(accent or "").split())
     return f"Speaker accent: {accent}." if accent else None
+
+
+# Special tokens would close the system turn the words are placed in.
+_VOCABULARY_STRIP = re.compile(r"<\|.*?\|>|<\||\|>|[\x00-\x1f]")
+
+
+def vocabulary_prompt(header: Optional[str]) -> Optional[str]:
+    words = " ".join(_VOCABULARY_STRIP.sub(" ", unquote(header or "")).split())
+    return f"Vocabulary: {words}." if words else None
 
 
 def takes_accent_hint(engine: Optional[str]) -> bool:
