@@ -616,7 +616,6 @@ APP_LIMITS = pytest.mark.parametrize(
 
 def _config_for_both_sources():
     from routes.research_runs import CreateResearchRun, _sanitize_config
-
     return _sanitize_config(
         CreateResearchRun(
             threadId = "thread-1",
