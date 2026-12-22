@@ -298,6 +298,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
   providerModelSupportsStudioTools,
+  remoteToolsRefusalConnection,
 } from "@/features/chat/external-providers";
 import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
@@ -540,6 +541,7 @@ import {
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
+  Settings01Icon,
   Scroll01Icon,
   Telescope02Icon,
   UndoIcon,
@@ -8510,10 +8512,30 @@ const MessageError: FC = () => {
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
+  const error = useAuiState(({ message }) =>
+    message.status?.type === "incomplete" ? String(message.status.error ?? "") : "",
+  );
+  const refusedBy = useExternalProvidersStore((s) =>
+    remoteToolsRefusalConnection(error, s.providers),
+  );
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
         <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
+        {refusedBy && (
+          <button
+            type="button"
+            onClick={() =>
+              useSettingsDialogStore
+                .getState()
+                .openConnectionSettings(refusedBy, "connections-remote-tools")
+            }
+            className="btn-fill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+            {t("settings.general.rag.openSettings")}
+          </button>
+        )}
         {!researchRunId && !researchActive && (
           <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button

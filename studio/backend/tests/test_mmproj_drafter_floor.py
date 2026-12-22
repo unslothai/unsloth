@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
         sys.path.insert(0, _p)
 
 import core.inference.llama_cpp as lc  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("mmproj_drafter_floor")
 
 SWITCH = lc._MMPROJ_DRAFTER_FLOOR_ENV
 BF16 = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
@@ -152,6 +155,21 @@ def muse_plans(tmp_path_factory):
             os.path.basename(t) if os.sep in t else t for t in H.normalize(row["argv"], None)
         )
 
+    out = {}
+    # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+    _prev_env = os.environ.get("LAUNCH_PLAN_ENV")
+    os.environ["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
+    try:
+        out = _muse_plans(H, argv, tmp_path_factory)
+    finally:
+        if _prev_env is None:
+            os.environ.pop("LAUNCH_PLAN_ENV", None)
+        else:
+            os.environ["LAUNCH_PLAN_ENV"] = _prev_env
+    return out
+
+
+def _muse_plans(H, argv, tmp_path_factory):
     out = {}
     for only in (
         "muse_glimmer_q4kxl|v24|g4|r64",
