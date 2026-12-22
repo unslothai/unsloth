@@ -3988,6 +3988,10 @@ export const de = {
       turnNavigationDescription: "Zeigt deine Eingaben als Leiste am linken Rand langer Chats. Zeige auf eine Runde für eine Vorschau, klicke, um hinzuspringen, und setze Lesezeichen, um Runden wiederzufinden.",
       composerPosition: "Position des Eingabefelds",
       composerPositionDescription: "Wo das Eingabefeld beim Start eines neuen Chats sitzt, vom oberen Seitenrand bis ganz nach unten.",
+      temporaryByDefault: "Neue Chats als temporär starten",
+      temporaryByDefaultDescription: "Neue Chats erscheinen erst im Verlauf, wenn du sie speicherst.",
+      temporaryByDefaultHint:
+        "Gilt für „Neuer Chat“ und beim Öffnen von Unsloth. Chats in einem Projekt oder Seitenleistenbereich und Chats mit einem Charakter werden weiterhin gespeichert. Für einen einzelnen Chat schaltest du es oben über die Schaltfläche für temporäre Chats aus.",
       projectAttachments: "Dateien projektweit teilen",
       projectAttachmentsDescription:
         "Stellt neue Chat-Anhänge allen Chats im Projekt zur Verfügung.",

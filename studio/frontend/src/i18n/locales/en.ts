@@ -3961,6 +3961,10 @@ export const en = {
       turnNavigationDescription: "Show your prompts as a rail at the left edge of long chats. Hover to preview a turn, click to jump to it, and bookmark turns to find them again.",
       composerPosition: "Composer position",
       composerPositionDescription: "Where the composer sits when a new chat starts, from the top of the page down to the bottom.",
+      temporaryByDefault: "Start new chats as temporary",
+      temporaryByDefaultDescription: "Keep new chats out of your history until you save them.",
+      temporaryByDefaultHint:
+        "Applies to New chat and when Unsloth opens. Chats in a project or sidebar section, and chats with a character, are still saved. Turn it off for one chat with the temporary chat button at the top.",
       projectAttachments: "Share files across a project",
       projectAttachmentsDescription:
         "Make new chat attachments available to every chat in the project.",

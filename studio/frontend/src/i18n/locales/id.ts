@@ -4188,6 +4188,10 @@ export const id = {
       turnNavigationDescription: "Tampilkan prompt Anda sebagai bilah di tepi kiri chat panjang. Arahkan kursor untuk pratinjau giliran, klik untuk melompat ke sana, dan tandai giliran agar mudah ditemukan lagi.",
       composerPosition: "Posisi kolom pesan",
       composerPositionDescription: "Letak kolom pesan saat memulai chat baru, dari atas halaman hingga ke bawah.",
+      temporaryByDefault: "Mulai chat baru sebagai chat sementara",
+      temporaryByDefaultDescription: "Chat baru tidak masuk riwayat sampai Anda menyimpannya.",
+      temporaryByDefaultHint:
+        "Berlaku untuk Chat baru dan saat Unsloth dibuka. Chat di proyek atau bagian bilah samping, dan chat dengan karakter, tetap disimpan. Matikan untuk satu chat dengan tombol chat sementara di atas.",
       projectAttachments: "Bagikan file di seluruh proyek",
       projectAttachmentsDescription:
         "Jadikan lampiran chat baru tersedia untuk setiap chat dalam proyek.",

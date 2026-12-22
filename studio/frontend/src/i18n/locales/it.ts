@@ -3763,6 +3763,10 @@ export const it = {
       turnNavigationDescription: "Mostra i tuoi messaggi come una barra sul bordo sinistro delle chat lunghe. Passa sopra un turno per l’anteprima, fai clic per raggiungerlo e aggiungilo ai segnalibri per ritrovarlo.",
       composerPosition: "Posizione della casella di testo",
       composerPositionDescription: "Dove si trova la casella di testo quando inizi una nuova chat, dalla parte alta della pagina fino in fondo.",
+      temporaryByDefault: "Avvia le nuove chat come temporanee",
+      temporaryByDefaultDescription: "Le nuove chat restano fuori dalla cronologia finché non le salvi.",
+      temporaryByDefaultHint:
+        "Vale per Nuova chat e all’apertura di Unsloth. Le chat in un progetto o in una sezione della barra laterale, e le chat con un personaggio, vengono comunque salvate. Disattivalo per una singola chat con il pulsante della chat temporanea in alto.",
       projectAttachments: "Condividi i file nel progetto",
       projectAttachmentsDescription:
         "Rende i nuovi allegati disponibili in tutte le chat del progetto.",

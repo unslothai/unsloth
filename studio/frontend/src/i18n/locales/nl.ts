@@ -4228,6 +4228,10 @@ export const nl = {
       turnNavigationDescription: "Toont je berichten als een balk aan de linkerrand van lange chats. Wijs een beurt aan voor een voorbeeld, klik om erheen te gaan en zet bladwijzers om beurten terug te vinden.",
       composerPosition: "Positie van het invoerveld",
       composerPositionDescription: "Waar het invoerveld staat bij het starten van een nieuwe chat, van de bovenkant van de pagina tot onderaan.",
+      temporaryByDefault: "Nieuwe chats als tijdelijk starten",
+      temporaryByDefaultDescription: "Nieuwe chats komen pas in je geschiedenis als je ze opslaat.",
+      temporaryByDefaultHint:
+        "Geldt voor Nieuwe chat en bij het openen van Unsloth. Chats in een project of zijbalksectie en chats met een personage worden nog steeds opgeslagen. Zet het voor één chat uit met de knop voor tijdelijke chats bovenaan.",
       projectAttachments: "Bestanden delen binnen een project",
       projectAttachmentsDescription:
         "Nieuwe chatbijlagen beschikbaar maken voor elke chat in het project.",

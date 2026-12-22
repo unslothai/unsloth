@@ -312,6 +312,7 @@ export type {
   SidebarOrganizeBy,
 } from "./stores/sidebar-organization-store";
 export { useChatPreferencesStore } from "./stores/chat-preferences-store";
+export { newChatsStartTemporary } from "./utils/temporary-chat-default";
 export { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 export {
   SystemPromptEditorDialog,

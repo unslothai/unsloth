@@ -4014,6 +4014,10 @@ export const he = {
       turnNavigationDescription: "הצגת ההודעות שלך כפס בקצה השמאלי של צ׳אטים ארוכים. רחפו לתצוגה מקדימה של סבב, לחצו כדי לקפוץ אליו וסמנו סבבים כדי למצוא אותם שוב.",
       composerPosition: "מיקום תיבת הכתיבה",
       composerPositionDescription: "היכן תיבת הכתיבה מופיעה כשמתחילים צ'אט חדש, מראש הדף ועד תחתיתו.",
+      temporaryByDefault: "התחל צ'אטים חדשים כזמניים",
+      temporaryByDefaultDescription: "צ'אטים חדשים לא יופיעו בהיסטוריה עד שתשמור אותם.",
+      temporaryByDefaultHint:
+        "חל על צ'אט חדש ועל פתיחת Unsloth. צ'אטים בפרויקט או במקטע בסרגל הצד וצ'אטים עם דמות עדיין נשמרים. אפשר לכבות לצ'אט אחד בכפתור הצ'אט הזמני למעלה.",
       projectAttachments: "שתף קבצים בכל הפרויקט",
       projectAttachmentsDescription:
         "הפוך קבצים מצורפים חדשים לזמינים לכל צ'אט בפרויקט.",

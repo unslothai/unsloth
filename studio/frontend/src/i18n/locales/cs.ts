@@ -4204,6 +4204,10 @@ export const cs = {
       turnNavigationDescription: "Zobrazí vaše zprávy jako lištu u levého okraje dlouhých chatů. Najetím zobrazíte náhled kola, kliknutím na něj přejdete a záložkami si kola označíte.",
       composerPosition: "Umístění pole zprávy",
       composerPositionDescription: "Kde je pole zprávy při zahájení nového chatu, od horní části stránky až dolů.",
+      temporaryByDefault: "Začínat nové chaty jako dočasné",
+      temporaryByDefaultDescription: "Nové chaty se neobjeví v historii, dokud je neuložíte.",
+      temporaryByDefaultHint:
+        "Platí pro Nový chat a při otevření Unsloth. Chaty v projektu nebo sekci postranního panelu a chaty s postavou se ukládají dál. Pro jeden chat to vypnete tlačítkem dočasného chatu nahoře.",
       projectAttachments: "Sdílet soubory v rámci projektu",
       projectAttachmentsDescription:
         "Zpřístupnit nové přílohy chatu všem chatům v projektu.",

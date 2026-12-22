@@ -4104,6 +4104,10 @@ export const sv = {
       turnNavigationDescription: "Visar dina meddelanden som en list vid vänsterkanten i långa chattar. Hovra för att förhandsgranska en tur, klicka för att hoppa dit och bokmärk turer för att hitta dem igen.",
       composerPosition: "Inmatningsfältets placering",
       composerPositionDescription: "Var inmatningsfältet hamnar när en ny chatt startar, från sidans överkant ända ned till botten.",
+      temporaryByDefault: "Starta nya chattar som tillfälliga",
+      temporaryByDefaultDescription: "Nya chattar hamnar inte i historiken förrän du sparar dem.",
+      temporaryByDefaultHint:
+        "Gäller Ny chatt och när Unsloth öppnas. Chattar i ett projekt eller en sektion i sidofältet och chattar med en karaktär sparas fortfarande. Stäng av det för en enskild chatt med knappen för tillfällig chatt högst upp.",
       projectAttachments: "Dela filer i ett projekt",
       projectAttachmentsDescription:
         "Gör nya chattbilagor tillgängliga för alla chattar i projektet.",

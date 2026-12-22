@@ -3957,6 +3957,10 @@ export const ptBR = {
       turnNavigationDescription: "Mostra suas mensagens como uma barra na borda esquerda de chats longos. Passe o cursor para ver um turno, clique para ir até ele e marque turnos para encontrá-los depois.",
       composerPosition: "Posição da caixa de texto",
       composerPositionDescription: "Onde a caixa de texto fica ao começar uma nova conversa, do topo da página até embaixo.",
+      temporaryByDefault: "Iniciar novos chats como temporários",
+      temporaryByDefaultDescription: "Novos chats ficam fora do histórico até você salvá-los.",
+      temporaryByDefaultHint:
+        "Vale para Novo chat e ao abrir o Unsloth. Chats em um projeto ou seção da barra lateral, e chats com um personagem, continuam sendo salvos. Desative para um único chat com o botão de chat temporário no topo.",
       projectAttachments: "Compartilhar arquivos em todo o projeto",
       projectAttachmentsDescription:
         "Disponibiliza novos anexos para todos os chats do projeto.",

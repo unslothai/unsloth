@@ -192,9 +192,9 @@ test("New chat opens the default assistant, but never for a project or temporary
   const { readFileSync } = await import("node:fs");
   const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
   const root = read("app/routes/__root.tsx");
-  assert.match(root, /!projectId &&\s*!options\?\.incognito &&\s*newChatAsDefaultAssistant\(/);
+  assert.match(root, /!projectId &&\s*!incognito &&\s*newChatAsDefaultAssistant\(/);
   const sidebar = read("components/app-sidebar.tsx");
-  assert.match(sidebar, /if \(!\(!projectId && newChatAsDefaultAssistant\(/);
+  assert.match(sidebar, /if \(!\(!projectId && !incognito && newChatAsDefaultAssistant\(/);
   const helper = read("lib/default-assistant.ts");
   assert.match(helper, /void import\("@\/features\/characters\/actions"\)/);
   // The key the shell reads must stay the store's own.

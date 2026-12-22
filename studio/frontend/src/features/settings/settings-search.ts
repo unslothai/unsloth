@@ -179,6 +179,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.fitOnDeviceOnly",
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.currentDate.label",
+    "settings.chat.temporaryByDefault",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",

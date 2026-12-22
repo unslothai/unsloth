@@ -3912,6 +3912,10 @@ export const ja = {
       turnNavigationDescription: "長いチャットの左端に自分のメッセージをレールとして表示します。ホバーでプレビュー、クリックでそのターンへ移動し、ブックマークで後から見つけられます。",
       composerPosition: "入力欄の位置",
       composerPositionDescription: "新しいチャットを始めるときの入力欄の位置を、ページ上部から下部まで調整します。",
+      temporaryByDefault: "新しいチャットを一時チャットで開始",
+      temporaryByDefaultDescription: "新しいチャットは、保存するまで履歴に残りません。",
+      temporaryByDefaultHint:
+        "「新しいチャット」と Unsloth の起動時に適用されます。プロジェクトやサイドバーのセクション内のチャット、キャラクターとのチャットはこれまでどおり保存されます。1 つのチャットだけオフにするには、上部の一時チャットボタンを使います。",
       projectAttachments: "プロジェクト全体でファイルを共有",
       projectAttachmentsDescription:
         "新しく添付したファイルをプロジェクト内のすべてのチャットで利用できるようにします。",

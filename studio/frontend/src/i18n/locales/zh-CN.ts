@@ -3883,6 +3883,10 @@ export const zhCN = {
       turnNavigationDescription: "在长对话的左边缘以导轨形式显示你的消息。悬停可预览某一轮，点击可跳转，并可加书签以便再次找到。",
       composerPosition: "输入框位置",
       composerPositionDescription: "新聊天时输入框的位置，可从页面顶部调到底部。",
+      temporaryByDefault: "新聊天默认为临时聊天",
+      temporaryByDefaultDescription: "新聊天在你保存之前不会进入历史记录。",
+      temporaryByDefaultHint:
+        "适用于“新聊天”以及打开 Unsloth 时。项目或侧边栏分组中的聊天，以及与角色的聊天，仍会保存。可用顶部的临时聊天按钮为单个聊天关闭。",
       projectAttachments: "在项目内共享文件",
       projectAttachmentsDescription:
         "让项目内的所有聊天都能使用新添加的聊天附件。",

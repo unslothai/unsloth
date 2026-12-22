@@ -4019,6 +4019,10 @@ export const zhTW = {
       turnNavigationDescription: "在長對話的左側邊緣以導軌形式顯示你的訊息。懸停可預覽某一輪，點擊可跳轉，並可加書籤以便再次找到。",
       composerPosition: "輸入框位置",
       composerPositionDescription: "新聊天時輸入框的位置，可從頁面頂端調到底部。",
+      temporaryByDefault: "新聊天預設為臨時聊天",
+      temporaryByDefaultDescription: "新聊天在您儲存之前不會進入記錄。",
+      temporaryByDefaultHint:
+        "適用於「新聊天」以及開啟 Unsloth 時。專案或側邊欄區段中的聊天，以及與角色的聊天，仍會儲存。可用頂端的臨時聊天按鈕為單一聊天關閉。",
       projectAttachments: "在專案中共用檔案",
       projectAttachmentsDescription: "讓新的聊天附件可供專案中的每個聊天使用。",
       rememberParamsPerModel: "依模型記住設定",

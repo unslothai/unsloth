@@ -4186,6 +4186,10 @@ export const vi = {
       turnNavigationDescription: "Hiển thị tin nhắn của bạn thành một thanh ở mép trái các cuộc trò chuyện dài. Di chuột để xem trước, nhấp để chuyển đến lượt đó và đánh dấu để tìm lại.",
       composerPosition: "Vị trí khung soạn thảo",
       composerPositionDescription: "Vị trí của khung soạn thảo khi bắt đầu cuộc trò chuyện mới, từ đầu trang xuống tận cuối trang.",
+      temporaryByDefault: "Bắt đầu cuộc trò chuyện mới ở chế độ tạm thời",
+      temporaryByDefaultDescription: "Cuộc trò chuyện mới không vào lịch sử cho đến khi bạn lưu.",
+      temporaryByDefaultHint:
+        "Áp dụng cho Cuộc trò chuyện mới và khi mở Unsloth. Cuộc trò chuyện trong dự án hoặc mục ở thanh bên, và cuộc trò chuyện với nhân vật, vẫn được lưu. Tắt cho một cuộc trò chuyện bằng nút trò chuyện tạm thời ở trên cùng.",
       projectAttachments: "Chia sẻ tệp trong cả dự án",
       projectAttachmentsDescription:
         "Cho phép mọi cuộc trò chuyện trong dự án dùng các tệp đính kèm mới.",

@@ -4187,6 +4187,10 @@ export const tr = {
       turnNavigationDescription: "Uzun sohbetlerin sol kenarında mesajlarınızı bir şerit olarak gösterir. Önizlemek için üzerine gelin, gitmek için tıklayın ve yeniden bulmak için yer imi ekleyin.",
       composerPosition: "Yazma alanının konumu",
       composerPositionDescription: "Yeni bir sohbet başlarken yazma alanının nerede duracağı, sayfanın üstünden en altına kadar.",
+      temporaryByDefault: "Yeni sohbetleri geçici olarak başlat",
+      temporaryByDefaultDescription: "Yeni sohbetler, siz kaydedene kadar geçmişe eklenmez.",
+      temporaryByDefaultHint:
+        "Yeni sohbet için ve Unsloth açıldığında geçerlidir. Bir projedeki veya kenar çubuğu bölümündeki sohbetler ile karakter sohbetleri yine kaydedilir. Tek bir sohbet için üstteki geçici sohbet düğmesiyle kapatın.",
       projectAttachments: "Dosyaları proje genelinde paylaş",
       projectAttachmentsDescription:
         "Yeni sohbet eklerini projedeki her sohbet için kullanılabilir yapın.",

@@ -4226,6 +4226,10 @@ export const pl = {
       turnNavigationDescription: "Pokazuje Twoje wiadomości jako pasek przy lewej krawędzi długich czatów. Najedź, aby zobaczyć podgląd tury, kliknij, aby do niej przejść, i dodaj zakładkę, aby łatwo ją znaleźć.",
       composerPosition: "Położenie pola wiadomości",
       composerPositionDescription: "Gdzie znajduje się pole wiadomości po rozpoczęciu nowego czatu, od góry strony aż do dołu.",
+      temporaryByDefault: "Rozpoczynaj nowe czaty jako tymczasowe",
+      temporaryByDefaultDescription: "Nowe czaty nie trafiają do historii, dopóki ich nie zapiszesz.",
+      temporaryByDefaultHint:
+        "Dotyczy opcji Nowy czat i otwarcia Unsloth. Czaty w projekcie lub sekcji paska bocznego oraz czaty z postacią nadal są zapisywane. Dla jednego czatu wyłączysz to przyciskiem czatu tymczasowego u góry.",
       projectAttachments: "Udostępniaj pliki w całym projekcie",
       projectAttachmentsDescription:
         "Udostępniaj nowe załączniki czatu wszystkim czatom w projekcie.",

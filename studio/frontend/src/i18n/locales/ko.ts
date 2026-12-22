@@ -3920,6 +3920,10 @@ export const ko = {
       turnNavigationDescription: "긴 채팅의 왼쪽 가장자리에 내 메시지를 레일로 표시합니다. 마우스를 올리면 미리보기, 클릭하면 해당 턴으로 이동하고, 북마크로 다시 찾을 수 있습니다.",
       composerPosition: "입력창 위치",
       composerPositionDescription: "새 채팅을 시작할 때 입력창이 놓일 위치를 페이지 위쪽부터 아래쪽까지 조절합니다.",
+      temporaryByDefault: "새 채팅을 임시 채팅으로 시작",
+      temporaryByDefaultDescription: "저장하기 전까지 새 채팅이 기록에 남지 않습니다.",
+      temporaryByDefaultHint:
+        "새 채팅과 Unsloth를 열 때 적용됩니다. 프로젝트나 사이드바 섹션의 채팅, 캐릭터와의 채팅은 계속 저장됩니다. 한 채팅에서만 끄려면 상단의 임시 채팅 버튼을 사용하세요.",
       projectAttachments: "프로젝트 전체에서 파일 공유",
       projectAttachmentsDescription:
         "새 채팅 첨부 파일을 프로젝트의 모든 채팅에서 사용할 수 있게 합니다.",

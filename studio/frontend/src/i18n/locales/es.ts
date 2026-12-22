@@ -3977,6 +3977,10 @@ export const es = {
       turnNavigationDescription: "Muestra tus mensajes como una barra en el borde izquierdo de los chats largos. Pasa el cursor para ver un turno, haz clic para ir a él y márcalo para encontrarlo después.",
       composerPosition: "Posición del cuadro de texto",
       composerPositionDescription: "Dónde aparece el cuadro de texto al empezar un chat nuevo, desde la parte superior de la página hasta abajo.",
+      temporaryByDefault: "Iniciar los chats nuevos como temporales",
+      temporaryByDefaultDescription: "Los chats nuevos no aparecen en tu historial hasta que los guardes.",
+      temporaryByDefaultHint:
+        "Se aplica a Nuevo chat y al abrir Unsloth. Los chats de un proyecto o de una sección de la barra lateral, y los chats con un personaje, se siguen guardando. Desactívalo para un solo chat con el botón de chat temporal de arriba.",
       projectAttachments: "Compartir archivos en todo el proyecto",
       projectAttachmentsDescription:
         "Comparte los nuevos archivos adjuntos con todos los chats del proyecto.",

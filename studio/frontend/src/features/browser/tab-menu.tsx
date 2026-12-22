@@ -137,7 +137,7 @@ type Navigate = ReturnType<typeof useNavigate>;
 
 function forkToChat(navigate: Navigate, source: { tab?: BrowserTab; url: string }, temporary: boolean): void {
   resetToNewChat();
-  if (temporary) useChatRuntimeStore.getState().setIncognito(true);
+  useChatRuntimeStore.getState().setIncognito(temporary);
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(() => {
     // After the switch has closed the panel for the chat that was open.
     requestAnimationFrame(() =>

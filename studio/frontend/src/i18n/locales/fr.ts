@@ -3985,6 +3985,10 @@ export const fr = {
       turnNavigationDescription: "Affiche vos messages sous forme de barre sur le bord gauche des longues discussions. Survolez un tour pour l’aperçu, cliquez pour y aller et ajoutez-le aux favoris pour le retrouver.",
       composerPosition: "Position de la zone de saisie",
       composerPositionDescription: "Emplacement de la zone de saisie au début d'une nouvelle discussion, du haut de la page jusqu'en bas.",
+      temporaryByDefault: "Démarrer les nouveaux chats en mode temporaire",
+      temporaryByDefaultDescription: "Les nouveaux chats restent hors de l’historique tant que vous ne les enregistrez pas.",
+      temporaryByDefaultHint:
+        "S’applique à Nouveau chat et à l’ouverture d’Unsloth. Les chats d’un projet ou d’une section de la barre latérale, et les chats avec un personnage, sont toujours enregistrés. Désactivez-le pour un seul chat avec le bouton de chat temporaire en haut.",
       projectAttachments: "Partager les fichiers dans tout le projet",
       projectAttachmentsDescription:
         "Rend les nouvelles pièces jointes accessibles à toutes les discussions du projet.",
