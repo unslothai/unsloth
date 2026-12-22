@@ -3,6 +3,7 @@
 
 """A stop string ends the answer, not the reasoning, when the client brings its own tools."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import routes.inference as inf_mod
 from auth.authentication import get_current_subject
+from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.llama_cpp import LlamaCppBackend
 
 THOUGHT = "Count to 5, then say END."
@@ -26,11 +28,23 @@ TOOLS = {
 }
 
 
-def _llama_server(answer, calls):
+class _Frames(httpx.AsyncByteStream):
+    def __init__(self, lines, sent):
+        self._lines, self._sent = lines, sent
+
+    async def __aiter__(self):
+        for line in self._lines:
+            self._sent.append(line)
+            yield line.encode()
+
+
+def _llama_server(answer, calls, requests):
     """llama-server's own stop matches over the reasoning too."""
 
     def handler(request):
         body = json.loads(request.content)
+        sent = []
+        requests.append((body, sent))
         thought, text, tool_calls = THOUGHT, answer, calls
         for stop in body.get("stop") or []:
             if stop in thought:
@@ -59,7 +73,7 @@ def _llama_server(answer, calls):
         chunks.append({"choices": [], "usage": usage})
         lines = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks] + ["data: [DONE]\n\n"]
         return httpx.Response(
-            200, content = "".join(lines).encode(), headers = {"content-type": "text/event-stream"}
+            200, stream = _Frames(lines, sent), headers = {"content-type": "text/event-stream"}
         )
 
     return handler
@@ -72,6 +86,8 @@ def _ask(
     stop,
     answer = "1, 2, 3, 4, 5, 6 END bye",
     calls = (),
+    requests = None,
+    **fields,
 ):
     real = LlamaCppBackend.__new__(LlamaCppBackend)
     real._supports_reasoning = True
@@ -93,7 +109,9 @@ def _ask(
     )
     monkeypatch.setattr(inf_mod, "get_llama_cpp_backend", lambda: backend)
     client = httpx.AsyncClient
-    transport = httpx.MockTransport(_llama_server(answer, list(calls)))
+    transport = httpx.MockTransport(
+        _llama_server(answer, list(calls), [] if requests is None else requests)
+    )
     monkeypatch.setattr(
         inf_mod.httpx, "AsyncClient", lambda *_a, **_k: client(transport = transport, timeout = 60)
     )
@@ -108,6 +126,7 @@ def _ask(
         "tools": TOOLS[path],
         "stop" if openai else "stop_sequences": stop,
         **({"stream_options": {"include_usage": True}} if openai and stream else {}),
+        **fields,
     }
     reply = TestClient(app).post(path, json = body)
     assert reply.status_code == 200, reply.text
@@ -190,3 +209,68 @@ def test_a_reply_without_the_stop_keeps_its_text_and_tool_call(monkeypatch, path
     assert reply.text == "Looking it up: 5"
     assert reply.calls == 1
     assert reply.finish in ("tool_calls", "tool_use")
+
+
+@pytest.mark.parametrize("path", list(TOOLS))
+@pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
+def test_generation_ends_at_the_stop(monkeypatch, path, stream):
+    requests = []
+    _ask(monkeypatch, path, stream, ["END"], "1 END" + " more" * 400, requests = requests)
+
+    ((_body, sent),) = requests
+    assert 0 < len(sent) < 20
+
+
+@pytest.mark.parametrize("path", list(TOOLS))
+def test_a_stopped_reply_is_not_nudged_to_call_a_tool(monkeypatch, path):
+    requests = []
+    reply = _ask(
+        monkeypatch,
+        path,
+        False,
+        ["the file"],
+        "I will read the file.",
+        requests = requests,
+        nudge_tool_calls = True,
+    )
+
+    assert reply.text.strip() == "I will read"
+    assert len(requests) == 1
+
+
+def _cut(
+    chunks,
+    stop,
+    done = True,
+):
+    async def lines():
+        for chunk in chunks:
+            yield f"data: {json.dumps(chunk)}"
+        if done:
+            yield "data: [DONE]"
+
+    async def run():
+        return [line async for line in cut_sse_at_answer_stop(lines(), AnswerStops([stop]), False)]
+
+    out = [json.loads(line[6:]) for line in asyncio.run(run()) if line.startswith("data: {")]
+    deltas = [choice["delta"] for chunk in out for choice in chunk["choices"]]
+    return out, "".join(delta.get("content") or "" for delta in deltas), deltas
+
+
+def _delta(**delta):
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+
+
+def test_a_tool_call_beside_the_stop_is_dropped():
+    _, text, deltas = _cut([_delta(content = "a END", tool_calls = [{"index": 0, **CALL}])], "END")
+
+    assert text == "a "
+    assert not any(delta.get("tool_calls") for delta in deltas)
+
+
+@pytest.mark.parametrize("usage", [[{"choices": [], "usage": {"prompt_tokens": 1}}], []])
+def test_text_that_only_looked_like_a_stop_survives_an_abrupt_end(usage):
+    out, text, _ = _cut([_delta(content = "FRIEND"), *usage], "ENDING", done = False)
+
+    assert text == "FRIEND"
+    assert not usage or out[-1].get("usage")

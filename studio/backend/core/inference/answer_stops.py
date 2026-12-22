@@ -64,21 +64,6 @@ def usage_at_answer_stop(usage: Optional[dict], timings: Optional[dict]) -> Opti
     return out
 
 
-def cut_completion_at_answer_stop(data: dict, stops: AnswerStops, report: bool) -> None:
-    for choice in data.get("choices") or []:
-        message = choice.get("message") or {}
-        text = message.get("content")
-        if not isinstance(text, str):
-            continue
-        text = stops.feed(text) + stops.flush()
-        if stops.hit is not None:
-            message["content"] = text
-            message.pop("tool_calls", None)
-            choice["finish_reason"] = "stop"
-            if report:
-                data["__verbose"] = {"stopping_word": stops.hit}
-
-
 async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
     def data_line(
         chunk: dict,
@@ -93,14 +78,14 @@ async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
     timings = None
     try:
         async for line in lines:
-            if line.startswith("data:") and line[5:].strip() == "[DONE]" and stops.held:
-                yield data_line(last, {"content": stops.flush()})
             try:
                 chunk = json.loads(line[5:]) if line.startswith("data:") else None
             except ValueError:
                 chunk = None
             choices = chunk.get("choices") if isinstance(chunk, dict) else None
             if not choices:
+                if stops.held and line.startswith("data:"):
+                    yield data_line(last, {"content": stops.flush()})
                 yield line
                 continue
             timings = chunk.pop("timings", None) or timings
@@ -110,6 +95,7 @@ async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
             if isinstance(delta.get("content"), str):
                 delta["content"] = stops.feed(delta["content"])
             if stops.hit is not None:
+                delta.pop("tool_calls", None)
                 yield data_line(last, delta)
                 word = {"__verbose": {"stopping_word": stops.hit}} if report else {}
                 yield data_line(last, {}, "stop", **word)
@@ -124,5 +110,7 @@ async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
                     last, {"content": (delta.pop("content", None) or "") + stops.flush()}
                 )
             yield "data: " + json.dumps(chunk, ensure_ascii = False)
+        if stops.held:
+            yield data_line(last, {"content": stops.flush()})
     finally:
         await lines.aclose()
