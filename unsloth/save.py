@@ -1129,11 +1129,26 @@ def _without_runtime_truncation(
             )
 
 
+def _never_generates(model):
+    """A classifier, masked language model or bare encoder. Repo-code models may define generate() without GenerationMixin, which can_generate() does not see."""
+    if hasattr(model, "get_base_model"):
+        model = model.get_base_model()
+    can_generate = getattr(model, "can_generate", None)
+    return callable(can_generate) and not (can_generate() or hasattr(type(model), "generate"))
+
+
 @contextmanager
-def _left_padding_side(tokenizer):
+def _left_padding_side(tokenizer, model = None):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+    # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False) or (
+        model is not None
+        and (
+            getattr(getattr(model, "config", None), "is_encoder_decoder", False)
+            or _never_generates(model)
+        )
+    ):
         yield
         return
     old_padding_side = source_tokenizer.padding_side
@@ -1922,7 +1937,7 @@ def unsloth_save_model(
         _model_push = getattr(model, "original_push_to_hub", model.push_to_hub)
         _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 _tokenizer_push = getattr(tokenizer, "original_push_to_hub", tokenizer.push_to_hub)
                 _tokenizer_push(**_filter_push_to_hub_kwargs(_tokenizer_push, _push_kwargs))
 
@@ -1995,7 +2010,7 @@ def unsloth_save_model(
         if tokenizer is not None:
             print("Unsloth: Saving tokenizer...", end = "")
 
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 with _without_runtime_truncation(
                     tokenizer,
                     tokenizer_save_settings["save_directory"],
@@ -2272,7 +2287,7 @@ def unsloth_save_model(
     if tokenizer is not None:
         print("Unsloth: Saving tokenizer...", end = "")
 
-        with _left_padding_side(tokenizer):
+        with _left_padding_side(tokenizer, model):
             with _without_runtime_truncation(
                 tokenizer,
                 tokenizer_save_settings["save_directory"],
@@ -8702,7 +8717,7 @@ def unsloth_generic_save(
             if getattr(model, "generation_config", None) is not None:
                 model.generation_config.save_pretrained(save_directory)
             if tokenizer is not None:
-                with _left_padding_side(tokenizer):
+                with _left_padding_side(tokenizer, model):
                     tokenizer.save_pretrained(save_directory)
             print(f"Unsloth: Model saved successfully to '{save_directory}'")
             return
@@ -8811,7 +8826,7 @@ def unsloth_generic_save(
         except ImportError:
             pass
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 tokenizer.save_pretrained(save_directory)
 
         print(f"Unsloth: Model saved successfully to '{save_directory}'")

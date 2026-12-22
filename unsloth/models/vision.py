@@ -185,6 +185,27 @@ def _is_bare_feature_extractor(processor):
     return isinstance(processor, FeatureExtractionMixin)
 
 
+def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs):
+    """Left padding is for generate(). A BERT classifier reads the first token and counts positions from the left, so
+    a model that cannot generate keeps the side its tokenizer was published with, in training and in what is saved."""
+    from ..save import _never_generates
+
+    if _is_bare_feature_extractor(tokenizer) or not _never_generates(model):
+        return
+    from .sentence_transformer import _checkpoint_padding_side
+
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    side = _checkpoint_padding_side(text_tokenizer, tokenizer_name, **hub_kwargs)
+    if side in ("left", "right"):
+        tokenizer.padding_side = text_tokenizer.padding_side = side
+        text_tokenizer._unsloth_keep_padding_side = True
+
+
+def _set_padding_side(tokenizer, side):
+    if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
+        tokenizer.padding_side = side
+
+
 def _generation_padding_side(config):
     # BART / Marian encoder positions are absolute, so left padding would shift every real token.
     # Any encoder-decoder (Whisper, SeamlessM4T): left-padded labels put pads before the decoder's target.
@@ -6700,6 +6721,15 @@ class FastBaseModel:
         tokenizer.padding_side = "right" if _is_bare_feature_extractor(tokenizer) else _padding_side
         if hasattr(tokenizer, "tokenizer"):
             tokenizer.tokenizer.padding_side = _padding_side
+        _keep_classifier_padding_side(
+            model,
+            tokenizer,
+            tokenizer_name,
+            subfolder = kwargs.get("subfolder") or "",
+            cache_dir = kwargs.get("cache_dir"),
+            token = token,
+            revision = _tokenizer_revision,
+        )
         # Audio feature extractors must stay right padded: left (a text setting, forwarded by from_pretrained) shifts Whisper mels and desyncs Gemma 4 audio token counts, crashing on transformers < 5.10.
         # Granite Speech names its frontend audio_processor.
         for _audio_attr in ("feature_extractor", "audio_processor"):
@@ -7641,11 +7671,11 @@ class FastBaseModel:
         while hasattr(m, "model"):
             if hasattr(m, "_saved_temp_tokenizer"):
                 if hasattr(m._saved_temp_tokenizer, "tokenizer"):
-                    m._saved_temp_tokenizer.tokenizer.padding_side = _padding_side
+                    _set_padding_side(m._saved_temp_tokenizer.tokenizer, _padding_side)
             m = m.model
         if hasattr(m, "_saved_temp_tokenizer"):
             if hasattr(m._saved_temp_tokenizer, "tokenizer"):
-                m._saved_temp_tokenizer.tokenizer.padding_side = _padding_side
+                _set_padding_side(m._saved_temp_tokenizer.tokenizer, _padding_side)
         # Prevent Transformers Trainer from auto-wrapping Unsloth LoRA models in DP.
         _mark_unsloth_disable_data_parallel(model, disable = not full_finetuning)
 
@@ -7688,8 +7718,8 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = _generation_padding_side(
-                    getattr(m, "config", None)
+                _set_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
                 )
             m._flag_for_generation = True
 
@@ -7747,7 +7777,7 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = "right"
+                _set_padding_side(m._saved_temp_tokenizer, "right")
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.
