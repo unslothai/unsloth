@@ -83,6 +83,7 @@ test("plain glass drops the thread's mask only where the cover replaces it", () 
   assert.match(css, /\n\.thread-glass-cover \{ display: none; \}/);
   for (const kept of [
     '[data-glass="macos"]',
+    "[data-glass-clear]",
     "[data-chat-welcome]",
     "[data-chat-compare]",
     "[data-tool-status-overlay]",
@@ -91,7 +92,7 @@ test("plain glass drops the thread's mask only where the cover replaces it", () 
     ".character-stage-layout *",
     "[data-chat-content-root][data-wallpaper-ready] *",
   ]) {
-    assert.ok(selector.includes(kept), `${kept} keeps the mask: something other than the page colour is behind the thread`);
+    assert.ok(selector.includes(kept), `${kept} keeps the mask: something other than an opaque page colour is behind the thread`);
   }
 });
 
