@@ -30,6 +30,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -71,6 +72,7 @@ from backend.utils.wheel_utils import (
     mslk_wheel_url,
     probe_torch_wheel_env,
     url_exists,
+    wheel_platform_tag,
     xformers_requires_mslk,
     xformers_torch_requirement_unmet,
     xformers_wheel_url,
@@ -7333,63 +7335,77 @@ def _mslk_importable() -> bool:
             stdout = subprocess.DEVNULL,
             stderr = subprocess.DEVNULL,
             timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT,
-            **_windows_hidden_subprocess_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 
 
+def _mslk_matches(mslk_url: "str | None") -> bool:
+    """Whether the mslk *mslk_url* names is already on disk, read from metadata so a repeat setup imports nothing."""
+    if not mslk_url or importlib.util.find_spec("mslk") is None:
+        return False
+    wanted = urllib.parse.unquote(mslk_url.rsplit("/mslk-", 1)[-1]).split("-", 1)[0]
+    return _installed_distribution_version("mslk") == wanted
+
+
 def _ensure_xformers_mslk() -> None:
-    """Repair xFormers 0.0.36+ when PyPI left it with no usable mslk (#24761)."""
-    if NO_TORCH or IS_MACOS:
+    """Repair a Linux CUDA xFormers 0.0.36+ that PyPI left with no usable mslk (#24761)."""
+    # install.ps1 pins xFormers on Windows.
+    if NO_TORCH or IS_WINDOWS or IS_MACOS or not xformers_requires_mslk():
         return
-    if not xformers_requires_mslk() or _mslk_importable():
+    # The torch repairs already ran this probe, so it costs nothing here.
+    _ran, importable, torch_version, _hip, cuda = _probe_torch_runtime()
+    if not importable or not cuda:
         return
-    env = probe_torch_wheel_env(
-        timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
-        include_windows = True,
-    )
-    if env is None:
-        return
+    env = {
+        "python_tag": f"cp{sys.version_info.major}{sys.version_info.minor}",
+        "torch_version": torch_version or "",
+        "cuda_version": cuda,
+        "platform_tag": wheel_platform_tag() or "",
+    }
     mslk_url = mslk_wheel_url(env)
+    importlib.invalidate_caches()
+    if _mslk_matches(mslk_url) or _mslk_importable():
+        return
+
+    def _install(label: str, url: str, verify, reinstall: bool) -> str:
+        _count_install_action()
+        with _install_heartbeat(label):
+            return install_prebuilt(
+                url,
+                install = install_wheel,
+                verify = verify,
+                on_failed = lambda installer, result: _print_optional_install_failure(
+                    f"Installing {label} wheel with {installer}", result
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = reinstall,
+            )
+
     if mslk_url and url_exists(mslk_url):
-        _count_install_action()
-        with _install_heartbeat("mslk"):
-            outcome = install_prebuilt(
-                mslk_url,
-                install = install_wheel,
-                verify = _mslk_importable,
-                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                    f"Installing mslk wheel with {installer}",
-                    wheel_result,
-                ),
-                use_uv = USE_UV,
-                uv_needs_system = UV_NEEDS_SYSTEM,
-                reinstall = _installed_distribution_version("mslk") is not None,
-            )
+        outcome = _install(
+            "mslk",
+            mslk_url,
+            _mslk_importable,
+            _installed_distribution_version("mslk") is not None,
+        )
         if outcome == "installed":
-            _note(f"installed mslk ({mslk_url.rsplit('/', 1)[-1]}) for xFormers")
+            _note("installed mslk for xFormers")
             return
-    xf_url = xformers_wheel_url(env)
-    if xf_url and url_exists(xf_url):
-        _count_install_action()
-        with _install_heartbeat("xformers"):
-            outcome = install_prebuilt(
-                xf_url,
-                install = install_wheel,
-                verify = lambda: (importlib.invalidate_caches() or True)
-                and not xformers_requires_mslk(),
-                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                    f"Installing matching xFormers wheel with {installer}",
-                    wheel_result,
-                ),
-                use_uv = USE_UV,
-                uv_needs_system = UV_NEEDS_SYSTEM,
-                reinstall = True,
-            )
-        if outcome == "installed":
-            _note(f"installed xFormers ({xf_url.rsplit('/', 1)[-1]}) without an mslk requirement")
+        if outcome == "rejected":
+            # torchao imports a resident mslk unguarded, so one that cannot load must not stay.
+            _uninstall_distribution("mslk")
+    xformers_url = xformers_wheel_url(env)
+    if xformers_url and url_exists(xformers_url):
+        if (
+            _install("xFormers", xformers_url, lambda: not xformers_requires_mslk(), True)
+            == "installed"
+        ):
+            _note("installed an xFormers that does not need mslk")
+            if importlib.util.find_spec("mslk") is not None:
+                _uninstall_distribution("mslk")
 
 
 WINDOWS_ARM64_PUBLIC_INDEX_WHEELS: "dict[str, dict[str, str]]" = {

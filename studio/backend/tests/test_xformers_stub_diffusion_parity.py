@@ -489,6 +489,10 @@ try:
     out["import"] = "ok"
 except Exception as exc:
     out["import"] = type(exc).__name__
+import os
+from core.inference.diffusion_attention import _ensure_backend_package
+os.environ["UNSLOTH_DIFFUSION_ATTENTION_INSTALL"] = "auto"
+out["refusal"] = _ensure_backend_package("xformers") if not out["visible"] else None
 print(json.dumps(out))
 """
 
@@ -502,7 +506,7 @@ def test_xformers_requiring_mslk_is_hidden_when_mslk_is_unavailable(tmp_path, mo
     try:
         version("torch")
     except PackageNotFoundError:
-        pytest.skip("the check compares against the installed torch's metadata")
+        pytest.skip(reason = "needs torch: the check reads the installed torch's version metadata")
 
     site = _fake_xformers(tmp_path, "torch>=1\nRequires-Dist: mslk")
     # PyPI mslk==0.0.0 placeholder has only dist-info and no mslk module; "present" adds one.
@@ -524,9 +528,9 @@ def test_xformers_requiring_mslk_is_hidden_when_mslk_is_unavailable(tmp_path, mo
     if mode in ("absent", "disabled"):
         assert seen["visible"] is False
         assert seen["import"] == "ModuleNotFoundError"
-        assert "requires mslk" in result.stderr
-        assert "WARNING[XFORMERS]" not in result.stderr
+        assert "unsloth install-kernels xformers" in seen["refusal"]
     else:
         assert seen["visible"] is True
         assert seen["import"] == "ImportError"
-        assert "requires mslk" not in result.stderr
+    # The hide is silent: a startup line would only replace xFormers' own warning.
+    assert "xformers" not in result.stderr.lower()

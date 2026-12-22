@@ -361,8 +361,27 @@ def install_xformers_windows_rocm_stub() -> None:
                 sys.modules[_xf_name] = _make_mod_stub(_xf_name)
 
 
+_XFORMERS_NEEDS_MSLK = (
+    "xformers needs mslk, which is not installed. Run `unsloth install-kernels xformers`"
+)
+_xformers_hidden_reason: Optional[str] = None
+
+
+def xformers_hidden_reason() -> Optional[str]:
+    """Why this process hides xFormers when mslk is the cause, else None."""
+    return _xformers_hidden_reason
+
+
+def _mslk_missing() -> bool:
+    if "mslk" in sys.modules:
+        return sys.modules["mslk"] is None
+    return importlib.util.find_spec("mslk") is None
+
+
 def hide_xformers_built_for_another_torch() -> None:
-    """Hide an xFormers whose torch requirement is unmet (#11545) or whose declared mslk is absent; None, not a stub, so nothing sees usable attention."""
+    """Hide an xFormers whose torch requirement is unmet (#11545) or whose mslk is absent (#24761);
+    None, not a stub, so nothing sees usable attention."""
+    global _xformers_hidden_reason
     if "xformers" in sys.modules:
         return
     try:
@@ -371,32 +390,20 @@ def hide_xformers_built_for_another_torch() -> None:
         from utils.wheel_utils import xformers_requires_mslk, xformers_torch_requirement_unmet
 
         mismatch = xformers_torch_requirement_unmet()
-        missing_mslk = (
-            mismatch is None
-            and xformers_requires_mslk()
-            and (
-                ("mslk" in sys.modules and sys.modules["mslk"] is None)
-                or importlib.util.find_spec("mslk") is None
-            )
-        )
+        if mismatch is None and not (xformers_requires_mslk() and _mslk_missing()):
+            return
     except Exception:  # noqa: BLE001 -- a check that cannot answer leaves xformers alone
         return
-    if mismatch is None and not missing_mslk:
-        return
     sys.modules["xformers"] = None
-    if mismatch is not None:
-        xformers_version, requirement, torch_version = mismatch
-        print(
-            f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "
-            f"{torch_version} is installed, so it cannot be imported. Using PyTorch attention "
-            "instead.",
-            file = sys.stderr,
-            flush = True,
-        )
-    else:
-        print(
-            "Unsloth: xformers requires mslk, which is not installed, so it cannot be imported. "
-            "Using PyTorch attention instead (run `unsloth install-kernels xformers` to repair).",
-            file = sys.stderr,
-            flush = True,
-        )
+    if mismatch is None:
+        # Silent: PyPI leaves every install here, and PyTorch attention covers it.
+        _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK
+        return
+    xformers_version, requirement, torch_version = mismatch
+    print(
+        f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "
+        f"{torch_version} is installed, so it cannot be imported. Using PyTorch attention "
+        "instead.",
+        file = sys.stderr,
+        flush = True,
+    )
