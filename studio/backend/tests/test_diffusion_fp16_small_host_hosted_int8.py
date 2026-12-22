@@ -139,6 +139,68 @@ def test_the_download_plan_keeps_the_dense_shards_where_auto_does(host, kw):
     )
 
 
+@pytest.mark.parametrize("cached", ["/hub/x.safetensors", None])
+@pytest.mark.parametrize("base", [BASE, "unsloth/Qwen-Image-2.1"])
+def test_a_small_host_keeps_its_route_over_the_turing_default(host, monkeypatch, base, cached):
+    monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
+    assert tq.turing_auto_int8_reason(T4, "qwen-image-2.1", base = base) is not None
+    assert FH.small_host_route_first(_fam(), T4, base = base)
+    assert not FH.small_host_route_first(_fam(), T4, base = base, has_lora = True)
+    host["now"] = HIGH_RAM
+    assert not FH.small_host_route_first(_fam(), T4, base = base)
+
+
+@pytest.mark.parametrize("base", ["Qwen/Qwen-Image-2.1-Turbo", "someone/Qwen-Image-2.1", "", None])
+def test_other_bases_are_not_moved_to_the_small_host_route(host, base):
+    assert not FH.small_host_route_first(_fam(), T4, base = base)
+
+
+def _auto_pick(**names):
+    """Runs the loader's own AUTO statements, from the Turing pick to the small-host pick."""
+    import ast
+
+    from core.inference import diffusion as D
+
+    tree = ast.parse(Path(D.__file__).read_text(encoding = "utf-8"))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        for i, stmt in enumerate(body if isinstance(body, list) else ()):
+            if ast.unparse(stmt).startswith("turing_auto_int8 = turing_auto_int8_reason("):
+                assert ast.unparse(body[i + 1]).startswith("small_host_hosted = ")
+                picks = ast.Module(body = body[i : i + 2], type_ignores = [])
+                ns = {**vars(D), **names}
+                exec(compile(picks, D.__file__, "exec"), ns)
+                return ns["turing_auto_int8"], ns["small_host_hosted"]
+    raise AssertionError("AUTO pick not found in the loader")
+
+
+@pytest.mark.parametrize(
+    "ram,cached,picked",
+    [
+        (STANDARD, "/hub/x.safetensors", "small_host"),
+        (STANDARD, None, None),
+        (HIGH_RAM, "/hub/x.safetensors", "turing"),
+    ],
+)
+def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached, picked):
+    """Without the small-host mark a 12.7 GB T4 streams the hosted DiT unprefetched."""
+    host["now"] = ram
+    monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
+    turing, small = _auto_pick(
+        target = T4,
+        fam = _fam(),
+        base = BASE,
+        transformer_quant = tq.TQ_AUTO,
+        kind = "pipeline",
+        memory_mode = None,
+        cpu_offload = False,
+        loras = None,
+        hub_cache_dir = lambda: None,
+    )
+    assert (turing is not None) == (picked == "turing")
+    assert (small is not None) == (picked == "small_host")
+
+
 def test_snapshot_pricing_matches_the_small_host_decision(host, monkeypatch, tmp_path):
     comp = SH.StoredComponent("transformer", 13030, "bfloat16")
     monkeypatch.setattr(SH, "resolve_snapshot_dir", lambda *a, **k: tmp_path)

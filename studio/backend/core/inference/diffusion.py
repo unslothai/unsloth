@@ -539,6 +539,7 @@ from .diffusion_fp16_hosted_int8 import (
     fp16_card_hosted_int8_transformer,
     hosted_auto_host_ram_shortfall,
     small_host_hosted_int8_reason,
+    small_host_route_first,
 )
 from .diffusion_hosted_vae import (
     cached_hosted_vae_scope,
@@ -12524,6 +12525,13 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
+                    and not small_host_route_first(
+                        fam,
+                        target,
+                        base = base,
+                        cache_dir = hub_cache_dir(),
+                        has_lora = _has_active_lora(loras),
+                    )
                     else None
                 )
                 small_host_hosted = (
