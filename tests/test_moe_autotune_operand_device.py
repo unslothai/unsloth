@@ -17,6 +17,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +47,9 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
+    # expanduser reads USERPROFILE (not HOME) on Windows.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     module.clear_cache()
@@ -54,6 +57,16 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             sys.modules.pop(name, None)
+
+
+def test_disk_cache_resolves_inside_tmp_path_on_windows(ac, monkeypatch, tmp_path):
+    import ntpath
+    import os
+
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(os, "makedirs", lambda *a, **k: None)
+    path = ac._get_cache_file_path("key")
+    assert ntpath.normcase(path).startswith(ntpath.normcase(str(tmp_path))), path
 
 
 def _gpus(
@@ -70,6 +83,8 @@ def _gpus(
         return current if device.index is None else device.index
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d = None: cards[index(d)][0])

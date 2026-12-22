@@ -43,7 +43,7 @@ test("every thread write through chat-api drops the thread's in-flight read when
   assert.match(slice(API, "export async function deleteChatThreads", "\n}"), /threadIds,\s*\);/);
   assert.match(slice(API, "export async function syncChatMessages", "\n}"), /\[threadId\],\s*\);/);
   assert.match(slice(API, "export async function clearBackendChats", "\n}"), /null,\s*\);/);
-  assert.match(slice(API, "export async function saveChatMessage", "\n}"), /forgetThreadReads\(\[message\.threadId\]\)/);
+  assert.match(slice(API, "export async function saveChatMessage", "\n}"), /\[message\.threadId\],\s*\);/);
   assert.match(slice(API, "export async function forkChatThread", "\n}"), /forgetThreadReads\(\[threadId, args\.newThreadId\]\)/);
   assert.match(slice(API, "export async function deleteChatProject", "\n}"), /forgetThreadReads\(null\)/);
 });
@@ -54,7 +54,7 @@ test("the shared read keeps the deadline and abort handling the pairing relies o
   assert.match(get, /combineAbortSignals\(\[timeout\.signal, options\.signal\]\)/);
   assert.match(get, /options\.share\s*\?\s*await shareThreadRead\(threadId, signal\)/);
   const share = slice(API, "function shareThreadRead", "\n}");
-  assert.match(share, /\|\| performance\.now\(\) - shared\.startedAt > THREAD_READ_JOIN_MS/, "only a read started inside the join window is shared");
+  assert.match(share, /\|\| performance\.now\(\) - shared\.startedAt > READ_JOIN_MS/, "only a read started inside the join window is shared");
   assert.match(share, /\|\| shared\.authEpoch !== authEpoch/, "a read started under another auth session is never joined");
   assert.match(share, /if \(joined\.readers === 0\) joined\.controller\.abort\(signal\.reason\)/);
   assert.match(share, /reject\(abortError\(signal\)\)/);

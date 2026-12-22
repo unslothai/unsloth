@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real SQLite and HTTP coverage for owner-managed account lifecycle and setup."""
-
 import importlib.util
 import secrets
 import threading
@@ -87,10 +85,57 @@ def db_rows(table):
         conn.close()
 
 
+def test_desktop_sets_owner_password_before_creating_managed_account(auth_env):
+    client, _, _ = auth_env
+    storage.delete_user("unsloth")
+    storage.create_initial_user(
+        "unsloth", "generated-password", secrets.token_urlsafe(64), must_change_password = True
+    )
+    raw = storage.create_desktop_secret()
+    session = client.post("/api/auth/desktop-login", json = {"secret": raw}).json()
+    desktop_headers = {"Authorization": "Bearer " + session["access_token"]}
+    before = db_rows("auth_user")
+    for _ in range(2):
+        response = client.post("/api/accounts", headers = desktop_headers, json = {"username": "alice"})
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Set the owner's password before adding an account."}
+        assert db_rows("auth_user") == before
+        assert policy.login_mode() == "single"
+    changed = client.post(
+        "/api/auth/desktop-initial-password",
+        headers = desktop_headers,
+        json = {"new_password": "chosen-password"},
+    )
+    assert changed.status_code == 200
+    desktop_headers = {"Authorization": "Bearer " + changed.json()["access_token"]}
+    assert (
+        client.post(
+            "/api/accounts", headers = desktop_headers, json = {"username": "alice"}
+        ).status_code
+        == 201
+    )
+    assert policy.login_mode() == "multi"
+    for payload in ({"secret": raw}, {"secret": raw, "seeded_owner_login": True}):
+        assert client.post("/api/auth/desktop-login", json = payload).json() == {
+            "login_required": True,
+            "login_mode": "multi",
+        }
+    assert login(client, "unsloth", "chosen-password").status_code == 200
+
+
 @pytest.mark.parametrize("actor", ["unsloth", "alice", "bob"])
 @pytest.mark.parametrize(
     "operation",
-    ["list", "create", "setup-code", "deactivate", "reactivate", "model-access", "delete"],
+    [
+        "list",
+        "create",
+        "setup-code",
+        "deactivate",
+        "reactivate",
+        "model-access",
+        "rename",
+        "delete",
+    ],
 )
 @pytest.mark.parametrize("target", ["unsloth", "alice", "bob"])
 def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
@@ -108,6 +153,8 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
         response = client.put(
             url + "/model-access", headers = headers(actor), json = {"model_allowlist": ["unsloth/*"]}
         )
+    elif operation == "rename":
+        response = client.put(url + "/username", headers = headers(actor), json = {"username": "carol"})
     elif operation in ("deactivate", "reactivate"):
         response = client.patch(
             url, headers = headers(actor), json = {"is_active": operation == "reactivate"}
@@ -134,6 +181,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
                 "is_active",
                 "created_at",
                 "setup_code_pending",
+                "setup_status",
                 "model_allowlist",
                 "login_alias",
                 "display_name",
@@ -151,6 +199,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
         ("POST", "/missing/setup-code", None),
         ("PATCH", "/missing", {"is_active": False}),
         ("PUT", "/missing/model-access", {"model_allowlist": None}),
+        ("PUT", "/missing/username", {"username": "carol"}),
         ("DELETE", "/missing", None),
     ],
 )
@@ -269,6 +318,44 @@ def test_expired_setup_code_is_the_same_generic_401_as_wrong_password(auth_env):
     ]
     assert all(r.status_code == 401 for r in responses)
     assert len({r.content for r in responses}) == 1
+
+
+def test_account_list_says_which_accounts_have_not_finished_setup(auth_env):
+    client, _, _ = auth_env
+    codes = {name: create(client, name).json() for name in ("waiting", "expired", "spent", "done")}
+    with storage.get_connection() as conn:
+        conn.execute(
+            "UPDATE auth_user SET setup_code_expires_at = ? WHERE account_id = ?",
+            (
+                (datetime.now(timezone.utc) - timedelta(seconds = 1)).isoformat(),
+                codes["expired"]["account"]["account_id"],
+            ),
+        )
+    assert login(client, "spent", codes["spent"]["setup_code"]).status_code == 200
+    session = login(client, "done", codes["done"]["setup_code"]).json()
+    changed = client.post(
+        "/api/auth/change-password",
+        headers = {"Authorization": "Bearer " + session["access_token"]},
+        json = {"current_password": codes["done"]["setup_code"], "new_password": "done-password"},
+    )
+    assert changed.status_code == 200
+    assert codes["waiting"]["account"]["setup_status"] == "pending"
+    rows = {
+        a["username"]: a["setup_status"]
+        for a in client.get("/api/accounts", headers = headers()).json()["accounts"]
+    }
+    assert rows == {
+        "unsloth": None,
+        "waiting": "pending",
+        "expired": "expired",
+        "spent": "password_not_set",
+        "done": None,
+    }
+    regenerated = client.post(
+        f"/api/accounts/{codes['expired']['account']['account_id']}/setup-code",
+        headers = headers(),
+    ).json()
+    assert regenerated["account"]["setup_status"] == "pending"
 
 
 def test_setup_consumption_is_atomic(auth_env):
@@ -715,6 +802,7 @@ def test_logout_revokes_only_actor_and_only_owner_clears_bootstrap_state(matrix,
     [
         ("POST", "/setup-code", None),
         ("PATCH", "", {"is_active": False}),
+        ("PUT", "/username", {"username": "carol"}),
         ("DELETE", "", None),
     ],
 )
@@ -917,6 +1005,7 @@ def test_api_keys_cannot_manage_accounts(auth_env):
         client.post("/api/accounts", headers = key, json = {"username": "mallory"}),
         client.post(url + "/setup-code", headers = key),
         client.patch(url, headers = key, json = {"is_active": False}),
+        client.put(url + "/username", headers = key, json = {"username": "mallory"}),
         client.delete(url, headers = key),
     ):
         assert response.status_code == 403
@@ -1098,3 +1187,85 @@ def test_cli_reset_resolves_the_owner_sign_in_name(matrix, reset_cli):
     assert login(client, "alice", "alice-password").status_code == 200
     result = reset_cli.invoke(studio_cli.studio_app, ["reset-password", "--username", "nobody"])
     assert result.exit_code == 1 and "account not found" in result.output
+
+
+def rename(client, username, new_name):
+    account_id = storage.get_account(username).account_id
+    return client.put(
+        f"/api/accounts/{account_id}/username", headers = headers(), json = {"username": new_name}
+    )
+
+
+def test_rename_keeps_data_and_api_keys_and_signs_out_only_that_account(matrix):
+    client, _, _ = matrix
+    credentials = seed_credentials()
+    account = storage.get_account("alice")
+    marker = run_as(account, storage_roots.workspace_root) / "kept.txt"
+    marker.parent.mkdir(parents = True, exist_ok = True)
+    marker.write_text("chat history")
+    response = rename(client, "alice", "Alicia")
+    assert response.status_code == 200
+    assert response.json()["username"] == "alicia"
+    assert response.json()["account_id"] == account.account_id
+    renamed = storage.get_account("alicia")
+    assert run_as(renamed, storage_roots.workspace_root) / "kept.txt" == marker
+    assert marker.read_text() == "chat history"
+    for name, (access, refresh, key) in credentials.items():
+        response = client.get("/api/auth/api-keys", headers = {"Authorization": "Bearer " + access})
+        assert response.status_code == (401 if name == "alice" else 200)
+        assert (storage.verify_refresh_token(refresh) is None) == (name == "alice")
+        assert storage.validate_api_key(key) == ("alicia" if name == "alice" else name)
+    assert login(client, "alice", "alice-password").status_code == 401
+    session = login(client, "alicia", "alice-password")
+    assert session.status_code == 200
+    assert session.json()["account_id"] == account.account_id
+    access = {"Authorization": "Bearer " + session.json()["access_token"]}
+    keys = client.get("/api/auth/api-keys", headers = access).json()["api_keys"]
+    assert [k["name"] for k in keys] == ["test"]
+    before = db_rows("auth_user")
+    assert rename(client, "alicia", "alicia").json()["username"] == "alicia"
+    assert db_rows("auth_user") == before
+    assert client.get("/api/auth/api-keys", headers = access).status_code == 200
+
+
+def test_rename_refuses_taken_or_invalid_names_without_changes(matrix):
+    client, _, _ = matrix
+    assert set_alias(client, "riley").status_code == 200
+    before = db_rows("auth_user")
+    for name, status in (("BOB", 409), ("riley", 409), ("unsloth", 422), ("a.b", 422)):
+        assert rename(client, "alice", name).status_code == status, name
+    assert db_rows("auth_user") == before
+    owner = storage.get_account("unsloth").account_id
+    assert (
+        client.put(
+            f"/api/accounts/{owner}/username", headers = headers(), json = {"username": "boss"}
+        ).status_code
+        == 400
+    )
+
+
+def test_old_name_is_free_after_rename_and_shares_nothing(matrix):
+    client, _, _ = matrix
+    old_access = authentication.create_access_token("alice")
+    original = storage.get_account("alice").account_id
+    assert rename(client, "alice", "alicia").status_code == 200
+    fresh = create(client, "alice").json()
+    assert fresh["account"]["account_id"] != original
+    assert (
+        client.get(
+            "/api/auth/api-keys", headers = {"Authorization": "Bearer " + old_access}
+        ).status_code
+        == 401
+    )
+    assert login(client, "alice", fresh["setup_code"]).status_code == 200
+
+
+def test_a_key_minted_under_the_old_name_after_rename_binds_the_renamed_account(matrix):
+    client, _, _ = matrix
+    account_id = storage.get_account("alice").account_id
+    assert rename(client, "alice", "alicia").status_code == 200
+    token, row = storage.create_api_key(
+        username = "alice", name = "workflow", internal = True, account_id = account_id
+    )
+    assert row["username"] == "alicia"
+    assert storage.validate_api_key(token) == "alicia"

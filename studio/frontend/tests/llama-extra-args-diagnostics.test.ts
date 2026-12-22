@@ -55,6 +55,32 @@ test("a well-formed argument the binary knows says nothing", () => {
   assert.deepEqual(diagnoseExtraArgs("", CATALOG), []);
 });
 
+test("an unquoted Windows path warns with what will actually be passed", () => {
+  const catalog = {
+    ...CATALOG,
+    flags: { ...CATALOG.flags, "--model-draft": "draft" },
+  };
+  for (const c of [catalog, null]) {
+    const found = diagnoseExtraArgs("--model-draft C:\\Users\\me\\mtp.gguf", c);
+    assert.deepEqual(found.map(({ level, message }) => ({ level, message })), [
+      {
+        level: "warning",
+        message:
+          'A backslash outside quotes is dropped, so this passes "C:Usersmemtp.gguf". Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.',
+      },
+    ]);
+    assert.ok(extraArgsAreLoadable(found));
+    for (const fixed of [
+      '--model-draft "C:\\Users\\me\\mtp.gguf"',
+      "--model-draft 'C:\\Users\\me\\mtp.gguf'",
+      "--model-draft C:/Users/me/mtp.gguf",
+      "--model-draft C:\\\\Users\\\\me\\\\mtp.gguf",
+    ]) {
+      assert.deepEqual(diagnoseExtraArgs(fixed, c), [], fixed);
+    }
+  }
+});
+
 test("parallel aliases point at the supported control", () => {
   for (const catalog of [CATALOG, null]) {
     for (const input of [
@@ -136,10 +162,11 @@ test("an older backend with no catalogue still refuses nothing and warns nothing
   assert.deepEqual(diagnoseExtraArgs("--tempp 0.7", null), []);
 });
 
-test("sampling flags are noted as launch defaults", () => {
-  // Chat settings send sampling per request, so a value set here is not what a conversation uses.
+test("sampling flags are noted as the API default", () => {
   const text = messages("--top-k 20");
+  assert.match(text, /default for API requests/);
   assert.match(text, /chat settings/);
+  assert.match(messages("-n 128"), /only sets a default here/);
   assert.equal(levels("--top-k 20")[0], "note");
 });
 
@@ -222,6 +249,40 @@ test("a flag that takes a number rejects a value that is not one", () => {
     extraArgsAreLoadable(diagnoseExtraArgs("--batch-size 512", CATALOG)),
     true,
   );
+});
+
+test("GPU layer keywords load and survive stored-argument sanitizing", () => {
+  for (const flag of ["-ngl", "--gpu-layers", "--n-gpu-layers"]) {
+    for (const value of ["auto", "all"]) {
+      const tokens = [flag, value, "--top-k", "20"];
+      for (const manualGpuMemory of [false, true]) {
+        const diagnostics = diagnoseExtraArgs(tokens.join(" "), CATALOG, {
+          manualGpuMemory,
+        });
+        assert.equal(extraArgsAreLoadable(diagnostics), true, JSON.stringify(diagnostics));
+      }
+      assert.deepEqual(sanitizeStoredExtraArgs(tokens, CATALOG.managed), tokens);
+    }
+    for (const value of ["many", "AUTO", "ALL", "-2"]) {
+      const tokens = [flag, value];
+      assert.equal(extraArgsAreLoadable(diagnoseExtraArgs(tokens.join(" "), CATALOG)), false);
+      assert.deepEqual(sanitizeStoredExtraArgs(tokens, CATALOG.managed), []);
+    }
+  }
+  assert.equal(extraArgsAreLoadable(diagnoseExtraArgs("--batch-size all", CATALOG)), false);
+});
+
+test("GPU layer keywords preserve the last override's manual ratio behavior", () => {
+  const ratio = "-ts 1.1754943508222874e-38,1";
+  const error = (layers: string, gpuLayers: number) =>
+    diagnoseExtraArgs(`${layers} ${ratio}`, CATALOG, {
+      manualGpuMemory: true,
+      gpuLayers,
+    }).find((d) => d.level === "error")?.message ?? null;
+  assert.equal(error("-ngl auto", 49), null);
+  assert.equal(error("-ngl all --gpu-layers auto", 49), null);
+  assert.match(error("-ngl all", -1) ?? "", /0 or at least/);
+  assert.match(error("-ngl auto --gpu-layers all", -1) ?? "", /0 or at least/);
 });
 
 test("a control character is an error, as it is at the backend", () => {

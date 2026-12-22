@@ -26,9 +26,23 @@ LocalArtifactKind = Literal[
 ]
 
 
+class EngramTableDetail(BaseModel):
+    """A standalone Engram table a GGUF repo publishes (engram/*-engram-<PRECISION>.gguf_file)."""
+
+    precision: str = Field(..., description = "Precision label from the file name, e.g. 'Q8_0'")
+    filename: str = Field(..., description = "Repo path of the table file")
+    size_bytes: int = Field(0, description = "File size in bytes")
+    downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+    deletable: bool = Field(
+        False,
+        description = "Whether a standalone copy is cached; a quant's built-in table never is",
+    )
+
+
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
@@ -43,6 +57,10 @@ class GgufVariantDetail(BaseModel):
     )
     size_bytes: int = Field(0, description = "File size in bytes")
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
+    estimated_resident_gb: Optional[float] = Field(
+        None,
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+    )
     lookup_table_bytes: int = Field(
         0,
         description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
@@ -68,7 +86,11 @@ class GgufVariantDetail(BaseModel):
         ),
     )
     downloaded: bool = Field(
-        False, description = "Whether this variant is already in the local HF cache"
+        False,
+        description = (
+            "Whether this variant is already in the local HF cache: with its own Engram "
+            "table, or with a cached standalone one in its place (engram_ready)"
+        ),
     )
     update_available: bool = Field(
         False, description = "Whether a newer main GGUF blob is available on Hugging Face"
@@ -99,6 +121,21 @@ class GgufVariantDetail(BaseModel):
             "installed writer can reopen."
         ),
     )
+    engram_precision: Optional[str] = Field(
+        None,
+        description = (
+            "Precision of the Engram table this quant ships in its own split shard, when "
+            "the repo publishes standalone tables to swap it for; None otherwise"
+        ),
+    )
+    engram_ready: List[str] = Field(
+        default_factory = list,
+        description = (
+            "Engram table precisions this quant loads with without downloading anything: "
+            "its own when downloaded, and each cached standalone table when every other "
+            "file is cached"
+        ),
+    )
     dependency_key: Optional[str] = Field(
         None,
         description = (
@@ -111,6 +148,16 @@ class GgufVariantDetail(BaseModel):
             "rather than per repo. Null means unknown (no family resolved); "
             "clients should then treat the repo as a single group."
         ),
+    )
+
+
+class CheckpointUpdateResponse(BaseModel):
+    """Whether a downloaded root checkpoint (no variants) has newer weights on the Hub."""
+
+    repo_id: str
+    update_available: bool = Field(
+        False,
+        description = "A weight file on the Hub's main differs from, or is missing in, the cached copy",
     )
 
 
@@ -153,10 +200,25 @@ class GgufVariantsResponse(BaseModel):
             "quants; None for GGUF"
         ),
     )
+    engram_tables: List[EngramTableDetail] = Field(
+        default_factory = list,
+        description = (
+            "Standalone Engram tables a load can use in place of a quant's own "
+            "(engram_precision), most precise first"
+        ),
+    )
+    engram_supported: Optional[bool] = Field(
+        None,
+        description = (
+            "Whether this server's llama.cpp loads a standalone Engram table (--ple); "
+            "None when the repo publishes none or the build could not be probed"
+        ),
+    )
 
 
 class LocalModelCapabilities(BaseModel):
     can_train: bool = False
+    train_block_reason: Optional[str] = None
     can_chat: bool = False
     can_delete: bool = False
     can_download: bool = False
@@ -168,7 +230,10 @@ class LocalModelCapabilities(BaseModel):
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
+    _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_native_context_length: Optional[int] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -412,6 +477,13 @@ class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+
+
+class DeleteEngramTableResponse(BaseModel):
+    status: str
+    repo_id: str
+    precision: str
+    deleted_bytes: int = 0
 
 
 class CompanionAssetInfo(BaseModel):

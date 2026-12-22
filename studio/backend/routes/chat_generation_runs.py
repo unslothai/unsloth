@@ -13,7 +13,7 @@ import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -23,9 +23,15 @@ from auth.authentication import get_current_subject
 from auth import policy
 from state import active_generations, run_subscribers, unattended_runs
 from utils.account_context import current_account, current_account_id, run_as
+from core.inference.chat_generation_runs import detach_embedded_media
 from core.inference.llama_keepwarm import inference_lifecycle_gate
 from models.inference import ChatCompletionRequest
+from core.inference.providers import answers_decisions_only
+from hub.services.models import account_access
 from storage import chat_generation_runs_db as db
+from core.characters.cards import MAX_SHORT_CHARS
+from storage import characters_db
+from storage import providers_db
 from utils.api_errors import safe_validation_errors
 from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
@@ -33,6 +39,13 @@ from utils.current_date_prompt_settings import (
 )
 
 router = APIRouter()
+
+
+def _encode_json(value: Any) -> str:
+    """The SSE frame encoding; chat_generation_runs_db stores event payloads with the same options."""
+    return json.dumps(value, ensure_ascii = False, separators = (",", ":"))
+
+
 _EVENT_WAIT_EXECUTOR = ThreadPoolExecutor(
     max_workers = 32,
     thread_name_prefix = "chat-generation-events",
@@ -67,7 +80,7 @@ _EXTERNAL_ROUTING_FIELDS = {
     "encrypted_api_key",
     "provider_base_url",
 }
-# Attachments the composer sends inline. Durable replay has no representation for them.
+# Top-level new attachments are served on the live stream.
 _MEDIA_FIELDS = {
     "image_base64",
     "audio_base64",
@@ -81,6 +94,18 @@ _ENVELOPE_MAX_NODES = 20_000
 _ENVELOPE_MAX_JSON_CHARS = 1_000_000
 
 
+class AssistantRoleplay(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    kind: Literal["reply"] = "reply"
+    speakerId: str = Field(min_length = 1, max_length = characters_db.MAX_ID_CHARS)
+    speakerName: str = Field(default = "", max_length = MAX_SHORT_CHARS)
+    plan: Optional[list[Annotated[str, Field(max_length = characters_db.MAX_ID_CHARS)]]] = Field(
+        default = None, max_length = characters_db.MAX_CAST
+    )
+    model: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    modelFallback: Optional[bool] = None
+
+
 class CreateChatGenerationRun(BaseModel):
     model_config = ConfigDict(extra = "forbid")
     runId: str = Field(min_length = 1, max_length = 128, pattern = r"^[A-Za-z0-9_-]+$")
@@ -88,9 +113,13 @@ class CreateChatGenerationRun(BaseModel):
     userMessageId: str = Field(min_length = 1, max_length = 256)
     assistantMessageId: str = Field(min_length = 1, max_length = 256)
     requestPayload: dict[str, Any]
+    researchSettings: dict[str, Any] | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py) rather than letting it finish in the background.
     stopWhenUnattended: bool = False
+    # In a character chat, who speaks in this reply. Stored on the reply when the run is made,
+    # so it survives a stop, a reload or a run that finishes with no tab open.
+    assistantRoleplay: Optional[AssistantRoleplay] = None
 
 
 def _normalized_key(key: object) -> str:
@@ -148,7 +177,69 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_request(payload: CreateChatGenerationRun) -> dict[str, Any]:
+# A policy signal, like the media refusal: the UI retries this turn on the live stream.
+EXTERNAL_LEGACY_DETAIL = "This connection's chat runs use the legacy streaming path"
+
+
+def _admit_saved_connection(raw: dict[str, Any], request: Request | None) -> None:
+    """A run persists its request, so only a connection whose key the installation holds runs
+    durably; a key or headers sent from the browser stay on the live stream."""
+    provider_id = raw.get("provider_id")
+    external_model = raw.get("external_model")
+    if (
+        request is None
+        or raw.get("encrypted_api_key")
+        or raw.get("extra_headers")
+        or not isinstance(provider_id, str)
+        or not provider_id.strip()
+        or not isinstance(external_model, str)
+        or not external_model.strip()
+    ):
+        raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
+    from auth.authentication import request_admitted_without_credential
+    from routes.inference import (
+        _request_has_api_key,
+        _request_is_saved_credential_workflow,
+        _request_may_use_saved_provider_key,
+    )
+
+    # The producer runs without the caller's credential, so the proxy's caller gates apply here.
+    if request_admitted_without_credential(request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "External providers can only be used from the Unsloth UI or with an API key.",
+        )
+    if not _request_may_use_saved_provider_key(request):
+        raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
+    provider = providers_db.get_provider(provider_id)
+    if (
+        provider is None
+        or not provider["is_enabled"]
+        or answers_decisions_only(provider["provider_type"], provider.get("api_type"))
+    ):
+        raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
+    # The proxy's subscription gate is narrower than the saved-key one: an `unsloth start` key passes the latter.
+    via_agent_key = _request_has_api_key(request) and not _request_is_saved_credential_workflow(
+        request
+    )
+    if provider["provider_type"] == "openai_codex" and via_agent_key:
+        raise HTTPException(
+            status_code = 403,
+            detail = "ChatGPT subscriptions are available only to Unsloth UI and internal workflows.",
+        )
+    if provider["provider_type"] == "claude_agent" and (
+        via_agent_key or account_access.managed_account()
+    ):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+        )
+    account_access.require_connection_model_allowed(provider, external_model)
+
+
+def _sanitize_request(
+    payload: CreateChatGenerationRun, http_request: Request | None = None
+) -> dict[str, Any]:
     raw = dict(payload.requestPayload)
     unknown = set(raw) - set(ChatCompletionRequest.model_fields)
     if unknown:
@@ -168,8 +259,10 @@ def _sanitize_request(payload: CreateChatGenerationRun) -> dict[str, Any]:
         _admit_tool_access,
         _messages_have_embedded_image,
         _messages_have_input_audio,
+        _message_video_urls,
         _reject_unsupported_content_parts,
-        _request_has_video,
+        _request_video_rejection,
+        _studio_audio_replay_parts,
     )
 
     _admit_tool_access(request)
@@ -192,23 +285,29 @@ def _sanitize_request(payload: CreateChatGenerationRun) -> dict[str, Any]:
     ]
     if _contains_sensitive_key(durable_config) or _contains_sensitive_key(message_envelopes):
         raise HTTPException(status_code = 400, detail = "Credentials cannot be persisted")
-    if any(raw.get(field) not in (None, "") for field in _EXTERNAL_ROUTING_FIELDS):
-        raise HTTPException(
-            status_code = 400,
-            detail = "Durable chat runs are available only for local inference",
-        )
-    # A media turn persists verbatim, so refuse base64 blobs in fields or in earlier
-    # messages[].content (image follow-ups no longer set top-level image_base64).
+    external = any(raw.get(field) not in (None, "") for field in _EXTERNAL_ROUTING_FIELDS)
+    if external:
+        _admit_saved_connection(raw, http_request)
+    # Earlier turns' media is detached before persistence.
+    latest_user = max(
+        (index for index, message in enumerate(request.messages) if message.role == "user"),
+        default = 0,
+    )
     if (
         any(raw.get(field) not in (None, "") for field in _MEDIA_FIELDS)
-        or _messages_have_input_audio(request.messages)
-        or _messages_have_embedded_image(request.messages)
-        or _request_has_video(request)
+        or (
+            _messages_have_input_audio(request.messages)
+            and (external or not _studio_audio_replay_parts(request))
+        )
+        or _messages_have_embedded_image(request.messages[latest_user:])
+        or _message_video_urls(request.messages[latest_user:])
     ):
         raise HTTPException(
             status_code = 400,
             detail = "Media chat runs use the legacy streaming path",
         )
+    if rejection := _request_video_rejection(request):
+        raise HTTPException(status_code = rejection[0], detail = rejection[1])
     # UNSLOTH_STUDIO_DURABLE_TOOL_TURNS=0 hands the legacy stream the tool policy and checkpoint recall.
     from routes.inference import _checkpoint_recall_may_enable_tools, _effective_enable_tools
 
@@ -234,16 +333,36 @@ def _sanitize_request(payload: CreateChatGenerationRun) -> dict[str, Any]:
         )
     if (request.n or 1) != 1:
         raise HTTPException(status_code = 400, detail = "Durable chat runs require n=1")
-    sanitized = request.model_dump(mode = "json", exclude_none = True)
+    # Only the client's own sampling: a dumped default replays as set (top_k=20 to any provider).
+    sanitized = request.model_dump(mode = "json", exclude_none = True, exclude_unset = external)
     if request.permission_mode == "off" and not request._off_confirm_opt_out:
         # Persisted False would read as an explicit opt-out and skip the no-sandbox confirm gate.
         sanitized.pop("confirm_tool_calls", None)
-    for field in _EXTERNAL_ROUTING_FIELDS:
+    for field in ("encrypted_api_key",) if external else _EXTERNAL_ROUTING_FIELDS:
         sanitized.pop(field, None)
     sanitized["stream"] = True
     sanitized["thread_id"] = payload.threadId
     sanitized["cancel_id"] = payload.runId
     sanitized["generation_run_id"] = payload.runId
+    if payload.researchSettings is not None:
+        settings = payload.researchSettings
+        allowed = {
+            "inferenceRequest",
+            "instructions",
+            "ragScope",
+            "mcpSources",
+            "budgets",
+            "websitePolicy",
+            "stopWhenUnattended",
+        }
+        if (
+            not request.deep_research_armed
+            or set(settings) - allowed
+            or not isinstance(settings.get("instructions"), (str, type(None)))
+            or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
+        ):
+            raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
+        sanitized["research_handoff"] = settings
     return sanitized
 
 
@@ -260,6 +379,12 @@ def _require_run(run_id: str) -> dict[str, Any]:
     if run is None:
         raise HTTPException(status_code = 404, detail = "Chat generation run not found")
     return run
+
+
+def _require_run_exists(run_id: str) -> None:
+    """_require_run's 404 without reading or parsing the stored request."""
+    if db.get_run_state(run_id) is None:
+        raise HTTPException(status_code = 404, detail = "Chat generation run not found")
 
 
 def cancel_account_run(request: Request, run_id: str, *, supervisor_name: str) -> None:
@@ -341,10 +466,19 @@ async def create_chat_generation_run(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    sanitized = _sanitize_request(payload)
-    from routes.inference import _request_used_api_key
+    sanitized = _sanitize_request(payload, request)
+    # Large attachments can stall other requests if hashed on the event loop.
+    media = await asyncio.to_thread(detach_embedded_media, sanitized)
+    from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 
     sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
+    if (
+        request.headers.get(CHAT_MODEL_HEADER) == "1"
+        and not sanitized.get("provider_id")
+        and not current_account().via_api_key
+        and not _request_has_api_key(request)
+    ):
+        sanitized[db.CHAT_MODEL_FIELD] = True
     if timezone_headers := _timezone_headers(request):
         sanitized[db.TIMEZONE_HEADERS_FIELD] = timezone_headers
     # Serialize with model lifecycle so a run never registers mid-swap.
@@ -359,6 +493,11 @@ async def create_chat_generation_run(
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
                 request_payload = sanitized,
+                roleplay = (
+                    payload.assistantRoleplay.model_dump(exclude_none = True)
+                    if payload.assistantRoleplay
+                    else None
+                ),
             )
         except db.ChatGenerationConflictError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from exc
@@ -374,6 +513,8 @@ async def create_chat_generation_run(
                 run["id"],
                 thread_id = run["threadId"],
                 model = run["requestPayload"].get("model"),
+                media = media,
+                external = bool(run["requestPayload"].get("provider_id")),
             )
     if payload.stopWhenUnattended and run["status"] not in db.TERMINAL_STATUSES:
         _watch_unattended(request, run["id"])
@@ -398,7 +539,7 @@ def cancel_chat_generation_run(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    _require_run(run_id)
+    _require_run_exists(run_id)
     run = db.request_cancel(run_id)
     if run is None:
         raise HTTPException(status_code = 404, detail = "Chat generation run not found")
@@ -407,6 +548,9 @@ def cancel_chat_generation_run(
         or policy.installation_has_managed_accounts()
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
+    if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
+        from routes.research_runs import cancel_bound_research
+        cancel_bound_research(request, run)
     return run
 
 
@@ -418,7 +562,7 @@ async def chat_generation_events(
     last_event_id: str | None = Header(None, alias = "Last-Event-ID"),
     current_subject: str = Depends(get_current_subject),
 ):
-    _require_run(run_id)
+    _require_run_exists(run_id)
     cursor = _event_cursor(after, last_event_id)
     wait_for_events = db.wait_for_events
     if policy.installation_has_managed_accounts():
@@ -433,7 +577,7 @@ async def chat_generation_events(
         nonlocal cursor
         loop = asyncio.get_running_loop()
         # A settled run has nothing to replay; don't hold an event-wait worker for it.
-        opening = await asyncio.to_thread(db.get_run, run_id)
+        opening = await asyncio.to_thread(db.get_run_state, run_id)
         if opening is None:
             return
         if opening["status"] in db.TERMINAL_STATUSES and cursor >= int(opening["lastEventSeq"]):
@@ -447,28 +591,29 @@ async def chat_generation_events(
                 run_id,
                 cursor,
                 15,
+                True,
             )
-            # Only non-chunk events carry the run, so a chunk-only batch skips parsing request_json.
-            snapshot = await asyncio.to_thread(
-                db.get_run
-                if any(event["type"] != "chunk" for event in events)
-                else db.get_run_state,
-                run_id,
-            )
+            # Only non-chunk events carry the run, spliced in as already encoded text.
+            run_json = None
+            if any(event["type"] != "chunk" for event in events):
+                frame = await asyncio.to_thread(db.get_run_frame, run_id)
+                snapshot, run_json = frame if frame is not None else (None, None)
+            else:
+                snapshot = await asyncio.to_thread(db.get_run_state, run_id)
             if snapshot is None:
                 return
             for event in events:
                 cursor = int(event["seq"])
-                data = {
-                    "seq": cursor,
-                    "type": event["type"],
-                    "payload": event["payload"],
-                    "createdAt": event["createdAt"],
-                }
-                if event["type"] != "chunk":
-                    data["run"] = snapshot
-                encoded = json.dumps(data, ensure_ascii = False, separators = (",", ":"))
-                yield f"id: {cursor}\nevent: {event['type']}\ndata: {encoded}\n\n"
+                event_type = event["type"]
+                # Spliced, not re-encoded: the stored payload is already this encoder's output, so the
+                # bytes match json.dumps of the parsed event dict with the same key order.
+                encoded = (
+                    f'{{"seq":{cursor},"type":{_encode_json(event_type)},'
+                    f'"payload":{event["payloadJson"]},"createdAt":{int(event["createdAt"])}'
+                )
+                if event_type != "chunk":
+                    encoded += f',"run":{run_json}'
+                yield f"id: {cursor}\nevent: {event_type}\ndata: {encoded}}}\n\n"
             if snapshot["status"] in db.TERMINAL_STATUSES and cursor >= int(
                 snapshot["lastEventSeq"]
             ):
@@ -477,7 +622,7 @@ async def chat_generation_events(
                 return
             if not events:
                 # Carries the progress stamp so followers can detect a wedged run; comment framing keeps
-                # _SSEDecoder ignoring it.
+                # the producer's SSEDecoder ignoring it.
                 yield f": keep-alive {int(snapshot['updatedAt'])}\n\n"
 
     async def stream_while_attended():

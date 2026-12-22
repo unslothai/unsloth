@@ -14,7 +14,7 @@ useBrowserStore.subscribe(({ tabs }) => {
   for (const tab of tabs) if (tab.loading) queueMicrotask(() => useBrowserStore.getState().updateTab(tab.id, { loading: false }));
 });
 
-type Posted = { result: { ok: boolean; url?: string; error?: string } };
+type Posted = { result: { ok: boolean; approved_lan_origin?: string; url?: string; text?: string; error?: string } };
 
 async function navigate(id: string, url: string) {
   const posted: Posted[] = [];
@@ -95,5 +95,40 @@ test("a run keeps its own granted tab when another tab of the chat has the same 
   assert.equal(entry.kind === "web" ? entry.url : undefined, "http://localhost:7870/b");
   store.closeTab(first);
   store.closeTab(second);
+  globals.__granted = undefined;
+});
+
+test("a LAN site can be used only in its approved tab", async () => {
+  const store = useBrowserStore.getState();
+  const url = "http://192.168.1.20:8080/";
+  const other = "http://192.168.1.21:8080/";
+  assert.equal((await navigate("lan-web", url)).ok, false);
+  globals.__native = true;
+  assert.equal((await navigate("lan-desktop", url)).ok, false);
+  const tab = store.openTabIn(store.chat, url)!;
+  globals.__callNative = async (command: string, args: { tabId: string; command: { op: { op: string } } }) => {
+    assert.equal(command, "browser_view_agent");
+    assert.equal(args.tabId, tab);
+    return {
+      installed: true,
+      result: args.command.op.op === "status"
+        ? { ok: true, requests: 0, quietMs: 1000 }
+        : { ok: true, text: "NAS status", links: [] },
+    };
+  };
+  globals.__granted = new Map([[tab, new URL(url).origin]]);
+  const result = await navigate("lan-approved", url + "dashboard");
+  assert.equal(result.ok, true);
+  assert.match(result.text ?? "", /NAS status/);
+  assert.equal(result.approved_lan_origin, new URL(url).origin);
+  assert.equal(useBrowserStore.getState().activeTabId, tab);
+  for (const [id, target] of [other, url.replace("8080", "8081"), url.replace("http:", "https:"),
+    "https://www.google.com/url?q=" + other].entries()) {
+    assert.equal((await navigate("lan-other-" + id, target)).ok, false);
+  }
+  store.closeTab(tab);
+  assert.equal((await navigate("lan-closed", url)).ok, false);
+  globals.__native = false;
+  globals.__callNative = undefined;
   globals.__granted = undefined;
 });

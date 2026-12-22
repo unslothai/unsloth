@@ -8,7 +8,6 @@ from __future__ import annotations
 import inspect
 import math
 import os
-import pathlib
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,9 @@ def _studio_home(tmp_path, monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_SPLIT_MODE", raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
+    # These price the sidecar reserve over llama.cpp's own 1024 MiB margin; the small-card
+    # Auto trim of that margin has its own tests (test_auto_fit_target_trim.py).
+    monkeypatch.setattr(lc, "_auto_fit_target_trim_mib", lambda *_a, **_k: 0.0)
 
 
 def _launch_kind(
@@ -503,8 +505,7 @@ def test_draft_cpu_moe_from_the_env_is_a_placement_too(env):
 
 
 def test_a_positive_draft_cpu_moe_count_is_not_undone_by_a_later_zero():
-    """llama.cpp appends the draft CPU overrides per positive count; a later 0 adds none
-    but removes none either."""
+    """llama.cpp appends draft CPU overrides per positive count; a later 0 removes none."""
     assert lc._draft_card_share_unknown(["--spec-draft-n-cpu-moe", "8", "-ncmoed", "0"], {})
     assert not lc._draft_card_share_unknown(["-ncmoed", "0"], {})
 
@@ -523,8 +524,7 @@ def test_a_partly_placed_drafter_keeps_its_compute_floor(tmp_path, extras):
     [(["-nkvo"], {}), (["--no-kv-offload"], {}), ([], {"LLAMA_ARG_NO_KV_OFFLOAD": "1"})],
 )
 def test_host_resident_draft_kv_is_not_reserved_on_the_card(tmp_path, monkeypatch, extras, env):
-    """The draft context copies the target's params (common_base_params_to_speculative), so
-    -nkvo puts the draft KV in host buffers too."""
+    """The draft copies the target's params, so -nkvo also puts the draft KV in host buffers."""
     for d in ("on", "off"):
         (tmp_path / d).mkdir()
 
@@ -586,8 +586,7 @@ def test_borrowed_tensor_detection(tmp_path, monkeypatch, present, borrows):
 @pytest.mark.parametrize(
     "tensors, borrows, borrows_output",
     [
-        # Upstream DFlash borrows the target's head when a draft ships none, and no marker
-        # tells a build that ties it to the draft's embeddings apart.
+        # DFlash borrows the target's head if the draft ships none; no marker shows the tie.
         ({"token_embd.weight"}, True, True),
         ({"output.weight"}, True, False),
         (set(), True, True),
@@ -676,14 +675,17 @@ def test_the_linked_library_names_are_read_once_per_binary_version(tmp_path, mon
     server.write_bytes(b"\0libllama-common.so.0\0" * 4)
     lib = tmp_path / "libllama-common.so.0"
     lib.write_bytes(b"lib")
+    from utils import binary_scan
+
+    binary_scan.clear()
     reads = []
-    real = pathlib.Path.read_bytes
+    real = open
 
-    def read_bytes(self):
-        reads.append(self.name)
-        return real(self)
+    def counting_open(path, *a, **k):
+        reads.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **k)
 
-    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(binary_scan, "open", counting_open, raising = False)
     for _ in range(3):
         assert lc._linked_llama_libs(server, tmp_path) == [lib]
     assert reads.count("llama-server") == 1
@@ -706,11 +708,9 @@ def test_a_missing_binary_fails_closed(tmp_path):
 
 
 def test_a_cached_probe_rereads_the_shared_library(tmp_path, monkeypatch):
-    """The capability cache is keyed on the server alone; a swapped libllama-common
-    must not keep an older answer."""
+    """Capability cache keys on the server only; a swapped libllama-common must re-probe."""
     binary = h.elf(tmp_path / "llama-server", b"libllama-common.so")
-    st = binary.stat()
-    key = (str(binary), st.st_mtime_ns, st.st_size)
+    key = B._probe_cache_key(str(binary))
     monkeypatch.setattr(B, "_exec_path_for_launch", staticmethod(lambda b: b))
     monkeypatch.setitem(
         B._capability_cache,
@@ -810,8 +810,7 @@ def test_the_drafter_free_startup_retry_drops_the_reserve(tmp_path):
 
 
 def test_the_drafter_free_fallback_keeps_the_reserve_for_a_user_drafter(tmp_path):
-    """The fallback removes Studio's own block; a bare user --model-draft survives and
-    still loads, so its reserve must too."""
+    """A bare user --model-draft survives the fallback and still loads, so its reserve stays."""
     backend, gguf = h.cuda_backend(tmp_path)
     custom = tmp_path / "custom-dspark-Q8_0.gguf"
     custom.write_bytes(b"draft")
@@ -967,9 +966,19 @@ def test_the_one_slot_retry_reprices_the_reserve(tmp_path):
     assert retry.count("--fit-target") <= first.count("--fit-target")
 
 
-def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
-    """A user --fit-target equal to Studio's reserved margin stays theirs: the retry drops
-    only Studio's trailing pair and reprices it for the one slot left."""
+def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path, monkeypatch):
+    """User --fit-target equal to the reserve stays theirs; retry drops only Studio's pair."""
+    # The spawn passes only the last pair; check the planned argv the retry rebuilds from.
+    planned = []
+    single = lc._single_fit_target_argv
+
+    def record(cmd):
+        out = single(cmd)
+        if cmd and str(cmd[0]) == "/fake/llama-server":
+            planned.append(list(cmd))
+        return out
+
+    monkeypatch.setattr(lc, "_single_fit_target_argv", record)
     (tmp_path / "plain").mkdir()
     backend, gguf = h.cuda_backend(tmp_path / "plain")
     plain = h.spawns(
@@ -982,6 +991,7 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         dspark_draft_path = h.sidecar(tmp_path),
     )[0]
     reserved = str(h.margin(plain))
+    planned.clear()
     backend, gguf = h.cuda_backend(tmp_path)
     cmds = _one_slot_retry(
         h.slot_priced(backend),
@@ -990,8 +1000,11 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         extra_args = ["--fit-target", reserved, "--fit-target", "1024"],
     )
     assert len(cmds) >= 2, [c[-6:] for c in cmds]
-    retry = h.fit_targets(cmds[1])
+    spawned = h.fit_targets(cmds[1])
+    assert len(spawned) == 1, spawned
+    retry = h.fit_targets(next(p for p in planned if single(p) == cmds[1]))
     assert retry[-3:-1] == [reserved, "1024"], retry
+    assert spawned == retry[-1:], (spawned, retry)
     assert FLOOR + 1024 <= int(retry[-1]) < FLOOR + 2 * 1024, retry
 
 

@@ -47,13 +47,20 @@ def resource_link(
     url: str,
     name: str,
     mime: Optional[str] = None,
-) -> ResourceLink:
+) -> Union[ResourceLink, TextContent]:
+    """Origin-relative links (no scheme) come back as text: a ResourceLink cannot hold them."""
+    if not urlsplit(url).scheme:
+        return TextContent(type = "text", text = f"{name}: {url}")
     return ResourceLink(type = "resource_link", uri = url, name = name, mimeType = mime)
 
 
 def _base(caller: Caller) -> str:
     """The outer request's base, with the tunnel's scheme when it came through cloudflared, which reaches Unsloth Studio over plain http."""
+    if not caller.public_base:
+        return ""
     base = urlsplit(caller.public_base)
+    if not base.scheme:
+        return base.path.rstrip("/")
     tunnel = getattr(getattr(caller.studio_app, "state", None), "cloudflare_url", None)
     if isinstance(tunnel, str) and tunnel:
         published = urlsplit(tunnel)

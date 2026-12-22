@@ -38,7 +38,7 @@ class MlxCapabilities:
 
 
 _DEFAULT_CAPABILITIES = MlxCapabilities()
-MLX_CAPABILITIES: dict[str, MlxCapabilities] = {"z-image": _DEFAULT_CAPABILITIES}
+MLX_CAPABILITIES: dict[str, MlxCapabilities] = {"z-image": MlxCapabilities(loras = True)}
 
 
 def mlx_capabilities(family: Optional[str]) -> MlxCapabilities:
@@ -58,15 +58,11 @@ def _positive(value: Any) -> bool:
 
 def load_blocker(
     *,
-    loras: Any = None,
     component_files: Any = None,
     transformer_quant: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
 ) -> Optional[str]:
-    from core.inference.diffusion_engine_router import has_active_loras
-
-    if has_active_loras(loras):
-        return "LoRA adapters selected at load time need the diffusers engine"
+    """Load options MLX cannot honour. LoRAs are not one: ``mlx_selection`` weighs them per family."""
     if component_files:
         return "separate text-encoder / VAE files need the diffusers engine"
     if _explicit(transformer_quant):
@@ -539,6 +535,7 @@ class RoutedMlxEngine:
                 # Only once MLX accepted it: a refused load leaves the in-flight load's epoch alone.
                 self._logical_load += 1
                 self._load_kwargs = {"repo_id": repo_id, **kwargs}
+                self._load_kwargs.pop("on_load_ready", None)
                 self._fallback_gate = fallback_gate
         finally:
             with self._lock:

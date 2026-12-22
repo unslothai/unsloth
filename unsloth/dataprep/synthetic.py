@@ -173,12 +173,7 @@ class PipeCapture:
 
 
 def _deadline(timeout):
-    """Monotonic instant `timeout` seconds from now, `None` for never.
-
-    `timeout` arrives here untyped from the caller, and the `Event.wait` this
-    replaced read `None` as an unbounded wait, which is what a first load of a
-    large model over a slow link needs.
-    """
+    """None means unbounded, as Event.wait treats it: slow first large-model loads need that."""
     return None if timeout is None else time.monotonic() + timeout
 
 
@@ -198,6 +193,11 @@ def _port_is_free(port):
         except OSError:
             return False
     return True
+
+
+def _bind_host(host):
+    """`host` without URL brackets: vLLM binds an IPv6 literal only in its bare form."""
+    return host[1:-1] if host.startswith("[") and host.endswith("]") else host
 
 
 def _client_host(host):
@@ -293,7 +293,6 @@ class SyntheticDataKit:
                 engine_args["dtype"] = dtype_val.name
             elif isinstance(dtype_val, str) and dtype_val.startswith("torch."):
                 engine_args["dtype"] = dtype_val.split(".")[-1]
-            # Only allow valid vLLM choices
             valid_dtypes = {"auto", "bfloat16", "float", "float16", "float32", "half"}
             if engine_args["dtype"] not in valid_dtypes:
                 engine_args["dtype"] = "auto"
@@ -304,6 +303,7 @@ class SyntheticDataKit:
 
         # Picked here, not before the model download, so a released fallback port is not left free for minutes.
         self.port = _pick_vllm_port(port)
+        host = _bind_host(host)
         self.client_host = _client_host(host)
         subprocess_commands = [
             "vllm",
@@ -322,7 +322,6 @@ class SyntheticDataKit:
                 continue
             which = str(value).replace("torch.", "")
             if which == "True":
-                # Ignore --enforce-eager True
                 subprocess_commands += [
                     "--" + flag,
                 ]
@@ -395,12 +394,7 @@ class SyntheticDataKit:
         timeout,
         poll_interval = 1.0,
     ):
-        """Block until the server is ready, or raise saying why it is not.
-
-        The readiness event alone cannot notice the child dying, so a server
-        that failed to import in twenty seconds still burned the whole
-        `timeout`. Poll readiness, exit status and the closed pipe together.
-        """
+        """Blocks until ready or raises; polls exit and closed pipe so a dead child fails fast."""
         deadline = _deadline(timeout)
         while True:
             # Cap each wait at the time left so readiness after the deadline is not reported as success.
@@ -517,7 +511,6 @@ class SyntheticDataKit:
         self.cleanup()
 
     def chunk_data(self, filename = None):
-        # Chunks data by max tokens and generation length
         assert filename is not None
         assert os.path.exists(filename)
         assert hasattr(self, "tokenizer")
@@ -543,7 +536,6 @@ class SyntheticDataKit:
             )
         input_ids = self.tokenizer(text, add_special_tokens = False).input_ids
 
-        # Get left and right boundaries
         length = len(input_ids)
         if length <= max_tokens:
             # Fits one window: the multi-chunk path would drop it or slice wrong tokens when shorter than overlap.

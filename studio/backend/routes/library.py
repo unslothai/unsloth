@@ -66,8 +66,7 @@ def _model_ref(item_id: str) -> Optional[tuple[str, str]]:
 
 
 def _for_caller(item_id: str, via_api_key: bool) -> str:
-    """A fine-tune's id names its folder; an API key gets a reference in its place, as the Hub
-    inventory routes give it, which ``_from_caller`` turns back."""
+    """A fine-tune id names its folder; API-key callers get a reference that _from_caller reverses."""
     from hub.utils.host_paths import cache_reference, host_paths_visible
 
     ref = _model_ref(item_id)
@@ -203,14 +202,15 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
         if fingerprint is None and library.path_derived(body.id):
             raise HTTPException(status_code = 404, detail = "Item not found")
         try:
-            library_db.update_entry(
-                body.id,
-                name = body.name.strip() if body.name else None,
-                favorite = body.favorite,
-                folder_id = body.folderId,
-                move = "folderId" in body.model_fields_set,
-                fingerprint = fingerprint,
-            )
+            for item_id in library.overlay_ids(body.id):
+                library_db.update_entry(
+                    item_id,
+                    name = body.name.strip() if body.name else None,
+                    favorite = body.favorite,
+                    folder_id = body.folderId,
+                    move = "folderId" in body.model_fields_set,
+                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
+                )
         except KeyError:
             raise HTTPException(status_code = 404, detail = "Folder not found")
     return {"ok": True}

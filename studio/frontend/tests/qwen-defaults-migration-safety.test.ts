@@ -12,6 +12,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { migrateLegacyQwenDefaults } = await import("../src/features/chat/utils/qwen-defaults-migration.ts");
 const {
   awaitPendingQwenDefaultsMigration,
   noteLoadedModelReasoningMode,
@@ -90,6 +91,15 @@ const LEGACY_SETTINGS = {
   ...BUILTIN_DEFAULT,
   inferenceParamsByModel: { [QWEN38]: LEGACY_SNAPSHOT },
 };
+
+test("Qwen4 does not use the Qwen3 legacy snapshot migration", () => {
+  const model = "unsloth/Qwen4-35B-A3B-GGUF";
+  const result = migrateLegacyQwenDefaults({
+    ...BUILTIN_DEFAULT, inferenceParams: LEGACY_SNAPSHOT,
+    inferenceParamsByModel: { [model]: LEGACY_SNAPSHOT },
+  }, model, true, true, true);
+  assert.equal(result.patch, null);
+});
 
 test("a rejected retry leaves local sampling on the value the server kept", async () => {
   resetHttp({ ...LEGACY_SETTINGS });

@@ -6,10 +6,12 @@
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+  UnmeasuredCollapsible as Collapsible,
+  UnmeasuredCollapsibleContent as CollapsibleContent,
+  UnmeasuredCollapsibleTrigger as CollapsibleTrigger,
+  CLOSE_FALLBACK_MARGIN_MS,
+} from "@/components/ui/unmeasured-collapsible";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
@@ -26,6 +28,10 @@ import {
   type McpUiToolResult,
   isMcpUiToolResult,
 } from "@/features/chat/mcp-apps/mcp-ui";
+import { mcpSignInRequired } from "@/features/chat/mcp-sign-in-required";
+import { useConnectorsDeepLink } from "@/features/connectors";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
@@ -43,7 +49,14 @@ import {
   type ToolCallMessagePartStatus,
   useAuiState,
 } from "@assistant-ui/react";
-import { AlertCircleIcon, CancelCircleIcon } from "@hugeicons/core-free-icons";
+import {
+  COMPUTER_USE_TOOL,
+  computerCallFullySaid,
+  computerCallWhy,
+  describeComputerCall,
+  plainComputerResult,
+} from "@/features/computer-use/summary";
+import { Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
 import { LoaderIcon } from "lucide-react";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -57,6 +70,7 @@ import {
   useState,
 } from "react";
 import {
+  approvalOutcomeOf,
   isToolCallCancelled,
   isToolCallRunning,
   plainBrowserResult,
@@ -105,7 +119,7 @@ function ToolFallbackRoot({
   if (syncedUncontrolledState !== uncontrolledState) {
     setUncontrolledState(syncedUncontrolledState);
   }
-  const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION);
+  const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION + CLOSE_FALLBACK_MARGIN_MS);
 
   const isControlled = controlledOpen !== undefined;
   const isOpen =
@@ -165,7 +179,12 @@ type ToolStatus = ToolCallMessagePartStatus["type"];
 
 // Not a tick: "Used tool" already says it finished.
 function completeToolIcon(name: string): ElementType {
+  if (name === COMPUTER_USE_TOOL) return ComputerGlyph;
   return name.startsWith("browser_") ? InternetGlyph : WrenchGlyph;
+}
+
+function ComputerGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} {...props} />;
 }
 
 // Stroke 2 like InternetGlyph beside it.
@@ -178,7 +197,7 @@ function CancelCircleGlyph(props: { className?: string }) {
 }
 
 function AlertCircleGlyph(props: { className?: string }) {
-  return <HugeiconsIcon icon={AlertCircleIcon} {...props} />;
+  return <HugeiconsIcon icon={Alert02Icon} {...props} />;
 }
 
 const statusIconMap: Record<Exclude<ToolStatus, "complete">, ElementType> = {
@@ -191,16 +210,23 @@ function ToolFallbackTrigger({
   toolName,
   mcpServer,
   mcpTool,
+  unapprovedName,
   status,
   icon: ToolIcon,
   singleLine = false,
+  detail,
+  suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
+  detail?: string;
+  /** Muted text after the name, e.g. a background task's state. */
+  suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
   toolName: unknown;
   mcpServer?: string;
   mcpTool?: string;
+  unapprovedName?: string;
   status?: ToolCallMessagePartStatus;
   icon?: ElementType;
   /** Keep the label to one line when open, for a label that repeats an argument the content shows in full. */
@@ -209,15 +235,21 @@ function ToolFallbackTrigger({
   const wrapWhenOpen = !singleLine;
   const statusType = status?.type ?? "complete";
   const isRunning = isToolCallRunning(status);
-  const isCancelled = isToolCallCancelled(status);
-
-  const label = toolFallbackLabel(status);
+  const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
+  const isCancelled =
+    isToolCallCancelled(status) || approvalOutcome === "cancelled";
+  const label = toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
       ? completeToolIcon(name)
       : statusIconMap[statusType];
-  const displayName = formatMcpToolName(name, mcpServer, mcpTool) ?? name;
+  const displayName =
+    approvalOutcome && unapprovedName
+      ? unapprovedName
+      : name === COMPUTER_USE_TOOL
+        ? `Computer use${detail ? ` · ${detail}` : ""}`
+        : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger
@@ -260,6 +292,15 @@ function ToolFallbackTrigger({
         >
           {label}:{" "}
           <span className="font-medium">{displayName}</span>
+          {suffix ? (
+            <span
+              data-slot="tool-fallback-trigger-suffix"
+              className="text-muted-foreground"
+            >
+              {" "}
+              · {suffix}
+            </span>
+          ) : null}
         </span>
         {isRunning && (
           <span
@@ -298,15 +339,12 @@ function ToolFallbackContent({
   return (
     <CollapsibleContent
       data-slot="tool-fallback-content"
+      closeDurationMs={ANIMATION_DURATION}
       className={cn(
         "aui-tool-fallback-content relative overflow-hidden text-trace-foreground text-sm outline-none",
         "group/collapsible-content ease-out",
-        "data-[state=closed]:animate-collapsible-up",
-        "data-[state=open]:animate-collapsible-down",
-        "data-[state=closed]:fill-mode-forwards",
         "data-[state=closed]:pointer-events-none",
-        "data-[state=open]:duration-(--animation-duration)",
-        "data-[state=closed]:duration-(--animation-duration)",
+        "duration-(--animation-duration)",
         className,
       )}
       {...props}
@@ -392,6 +430,65 @@ function ToolFallbackMcpApp({
   );
 }
 
+/** Outside ToolFallbackContent, like the widget: the way back in shows with the card collapsed. */
+function ToolFallbackMcpSignIn({
+  serverId,
+  name,
+  message,
+}: {
+  serverId: string;
+  name?: string;
+  message: string;
+}) {
+  const t = useT();
+  return (
+    <div
+      data-slot="tool-fallback-mcp-sign-in"
+      className="mt-2 ml-5 flex w-fit max-w-full items-center gap-3 rounded-lg border border-border px-3 py-2"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium text-sm">
+          {name ?? t("settings.tabs.connectors")}
+        </p>
+        <p className="text-muted-foreground text-xs">{message}</p>
+      </div>
+      <Button
+        type="button"
+        size="xs"
+        variant="primary"
+        onClick={() => {
+          useConnectorsDeepLink.setState({ serverId, signIn: true });
+          useSettingsDialogStore.getState().openDialog("connectors");
+        }}
+      >
+        {t("settings.connectors.signIn")}
+      </Button>
+    </div>
+  );
+}
+
+function ToolFallbackImages({
+  images,
+  className,
+}: {
+  images: McpImageResult["images"];
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col gap-2", className)}>
+      {images.map((img, i) => (
+        <img
+          key={i}
+          src={`data:${img.mimeType};base64,${img.data}`}
+          alt={`Tool result ${i + 1}`}
+          loading="lazy"
+          className="max-w-full rounded-lg border border-border"
+        />
+      ))}
+    </div>
+  );
+}
+
 function ToolFallbackResult({
   result,
   className,
@@ -421,17 +518,7 @@ function ToolFallbackResult({
               {stripAnsi(imageResult.text)}
             </pre>
           )}
-          <div className="mt-2 flex flex-col gap-2">
-            {imageResult.images.map((img, i) => (
-              <img
-                key={i}
-                src={`data:${img.mimeType};base64,${img.data}`}
-                alt={`Tool result ${i + 1}`}
-                loading="lazy"
-                className="max-w-full rounded-lg border border-border"
-              />
-            ))}
-          </div>
+          <ToolFallbackImages images={imageResult.images} className="mt-2" />
         </>
       ) : (
         <pre className="aui-tool-fallback-result-content whitespace-pre-wrap text-xs">
@@ -496,7 +583,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
-  // edit_file comes wrapped when it created a file: the pane shows its text, the file row sits below.
+  // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
@@ -507,14 +594,30 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       ? { text: widget.text, images: widget.images }
       : toolName.startsWith("browser_")
         ? plainBrowserResult(result)
-        : (widget?.text ?? result);
+        : toolName === COMPUTER_USE_TOOL
+          ? plainComputerResult(result)
+          : (widget?.text ?? result);
+  const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
+
+  const picture =
+    !isCancelled &&
+    !widget &&
+    (toolName === "view_image" || toolName.startsWith("mcp__")) &&
+    isMcpImageResult(shown)
+      ? shown
+      : null;
+
+  const signIn =
+    isCancelled || isToolCallRunning(status)
+      ? null
+      : mcpSignInRequired(toolName, result);
 
   // Open while it waits on Allow / Deny, so what is being approved is readable.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
 
   return (
     <ToolFallbackRoot
-      className={cn(isCancelled && "bg-muted/30")}
+      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
     >
@@ -523,6 +626,13 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
         status={status}
+        detail={
+          computerSteps.length > 0
+            ? // The model's word for it once it runs; the steps themselves while it asks.
+              (!awaitingApproval && computerCallWhy(argsText)) || computerSteps.join(", ")
+            : undefined
+        }
+        singleLine={computerSteps.length > 0}
       />
       {!isCancelled && widget && (
         <ToolFallbackMcpApp
@@ -531,14 +641,27 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
           argsText={argsText}
         />
       )}
+      {signIn && (
+        <ToolFallbackMcpSignIn
+          serverId={signIn.serverId}
+          name={mcpServerFromProvenance(provenance)}
+          message={signIn.message}
+        />
+      )}
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
         <ToolFallbackArgs
-          argsText={argsText}
+          argsText={
+            computerSteps.length > 0
+              ? // With the call as sent beneath them when the steps do not say all of it.
+                computerSteps.join("\n") + (computerCallFullySaid(argsText) ? "" : `\n\n${argsText}`)
+              : argsText
+          }
           className={cn(isCancelled && "opacity-60")}
         />
-        {!isCancelled && <ToolFallbackResult result={shown} />}
+        {!isCancelled && <ToolFallbackResult result={picture ? picture.text : shown} />}
       </ToolFallbackContent>
+      {picture && <ToolFallbackImages className="ml-5 mt-2" images={picture.images} />}
       {/* Files stay outside even when the card is collapsed (#10425) */}
       {created && (
         <SandboxFiles

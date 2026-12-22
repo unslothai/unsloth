@@ -151,10 +151,7 @@ def test_repeated_call_is_cached():
 
 
 def test_scan_is_amortized_not_quadratic(monkeypatch):
-    """Prose-only text costs constant work per token: the sentinel scan resumes where it stopped.
-
-    Counts the characters handed to the sentinel scan instead of timing, so it does not depend on how
-    fast the full strip is (a cheaper full strip once made a ratio against it meaningless)."""
+    """Constant work per token as the scan resumes; count characters, a cheap strip skews time."""
     scanned = []
     real = tool_call_parser._first_sentinel
 
@@ -184,11 +181,9 @@ _MISSED_BY_THE_CORPUS = (
     # keys on the whole segment, so trimming the segment must not reach it.
     '{\n  "tool_syntax": "call:get_weather{city:Paris}",\n  "note": "example"\n}',
     '[\n  "call:search{q:1}"\n]',
-    # Earlier arms can leave behind a segment that is whole JSON when the untrimmed one
-    # was not, which is the same hazard arrived at from the other side.
+    # Earlier arms can make a segment whole JSON that the untrimmed one was not; same hazard.
     'answer\n[TOOL_CALLS]search[ARGS]{"q":1}{\n  "k": "call:get_weather{c:P}"\n}',
-    # A reasoning closer with no opener makes offset 0 of the segment meaningful, so
-    # nothing may be trimmed off the front of it.
+    # A reasoning closer with no opener makes offset 0 meaningful; trim nothing at the front.
     '\n[TOOL_CALLS]search[ARGS]{"q":1}[/THINK]<function=search>{}</function>',
     '[THINK]r[/THINK]<function name="s">{}</function>[/THINK]tail',
 )
@@ -242,30 +237,39 @@ def test_incremental_matches_reference_on_structured_fuzz():
             ), f"diverged at {size} for {text!r}"
 
 
-def test_prose_containing_the_word_call_is_still_amortized():
-    """The word call is also English, so a sentinel hit must be confirmed against its arm."""
-    import time
+def test_prose_containing_the_word_call_is_still_amortized(monkeypatch):
+    """Count characters, as wall-clock flaked; 'call' is English, so hits need confirming."""
+    work = []
+    real_scan = tool_call_parser._first_sentinel
+    real_full = StreamingMarkupStripper._full_strip
 
-    def elapsed(fn, tokens):
+    def scan(text, start, *args, **kwargs):
+        work.append(len(text) - max(start, 0))
+        return real_scan(text, start, *args, **kwargs)
+
+    def full(self, text):
+        work.append(len(text))
+        return real_full(self, text)
+
+    monkeypatch.setattr(tool_call_parser, "_first_sentinel", scan)
+    monkeypatch.setattr(StreamingMarkupStripper, "_full_strip", full)
+
+    def cost(count):
+        work.clear()
+        stripper = StreamingMarkupStripper(ENABLED)
         text = ""
-        start = time.perf_counter()
-        for token in tokens:
-            text += token
-            fn(text)
-        return time.perf_counter() - start
+        for _ in range(count):
+            text += "I will call it. "
+            assert stripper.strip(text) == text
+        return sum(work), len(text)
 
-    short = ["I will call it. " for _ in range(300)]
-    long = ["I will call it. " for _ in range(1200)]
+    short, _ = cost(300)
+    long, length = cost(1200)
 
-    def incremental(tokens):
-        return elapsed(StreamingMarkupStripper(ENABLED).strip, tokens)
-
-    reference_growth = elapsed(_reference_strip, long) / max(elapsed(_reference_strip, short), 1e-9)
-    incremental_growth = incremental(long) / max(incremental(short), 1e-9)
-
-    assert incremental_growth < reference_growth / 2, (
-        f"incremental cost grew {incremental_growth:.1f}x vs the reference's "
-        f"{reference_growth:.1f}x on prose containing the word 'call'"
+    # Amortized work grows 4x for 4x tokens; a full strip per unconfirmed call makes it 16x.
+    assert long < short * 8 and long <= 8 * length, (
+        f"work grew {long / max(short, 1):.1f}x for 4x the tokens ({short} -> {long} characters "
+        f"over a {length}-character buffer) on prose containing the word 'call'"
     )
 
 
@@ -511,9 +515,7 @@ def _reference_strip_non_final(text, enabled_tool_names = ENABLED):
     ],
 )
 def test_non_final_stripper_matches_the_non_final_strip(text):
-    """The final-answer loop after the tool budget is spent calls the strip with
-    ``final = False``, which leaves the end-of-turn arms off. Sharing the tool loop's
-    instance would silently turn them on, so it gets its own with the flag."""
+    """final = False keeps end-of-turn arms off; the final-answer loop needs its own stripper."""
     stripper = StreamingMarkupStripper(ENABLED, seg_final = False)
     for size in range(1, len(text) + 1):
         assert stripper.strip(text[:size]) == _reference_strip_non_final(
@@ -581,8 +583,7 @@ def test_a_replaced_middle_is_not_taken_for_a_continuation():
 
 
 def test_an_append_only_stream_is_still_recognised_as_a_continuation():
-    """Control for the test above: the extra sample must not push the ordinary
-    append-only case onto the slow path, which is the whole point of the class."""
+    """Control: an append-only stream must not fall to the slow path, the point of the class."""
     names = {"a"}
     text = "some prose " * 400
     stripper = StreamingMarkupStripper(names)
@@ -619,9 +620,7 @@ def test_openers_far_past_the_closer_do_not_reopen_the_quadratic_scan():
 
 
 def test_an_unterminated_blocked_body_is_not_rescanned_per_snapshot():
-    """A long blocked call keeps the stripper on its whole-buffer path, so anything quadratic
-    here stalls the display. Counted rather than timed, so it cannot flake: the body scan must
-    not run once per snapshot while the call is still unterminated."""
+    """Unterminated bodies must not rescan per snapshot; counted, not timed, so it can't flake."""
     from core import tool_healing
     from core.inference.tool_call_parser import StreamingMarkupStripper
 
@@ -645,14 +644,12 @@ def test_an_unterminated_blocked_body_is_not_rescanned_per_snapshot():
     finally:
         tool_healing._balanced_json_span = real
 
-    # Roughly one scan per snapshot is the design; two per snapshot means the kept call's
-    # body end is being resolved eagerly again, which is what made this quadratic.
+    # Design is one scan per snapshot; two means eager body-end resolution, which is quadratic.
     assert calls["n"] < 1.5 * snapshots, f"{calls['n']} scans for {snapshots} snapshots"
 
 
 def test_a_body_scan_with_no_closing_brace_short_circuits():
-    """The span can only close on a ``}``; with none present the walk cannot succeed, so the
-    early return is exactly equivalent and keeps the streaming rescan cheap."""
+    """Without any }, no span can close, so the early return is exact and keeps rescans cheap."""
     from core.tool_healing import _balanced_json_span
 
     assert _balanced_json_span('{"command":"' + "A" * 4096, 0) is None

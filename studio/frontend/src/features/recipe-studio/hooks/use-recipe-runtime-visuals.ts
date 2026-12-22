@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  AiImageIcon,
   BalanceScaleIcon,
   Clock01Icon,
   CodeIcon,
@@ -19,9 +20,10 @@ import {
   TagsIcon,
   UserAccountIcon,
 } from "@hugeicons/core-free-icons";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { Edge } from "@xyflow/react";
 import { deriveDisplayGraph } from "../utils/graph/derive-display-graph";
+import { createDisplayGraphReuser } from "../utils/graph/reuse-display-graph";
 import {
   deriveGraphRuntimeVisualState,
   pickLatestActiveExecution,
@@ -69,6 +71,9 @@ function resolveExecutionColumnIcon(config: NodeConfig | null): IconType {
   }
   if (config.kind === "expression") {
     return FunctionIcon;
+  }
+  if (config.kind === "image") {
+    return AiImageIcon;
   }
   if (config.kind === "validator") {
     return Shield02Icon;
@@ -130,17 +135,20 @@ export function useRecipeRuntimeVisuals({
     [activeExecution, configs, edges],
   );
 
+  const [reuseDisplayGraph] = useState(createDisplayGraphReuser);
   const displayGraph = useMemo(
     () =>
-      deriveDisplayGraph({
-        nodes,
-        edges,
-        configs,
-        layoutDirection,
-        auxNodePositions,
-        llmAuxVisibility,
-        runtime: runtimeVisualState,
-      }),
+      reuseDisplayGraph(
+        deriveDisplayGraph({
+          nodes,
+          edges,
+          configs,
+          layoutDirection,
+          auxNodePositions,
+          llmAuxVisibility,
+          runtime: runtimeVisualState,
+        }),
+      ),
     [
       auxNodePositions,
       configs,
@@ -148,6 +156,7 @@ export function useRecipeRuntimeVisuals({
       layoutDirection,
       llmAuxVisibility,
       nodes,
+      reuseDisplayGraph,
       runtimeVisualState,
     ],
   );

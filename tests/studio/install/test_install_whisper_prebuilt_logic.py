@@ -1129,7 +1129,7 @@ FORK_REPO = "acme-fork/llama.cpp"
 @pytest.fixture(autouse = True)
 def _offline_published_tree_lookup(monkeypatch):
     """Block the published-tree lookup network; clear its module-level cache, which outlives monkeypatch."""
-    M._PUBLISHED_GGML_TREE_CACHE.clear()
+    M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
     def unreachable(url):
         raise OSError(f"offline test tried to fetch {url}")
@@ -1137,7 +1137,7 @@ def _offline_published_tree_lookup(monkeypatch):
     monkeypatch.setattr(M, "_download_host_json_once", unreachable)
     monkeypatch.setattr(M.llama, "default_managed_llama_dir", lambda: Path("/nonexistent-llama"))
     yield
-    M._PUBLISHED_GGML_TREE_CACHE.clear()
+    M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
 
 # The autouse fixture replaces _download_host_json_once; keep the real one captured at import.
@@ -2492,9 +2492,8 @@ def test_the_whisper_reuse_path_backfills_the_paired_ggml_tree(tmp_path, monkeyp
 
 
 def test_the_whisper_backfill_never_rewrites_a_recorded_tree(tmp_path, monkeypatch):
-    """Added, never corrected: a marker that already names a tree was written by the run
-    that installed against it, and a llama runtime that moved since is exactly what the
-    pre-check is supposed to notice."""
+    """The whisper backfill adds a missing pairing record but never rewrites one: a recorded tree
+    was written against its llama runtime, which the pre-check must notice if it moved."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-def")
@@ -2635,9 +2634,8 @@ def test_a_raw_network_error_from_the_release_fetch_still_keeps_the_install(
     reason = "os.access(X_OK) is always true on Windows, so the unusable-tree half is POSIX only",
 )
 def test_an_unreachable_lookup_still_fails_on_a_broken_install(tmp_path, monkeypatch, capsys):
-    """Fail-open is the right answer for a tree that cannot serve dictation, and the
-    message that says so sends the user to browser and Transformers STT. Only the
-    evidence a previous run left behind may replace it."""
+    """Fail-open is the right answer for a tree that cannot serve dictation, with a message pointing
+    to browser and Transformers STT; only evidence a previous run left may replace it."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     recorded = marker_path.read_bytes()
@@ -2689,9 +2687,8 @@ def test_the_kept_path_refuses_a_mismatched_ggml_pairing(tmp_path, monkeypatch, 
 
 
 def test_a_pairing_gap_still_reports_itself(tmp_path, monkeypatch, capsys):
-    """The one lookup failure that ANSWERED. Exit 2 is how setup learns to print the
-    installed-versus-required tags and tell the user to publish the paired releases; a
-    keep would replace a release skew nobody would then fix with a soothing warning."""
+    """The one lookup failure that answered: exit 2 makes setup print installed versus required tags
+    and ask for paired releases; keeping the install would hide the skew."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
     rc, output = _cli_install(capsys, install_dir)
@@ -2745,9 +2742,8 @@ def test_both_setup_scripts_report_the_kept_install_as_kept():
 
 
 def test_whisper_a_release_pin_does_not_excuse_a_wrong_upstream_pin(tmp_path, monkeypatch):
-    """The full path refuses a pinned release whose bundle targets another upstream
-    version, so the shortcut checks the upstream pin whether or not the release is
-    pinned too."""
+    """The full path refuses a pinned release whose bundle targets another upstream version, so the
+    shortcut checks the upstream pin even when the release is pinned too."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     monkeypatch.setattr(
         M.llama,
@@ -2825,9 +2821,8 @@ def test_whisper_an_upstream_pin_without_the_v_prefix_is_the_same_pin(tmp_path, 
 
 
 def test_whisper_a_bundle_needing_a_newer_macos_is_not_intact(tmp_path, monkeypatch):
-    """An install restored onto an older same-architecture Mac has the right platform
-    tokens and the execute bit; the marker's recorded min_os is what the selector
-    would refuse it on, so the intact check refuses it too."""
+    """A restore onto an older same-architecture Mac keeps the platform tokens and execute bit, but
+    the recorded min_os makes the intact check refuse it, as the selector would."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     marker = json.loads(marker_path.read_text(encoding = "utf-8"))
@@ -3012,9 +3007,8 @@ def _plan_on_macos(published_repo: str = "unslothai/whisper.cpp"):
 
 
 def test_macos_does_not_walk_back_when_llama_is_ahead_of_every_whisper_release(monkeypatch):
-    """llama.cpp b10080 is out and its paired whisper.cpp release is not yet: no older release can
-    pair with a newer llama.cpp, so listing and fetching all of them (two requests each, on every
-    update) found nothing. Seen in CI as ~50 GitHub requests in a no-op macOS update."""
+    """macOS does not walk back when llama.cpp is ahead of every whisper.cpp release, since no older
+    release pairs with a newer llama.cpp; listing and fetching them finds nothing."""
     listed = _macos_pairing_gap(monkeypatch, "b10080-mix-0000000")
     with pytest.raises(M.LlamaPairingGapError, match = SLIM_LLAMA_TAG):
         _plan_on_macos()
@@ -3077,3 +3071,63 @@ def test_a_llama_runtime_from_another_repo_keeps_the_walk(monkeypatch, llama_rep
     with pytest.raises(M.LlamaPairingGapError):
         _plan_on_macos()
     assert listed == ["unslothai/whisper.cpp"]
+
+
+SAME_BUILD_REMIX_TAG = "b10069-mix-1111111"
+
+
+def _serve_llama_manifests(monkeypatch, generated_at: dict[str, str | None]) -> list[str]:
+    """Serve each llama.cpp release manifest with its generated_at_utc; record every fetch."""
+    fetched: list[str] = []
+
+    def fake(url):
+        fetched.append(url)
+        for tag, stamp in generated_at.items():
+            if f"/{tag}/" in url:
+                return {"upstream_tag": "b10069", **({"generated_at_utc": stamp} if stamp else {})}
+        raise OSError(f"no manifest for {url}")
+
+    monkeypatch.setattr(M, "_download_host_json_once", fake)
+    return fetched
+
+
+def test_macos_does_not_walk_back_when_llama_is_a_newer_remix_of_the_same_build(monkeypatch):
+    """No older whisper.cpp release can pair with a newer re-mix of the build the newest one needs."""
+    listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
+    fetched = _serve_llama_manifests(
+        monkeypatch,
+        {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z", SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+    )
+    with pytest.raises(M.LlamaPairingGapError, match = SLIM_LLAMA_TAG):
+        _plan_on_macos()
+    assert listed == []
+    # One manifest per llama.cpp tag compared, never a re-fetch.
+    assert len(fetched) == 2 and len(set(fetched)) == 2
+
+
+@pytest.mark.parametrize(
+    "generated_at",
+    [
+        # The installed mix is the older one: an older whisper.cpp release may name it exactly.
+        {SLIM_LLAMA_TAG: "2026-12-09T06:35:50Z", SAME_BUILD_REMIX_TAG: "2026-12-09T03:16:40Z"},
+        # Order unknown (manifest unreachable or without a timestamp): keep the walk.
+        {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"},
+        {SLIM_LLAMA_TAG: None, SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+        {SLIM_LLAMA_TAG: "not a time", SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
+    ],
+)
+def test_macos_still_walks_back_for_a_same_build_mix_not_known_to_be_newer(
+    monkeypatch, generated_at
+):
+    listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
+    _serve_llama_manifests(monkeypatch, generated_at)
+    with pytest.raises(PrebuiltFallback):
+        _plan_on_macos()
+    assert listed == ["unslothai/whisper.cpp"]
+
+
+def test_the_ggml_tree_and_the_build_time_share_one_manifest_fetch(monkeypatch):
+    fetched = _serve_llama_manifests(monkeypatch, {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"})
+    assert M.published_llama_ggml_tree(SLIM_LLAMA_TAG) is None
+    assert M._published_llama_generated_at(SLIM_LLAMA_TAG) is not None
+    assert len(fetched) == 1

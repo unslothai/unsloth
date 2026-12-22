@@ -297,9 +297,10 @@ test("no restore path puts a deleted chat back on screen", () => {
 test("a delayed first send keeps the creation inputs it was sent under", () => {
   // initialize() reads the latest projectId after attachment extraction, so the send must be stamped.
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(
-    thread,
-    /claimThreadCreation\([\s\S]*?\);\s*aui\.composer\(\)\.send\(\);/,
+  const claim = thread.indexOf("claimThreadCreation(preStreamThreadIds,");
+  const send = thread.indexOf("aui.composer().send();");
+  assert.ok(
+    claim >= 0 && claim < send,
     "the stamp has to be taken before send() starts awaiting, not after",
   );
   // The prompt queue never passes the composer, so it stamps from its start-time capture.
@@ -344,14 +345,26 @@ test("compare lists its threads once before it waits on any run", () => {
       /const anyRunning = useChatRuntimeStore\(\s*\(s\) => Object\.keys\(s\.localRunByThreadId\)\.length > 0,\s*\);/g,
     ) ?? [];
   assert.equal(localWaits.length, 1, "LoRA Compare waits only on local runs");
-  const gates =
-    page.match(
-      /if \(\(?anyRunning(?: \|\| comparing\))? && listedPairRef\.current === pairId\) return;\s*listedPairRef\.current = pairId;/g,
-    ) ?? [];
-  assert.equal(gates.length, 2, "both variants must exempt their first list");
-  assert.equal(
-    (page.match(/\}, \[pairId, anyRunning(?:, comparing)?\]\);/g) ?? []).length,
-    2,
+  assert.match(
+    page,
+    /if \(anyRunning && listedPairRef\.current === pairId\) return;\s*listedPairRef\.current = pairId;/,
+    "LoRA Compare must exempt its first list",
+  );
+  assert.match(page, /\}, \[pairId, anyRunning\]\);/);
+  // General Compare starts from the pair read, which never waits on a run.
+  assert.match(page, /initialThreads=\{compareRead\.threads\}/);
+  assert.match(page, /const busy = anyRunning \|\| comparing;/);
+  assert.match(
+    page,
+    /const wasBusy = wasBusyRef\.current;\s*wasBusyRef\.current = busy;\s*if \(busy \|\| !wasBusy\) return;[\s\S]*?\}, \[pairId, busy\]\);/,
     "the settle edge is what re-lists; without it a fresh pair never learns its ids",
+  );
+});
+
+test("a fresh new-chat draft starts with Codex Fast mode off", () => {
+  const switchSource = componentSource(provider, "function ThreadNewChatSwitch({");
+  assert.match(
+    switchSource,
+    /if \(!returningToOwnChat\) \{[\s\S]*?useChatRuntimeStore\.getState\(\)\.resetDraftChatSettings\(\)/,
   );
 });

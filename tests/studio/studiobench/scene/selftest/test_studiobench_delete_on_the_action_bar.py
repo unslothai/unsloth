@@ -27,6 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from _en_catalog import en_string  # noqa: E402
 from studiobench.scene.actions import DELETE_JS  # noqa: E402
 
 SCENE = Path(__file__).resolve().parents[1]
@@ -190,23 +191,23 @@ def _assistant_bar_source(tsx: str) -> str:
 
 
 def test_every_control_the_scene_asks_for_is_still_rendered():
-    """Bar buttons by their tooltip, menu items by their text, read out of what the assistant
-    message's action bar renders in thread.tsx."""
+    """Buttons by tooltip, menu items by text, from the assistant action bar in thread.tsx."""
     tsx = _assistant_bar_source(THREAD_TSX.read_text(encoding = "utf-8"))
     buttons, items = _names_the_scene_asks_for()
     assert {
         "Copy",
         "Delete",
     } <= buttons, "parsed fewer control names than the scene uses; this check would pass on nothing"
-    tooltips = set(re.findall(r"tooltip=\"([^\"]+)\"", tsx))
+    tooltips = {en_string(key) for key in re.findall(r"tooltip=\{t\(\"([^\"]+)\"\)\}", tsx)}
     # Attributes can hold arrow functions, so the opening tag cannot be skipped with [^>]*.
     rendered_items = set()
     for body in re.findall(
         r"<ActionBarMorePrimitive\.Item\b([\s\S]*?)</ActionBarMorePrimitive\.Item>", tsx
     ):
         lines = [line.strip() for line in body.splitlines() if line.strip()]
-        if lines and not lines[-1].startswith(("<", "{", "/")):
-            rendered_items.add(lines[-1])
+        label = re.fullmatch(r"\{t\(\"([^\"]+)\"\)\}", lines[-1]) if lines else None
+        if label:
+            rendered_items.add(en_string(label.group(1)))
     missing = sorted(buttons - tooltips) + sorted(items - rendered_items)
     assert not missing, (
         f"the studiobench scene asks for {missing}, which the assistant action bar in thread.tsx "

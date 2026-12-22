@@ -16,6 +16,7 @@ _STUDIO_TESTS = _HERE.parents[3]
 if str(_STUDIO_TESTS) not in sys.path:
     sys.path.insert(0, str(_STUDIO_TESTS))
 
+from _en_catalog import en_string  # noqa: E402
 from studiobench.analysis import parity as P  # noqa: E402
 
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
@@ -208,16 +209,9 @@ def test_what_reading_the_queue_surface_gives_up(page):
     assert cap["queued_idle"] is True, cap
 
 
-#: The probes read the DOM in English, so the button labels live in this catalog.
-_EN_LOCALE = _THREAD_TSX.parents[2] / "i18n" / "locales" / "en.ts"
-
-
 def _en_string(key: str) -> str:
-    """Reads promptQueue.<key> from en.ts by regex; a missing key fails rather than returning empty."""
-    src = _EN_LOCALE.read_text(encoding = "utf-8")
-    match = re.search(rf"(?m)^\s*{re.escape(key)}:\s*\"((?:[^\"\\]|\\.)*)\",?\s*$", src)
-    assert match, f"the en catalog no longer defines promptQueue.{key} ({_EN_LOCALE})"
-    return match.group(1)
+    """The probes read the DOM in English; a missing promptQueue.<key> raises rather than returning empty."""
+    return en_string(f"promptQueue.{key}")
 
 
 def test_the_shipped_composer_still_renders_the_two_queue_buttons():
@@ -258,7 +252,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         f"{region_label!r}, so dom.promptQueue() finds nothing and generating() silently "
         "reads a queued-idle thread as streaming"
     )
-    assert 'aria-label="Stop queued message"' in src
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in src
 
 
 #: Overlays are walked from `document`, outside `.aui-thread-root`, so they skip the stream.
@@ -363,8 +357,7 @@ def test_a_scaffold_only_difference_across_a_finished_and_a_running_arm_is_refus
 
 
 def test_the_same_two_stream_positions_with_both_arms_running_are_unchanged(page):
-    """WHY THE NULL COULD NOT SEE IT. One build against itself at two points in one stream: both
-    arms render Stop, the scaffolds match, and the bias cancels inside the control."""
+    """Null control: both arms render Stop and scaffolds match, so the bias cancels inside it."""
     a = _capture_html(page, _page(tail = "arrived at last", **_writing()))
     b = _capture_html(page, _page(tail = "arr", **_writing()))
     assert a["digest_scaffold"] == b["digest_scaffold"]
@@ -372,8 +365,7 @@ def test_the_same_two_stream_positions_with_both_arms_running_are_unchanged(page
 
 
 def test_a_real_message_difference_is_still_reported_across_a_generation_disagreement(page):
-    """The withholding is not a blanket. It applies only when the scaffold is the ONLY thing that
-    moved; a settled message that differs is reported exactly as before."""
+    """Scaffold-only changes are withheld; a settled differing message is reported as before."""
     base = _capture_html(page, _page(tail = "arrived at last", **_finished()))
     treat_statuses = list(_STREAMING_STATUSES)
     treat = _capture_html(
@@ -402,8 +394,7 @@ def test_a_real_message_difference_is_still_reported_across_a_generation_disagre
 
 
 def test_a_scaffold_difference_with_both_arms_agreeing_is_still_a_difference(page):
-    """And the coverage this must not cost: when the arms agree about generation, the composer is
-    comparable again and a scaffolding change is reported."""
+    """Arms agreeing on generation leave the composer comparable; scaffold changes show."""
     base = _capture_html(page, _page(tail = "same", **_finished()))
     treat = _capture_html(
         page,
@@ -462,9 +453,7 @@ def test_a_composer_regression_between_two_settled_arms_is_reported(page):
 
 
 def test_a_finished_against_a_running_arm_is_still_refused_after_that(page):
-    """And the suppression this must not cost: `streaming` disagrees, so the run state itself says
-    the two arms were at different points in one turn and the composer is not evidence of a
-    change."""
+    """Streaming differs: arms sit at different points of one turn; composer is no evidence."""
     base = _capture_html(page, _page(tail = "arrived at last", **_finished()))
     treat = _capture_html(page, _page(tail = "arr", **_writing()))
     assert base["streaming"] is False and treat["streaming"] is True
@@ -493,9 +482,7 @@ def test_a_dispatched_queue_wait_is_a_run_state_not_a_rendering_difference(page)
 
 
 def test_the_queued_idle_arm_against_a_settled_one_is_still_refused(page):
-    """The other legitimate suppression: `isRunning()` cannot separate queued-idle from settled, so
-    `queued_idle` is what carries this pair. Without it the Queue button would read as a
-    regression."""
+    """isRunning() cannot tell queued-idle from settled; queued_idle flag carries the pair."""
     base = _capture_html(page, _page(tail = "same", **QUEUED_IDLE))
     treat = _capture_html(
         page,
@@ -561,9 +548,8 @@ def test_a_queue_control_missing_from_the_selector_list_is_not_a_css_regression(
 
 
 def test_a_real_style_regression_between_two_arms_in_one_run_state_is_still_reported(page):
-    """THE COVERAGE THIS MUST NOT COST. Same control on both arms, and the treatment hides the
-    viewport from CSS alone -- no structural trace whatever, which is the only thing this probe
-    exists to see."""
+    """Coverage must not cost: same control on both arms; treatment hides the viewport via CSS alone
+    with no structural trace, which is what this probe exists to see."""
     base = _capture_html_raw(page, _page(tail = "same", **_finished()))
     treat = _capture_html_raw(
         page,
@@ -577,9 +563,7 @@ def test_a_real_style_regression_between_two_arms_in_one_run_state_is_still_repo
 
 
 def test_a_composer_that_lost_its_control_is_still_a_style_finding(page):
-    """AND THE SUPPRESSION IS NOT KEYED ON THE COMPOSER TOKEN ALONE. The treatment simply has no
-    Send button: the token differs, the probe matches one element fewer, and the run state agrees
-    on both independent readings -- so this is a rendering regression and it is reported."""
+    """Not keyed on the composer token alone: a missing Send still reports if run states agree."""
     base = _capture_html_raw(page, _page(tail = "same", **_finished()))
     treat = _capture_html_raw(
         page,

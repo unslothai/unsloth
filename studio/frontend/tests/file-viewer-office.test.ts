@@ -8,6 +8,9 @@ import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 
 import { formatNumber, readDelimited, readPptx, readXlsx } from "../src/components/file-viewer/office.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
 
 {
   const proto = Object.getPrototypeOf(new DOMParser().parseFromString("<a/>", "application/xml").documentElement);
@@ -86,6 +89,26 @@ test("number formats", () => {
   for (const [value, format, expected] of cases) assert.equal(formatNumber(value, format), expected, format);
 });
 
+test("number formats round a written half up, as Excel does", () => {
+  const cases: [number, string, string][] = [
+    [1.005, "0.00", "1.01"],
+    [2.675, "#,##0.00", "2.68"],
+    [-2.675, "#,##0.00;(#,##0.00)", "(2.68)"],
+    [1.45, "0.0", "1.5"],
+    [0.615, '"$"0.00', "$0.62"],
+    [1234.5675, "#,##0.000", "1,234.568"],
+    [2.674, "0.00", "2.67"],
+    [9.995, "0.00", "10.00"],
+    [1.005, "0.00E+00", "1.01E+00"],
+    [9.995, "0.00E+00", "1.00E+01"],
+    [70865000000, "##0.00E+00", "70.87E+09"],
+    [0.00012, "##0.0E+0", "120.0E-6"],
+    [1000000000000001, "0", "1000000000000001"],
+    [1000000000000001, "#,##0.00", "1,000,000,000,000,001.00"],
+  ];
+  for (const [value, format, expected] of cases) assert.equal(formatNumber(value, format), expected, `${value} ${format}`);
+});
+
 test("xlsx: reads only the parts and rows it keeps", () => {
   let rows = "";
   for (let r = 1; r <= 5200; r++) {
@@ -111,6 +134,39 @@ test("xlsx: sheet XML read as text", () => {
     sheet?.rows.map((row) => row.map((cell) => cell?.text)),
     [["a & B<c></row>"], ["7"], ["=SUM(B3,C:C,3:3)*2+$C$1+'A1'!A2+T[[#This Row],[Q1]]"]],
   );
+});
+
+test("xlsx: decodes escaped text in shared, inline and cached formula strings", () => {
+  for (const [encoded, expected] of [
+    ["First_x000D_\nSecond_x0009_End", "First\r\nSecond\tEnd"],
+    ["_xD83D__xDE00_", "\u{1f600}"],
+    ["_x005F_x000D_", "_x000D_"],
+    ["_x005F_x005F_x000D_", "_x005F_x000D_"],
+    ["&amp;_x0041_ _xZZZZ_", "&A _xZZZZ_"],
+    ["_X0041_ _X000D_ _x004a_", "_X0041_ _X000D_ J"],
+  ]) {
+    const [sheet] = readXlsx(workbook(
+      `<worksheet xmlns="${MAIN}"><sheetData><row r="1">
+        <c r="A1" t="s"><v>0</v></c>
+        <c r="B1" t="inlineStr"><is><t>${encoded}</t></is></c>
+        <c r="C1" t="str"><f>A1</f><v>${encoded}</v></c>
+      </row></sheetData></worksheet>`,
+      { "xl/sharedStrings.xml": strToU8(`<sst xmlns="${MAIN}"><si><t>${encoded}</t></si></sst>`) },
+    ));
+    assert.deepEqual(sheet?.rows[0]?.map((cell) => cell?.text), [expected, expected, expected], encoded);
+  }
+});
+
+test("xlsx: decodes rich text runs independently", () => {
+  const rich = "<r><t>_x00</t></r><r><t>0D_</t></r><r><t>_x000A_end</t></r>";
+  const [sheet] = readXlsx(workbook(
+    `<worksheet xmlns="${MAIN}"><sheetData><row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="inlineStr"><is>${rich}</is></c>
+    </row></sheetData></worksheet>`,
+    { "xl/sharedStrings.xml": strToU8(`<sst xmlns="${MAIN}"><si>${rich}</si></sst>`) },
+  ));
+  assert.deepEqual(sheet?.rows[0]?.map((cell) => cell?.text), ["_x000D_\nend", "_x000D_\nend"]);
 });
 
 test("xlsx: lowercase cell references land in their columns", () => {
@@ -215,6 +271,59 @@ test("xlsx: out-of-range date values do not prevent reading the workbook", () =>
   assert.deepEqual(sheet?.rows[0]?.map((cell) => cell?.text), ["1700000000", "Mar-23", "42"]);
 });
 
+test("xlsx: a chat attachment keeps the rows, columns and sheets the viewer hides", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const zip = zipSync({
+    "xl/workbook.xml": strToU8(
+      `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>`,
+    ),
+    "xl/_rels/workbook.xml.rels": rels(
+      `<Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/>`,
+    ),
+    "xl/worksheets/sheet1.xml": strToU8(`<worksheet xmlns="${MAIN}"><cols><col min="3" max="3" hidden="1"/></cols><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>Q3</t></is></c><c r="C1" t="inlineStr"><is><t>Owner</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>North</t></is></c><c r="B2"><v>100</v></c><c r="C2" t="inlineStr"><is><t>Ann</t></is></c></row>
+<row r="3" hidden="1"><c r="A3" t="inlineStr"><is><t>West</t></is></c><c r="B3"><v>300</v></c><c r="C3" t="inlineStr"><is><t>Bo</t></is></c></row>
+</sheetData></worksheet>`),
+    "xl/worksheets/sheet2.xml": strToU8(
+      `<worksheet xmlns="${MAIN}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>adjust</t></is></c></row></sheetData></worksheet>`,
+    ),
+  });
+
+  const viewer = readXlsx(zip);
+  assert.deepEqual(viewer.map((sheet) => sheet.name), ["Sales"]);
+  assert.deepEqual(viewer[0]!.rows.filter(Boolean).map((row) => row.map((cell) => cell?.text)), [
+    ["Region", "Q3"],
+    ["North", "100"],
+  ]);
+
+  const file = new File([zip], "q3.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  assert.equal(
+    await extractOfficeAttachmentText(file, "XLSX"),
+    "Sheet: Sales\nRegion\tQ3\tOwner\nNorth\t100\tAnn\nWest\t300\tBo\n\nSheet: Notes\nadjust",
+  );
+});
+
+test("xlsx: kept hidden sheets come after visible ones so they cannot use up the sheet budget", () => {
+  const zip = zipSync({
+    "xl/workbook.xml": strToU8(
+      `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Lookup" sheetId="1" state="veryHidden" r:id="rId1"/><sheet name="Sales" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    ),
+    "xl/_rels/workbook.xml.rels": rels(
+      `<Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/>`,
+    ),
+    "xl/worksheets/sheet1.xml": strToU8(
+      `<worksheet xmlns="${MAIN}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>code</t></is></c></row></sheetData></worksheet>`,
+    ),
+    "xl/worksheets/sheet2.xml": strToU8(
+      `<worksheet xmlns="${MAIN}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>North</t></is></c></row></sheetData></worksheet>`,
+    ),
+  });
+  const limits = { sheets: 1, rows: 10, columns: 10 };
+  assert.deepEqual(readXlsx(zip, limits, { keepHidden: true }).map((sheet) => sheet.name), ["Sales"]);
+  assert.deepEqual(readXlsx(zip, undefined, { keepHidden: true }).map((sheet) => sheet.name), ["Sales", "Lookup"]);
+});
+
 test("pptx: maxSlides stops reading after that many slides", () => {
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -234,6 +343,198 @@ test("pptx: maxSlides stops reading after that many slides", () => {
   assert.equal(first.slides.length, 1);
   assert.equal(first.truncated, true);
   assert.equal(first.slides[0]!.boxes[0]?.paragraphs?.[0]?.text, "one");
+});
+
+test("pptx attachments keep speaker notes without the slide number", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const sp = (ph: string, body: string) =>
+    `<p:sp><p:nvSpPr><p:nvPr><p:ph type="${ph}"/></p:nvPr></p:nvSpPr><p:txBody>${body}</p:txBody></p:sp>`;
+  const zip = zipSync({
+    "ppt/presentation.xml": strToU8(
+      `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+    ),
+    "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+    "ppt/slides/slide1.xml": strToU8(
+      `<p:sld xmlns:p="${P}" xmlns:a="${A}"><p:cSld><p:spTree>${sp("title", "<a:p><a:r><a:t>Quarterly plan</a:t></a:r></a:p>")}</p:spTree></p:cSld></p:sld>`,
+    ),
+    "ppt/slides/_rels/slide1.xml.rels": rels(
+      `<Relationship Id="rId2" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>`,
+    ),
+    "ppt/notesSlides/notesSlide1.xml": strToU8(
+      `<p:notes xmlns:p="${P}" xmlns:a="${A}"><p:cSld><p:spTree>` +
+        sp("sldImg", "") +
+        sp("body", "<a:p><a:r><a:t>Budget is 42 dollars</a:t></a:r></a:p><a:p><a:r><a:t>Ask about Q3</a:t></a:r></a:p>") +
+        sp("sldNum", '<a:p><a:fld type="slidenum"><a:t>1</a:t></a:fld></a:p>') +
+        `</p:spTree></p:cSld></p:notes>`,
+    ),
+  });
+  const file = new File([zip], "deck.pptx");
+  assert.equal(
+    await extractOfficeAttachmentText(file, "PPTX"),
+    "Slide 1\nQuarterly plan\nNotes:\nBudget is 42 dollars\nAsk about Q3",
+  );
+  assert.deepEqual(
+    readPptx(zip).slides[0]?.boxes.flatMap((box) => box.paragraphs?.map((p) => p.text) ?? []),
+    ["Quarterly plan"],
+  );
+});
+
+test("pptx attachments keep hidden slides and the deck's slide numbers", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const ids = [1, 2, 3].map((n) => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`).join("");
+  const links = [1, 2, 3].map((n) => `<Relationship Id="rId${n}" Type="${REL}/slide" Target="slides/slide${n}.xml"/>`).join("");
+  const slide = (t: string, attrs = "") =>
+    strToU8(`<p:sld xmlns:p="${P}" xmlns:a="${A}"${attrs}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`);
+  const zip = zipSync({
+    "ppt/presentation.xml": strToU8(`<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst>${ids}</p:sldIdLst></p:presentation>`),
+    "ppt/_rels/presentation.xml.rels": rels(links),
+    "ppt/slides/slide1.xml": slide("Q3 revenue 4.2M"),
+    "ppt/slides/slide2.xml": slide("Appendix: churn rose to 9 percent", ' show="0"'),
+    "ppt/slides/slide3.xml": slide("Next steps"),
+  });
+  const file = new File([zip], "deck.pptx");
+  assert.equal(
+    await extractOfficeAttachmentText(file, "PPTX"),
+    "Slide 1\nQ3 revenue 4.2M\n\nSlide 2\nAppendix: churn rose to 9 percent\n\nSlide 3\nNext steps",
+  );
+  assert.deepEqual(
+    readPptx(zip).slides.map((s) => s.boxes[0]?.paragraphs?.[0]?.text),
+    ["Q3 revenue 4.2M", "Next steps"],
+  );
+});
+
+test("pptx: scatter series keep their own X values in the viewer and in chat text", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  const cache = (tag: string, values: (string | number)[], from = 0) =>
+    `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${from + i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
+  const ser = (name: string, x: [string, (string | number)[], number?] | null, y: [string, number[], number?]) =>
+    `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${x ? cache(...x) : ""}${cache(...y)}</c:ser>`;
+  const deck = (plot: string) =>
+    zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+      "ppt/slides/slide1.xml": strToU8(
+        `<p:sld xmlns:p="${P}" xmlns:a="${A}" xmlns:r="${REL}"><p:cSld><p:spTree><p:graphicFrame><a:graphic><a:graphicData>` +
+          `<c:chart xmlns:c="${C}" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>`,
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": rels(`<Relationship Id="rId2" Type="${REL}/chart" Target="../charts/chart1.xml"/>`),
+      "ppt/charts/chart1.xml": strToU8(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea>${plot}</c:plotArea></c:chart></c:chartSpace>`),
+    });
+  const chart = (zip: Uint8Array) => readPptx(zip).slides[0]?.boxes[0];
+  const table = (zip: Uint8Array) => chart(zip)?.table;
+  const scatter = (pilotX: number[] | null, productionX: number[], productionY: number[]) =>
+    deck(
+      `<c:scatterChart>${ser("Pilot", pilotX && ["xVal", pilotX], ["yVal", [10, 20]])}` +
+        `${ser("Production", ["xVal", productionX], ["yVal", productionY])}</c:scatterChart>`,
+    );
+
+  const own = scatter([1, 2], [100, 200], [50, 60]);
+  assert.deepEqual(table(own), [
+    ["", "Pilot"],
+    ["1", "10"],
+    ["2", "20"],
+    ["", "Production"],
+    ["100", "50"],
+    ["200", "60"],
+  ]);
+  assert.deepEqual(chart(own)?.headerRows, [0, 3]);
+  assert.equal(
+    await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
+    "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
+  );
+  assert.deepEqual(table(scatter(null, [100, 200], [50, 60])), table(own));
+
+  const sharedRows = [
+    ["", "Pilot", "Production"],
+    ["1", "10", "50"],
+    ["2", "20", "60"],
+  ];
+  assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
+  assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
+  assert.deepEqual(table(scatter(null, [1, 2], [50, 60])), sharedRows);
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
+    ["", "Pilot", "Production"],
+    ["5", "10", "50"],
+    ["6", "20", "60"],
+    ["7", "", "70"],
+  ]);
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60]))?.at(-1), ["7", "", ""]);
+  assert.deepEqual(
+    table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
+    sharedRows,
+  );
+  const far = (values: number[], index: number) => Object.assign(values, { [index]: 9 });
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 1700)], ["yVal", far([10, 20], 1700)])}` +
+          `${ser("Production", ["xVal", far([1, 2], 1700)], ["yVal", far([50, 60], 1700)])}</c:scatterChart>`,
+      ),
+    ),
+    [...sharedRows, ["…"]],
+  );
+  // A category chart keeps the table's row limit, so a point past it cannot supply the labels.
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:barChart>${ser("Bars", ["cat", ["Late"], 1700], ["val", [5], 1700])}</c:barChart>` +
+          `<c:lineChart>${ser("Line", ["cat", ["Q1", "Q2"]], ["val", [10, 20]])}</c:lineChart>`,
+      ),
+    ),
+    [["", "Bars", "Line"], ["Q1", "", "10"], ["Q2", "", "20"], ["…"]],
+  );
+
+  const many = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => i + offset);
+  const blocks = (pilot: number, production: number) =>
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", many(pilot)], ["yVal", many(pilot)])}` +
+          `${ser("Production", ["xVal", many(production, 0.5)], ["yVal", many(production)])}</c:scatterChart>`,
+      ),
+    )!;
+  const uneven = blocks(2000, 2);
+  assert.equal(uneven.length, 2004);
+  assert.deepEqual(uneven.at(-1), ["1.5", "1"]);
+  const cutLongest = blocks(3000, 2);
+  assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
+  const cutSparse = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(200, 0.5)], ["yVal", many(200)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(cutSparse.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(cutSparse.length, 205);
+  // The rows that block gives up go to the other series: all 1500 Production points fit.
+  const freed = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.equal(freed.length, 1505);
+  assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
+  const blocked = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far(far([1, 2], 1250), 2400)], ["yVal", far(far([10, 20], 1250), 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(blocked.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(blocked.length, 1505);
+  const cutBoth = blocks(3000, 3000);
+  assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
 });
 
 test("sheet limits cap rows, columns and parsed sheets", () => {

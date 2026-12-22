@@ -170,7 +170,7 @@ test("the panel offers the seed only where the backend reads it", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /const showSeed = modelReadsSamplingSeed\(/);
   // type="number" reports unparsable input as "", which would silently clear the pin.
-  const field = slice(sheet, "{showSeed ? (", 'aria-label="Seed"');
+  const field = slice(sheet, "{showSeed ? (", 'aria-label={t("runSettings.sampling.seed")}');
   const props = field
     .split("\n")
     .map((line) => line.trim())
@@ -206,7 +206,7 @@ test("an over-long entry clamps rather than becoming another number", () => {
 
 test("typing is not rewritten before the entry is finished", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
-  const field = slice(sheet, "{showSeed ? (", "placeholder=\"Random\"");
+  const field = slice(sheet, "{showSeed ? (", 'placeholder={t("runSettings.sampling.seedPlaceholder")}');
   assert.match(field, /value=\{\s*seedDraft \?\?/);
   assert.match(field, /onChange=\{\(e\) =>\s*setSeedDraft\(/);
   assert.match(field, /if \(seedDraft === null\) return;/);
@@ -312,7 +312,8 @@ test("a models[] row states every flag the seed gate reads", () => {
 test("saving a preset takes the seed being typed, not the one before it", () => {
   const panel = readText("../src/features/chat/chat-settings-sheet.tsx");
   // React has not re-rendered by onClick after blur, so Save must read the committed seed.
-  assert.match(panel, /params: toPresetParams\(paramsWithCommittedSeed\)/);
+  assert.match(panel, /const saved = seedDraft === null \? live : \{ \.\.\.live, seed: committedSeed \};/);
+  assert.match(panel, /params: toPresetParams\(saved\)/);
   const unsaved = slice(panel, "const hasUnsavedPresetChanges", "const presetSaveState");
   assert.match(unsaved, /isSamePresetConfig\(\s*activePresetDefinition\.params,\s*paramsWithCommittedSeed,/);
   assert.match(unsaved, /committedSeed !== \(params\.seed \?\? null\)/);

@@ -188,6 +188,7 @@ def install_patches(
     backend: str = "image",
     audit: Optional[Audit] = None,
     logger: Any = None,
+    explicit_off: Optional[bool] = None,
 ) -> dict:
     """Run one load-time patch stage (``load_eager`` / ``load``) for ``pipe``."""
     ctx = patches.PatchContext(
@@ -197,6 +198,7 @@ def install_patches(
         dtype = dtype,
         device = device,
         speed_mode = speed_mode,
+        explicit_off = explicit_off,
         backend = backend,
         logger = logger,
     )
@@ -317,8 +319,7 @@ def run_speed_layer(
         and not is_gguf
         and getattr(target, "backend", None) == "rocm"
     ):
-        # The primitive probes the card before it looks at the model: pass the decline so a model with nothing to
-        # compile never pays the ROCm probe.
+        # Pass the decline so a model with nothing to compile never pays the ROCm card probe.
         family_for_apply = _family_with(family, supports_torch_compile = False)
     if plan is not None and plan.generic:
         try:
@@ -413,8 +414,7 @@ def finalize(
     speed_optims: Any,
     resolved: Optional[dict] = None,
 ) -> Optional[list]:
-    """Reconcile the audit with the final ``speed_optims`` (post-placement arming may engage or drop a step) and attach
-    it to ``resolved["speed_mode"]["steps"]``. Returns the step list; never raises."""
+    """Reconcile the audit with final speed_optims, which placement can change; never raises."""
     if audit is None:
         return None
     try:

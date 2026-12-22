@@ -63,6 +63,7 @@ import {
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import {
   createContext,
   type FC,
@@ -272,6 +273,8 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                 <span className="flex min-w-0 items-center gap-2 text-ui-13 text-primary">
                   {annotations.url ? (
                     <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
+                  ) : annotations.chat ? (
+                    <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
                   ) : (
                     <AttachmentKindIcon kind={kind} className={cn("size-4", ATTACHMENT_KIND_ICON_CLASS[kind])} />
                   )}
@@ -280,7 +283,10 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                   </span>
                 </span>
                 <span className="truncate text-ui-13 text-muted-foreground">{item.quote}</span>
-                <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                {/* Add to chat may leave a passage without a comment. */}
+                {item.request ? (
+                  <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                ) : null}
               </div>
             ))}
           </div>
@@ -697,7 +703,14 @@ const SENT_FILE_COMPONENTS = {
   Document: SentFileItem,
   File: SentFileItem,
 };
-export const UserMessageAttachments: FC = () => {
+/** A sent message's side: the user's bubble sits at the end, a character chat's persona line at the start. */
+export type SentMessageAlign = "start" | "end";
+export const SENT_ALIGN_CLASSES: Record<SentMessageAlign, { items: string; justify: string }> = {
+  start: { items: "items-start", justify: "justify-start" },
+  end: { items: "items-end", justify: "justify-end" },
+};
+
+export const UserMessageAttachments: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {
   const setting = useAppearanceCustomStore(
     (s) => s.customization.sentAttachments,
   );
@@ -706,18 +719,19 @@ export const UserMessageAttachments: FC = () => {
   );
   if (count === 0) return null;
   const layout = sentAttachmentLayout(setting, count);
+  const { items, justify } = SENT_ALIGN_CLASSES[align];
   return (
     <SentAttachmentLayoutContext.Provider value={layout}>
-      <div className="aui-user-message-attachments-end flex w-full flex-col items-end gap-2">
-        <div className="aui-user-message-attachment-images flex max-w-full flex-row flex-wrap justify-end gap-2 empty:hidden">
+      <div className={cn("aui-user-message-attachments-end flex w-full flex-col gap-2", items)}>
+        <div className={cn("aui-user-message-attachment-images flex max-w-full flex-row flex-wrap gap-2 empty:hidden", justify)}>
           <MessagePrimitive.Attachments components={SENT_IMAGE_COMPONENTS} />
         </div>
         <div
           className={cn(
             "aui-user-message-attachment-files max-w-full empty:hidden",
             layout === "list"
-              ? "flex flex-col items-end gap-2"
-              : "flex flex-row flex-wrap justify-end gap-2",
+              ? cn("flex flex-col gap-2", items)
+              : cn("flex flex-row flex-wrap gap-2", justify),
           )}
         >
           <MessagePrimitive.Attachments components={SENT_FILE_COMPONENTS} />
@@ -796,8 +810,7 @@ export const ComposerAttachments: FC<{
   );
 };
 
-// Not ComposerPrimitive.Attachments: its index keys remount every card after a removed one,
-// and each remount blanks its preview and decodes the image again.
+// Not ComposerPrimitive.Attachments: its index keys remount every card after a removal.
 const ComposerAttachmentCardList: FC = () => {
   const ids = useAuiState(
     useShallow(({ composer }) =>

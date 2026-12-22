@@ -23,7 +23,10 @@ import torch
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
+    # Windows ROCm ignores CUDA_VISIBLE_DEVICES: without the HIP mask and ACCELERATE_USE_CPU, gloo crashes (0xC0000005).
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["HIP_VISIBLE_DEVICES"] = ""
+    os.environ["ACCELERATE_USE_CPU"] = "1"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_units import _load_native  # noqa: E402
@@ -320,7 +323,13 @@ def _case_fallbacks(native, dist, rank, tmp):
     return res
 
 
-def _case_trainer(native, dist, rank, tmp):
+def _case_trainer(
+    native,
+    dist,
+    rank,
+    tmp,
+    optim = "adamw_torch",
+):
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
 
@@ -346,6 +355,7 @@ def _case_trainer(native, dist, rank, tmp):
             seed = 0,
             data_seed = 0,
             dataloader_num_workers = 0,
+            optim = optim,
         )
 
     res = {}
@@ -597,9 +607,17 @@ def _case_unstepped(native, dist, rank, tmp):
     return res
 
 
-def _case_momentum(native, dist, rank, tmp):
+def _case_momentum(
+    native,
+    dist,
+    rank,
+    tmp,
+    compiled = False,
+):
     """SGD saved with momentum, resumed into SGD built with momentum = 0, whose fresh optimizer state
-    is empty: the momentum buffers must still be read (the restored param groups ask for them)."""
+    is empty: the momentum buffers must still be read (the restored param groups ask for them).
+    compiled: the resumed model's decoder layers are torch.compile wrappers during the load, so its
+    parameter names carry `_orig_mod.` (the checkpoint's do not)."""
 
     def _new(seed, momentum):
         model = native.shard_model(_model(seed), native.FSDP2Config(param_dtype = torch.float32))
@@ -623,8 +641,16 @@ def _case_momentum(native, dist, rank, tmp):
     m, o = _new(2, 0.0)
     native.native_load_model_checkpoint(m, ckpt)
     res = {}
+    layers = m.model.layers
+    plain = list(layers)
     try:
+        if compiled:
+            for i, layer in enumerate(plain):
+                layers[i] = torch.compile(layer, backend = "eager")  # never called: only the names
+            res["wrapped"] = sum("_orig_mod." in n for n, _ in m.named_parameters())
         native.native_load_optimizer(m, o, os.path.join(ckpt, "optimizer_dcp"))
+        for i, layer in enumerate(plain):
+            layers[i] = layer
         res["buffers"] = sum("momentum_buffer" in st for st in o.state.values())
         res["momentum"] = o.param_groups[0]["momentum"]
         loss = _step(m, o, 3, rank).item()
@@ -712,7 +738,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
     return res
 
 
-_SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "bnb_keys")
+_SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "momentum_compiled", "bnb_keys")
 
 
 def _worker(rank, world, port, out, case, tmp):
@@ -726,14 +752,16 @@ def _worker(rank, world, port, out, case, tmp):
             res = _case_fallbacks(native, dist, rank, tmp)
         elif case == "trainer":
             res = _case_trainer(native, dist, rank, tmp)
+        elif case == "trainer_sgd":
+            res = _case_trainer(native, dist, rank, tmp, optim = "sgd")
         elif case.startswith("diverge_"):
             res = _case_diverge(native, dist, rank, tmp, case[len("diverge_") :])
         elif case == "amsgrad":
             res = _case_amsgrad(native, dist, rank, tmp)
         elif case == "unstepped":
             res = _case_unstepped(native, dist, rank, tmp)
-        elif case == "momentum":
-            res = _case_momentum(native, dist, rank, tmp)
+        elif case in ("momentum", "momentum_compiled"):
+            res = _case_momentum(native, dist, rank, tmp, compiled = case == "momentum_compiled")
         elif case == "bnb_keys":
             res = _case_bnb_keys(native, dist, rank, tmp)
         elif case.startswith("reshard_"):
@@ -760,6 +788,7 @@ def _run(
     world = 2,
 ):
     import queue
+    import time
 
     import torch.multiprocessing as mp
 
@@ -772,20 +801,26 @@ def _run(
     for p in procs:
         p.start()
     results = {}
+    deadline = time.monotonic() + timeout
     try:
-        for _ in procs:
-            rank, r = out.get(timeout = timeout)
-            results[rank] = r
-    except queue.Empty:
-        pass
+        while len(results) < world and time.monotonic() < deadline:
+            try:
+                rank, r = out.get(timeout = 5)
+                results[rank] = r
+            except queue.Empty:
+                if any(p.exitcode not in (None, 0) for p in procs) or all(
+                    p.exitcode is not None for p in procs
+                ):
+                    break
     finally:
         for p in procs:
-            p.join(timeout = 60)
+            p.join(timeout = 60 if len(results) == world else 5)
             if p.is_alive():
                 p.kill()
-    assert sorted(results) == list(
-        range(world)
-    ), f"{case}: ranks did not report within {timeout} s: {results}"
+    assert sorted(results) == list(range(world)), (
+        f"{case}: ranks did not report within {timeout} s (exit codes "
+        f"{[p.exitcode for p in procs]}): {results}"
+    )
     for rank, r in results.items():
         print("DCP_RESUME", case, rank, {k: v for k, v in r.items() if k != "crash"})
         assert "crash" not in r, r["crash"]
@@ -829,10 +864,11 @@ def test_sharded_resume_fallbacks(tmp_path):
             pytest.skip("torch < 2.9: every case is a fallback already")
 
 
-def test_trainer_resume_both_optimizer_formats(tmp_path):
+@pytest.mark.parametrize("case", ["trainer", "trainer_sgd"], ids = ["adamw", "sgd"])
+def test_trainer_resume_both_optimizer_formats(case, tmp_path):
     pytest.importorskip("transformers")
     pytest.importorskip("datasets")
-    for rank, r in _run("trainer", str(tmp_path)).items():
+    for rank, r in _run(case, str(tmp_path)).items():
         dcp, full = r["dcp"], r["full"]
         assert "optimizer_dcp" in dcp["ck2_files"] and "optimizer.pt" not in dcp["ck2_files"], dcp
         assert (
@@ -904,10 +940,12 @@ def test_sharded_optimizer_resumes_a_parameter_never_stepped(tmp_path):
         assert r["after_diff"] == [] and r["optim_diff"] == [], r
 
 
-def test_sharded_optimizer_restores_state_the_fresh_optimizer_lacks(tmp_path):
+@pytest.mark.parametrize("case", ["momentum", "momentum_compiled"])
+def test_sharded_optimizer_restores_state_the_fresh_optimizer_lacks(case, tmp_path):
     pytest.importorskip("transformers")
-    for rank, r in _run("momentum", str(tmp_path), timeout = 600).items():
+    for rank, r in _run(case, str(tmp_path), timeout = 600).items():
         assert "error" not in r, r
+        assert case == "momentum" or r["wrapped"] > 0, r
         assert r["momentum"] == 0.9 and r["buffers"] > 0, r
         assert r["loss"][0] == r["loss"][1], r
         assert r["after_diff"] == [] and r["optim_diff"] == [], r

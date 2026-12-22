@@ -754,7 +754,7 @@ def test_session_time_ignores_long_idle_gaps(stats_db):
 
 
 def test_broken_metadata_does_not_break_aggregation(stats_db):
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         conn.execute(
@@ -821,7 +821,7 @@ def test_training_totals(stats_db):
 
 def test_first_token_time_is_read_as_a_duration(stats_db):
     """firstTokenTime is a duration (Date.now() minus streamStartTime), not a timestamp to subtract."""
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         _seed_thread(conn, "tft", "m", [(now, _metadata(10, 10))])
@@ -972,7 +972,7 @@ def test_forks_count_as_chats_before_their_first_new_turn(stats_db):
 
 def test_tokens_follow_the_model_that_answered(stats_db):
     """A routed provider records the real producer in responseDetails."""
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     metadata = _metadata(100, 50)
     metadata["contextUsage"]["modelId"] = "openrouter/auto"
     metadata["responseDetails"] = {"responseModelId": "anthropic/claude-sonnet-4"}
@@ -987,6 +987,76 @@ def test_tokens_follow_the_model_that_answered(stats_db):
 
     assert stats["models"][0]["id"] == "anthropic/claude-sonnet-4"
     assert stats["models"][0]["tokens"] == 150
+
+
+def test_local_snapshot_paths_count_under_the_repo_id(stats_db):
+    """A cache snapshot path ends in a commit hash, so the row must use the repo id instead."""
+    now = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    snapshot = (
+        "/Users/someone/.cache/huggingface/hub/models--unsloth--Qwen3-4B/snapshots/"
+        "0123456789abcdef0123456789abcdef01234567"
+    )
+    turns = []
+    for model_id, speed in (
+        (snapshot, 90.0),
+        ("unsloth/Qwen3-4B", 40.0),
+        (
+            "C:\\Users\\someone\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-4B\\snapshots\\0123",
+            40.0,
+        ),
+        ("cache/hub/models--unsloth--Qwen3-4B/snapshots/0123/", 40.0),
+    ):
+        turn = _metadata(10, 5, speed = speed)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "local", snapshot, turns)
+        conn.commit()
+    finally:
+        conn.close()
+    assert record_api_usage(_api_receipt("api-snapshot", now, model = snapshot))
+
+    stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
+
+    assert stats["models"] == [
+        {"id": "unsloth/Qwen3-4B", "label": "Qwen3-4B", "messages": 5, "tokens": 110}
+    ]
+    assert stats["speed"]["bestTokensPerSecondModel"] == "Qwen3-4B"
+
+
+def test_paths_other_than_a_snapshot_folder_keep_their_id(stats_db):
+    """Files or subfolders inside a snapshot and local paths sharing a basename are different models."""
+    now = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    snapshot = "/hub/models--unsloth--Qwen3-4B/snapshots/0123"
+    expected = {
+        "/Users/someone/exports/test/model.gguf": "model.gguf",
+        "/Users/someone/exports/release/model.gguf": "model.gguf",
+        f"{snapshot}/Qwen3-4B-Q4_K_M.gguf": "Qwen3-4B-Q4_K_M.gguf",
+        f"{snapshot}/merged/": "merged",
+        "hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "hf.co/bartowski/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "checkpoint-500/": "checkpoint-500",
+        "C:\\exports\\model.gguf": "model.gguf",
+    }
+    turns = []
+    for index, model_id in enumerate(expected):
+        turn = _metadata(index + 1, 0)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "local", "local-models", turns)
+        conn.commit()
+    finally:
+        conn.close()
+
+    stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
+
+    rows = {model["id"]: (model["label"], model["tokens"]) for model in stats["models"]}
+    assert rows == {
+        model_id: (label, index + 1) for index, (model_id, label) in enumerate(expected.items())
+    }
 
 
 def test_recent_run_name_prefers_the_users_rename(stats_db):
@@ -1042,7 +1112,7 @@ def test_historical_daylight_saving_offsets_are_respected(stats_db):
 
 
 def test_unknown_timezone_falls_back_to_the_offset(stats_db):
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         _seed_thread(conn, "tzbad", "m", [(now, _metadata(10, 10))])
@@ -1196,7 +1266,7 @@ def test_future_history_cannot_pad_the_longest_streak(stats_db):
 
 def test_comparison_panes_count_as_one_chat(stats_db):
     """Compare mode stores a thread per pane; the sidebar shows one chat."""
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         for pane in ("left", "right"):
@@ -1256,8 +1326,8 @@ def test_deleting_a_continuation_restores_its_source(stats_db):
 
 
 def test_out_of_range_timestamps_do_not_break_the_panel(stats_db):
-    """created_at is client supplied and SQLite stores it unchecked."""
-    now = datetime.now()
+    """created_at is client supplied and unchecked, so noon seeds keep replies in the daily series."""
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         _seed_thread(conn, "sane", "m", [(now, _metadata(10, 10))])
@@ -1327,7 +1397,7 @@ def test_days_and_hours_use_the_callers_timezone(stats_db):
 
 
 def test_repeat_calls_are_served_from_cache_until_history_changes(stats_db):
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
         _seed_thread(conn, "t5", "m", [(now, _metadata(10, 10))])
@@ -1696,7 +1766,7 @@ def test_nested_resume_keeps_cumulative_totals_after_middle_run_deletion(stats_d
 
 def test_inline_media_counts_as_attachments_without_double_counting(stats_db):
     """Compare messages keep uploads in content_json instead of attachments_json."""
-    now = datetime.now()
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     image = {"type": "image", "image": "data:image/png;base64,AAAA"}
     audio = {"type": "audio", "audio": "data:audio/wav;base64,BBBB"}
     conn = studio_db.get_connection()

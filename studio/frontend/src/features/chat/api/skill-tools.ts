@@ -10,6 +10,7 @@ export interface SkillToolEntry {
   valid: boolean;
   shadowed: boolean;
   enabled: boolean;
+  user_invocable?: boolean | null;
 }
 
 // with Code off, only an @mention offers read_skill; create_skill stays gated by Code (#11671).
@@ -18,13 +19,17 @@ export function skillToolNames(
   codeToolsOn: boolean,
   userTexts: readonly string[],
 ): string[] {
+  const usableSkills = skills.filter(
+    (skill) => skill.valid && !skill.shadowed && skill.enabled,
+  );
+  if (usableSkills.length === 0) return [];
+  if (codeToolsOn) return ["read_skill", "create_skill"];
+  // Code off: the backend reads an agent-only @name as plain text, so no read_skill.
   const usable = new Set(
-    skills
-      .filter((skill) => skill.valid && !skill.shadowed && skill.enabled)
+    usableSkills
+      .filter((skill) => skill.user_invocable !== false)
       .map((skill) => skill.name),
   );
-  if (usable.size === 0) return [];
-  if (codeToolsOn) return ["read_skill", "create_skill"];
   // earlier turns count because follow-ups must re-read SKILL.md contents that are not replayed.
   // do not mask code or quotes because frontend Markdown guesses can hide backend-literal mentions.
   const mentioned = userTexts.some((text) =>

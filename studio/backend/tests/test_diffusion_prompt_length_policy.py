@@ -20,8 +20,10 @@ VARIABLE = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
     "MiniMaxH3Transformer3DModel",
+    "MiniMaxH3ImageTransformer2DModel",
     "Cosmos3OmniTransformer",
     "MOSSImageTransformer",
+    "Ideogram46Transformer2DModel",
 )
 
 

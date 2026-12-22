@@ -448,7 +448,7 @@ def test_foreign_button_start_does_not_close_html_button(foreign, main_content):
     assert "Menu text" in out and "After" in out
 
 
-@pytest.mark.parametrize("root, descendant", [("svg", "foreignObject"), ("math", "mi")])
+@pytest.mark.parametrize("root, descendant", [("svg", "foreignObject"), ("math", "annotation-xml")])
 @pytest.mark.parametrize("main_content", [False, True])
 def test_foreign_root_end_closes_through_foreign_descendant(root, descendant, main_content):
     html = f"<{root}><{descendant}>Hidden</{root}><p>Real text</p>"
@@ -684,9 +684,14 @@ def test_stray_end_tags_in_a_skipped_menu_stay_linear(build):
 
     timings = []
     for count in (1000, 8000):
-        start = time.perf_counter()
-        html_to_markdown(build(count), main_content = True)
-        timings.append(time.perf_counter() - start)
+        html = build(count)
+        runs = []
+        # Best of five: one descheduled call on a shared runner must not read as growth.
+        for _ in range(5):
+            start = time.perf_counter()
+            html_to_markdown(html, main_content = True)
+            runs.append(time.perf_counter() - start)
+        timings.append(min(runs))
     # eight times the input should remain well below quadratic growth
     assert timings[1] < timings[0] * 24, timings
 
@@ -1520,6 +1525,178 @@ def test_fetched_page_keeps_exponents_beside_footnotes(monkeypatch):
     assert "1.898×10^27 kg[[12]](#cite_note-12) and a surface area of 6.1419×10^10 km^2." in out
 
 
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        ("<p>R&D and Q&A at AT&T.</p>", "R&D and Q&A at AT&T."),
+        # &format is no reference and &lang is one only with its ";", so both stay as written
+        (
+            "<p>See https://example.com/v1?key=abc&format=json&lang=en for details.</p>",
+            "See https://example.com/v1?key=abc&format=json&lang=en for details.",
+        ),
+        (
+            "<pre>curl 'https://example.com/v1?api=1&map_action=map&b=2'</pre>",
+            "```\ncurl 'https://example.com/v1?api=1&map_action=map&b=2'\n```",
+        ),
+    ],
+)
+@pytest.mark.parametrize("main_content", [False, True])
+def test_a_bare_ampersand_stays_as_written(markup, expected, main_content):
+    assert html_to_markdown(markup, main_content = main_content) == expected
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        # a decimal reference may drop its ";", even before a letter a-f
+        (
+            "<p>&#169Copyright 2026</p><h2>Next</h2><p>More &amp; text.</p>",
+            "©Copyright 2026\n\n## Next\n\nMore & text.",
+        ),
+        # "&#" without digits is text, with or without a ";" later in the page
+        (
+            "<p>Use &# here</p><h2>Next</h2><p>More text.</p>",
+            "Use &# here\n\n## Next\n\nMore text.",
+        ),
+        (
+            "<p>C&#; and C&#x; typos</p><h2>Next</h2><p>More text.</p>",
+            "C&#; and C&#x; typos\n\n## Next\n\nMore text.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("main_content", [False, True])
+def test_a_malformed_numeric_reference_keeps_the_rest_of_the_page(markup, expected, main_content):
+    assert html_to_markdown(markup, main_content = main_content) == expected
+
+
+@pytest.mark.parametrize("main_content", [False, True])
+def test_references_decode_as_a_browser_shows_them(main_content):
+    # legacy names such as &amp and &not decode without their ";" in text
+    html = "<p>&lt;b&gt; &amp; &copy; &#65;&#x42; &amp x &notit; &foo;</p>"
+    assert html_to_markdown(html, main_content = main_content) == "<b> & © AB & x ¬it; &foo;"
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        # &nbsp; and a literal U+00A0 are both kept, as a browser keeps them
+        ("<p>10&nbsp;GB and 10\xa0GB</p>", "10\xa0GB and 10\xa0GB"),
+        ("<div>for x in y:<br>&nbsp;&nbsp;print(x)</div>", "for x in y:\n\xa0\xa0print(x)"),
+        ("<div>if x:<br>&emsp;&emsp;print(x)</div>", "if x:\n\u2003\u2003print(x)"),
+    ],
+)
+@pytest.mark.parametrize("main_content", [False, True])
+def test_no_break_spaces_are_kept(markup, expected, main_content):
+    assert html_to_markdown(markup, main_content = main_content) == expected
+
+
+@pytest.mark.parametrize("tag", ["span", "code", "pre"])
+@pytest.mark.parametrize("nbsp", ["&nbsp;", "\xa0", "&nbsp; "])
+def test_kept_no_break_spaces_do_not_dilute_a_link_header(nbsp, tag):
+    links = "".join(f'<a href="/s{i}">Section {i}</a> ' for i in range(20))
+    prose = "Article prose. " * 20
+    html = (
+        f"<article><header>{links}<{tag}>Menu{nbsp * 10}x</{tag}></header><p>{prose}</p></article>"
+    )
+    assert html_to_markdown(html, main_content = True) == prose.strip()
+
+
+@pytest.mark.parametrize("sep", ["&nbsp;", "&emsp;"])
+@pytest.mark.parametrize("main_content", [False, True])
+def test_a_caption_keeps_the_no_break_spaces_between_its_tabs(main_content, sep):
+    # Javadoc 8 method summary: the caption's tabs are separated only by &nbsp;
+    html = (
+        f'<table><caption><span>All Methods</span><span class="tabEnd">{sep}</span>'
+        f'<span><a href="javascript:show(1);">Static Methods</a></span><span class="tabEnd">{sep}</span>'
+        "</caption><tr><th>Modifier</th><th>Method</th></tr><tr><td>a</td><td>b</td></tr></table>"
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    kept = {"&nbsp;": "\xa0", "&emsp;": "\u2003"}[sep]
+    assert out.startswith(
+        f"All Methods{kept}[Static Methods](javascript:show(1);){kept}| Modifier |"
+    )
+
+
+@pytest.mark.parametrize("nbsp", ["&nbsp;", "\xa0", "&nbsp; ", "&emsp;"])
+def test_no_break_space_padding_does_not_make_a_stub_the_main_content(nbsp):
+    body = "Body prose that the page is about. " * 20
+    html = f"<main><article><p>a{nbsp * 220}b</p></article><p>{body}</p></main>"
+    assert body.strip() in html_to_markdown(html, main_content = True)
+
+
+def test_no_break_space_padding_in_a_stripped_header_does_not_outrank_a_longer_article():
+    links = "".join(f'<a href="/s{i}">Section {i}</a> ' for i in range(20))
+    body = "Actual article body. " * 48
+    html = (
+        f'<article><header>{links}<span>Menu{"&nbsp;" * 200}x</span></header>'
+        f"<p>{'Teaser prose. ' * 40}</p></article><article><p>{body}</p></article>"
+    )
+    assert body.strip() in html_to_markdown(html, main_content = True)
+
+
+def test_no_break_space_padding_does_not_make_a_byline_header_navigation():
+    title = (
+        "Practical techniques for building reliable Python applications "
+        "and deploying them with confidence in production"
+    )
+    html = (
+        f'<article><header><a href="/read?token={"x" * 650}">{title}</a>'
+        f'<p>by{"&nbsp;" * 20}Ann</p></header>'
+        f'<p>{"This is the main article body. " * 30}</p></article>'
+    )
+    assert title in html_to_markdown(html, main_content = True)
+
+
+def test_no_break_space_padding_does_not_outrank_a_longer_article():
+    teaser = "Teaser " + "&nbsp;" * 3000 + " ".join(["teaser words"] * 20)
+    body = "Body prose that the page is about. " * 60
+    html = f"<article><p>{teaser}</p></article><article><p>{body}</p></article>"
+    assert body.strip() in html_to_markdown(html, main_content = True)
+
+
+@pytest.mark.parametrize("main_content", [False, True])
+def test_a_decimal_reference_past_the_int_digit_limit_still_renders(main_content):
+    ones, zeros = "1" * 5000, "0" * 5000
+    html = (
+        f'<p><a href="/x?q=&#{ones};">[&#{zeros}65;] [&#{ones};] [&#{ones}a]</a></p>'
+        f"<p>[&#{ones}"
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    assert out == "[[A] [\ufffd] [\ufffda]](/x?q=\ufffd)\n\n[\ufffd"
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        # Pygments 2.21 HtmlFormatter(linenos="table"): each <pre> sits in a table cell.
+        (
+            '<div class="highlight"><table class="highlighttable"><tr><td class="linenos">'
+            '<div class="linenodiv"><pre><span class="normal">1</span>\n'
+            '<span class="normal">2</span></pre></div></td><td class="code"><div><pre><span></span>'
+            '<span class="k">if</span> <span class="n">a</span> <span class="o">&lt;</span> '
+            '<span class="n">b</span> <span class="ow">and</span> <span class="n">c</span> '
+            '<span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>\n'
+            '    <span class="nb">print</span><span class="p">(</span>'
+            '<span class="s2">"a &amp; b"</span><span class="p">)</span>\n'
+            "</pre></div></td></tr></table></div>\n",
+            '| ``` 1 2 ``` | ``` if a < b and c > 0:     print("a & b")  ``` |\n| --- | --- |',
+        ),
+        # an RFC section link inside a <pre> keeps its &nbsp;
+        (
+            '<pre>in <a href="./rfc5741#section-2">Section&nbsp;2 of RFC 5741</a>.</pre>',
+            "```\nin Section\xa02 of RFC 5741.\n```",
+        ),
+        (
+            '<pre>fn new() -&gt; <a href="/std/vec">Vec&lt;T&gt;</a></pre>',
+            "```\nfn new() -> Vec<T>\n```",
+        ),
+    ],
+)
+@pytest.mark.parametrize("main_content", [False, True])
+def test_escaped_code_stays_inside_its_code_block(markup, expected, main_content):
+    assert html_to_markdown(markup, main_content = main_content) == expected
+
+
 def test_page_cut_by_the_room_left_drops_its_site_link_urls(monkeypatch):
     from core.inference import tools
 
@@ -2075,8 +2252,7 @@ def test_fetch_url_raw_dns_pinning_proxy_opt_out(
 
     monkeypatch.setattr(tools_mod, "_validate_and_resolve_host", resolve)
     monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
-    # Patch the lookups rather than the env: getproxies/proxy_bypass read system
-    # settings on macOS and Windows.
+    # Patch lookups, not env: getproxies/proxy_bypass read system settings on macOS/Windows.
     monkeypatch.setattr(
         urllib.request,
         "getproxies",
@@ -2084,8 +2260,7 @@ def test_fetch_url_raw_dns_pinning_proxy_opt_out(
     )
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
 
-    # No embedded credentials: the web access policy rejects those outright
-    # (see test_fetch_url_raw_rejects_embedded_credentials).
+    # Embedded credentials are refused; see test_fetch_url_raw_rejects_embedded_credentials.
     url = "https://example.com:8443/page?q=1"
     err, body, _content_type = tools_mod._fetch_url_raw(url, proxy_hostname = proxy_hostname)
 
@@ -2382,6 +2557,212 @@ def test_article_listing_without_main_uses_the_document():
         assert f"Plan {i} feature and price detail." in out
 
 
+def test_two_post_thread_without_main_keeps_the_question():
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{answer}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "How do I pass a GPU through" in out
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert "Forum software footer" not in out
+
+
+def test_two_post_thread_without_main_keeps_the_shorter_reply():
+    question = (
+        "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    )
+    reply = "Back up the VMs first, then replace the failed disk and let the array rebuild."
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message message--first' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{reply}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "My RAID1 array is degraded" in out
+    assert out.index("My RAID1 array is degraded") < out.index("Back up the VMs first")
+    assert "Forum software footer" not in out
+
+
+def _thread_page(posts, wrap_main):
+    articles = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>{text}</p></article>"
+        for i, text in enumerate(posts)
+    )
+    thread = f"<div class='thread'>{articles}</div>"
+    if wrap_main:
+        thread = f"<main>{thread}</main>"
+    return (
+        "<body><nav><a href='/'>Forums</a></nav>"
+        f"{thread}<footer>Forum software footer</footer></body>"
+    )
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+@pytest.mark.parametrize("replies", [1, 3, 5])
+def test_thread_with_a_long_opening_post_keeps_every_reply(replies, wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    posts = [question] + [
+        f"Reply {i}: back up the VMs first, then replace the failed disk." for i in range(replies)
+    ]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    marks = ["My RAID1 array is degraded"] + [f"Reply {i}:" for i in range(replies)]
+    assert [out.index(mark) for mark in marks] == sorted(out.index(mark) for mark in marks)
+    assert "Forum software footer" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_whose_longest_post_is_a_reply_keeps_the_question(wrap_main):
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    posts = [question, answer, "Thanks, that worked for me.  " * 2, "Same fix here, confirmed."]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert out.index("Bind the card to vfio-pci") < out.index("Thanks, that worked for me.")
+    assert out.index("Thanks, that worked for me.") < out.index("Same fix here, confirmed.")
+    assert "Forum software footer" not in out
+
+
+def test_thread_does_not_take_in_a_differently_built_sibling_card():
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    reply = "Back up the VMs first, then replace the failed disk and let it rebuild."
+    card = "<article class='promo'><p>Related: upgrade to our premium support plan today.</p></article>"
+    html = _thread_page([question, reply, reply.replace("Back up", "Also back up")], False)
+    out = html_to_markdown(html.replace("</div>", card + "</div>"), main_content = True)
+    assert "Also back up the VMs" in out
+    assert "premium support plan" not in out
+
+
+# one card without <main> is a two-article page, which keeps the earlier two-post rule
+@pytest.mark.parametrize("cards, wrap_main", [(1, True), (3, False), (3, True)])
+def test_story_and_related_cards_with_shared_markup_are_not_a_thread(cards, wrap_main):
+    story = "The main story paragraph with the real details readers came for. " * 8
+    related = "".join(
+        f"<article class='story related' data-testid='rel-{i}'><p>Related: another story {i} "
+        "about something else entirely, read more here.</p></article>"
+        for i in range(cards)
+    )
+    body = f"<div><article class='story featured' data-testid='lead'><p>{story}</p></article>{related}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page(
+        [question, "Reply 0: back up the VMs first, then replace the disk."], wrap_main
+    )
+    later = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>Reply {i}: "
+        "check the SMART data before you rebuild the array.</p></article>"
+        for i in (1, 2)
+    )
+    aside = "<aside><article class='promo'><p>Sponsored hosting offer.</p></article></aside>"
+    out = html_to_markdown(page.replace("</div>", aside + later + "</div>"), main_content = True)
+    assert out.index("Reply 0:") < out.index("Reply 1:") < out.index("Reply 2:")
+    assert "Sponsored hosting offer." not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_long_question_keeps_replies_that_are_all_short(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page([question, "Thanks, that worked.", "Same here."], wrap_main)
+    out = html_to_markdown(page, main_content = True)
+    assert out.index("My RAID1 array") < out.index("Thanks, that worked.") < out.index("Same here.")
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_schema_org_comments_are_thread_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    replies = ["Thanks, that worked.", "Same here, the rebuild finished overnight."]
+    articles = "".join(
+        f"<article itemscope itemtype='https://schema.org/Comment'><p>{text}</p></article>"
+        for text in [question, *replies]
+    )
+    body = f"<div>{articles}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert out.index("My RAID1") < out.index(replies[0]) < out.index(replies[1])
+
+
+def test_teaser_article_under_another_parent_is_not_a_thread_post():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><aside><article class='post related' data-author='a'>"
+        f"<p>{teaser}</p></article></aside><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+def test_empty_article_does_not_link_posts_under_different_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><aside><article class='post' data-author='a'></article>"
+        f"<article class='post' data-author='a'><p>{teaser}</p></article></aside><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "<article class='recommended' data-testid='related'><p>{teaser}</p></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story?utm=m'>More</a></article>",
+        "<article class='story'><p>{teaser}</p></article>",
+    ],
+    ids = [
+        "shared-data-name-only",
+        "duplicate-copy",
+        "duplicate-copy-tracking-link",
+        "same-class-card",
+    ],
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_sibling_article_that_is_not_a_reply_is_not_paired(second, site):
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div><article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>"
+        + second.format(post = post, teaser = teaser)
+        + "</div></body>"
+    )
+    links = SiteLinks("https://news.example.com/a") if site else None
+    out = html_to_markdown(html, main_content = True, site_links = links)
+    assert out.count("The main story paragraph with") == 8
+    assert "Related: another story" not in out
+
+
+def test_misnested_close_still_separates_the_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div class='content'><article class='post' data-author='a'><p>{post}</p></div></article>"
+        f"<div class='sidebar'><article class='post' data-author='a'><p>{teaser}</p></article></div></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
 def test_post_body_outside_article_beats_author_bio_card():
     post = "Main post body paragraph with the actual story. " * 30
     bio = "Author bio describing the writer and their work. " * 6
@@ -2665,8 +3046,7 @@ def test_fetch_url_raw_deadline_aborts_slow_body(monkeypatch):
 
 
 def test_read_capped_body_deadline_bounds_a_real_socket_drip():
-    # A buffered read(n) keeps receiving until n bytes arrive, so only a real socket shows
-    # whether a server sending one byte at a time can outlast the deadline.
+    # read(n) waits for n bytes; only a real socket shows a one-byte drip past the deadline.
     import socket
     import threading
     import urllib.request
@@ -3419,9 +3799,13 @@ def test_deeply_nested_headers_do_not_blow_up_quadratically():
     timings = []
     for depth in (20, 80):
         html = build(depth)
-        start = time.perf_counter()
-        html_to_markdown(html, main_content = True)
-        timings.append(time.perf_counter() - start)
+        runs = []
+        # Best of five: one descheduled call on a shared runner must not read as growth.
+        for _ in range(5):
+            start = time.perf_counter()
+            html_to_markdown(html, main_content = True)
+            runs.append(time.perf_counter() - start)
+        timings.append(min(runs))
     assert timings[1] < timings[0] * 12, timings
 
 
@@ -3760,7 +4144,428 @@ def test_deeply_nested_tags_stay_linear():
 
     timings = []
     for count in (1000, 4000):
-        start = time.perf_counter()
-        html_to_markdown(build(count), main_content = True)
-        timings.append(time.perf_counter() - start)
+        html = build(count)
+        runs = []
+        # Best of five: one descheduled call on a shared runner must not read as growth.
+        for _ in range(5):
+            start = time.perf_counter()
+            html_to_markdown(html, main_content = True)
+            runs.append(time.perf_counter() - start)
+        timings.append(min(runs))
     assert timings[1] < timings[0] * 12, timings
+
+
+_KATEX_HTML_COPY = (
+    '<span class="katex-html" aria-hidden="true"><span class="base">'
+    '<span class="mord mathnormal">y</span><span class="mrel">=</span>'
+    '<span class="mord mathnormal">x</span><span class="mord mathnormal">A</span>'
+    '<span class="mord mathnormal">T</span><span class="mbin">+</span>'
+    '<span class="mord mathnormal">b</span></span></span>'
+)
+
+
+@pytest.mark.parametrize(
+    "markup, expected",
+    [
+        (
+            'incoming data: <span class="katex"><span class="katex-mathml"><math '
+            'xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>y</mi><mo>=</mo>'
+            "<mi>x</mi><msup><mi>A</mi><mi>T</mi></msup><mo>+</mo><mi>b</mi></mrow>"
+            '<annotation encoding="application/x-tex">y = xA^T + b</annotation></semantics>'
+            f"</math></span>{_KATEX_HTML_COPY}</span>.",
+            "incoming data: $y = xA^T + b$.",
+        ),
+        (
+            'keys of dimension <math class="ltx_Math" alttext="d_{k}" display="inline">'
+            "<semantics><msub><mi>d</mi><mi>k</mi></msub>"
+            '<annotation-xml encoding="MathML-Content"><apply><csymbol cd="ml">subscript'
+            "</csymbol><ci>d</ci><ci>k</ci></apply></annotation-xml>"
+            '<annotation encoding="application/x-tex">d_{k}</annotation>'
+            '<annotation encoding="application/x-llamapun">ITALIC_d start_POSTSUBSCRIPT'
+            "</annotation></semantics></math>, and values",
+            "keys of dimension $d_{k}$, and values",
+        ),
+        (
+            'the form <math xmlns="http://www.w3.org/1998/Math/MathML"><mrow>\n<mstyle><mi>a'
+            "</mi><msup><mi>x</mi><mrow><mn>2</mn></mrow></msup><mo>+</mo><mi>b</mi><mi>x</mi>"
+            "<mo>+</mo><mi>c</mi><mo>=</mo><mn>0</mn></mstyle>\n</mrow></math>, with",
+            "the form $ax^{2}+bx+c=0$, with",
+        ),
+        (
+            "roots <math><mi>x</mi><mo>=</mo><mfrac><mrow><mo>&minus;</mo><mi>b</mi>"
+            "<mo>&pm;</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>&minus;</mo><mn>4</mn>"
+            "<mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math>",
+            "roots $x=\\frac{−b±\\sqrt{b^{2}−4ac}}{2a}$",
+        ),
+        (
+            "sum <math><munderover><mo>&sum;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow>"
+            "<mi>n</mi></munderover><msub><mi>x</mi><mi>i</mi></msub></math> and "
+            "<math><mi>sin</mi><mo>&#x2061;</mo><mi>x</mi></math>",
+            "sum $∑_{i=1}^{n}x_{i}$ and $sin x$",
+        ),
+        (
+            "<math><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr>"
+            "<mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable></math>",
+            "$a & b \\\\ c & d$",
+        ),
+        (
+            "set <math><mo>{</mo><mover><mi>x</mi><mo>&macr;</mo></mover><mo>&gt;</mo><mn>50</mn>"
+            "<mi>%</mi><mo>}</mo><mtext>&nbsp;for all&nbsp;</mtext><mi>n</mi>"
+            "<mphantom><mi>y</mi></mphantom></math>",
+            "set $\\{\\overset{¯}{x}>50\\%\\}\\text{ for all }n$",
+        ),
+    ],
+)
+def test_formulas_reach_the_model_once(markup, expected):
+    assert html_to_markdown(f"<p>{markup}</p>") == expected
+
+
+def test_display_formula_gets_its_own_paragraph():
+    html = (
+        '<p>We compute:</p><math alttext="E=mc^{2}" display="block"><mi>E</mi></math>'
+        "<p>where c is the speed of light.</p>"
+    )
+    assert html_to_markdown(html) == (
+        "We compute:\n\n$$E=mc^{2}$$\n\nwhere c is the speed of light."
+    )
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p>Shown</p><div hidden><math alttext="x"><mi>x</mi></math></div>',
+        '<p>Shown</p><math style="display:none" alttext="x"><mi>x</mi></math>',
+        '<p>Shown</p><nav><math alttext="x"><mi>x</mi></math></nav>',
+        "<p>Shown</p><math><mi></mi></math>",
+    ],
+)
+def test_hidden_or_empty_formulas_stay_out(html):
+    assert html_to_markdown(html) == "Shown"
+
+
+def test_formula_counts_as_article_text():
+    prose = "Attention weighs every key against the query. " * 6
+    html = (
+        f"<nav>Menu</nav><article><p>{prose}keys of dimension "
+        '<math alttext="d_{k}"><mi>d</mi></math>.</p></article>'
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert out.count("$d_{k}$") == 1 and "Menu" not in out
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p>Value <math alttext=" "><mi>x</mi></math> here.</p>',
+        '<p>Value <math alttext="x"><semantics><mi>y</mi>'
+        '<annotation encoding="application/x-tex"> </annotation></semantics></math> here.</p>',
+    ],
+)
+def test_blank_tex_source_falls_back(html):
+    assert html_to_markdown(html) == "Value $x$ here."
+
+
+@pytest.mark.parametrize("main_content", [False, True])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "<math><mi>x</mi><mo>+</mo><mi>y</mi>",
+        '<math alttext="x+y"><semantics><mi>z</mi><annotation encoding="application/x-tex">x+',
+        "<math><semantics><mi>x</mi><mo>+</mo><mi>y</mi>"
+        '<annotation encoding="application/x-tex">x+',
+    ],
+)
+def test_formula_cut_off_at_end_of_page_is_kept(tail, main_content):
+    assert html_to_markdown(f"<p>Then {tail}", main_content = main_content) == "Then $x+y$"
+
+
+_YOUTUBE_SHELL = (
+    "<!DOCTYPE html><html><head>"
+    "<title>Rick Astley - Never Gonna Give You Up (Official Video) - YouTube</title>"
+    '<meta name="description" content="The official video for &quot;Never Gonna Give You Up&quot;">'
+    '<meta property="og:description" content="og text">'
+    "</head><body><script>var ytInitialData = {};</script>"
+    '<div id="player"></div></body></html>'
+)
+
+
+def _youtube_transcript(**overrides):
+    from core.youtube_transcript import Transcript
+
+    fields = dict(
+        video_id = "dQw4w9WgXcQ",
+        title = "Rick Astley - Never Gonna Give You Up",
+        author = "Rick Astley",
+        length_seconds = 213,
+        language = "English",
+        language_code = "en",
+        is_generated = False,
+        text = "We're no strangers to love\nYou know the rules and so do I",
+        truncated = False,
+    )
+    fields.update(overrides)
+    return Transcript(**fields)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    ],
+)
+def test_youtube_link_reads_the_video_transcript(monkeypatch, url):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        assert video_id == "dQw4w9WgXcQ"
+        return _youtube_transcript()
+
+    def no_html_fetch(*args, **kwargs):
+        raise AssertionError("the watch page HTML should not be fetched")
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", no_html_fetch)
+    out = _web_search("", url = url)
+    assert "Title: Rick Astley - Never Gonna Give You Up" in out
+    assert "Channel: Rick Astley" in out
+    assert "Duration: 3:33" in out
+    assert "URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ" in out
+    assert "We're no strangers to love" in out
+
+
+def test_youtube_link_without_captions_keeps_title_and_description(monkeypatch):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert url == "https://youtu.be/dQw4w9WgXcQ"
+        return None, _YOUTUBE_SHELL, "text/html; charset=utf-8"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ")
+    assert out != EMPTY_PAGE_TEXT
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)\n" in out
+    assert 'Description: The official video for "Never Gonna Give You Up"' in out
+
+
+def test_youtube_transcript_respects_the_website_policy(monkeypatch):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        raise AssertionError("a blocked host must not be contacted")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return "Failed to fetch URL: HTTP 404 Not Found", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search(
+        "",
+        url = "https://youtu.be/dQw4w9WgXcQ",
+        website_policy = {"blockedDomains": ["youtube.com"]},
+    )
+    assert out == "Failed to fetch URL: HTTP 404 Not Found"
+
+
+@pytest.mark.parametrize(
+    "url, html",
+    [
+        ("https://app.example.com/dashboard", _YOUTUBE_SHELL),
+        (
+            "https://youtu.be/dQw4w9WgXcQ",
+            _YOUTUBE_SHELL.replace(
+                "Rick Astley - Never Gonna Give You Up (Official Video) - YouTube", " - YouTube"
+            ),
+        ),
+    ],
+)
+def test_empty_page_without_a_video_title_stays_unreadable(monkeypatch, url, html):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, html, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    assert _web_search("", url = url) == EMPTY_PAGE_TEXT
+
+
+def test_stop_interrupts_a_youtube_transcript_read(monkeypatch):
+    import asyncio
+    import threading
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert cancel_event.is_set()
+        return "Error: cancelled", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 20, cancel_event = cancel)
+    assert time.monotonic() - started < 3
+    assert out == "Error: cancelled"
+
+
+def test_slow_youtube_transcript_leaves_time_for_the_page_fetch(monkeypatch):
+    import asyncio
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    remaining = []
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        remaining.append(deadline - time.monotonic())
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert remaining and remaining[0] > 1.5
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)" in out
+
+
+@pytest.fixture
+def stalled_dns(monkeypatch):
+    import socket
+    import threading
+
+    release = threading.Event()
+
+    def stalled(*args, **kwargs):
+        release.wait(30)
+        raise socket.gaierror("stalled")
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    yield
+    release.set()
+
+
+def test_stop_interrupts_a_youtube_read_while_dns_stalls(stalled_dns):
+    import threading
+
+    from core.inference.tools import _web_search
+
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 30, cancel_event = cancel)
+    assert time.monotonic() - started < 2.5
+    assert "cancel" in out.lower()
+
+
+def test_youtube_read_deadline_holds_while_dns_stalls(stalled_dns):
+    from core.inference.tools import _web_search
+
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert time.monotonic() - started < 6
+    assert "timed out" in out.lower()
+
+
+def test_stalled_youtube_dns_does_not_hold_up_shutdown():
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent(
+        f"""
+        import socket, sys, threading, time
+        sys.path.insert(0, {_BACKEND_DIR!r})
+
+        def stalled(*args, **kwargs):
+            time.sleep(30)
+            raise socket.gaierror("stalled")
+
+        socket.getaddrinfo = stalled
+        from core.inference.tools import _youtube_transcript_text
+
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert _youtube_transcript_text(url, time.monotonic() + 2, None, None) is None
+        started = time.monotonic()
+        threading._shutdown()
+        print(round(time.monotonic() - started, 1))
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 60
+    )
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip().splitlines()[-1]) < 5
+
+
+def test_reading_past_a_youtube_title_page_does_not_repeat_it(monkeypatch):
+    from core.inference.tools import _fetch_page_text
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _fetch_page_text("https://youtu.be/dQw4w9WgXcQ", start = 16000)
+    assert "Rick Astley" not in out
+    assert "past the end" in out

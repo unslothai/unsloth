@@ -10,6 +10,12 @@ import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
 } from "../utils/conversation-markdown";
+import {
+  CONVERSATION_HTML_FORMAT,
+  CONVERSATION_HTML_LABEL,
+  CONVERSATION_PDF_FORMAT,
+  CONVERSATION_PDF_LABEL,
+} from "../utils/conversation-html-format";
 import { allRecordedSandboxSessionIds } from "../utils/recorded-sandbox-session";
 import { liveThreadBranch } from "../utils/live-thread-head";
 import {
@@ -27,13 +33,6 @@ import {
 } from "../stores/chat-runtime-store";
 import type { SidebarItem } from "../hooks/use-chat-sidebar-items";
 import {
-  exportConversationCsv,
-  exportConversationMarkdown,
-  exportConversationMessagesJsonl,
-  exportConversationRawJsonl,
-  exportConversationShareGPT,
-} from "../prompt-storage/prompt-storage-dialog";
-import {
   getStoredChatThread,
   listStoredChatMessages,
   listStoredChatThreads,
@@ -41,11 +40,10 @@ import {
 import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import {
-  answeringCheckpoint,
   buildTitleRefreshRequest,
   heuristicChatTitle,
-  titleCheckpoint,
-  titleFromStream,
+  refreshTitleSource,
+  requestTitle,
   titleRefreshExcerpt,
 } from "../utils/chat-title";
 
@@ -54,7 +52,9 @@ export type ConversationExportFormat =
   | "messages-jsonl"
   | "csv"
   | "sharegpt-jsonl"
-  | typeof CONVERSATION_MARKDOWN_FORMAT;
+  | typeof CONVERSATION_MARKDOWN_FORMAT
+  | typeof CONVERSATION_HTML_FORMAT
+  | typeof CONVERSATION_PDF_FORMAT;
 
 /** Built on call: reading the barrel's label at module load throws on the import cycle. */
 export function chatExportOptions(): Array<{
@@ -67,6 +67,8 @@ export function chatExportOptions(): Array<{
     { label: "CSV", format: "csv" },
     { label: "ShareGPT JSONL", format: "sharegpt-jsonl" },
     { label: CONVERSATION_MARKDOWN_LABEL, format: CONVERSATION_MARKDOWN_FORMAT },
+    { label: CONVERSATION_HTML_LABEL, format: CONVERSATION_HTML_FORMAT },
+    { label: CONVERSATION_PDF_LABEL, format: CONVERSATION_PDF_FORMAT },
   ];
 }
 
@@ -74,17 +76,31 @@ export async function exportConversationByFormat(
   threadId: string,
   format: ConversationExportFormat,
 ): Promise<void> {
+  const liveBranch = liveThreadBranch(threadId);
+  const {
+    exportConversationCsv,
+    exportConversationHtml,
+    exportConversationMarkdown,
+    exportConversationPdf,
+    exportConversationMessagesJsonl,
+    exportConversationRawJsonl,
+    exportConversationShareGPT,
+  } = await import("../prompt-storage/prompt-storage-dialog");
   switch (format) {
     case "raw-jsonl":
-      return exportConversationRawJsonl(threadId);
+      return exportConversationRawJsonl(threadId, liveBranch);
     case "messages-jsonl":
-      return exportConversationMessagesJsonl(threadId);
+      return exportConversationMessagesJsonl(threadId, liveBranch);
     case "csv":
-      return exportConversationCsv(threadId);
+      return exportConversationCsv(threadId, liveBranch);
     case "sharegpt-jsonl":
-      return exportConversationShareGPT(threadId);
+      return exportConversationShareGPT(threadId, liveBranch);
     case CONVERSATION_MARKDOWN_FORMAT:
-      return exportConversationMarkdown(threadId);
+      return exportConversationMarkdown(threadId, liveBranch);
+    case CONVERSATION_HTML_FORMAT:
+      return exportConversationHtml(threadId, liveBranch);
+    case CONVERSATION_PDF_FORMAT:
+      return exportConversationPdf(threadId, liveBranch);
     default: {
       const unhandled: never = format;
       throw new Error(`Unhandled export format: ${String(unhandled)}`);
@@ -133,7 +149,7 @@ export type RegenerateTitleOutcome =
   | "failed";
 
 const regeneratingTitles = new Set<string>();
-const TITLE_MODEL_WAIT_MS = 15_000;
+const TITLE_MODEL_WAIT_MS = 25_000;
 const TITLE_STATUS_WAIT_MS = 5_000;
 const TITLE_REGENERATE_DEADLINE_MS = 30_000;
 
@@ -148,7 +164,10 @@ async function titleFromModel(checkpoint: string, excerpt: string): Promise<stri
   try {
     const request = await Promise.race([buildTitleRefreshRequest(checkpoint, excerpt), timedOut]);
     if (!request) return null;
-    return await Promise.race([titleFromStream(streamChatCompletions(request, controller.signal)), timedOut]);
+    return await Promise.race([
+      requestTitle(request, (attempt) => streamChatCompletions(attempt, controller.signal)),
+      timedOut,
+    ]);
   } catch {
     return null;
   } finally {
@@ -205,7 +224,7 @@ export async function regenerateChatTitle(
   }
 }
 
-/** The Library's and the chat header's Regenerate title, with the same toasts. */
+/** The Library's and the chat Rename dialog's Regenerate title, with the same toasts. */
 export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<void> {
   // A fast refresh would only flash the toast.
   const toastId = `regenerate-title-${chat.id}`;
@@ -233,8 +252,8 @@ async function regenerateChatTitleNow(
     const { params, modelLoading } = useChatRuntimeStore.getState();
     const selected = !modelLoading ? params.checkpoint : "";
     // Panes can differ (a restored backup keeps each title), so each is guarded with its own.
-    const [startTitle, raw, panes] = await Promise.all([
-      getStoredChatThread(threadId).then((thread) => thread?.title),
+    const [thread, raw, panes] = await Promise.all([
+      getStoredChatThread(threadId),
       listStoredChatMessages(threadId),
       item.type === "single"
         ? Promise.resolve(null)
@@ -248,18 +267,14 @@ async function regenerateChatTitleNow(
     const branch = raw.some((m) => m.parentId != null)
       ? orderByParentChain(raw, { includeSiblings: false, headId })
       : raw;
-    const excerpt = titleRefreshExcerpt(branch);
-    if (!excerpt) return "empty";
-    // Only a stamped final answer names a recipient: never fall back to an older answer's provider,
-    // which never saw the later turns.
-    const lastMessage = branch.at(-1);
-    const answeredWith =
-      lastMessage?.role === "assistant" ? answeringCheckpoint(lastMessage.metadata?.custom) : "";
-    const checkpoint = titleCheckpoint(answeredWith, selected);
-    const serving = checkpoint ? await titleModelServing(checkpoint) : false;
-    const title =
-      (serving ? await titleFromModel(checkpoint, excerpt) : null) ?? heuristicChatTitle(branch);
-    if (!title) return "empty";
+    if (!titleRefreshExcerpt(branch)) return "empty";
+    const startTitle = thread?.title;
+    const { checkpoint, turns } = refreshTitleSource(branch, selected);
+    const excerpt = titleRefreshExcerpt(turns);
+    const serving = checkpoint && excerpt ? await titleModelServing(checkpoint) : false;
+    // A model that was asked and gave no title keeps the old one instead of a phrase from the chat.
+    const title = serving ? await titleFromModel(checkpoint, excerpt) : heuristicChatTitle(branch);
+    if (!title) return serving ? "failed" : "empty";
     if (panes ? panes.every((pane) => pane.title === title) : title === startTitle) return "unchanged";
     if (run.expired) return "failed";
     const targets = panes

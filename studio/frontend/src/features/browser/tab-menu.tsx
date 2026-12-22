@@ -15,8 +15,8 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useChatRuntimeStore } from "@/features/chat";
-import { resetToNewChat } from "@/features/library";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { resetToNewChat } from "@/features/library/start-chat";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { ForkIcon } from "@/lib/fork-icon";
@@ -143,7 +143,7 @@ function forkToChat(navigate: Navigate, source: { tab?: BrowserTab; url: string 
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const store = useBrowserStore.getState();
-        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id);
+        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id, store.chat, temporary);
         else store.openUrl(source.url, { newTab: true });
       }),
     );

@@ -29,8 +29,6 @@ from studio_mcp.media import (
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
 
-LOAD_IMAGE_HINT = "Load an image model with load_model(kind='image') first."
-NOT_LOADED = "No diffusion model is loaded"
 # The route takes 128 MiB of base64 across every image in one request.
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
@@ -87,7 +85,6 @@ async def run_generation(
         "/api/inference/images/generate",
         caller = caller,
         json_body = body,
-        hint_if = (NOT_LOADED, {409: LOAD_IMAGE_HINT}),
     )
     payload = await loading.with_progress(ctx, generate, _progress_poll(caller))
     rows = payload.get("images") if isinstance(payload, dict) else None
@@ -184,6 +181,14 @@ async def generate_image(
     mask_image: Optional[ImageInput] = None,
     reference_images: Annotated[Optional[list[ImageInput]], Field(max_length = 9)] = None,
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = None,
+    reference_resolution: Annotated[
+        Optional[int],
+        Field(
+            description = "Resolution every input image of an edit or reference is resized to, whatever its own size; "
+            "one of studio_status image.reference_resolutions. Lower uses less memory per image and keeps less detail. "
+            "An edit with no width and height also renders at this resolution: pass both to keep the output size."
+        ),
+    ] = None,
     strength: Optional[float] = None,
     upscale: Optional[float] = None,
     allow_oversized: bool = False,
@@ -200,7 +205,7 @@ async def generate_image(
     ] = None,
     ctx: Optional[Context] = None,
 ) -> ToolResult:
-    """Generate or edit images with the image model loaded in Unsloth Studio (load_model(kind="image") first).
+    """Generate or edit images with the image model loaded in Unsloth Studio (<<load_model: load_model(kind="image") first | the user loads one on the Image page>>).
     Each image is saved to the Unsloth Studio Images gallery and returned with its id and URL; images up to 1.5 MiB come back inline, larger ones as a 1024 px preview plus a link.
     Width and height are pixels in multiples of studio_status image.dimension_multiple; left out, the size is 1024x1024 (an edit matches init_image).
     Left out, steps and guidance come from the loaded model's defaults (studio_status image.generation_defaults).
@@ -211,6 +216,7 @@ async def generate_image(
     ``workflow`` "reference" draws a new image from the hero in init_image plus ``reference_images``; it needs init_image.
     ``workflow`` "outpaint" fills a padded init_image under its mask_image; it needs both.
     studio_status image.workflows lists what the loaded model runs, and init_image plus reference_images hold at most image.max_condition_images images.
+    If a call with input images runs out of memory, pass fewer of them or a lower ``reference_resolution``.
     ``seeds`` or ``prompts`` (one per image, prompts for plain text-to-image only) make a batch in one call; give both with the same length.
     A refusal on memory grounds can be overridden with ``allow_oversized``.
     Progress is reported while it runs."""
@@ -235,6 +241,7 @@ async def generate_image(
             prompts = prompts,
             batch_size = batch_size,
             workflow = workflow,
+            reference_resolution = reference_resolution,
             strength = strength,
             upscale = upscale,
         )

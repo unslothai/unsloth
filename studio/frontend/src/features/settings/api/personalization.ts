@@ -10,13 +10,19 @@ export type PersonalizationProfile = {
   displayName: string;
   nickname: string;
   avatarDataUrl: string | null;
-  avatarShape: "circle" | "rounded";
+  avatarShape: "circle" | "rounded" | "none";
   showGreetingSloth: boolean;
+  greetingStyle: "text" | "image";
+  greetingIcon: "sloth" | "custom" | "none";
+  greetingIconDataUrl: string | null;
+  greetingText: string;
+  greetingImageDataUrl: string | null;
 };
 
 export type PersonalizationAppearance = {
   theme: "light" | "dark" | "system";
   palette: ColorThemeId;
+  restorePalette?: ColorThemeId | null;
   language: string | null;
   customization: AppearanceCustomization;
 };
@@ -32,6 +38,7 @@ export type Personalization = {
   sentAttachmentsSaved?: boolean;
   paletteSaved: boolean;
   greetingSlothSaved: boolean;
+  greetingCustomSaved?: boolean;
 };
 
 export async function loadPersonalization(): Promise<Personalization> {
@@ -44,16 +51,17 @@ export async function loadPersonalization(): Promise<Personalization> {
   return (await res.json()) as Personalization;
 }
 
+type DeepPartial<T> = T extends readonly unknown[]
+  ? T
+  : T extends object
+    ? { [K in keyof T]?: DeepPartial<T[K]> }
+    : T;
+
+export type PersonalizationUpdate = Pick<Personalization, "version"> &
+  DeepPartial<Pick<Personalization, "profile" | "appearance">>;
+
 export async function savePersonalization(
-  data: Omit<
-    Personalization,
-    | "saved"
-    | "customizationSaved"
-    | "chatWidthSaved"
-    | "sentAttachmentsSaved"
-    | "paletteSaved"
-    | "greetingSlothSaved"
-  >,
+  data: PersonalizationUpdate,
 ): Promise<void> {
   const res = await authFetch("/api/settings/personalization", {
     method: "PUT",

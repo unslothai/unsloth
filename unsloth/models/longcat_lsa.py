@@ -19,6 +19,7 @@ Lite network; the indexer weights are kept frozen only to load/save. Longer sequ
 as in transformers/vLLM (SGLang leaves them unscaled). The MTP head is not loaded.
 """
 
+import inspect
 import sys
 import warnings
 
@@ -34,11 +35,15 @@ __all__ = [
 LONGCAT_LSA_MODEL_TYPE = "longcat_flash_lsa"
 _LONGCAT_LSA_ARCHITECTURES = ("LongcatCausalLM",)
 
-# Plain prefixes (no regex groups) so the mapping also runs backwards on save.
+# Plain prefixes; transformers 4's key_mapping and the save-side `_to_checkpoint_key` use these.
 _OE_RENAMES = (
     ("model.oe_embed_tokens", "model.ngram_embeddings.embedders."),
     ("model.oe_embed_proj", "model.ngram_embeddings.post_projs."),
 )
+# transformers 5's WeightRenaming form: the index is a capture group because 5.27 ends a pattern
+# that ends in a letter or digit on a name boundary (`oe_embed_tokens` no longer matches
+# `oe_embed_tokens7`). One group per side reverses on save (`embedders.(\d+)` back to the prefix).
+_OE_WEIGHT_RENAMES = tuple((source + r"(\d+)", target + r"\1") for source, target in _OE_RENAMES)
 
 
 def is_longcat_lsa_config_dict(config_dict) -> bool:
@@ -281,6 +286,12 @@ def _classes():
                     x = x + projected.to(x.device)
             return x / (1 + self.k * (self.n - 1))
 
+    _PARENT_CACHE_KWARG = (
+        "cache"
+        if "cache" in inspect.signature(LongcatFlashModel.forward).parameters
+        else "past_key_values"
+    )
+
     class LongcatLsaModel(LongcatFlashModel):
         config_class = LongcatLsaConfig
 
@@ -319,6 +330,11 @@ def _classes():
             use_cache = None,
             **kwargs,
         ):
+            # transformers 5.24 callers pass the cache as `cache` (past_key_values is its deprecated alias).
+            for name in ("cache", "past_key_values"):
+                if kwargs.get(name) is not None:
+                    past_key_values = kwargs[name]
+                kwargs.pop(name, None)
             if inputs_embeds is not None:
                 raise ValueError(
                     "Unsloth: LongCat-Flash-Lite-Sparse builds its input embeddings from token ids "
@@ -390,7 +406,7 @@ def _classes():
                 input_ids = None,
                 attention_mask = attention_mask,
                 position_ids = position_ids,
-                past_key_values = past_key_values,
+                **{_PARENT_CACHE_KWARG: past_key_values},
                 inputs_embeds = inputs_embeds,
                 use_cache = use_cache,
                 **kwargs,
@@ -469,7 +485,7 @@ def _register_conversions():
         return
     renames = [
         WeightRenaming(source_patterns = source, target_patterns = target)
-        for source, target in _OE_RENAMES
+        for source, target in _OE_WEIGHT_RENAMES
     ]
     base = get_checkpoint_conversion_mapping("longcat_flash") or []
     register_checkpoint_conversion_mapping(

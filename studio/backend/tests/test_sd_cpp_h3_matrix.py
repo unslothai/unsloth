@@ -63,6 +63,10 @@ def h3_host(monkeypatch, tmp_path):
     """Drive `_run_load_h3_native` on a chosen host with a chosen binary, recording downloads."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
+    from core.inference import video_minimax_h3
+
+    # Ample host RAM unless a test sets its own: the runner's real free RAM (3 GiB on macOS) must not decide routing.
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (256 << 30, 0))
 
     def _setup(
         *,
@@ -73,6 +77,7 @@ def h3_host(monkeypatch, tmp_path):
         managed: bool = False,
         lists_accelerator: bool = True,
         paravirtual: bool = False,
+        listing: str | None = None,
     ):
         monkeypatch.setattr(
             sd_cpp_engine.sys, "platform", "linux" if platform == "wsl" else platform
@@ -97,6 +102,8 @@ def h3_host(monkeypatch, tmp_path):
         def _probe(_binary, *args):
             if args == ("--list-devices",):
                 device_probes.append(_binary)
+                if listing is not None:
+                    return listing
                 if lists_accelerator:
                     return "CUDA0\tNVIDIA H100 PCIe\nCPU\tIntel(R) Xeon(R)\n"
                 return "CPU\tIntel(R) Xeon(R)\n"
@@ -183,6 +190,118 @@ def test_h3_preflight_admits_a_capable_build_and_downloads_once(
     assert backend_obj._state.device == device
 
 
+_TWO_T4 = "CUDA0\tTesla T4\nCUDA1\tTesla T4\nCPU\tIntel(R) Xeon(R)\n"
+_PARAMS_BACKEND_HELP = (
+    _H3_HELP + "  --params-backend   parameter backend assignment, e.g. disk, cpu\n"
+)
+
+
+def _two_card_h3(
+    h3_host,
+    monkeypatch,
+    *,
+    help_text = _PARAMS_BACKEND_HELP,
+    te_mib = 12_495,
+    selected = True,
+):
+    import dataclasses
+
+    from core.inference import diffusion_multigpu as mg
+    from core.inference import sd_cpp_multigpu as smg
+
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
+    monkeypatch.setattr(mg, "_capability", lambda o: (7, 5))
+    monkeypatch.setattr(
+        smg,
+        "file_mib",
+        lambda path: 0 if not path else te_mib if "qwen" in str(path).lower() else 6_413,
+    )
+    monkeypatch.setattr(
+        smg, "h3_encoder_card_limit_mib", lambda o: 14_900 - smg.H3_ENCODER_CARD_RESERVE_MIB
+    )
+    host = h3_host(
+        platform = "linux", backend = "cuda", device = "cuda", help_text = help_text, listing = _TWO_T4
+    )
+    from core.inference import sd_cpp_args
+
+    # the real probe stats the binary first; this host's sd-cli is a name only
+    monkeypatch.setattr(
+        sd_cpp_args, "sd_cpp_supports_flag", lambda _binary, flag: flag in help_text
+    )
+    selection = (
+        dataclasses.replace(mg.make_selection(0, [0, 1]), automatic = True) if selected else None
+    )
+    with mg.selection_scope(selection):
+        backend_obj = host.run()
+    runtime = backend_obj._state.pipe
+    return backend_obj.status(), list(runtime.offload_flags), runtime
+
+
+def test_h3_on_two_cards_keeps_its_text_encoder_on_the_second(h3_host, monkeypatch):
+    status, flags, runtime = _two_card_h3(h3_host, monkeypatch)
+    i = flags.index("--backend")
+    assert flags[i + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert flags[flags.index("--params-backend") + 1] == "te=CUDA1"
+    assert flags.count("--backend") == 1
+    placement = status["multi_gpu"]
+    assert (
+        placement["chosen"] == "companion_split"
+        and placement["placement"]["text_encoders"] == "cuda:1"
+    )
+    assert runtime.vram_free_probe.func.__name__ == "_h3_split_card_free_bytes"
+    from core.inference import video as video_mod
+    from core.inference import video_minimax_h3 as h3
+
+    monkeypatch.setattr(
+        h3,
+        "h3_native_live_fit",
+        lambda inputs, mode, compute = None: h3.H3NativeFit(flags = tuple(inputs.base_flags)),
+    )
+    monkeypatch.setattr(video_mod, "_h3_record_admitted_launch", lambda *a, **k: None)
+    launched = video_mod._h3_launch_flags(runtime, list(runtime.offload_flags), "auto")
+    assert launched[launched.index("--backend") + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert launched[launched.index("--params-backend") + 1] == "te=CUDA1"
+
+
+def test_h3_on_two_cards_fits_host_ram_without_the_encoder(h3_host, monkeypatch):
+    import dataclasses
+
+    from core.inference import video as video_mod
+    from core.inference import video_minimax_h3 as h3
+
+    _status, _flags, runtime = _two_card_h3(h3_host, monkeypatch)
+    inputs = runtime.fit_inputs
+    assert inputs.split is not None and inputs.te_bytes == 0
+    ram = inputs.dit_bytes + inputs.vae_bytes + h3.H3_NATIVE_HOST_OVERHEAD_BYTES + (1 << 20)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram, 13 << 30))
+    monkeypatch.setattr(video_mod, "_h3_record_admitted_launch", lambda *a, **k: None)
+    one_card = dataclasses.replace(inputs, te_bytes = 12_495 << 20, split = None)
+    assert "--clip-on-cpu" in h3.h3_native_live_fit(one_card, "auto").flags
+    launched = video_mod._h3_launch_flags(runtime, list(runtime.offload_flags), "auto")
+    assert "--clip-on-cpu" not in launched
+    assert launched[launched.index("--backend") + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert launched[launched.index("--params-backend") + 1] == "te=CUDA1"
+
+
+@pytest.mark.parametrize(
+    "kw, why",
+    [
+        (dict(selected = False), None),
+        (dict(help_text = _H3_HELP), "no --params-backend"),
+        (dict(te_mib = 17_374), "needs 18398 MiB resident"),
+    ],
+)
+def test_h3_on_two_cards_stays_on_one_when_the_encoder_cannot_move(h3_host, monkeypatch, kw, why):
+    status, flags, _runtime = _two_card_h3(h3_host, monkeypatch, **kw)
+    assert "--params-backend" not in flags
+    assert all("te=CUDA1" not in f for f in flags)
+    placement = status["multi_gpu"]
+    if why is None:
+        assert placement is None
+    else:
+        assert placement["chosen"] == "one_card" and why in placement["summary"]
+
+
 def test_h3_on_a_paravirtual_mac_commits_cpu_and_drops_the_video_claim(h3_host, monkeypatch):
     # sd.cpp runs a paravirtual Metal GPU on the CPU backend, so the load must not keep the VIDEO claim.
     from core.inference import gpu_arbiter
@@ -250,8 +369,7 @@ def test_h3_cancellation_during_the_preflight_stops_before_the_asset_calls(
 def test_h3_revets_a_user_supplied_binary_swapped_during_the_download(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """A user binary is re-vetted after the download, since a swap mid-fetch would otherwise go
-    unchecked."""
+    """User-supplied binaries are re-vetted after the download, so a mid-fetch swap is caught."""
     from core.inference import sd_cpp_backend
 
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
@@ -388,8 +506,7 @@ def test_h3_probes_devices_only_where_the_answer_is_used(
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("hw_label,backend,device", HARDWARE)
 def test_h3_cancellation_precedes_the_binary_install(h3_host, platform, hw_label, backend, device):
-    """The preflight can download and extract the sd-cli prebuilt and takes no cancel_event, so a
-    load cancelled before its worker started must not reach it."""
+    """A preflight download has no cancel_event, so a load cancelled early must not reach it."""
     from core.inference import sd_cpp_backend
 
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
