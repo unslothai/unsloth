@@ -38,7 +38,8 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
   if (!text) return null;
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
-  if ((HOST_LIKE.test(text) && !FILE_NAME.test(text)) || IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `https://${text}`;
+  if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
+  if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);
 }
 
@@ -123,6 +124,27 @@ export function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+// Bidi controls can reverse the text after them, making one site's path read like another's.
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Punycode host and no credentials: neither may pass for another site. */
+export function displayAddress(address: string, full: boolean): string {
+  if (!/^https?:\/\//i.test(address)) return address;
+  let shown: string;
+  try {
+    const url = new URL(address);
+    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
+  } catch {
+    shown = address.replace(/^https?:\/\//i, "");
+  }
+  shown = shown.replace(/\/$/, "");
+  try {
+    shown = decodeURI(shown);
+  } catch {
+  }
+  return shown.replace(BIDI_CONTROLS, "");
 }
 
 /** A fetched page with its base URL put back, so a saved copy's relative links still resolve. */

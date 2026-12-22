@@ -6,6 +6,9 @@
 import { accountDatabaseName } from "@/lib/account-transition";
 import { isWebUrl } from "./address";
 import type { BrowserEntry, BrowserTab, InternalPage } from "./store";
+import { surfaceOpenKey } from "./surfaces";
+
+const SURFACES = new Set(["files", "plan", "activity", "edits", "side"]);
 
 type ChatBrowser = { open: boolean; activeTabId: string | null; fullView: boolean; floating: boolean };
 
@@ -65,8 +68,12 @@ const id = (value: unknown) => (typeof value === "string" && value.length > 0 &&
 /** null for what a reload can't show: a file, a form post, a temporary chat's page. */
 function keptEntry(entry: unknown): BrowserEntry | null {
   if (!entry || typeof entry !== "object") return null;
-  const { kind, page, url, method, body, from, temporary } = entry as Record<string, unknown>;
+  const { kind, page, url, method, body, from, temporary, surface, runId } = entry as Record<string, unknown>;
   if (kind === "newtab") return { kind };
+  if (kind === "surface") {
+    if (surface === "research") return typeof runId === "string" && runId.length <= MAX_ID_CHARS ? { kind, surface, runId } : null;
+    return SURFACES.has(surface as string) ? ({ kind, surface } as BrowserEntry) : null;
+  }
   if (kind === "internal") return typeof page === "string" && INTERNAL_PAGES.includes(page) ? { kind, page: page as InternalPage } : null;
   if (kind !== "web" || temporary || body !== undefined || (method !== undefined && method !== "GET")) return null;
   const target = webUrl(url);
@@ -105,7 +112,14 @@ function keptTab(value: unknown): BrowserTab | null {
   const shown = history[index];
   if (!shown) return null;
   // Kept only while it still names the page shown, so opening that page again focuses this tab.
-  const openKey = shown.kind === "web" ? `url:${shown.url}` : shown.kind === "internal" ? `internal:${shown.page}` : null;
+  const openKey =
+    shown.kind === "web"
+      ? `url:${shown.url}`
+      : shown.kind === "internal"
+        ? `internal:${shown.page}`
+        : shown.kind === "surface"
+          ? surfaceOpenKey(shown)
+          : null;
   return {
     id: tabId,
     chat: tab.chat,

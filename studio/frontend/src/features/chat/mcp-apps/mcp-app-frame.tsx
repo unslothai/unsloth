@@ -166,7 +166,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const { serverId, threadId, sessionId } = frame.scope;
       const scope = toolApprovalScope(sessionId, threadId);
       const toolKey = `mcp__${serverId}__${name}`;
-      const send = (approved: boolean) =>
+      let connection = "";
+      const send = (approved: boolean, approvedConnection?: string) =>
         callMcpUiTool(serverId, {
           tool_name: name,
           arguments: args,
@@ -174,19 +175,23 @@ export function McpAppFrame(props: McpAppFrameProps) {
           session_id: sessionId ?? null,
           permission_mode: useChatRuntimeStore.getState().permissionMode,
           approved,
-        }).then((res) => ({
-          content: res.content ?? [],
-          ...(res.structured_content !== null
-            ? { structuredContent: res.structured_content }
-            : {}),
-          isError: res.is_error,
-          ...(res.meta ? { _meta: res.meta } : {}),
-        }));
+          connection: approvedConnection ?? null,
+        }).then((res) => {
+          connection = res.connection;
+          return {
+            content: res.content ?? [],
+            ...(res.structured_content !== null
+              ? { structuredContent: res.structured_content }
+              : {}),
+            isError: res.is_error,
+            ...(res.meta ? { _meta: res.meta } : {}),
+          };
+        });
       const { alwaysAllowToolsBySession } = useChatRuntimeStore.getState();
-      const alwaysAllowed =
-        alwaysAllowToolsBySession.get(scope)?.has(toolKey) ?? false;
+      const grant = alwaysAllowToolsBySession.get(scope)?.get(toolKey);
+      const alwaysAllowed = grant !== undefined;
       try {
-        return await send(alwaysAllowed);
+        return await send(alwaysAllowed, grant);
       } catch (err) {
         if (!(err instanceof Error && err.message === "approval_required")) {
           throw err;
@@ -215,7 +220,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const result = await send(true);
       // After the call: a failed press must not auto-approve later calls.
       if (always) {
-        useChatRuntimeStore.getState().allowToolAlways(scope, toolKey);
+        useChatRuntimeStore.getState().allowToolAlways(scope, toolKey, connection);
       }
       return result;
     };
