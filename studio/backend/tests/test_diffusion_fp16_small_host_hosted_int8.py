@@ -18,6 +18,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+# Imported before any fixture patches the names it binds.
+from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_fp16_hosted_int8 as FH  # noqa: E402
 from core.inference import diffusion_small_host as SH  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
@@ -156,8 +158,6 @@ def test_other_bases_are_not_moved_to_the_small_host_route(host, base):
 
 def _auto_pick(**names):
     import ast
-
-    from core.inference import diffusion as D
 
     tree = ast.parse(Path(D.__file__).read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
