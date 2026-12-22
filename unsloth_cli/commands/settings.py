@@ -143,6 +143,10 @@ _MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
     }
 )
 _CUSTOM_TRANSLATE_MODEL = "custom"
+# Menu entries stored as ids of this machine's saved prompts, prompt lists and connected apps.
+_LOCAL_MENU_IDS = frozenset({"pinnedPromptIds", "pinnedListIds", "recentConnectorIds"})
+# How deep Studio itself merges a partial update of these. Personalization is merged all the way.
+_MERGE_DEPTHS = {"client_preferences": 2, "personalization": -1}
 # Studio's own limit (MAX_PINNED_MODELS).
 _MAX_PINS = 512
 # A path, or a provider connection saved in this machine's database.
@@ -310,22 +314,29 @@ def _has_local_rag_model(settings: dict[str, Any]) -> bool:
 _LEFT_OUT = object()  # Not None: a stored null is a value, and travels with its group.
 
 
+def _portable_preferences(value: dict[str, Any]) -> Any:
+    kept = dict(value)
+    menu, translate = kept.get("plusMenu"), kept.get("translate")
+    if isinstance(menu, dict) and _LOCAL_MENU_IDS & menu.keys():
+        kept["plusMenu"] = {k: v for k, v in menu.items() if k not in _LOCAL_MENU_IDS}
+        if not kept["plusMenu"]:
+            del kept["plusMenu"]
+    custom = translate.get("customModel") if isinstance(translate, dict) else None
+    if isinstance(custom, dict) and _is_local_model(custom.get("id")):
+        if translate.get("modelId") == _CUSTOM_TRANSLATE_MODEL:
+            del kept["translate"]
+        else:  # A built-in model is selected; the custom one is only remembered.
+            kept["translate"] = {k: v for k, v in translate.items() if k != "customModel"}
+    return kept if kept == value or set(kept) - {"updatedAt"} else _LEFT_OUT
+
+
 def _portable_part(key: str, settings: dict[str, Any]) -> Any:
     """The setting without the models only this machine has, or `_LEFT_OUT` when nothing is left."""
     value = settings[key]
     if key in _RAG_MODEL_KEYS and _has_local_rag_model(settings):
         return _LEFT_OUT
     if key == "client_preferences" and isinstance(value, dict):
-        translate = value.get("translate")
-        custom = translate.get("customModel") if isinstance(translate, dict) else None
-        if isinstance(custom, dict) and _is_local_model(custom.get("id")):
-            rest = {name: entry for name, entry in value.items() if name != "translate"}
-            if translate.get("modelId") == _CUSTOM_TRANSLATE_MODEL:
-                return rest if set(rest) - {"updatedAt"} else _LEFT_OUT
-            # A built-in model is selected; the custom one is only remembered.
-            builtin = {name: entry for name, entry in translate.items() if name != "customModel"}
-            return {**rest, "translate": builtin}
-        return value
+        return _portable_preferences(value)
     if key in _MODEL_REFERENCE_KEYS:
         return _LEFT_OUT if _is_local_model(value) else value
     if key in _MODEL_COLLECTION_KEYS:
@@ -448,6 +459,14 @@ def _keep_local_entries(key: str, value: Any, current: Any) -> Any:
     return value
 
 
+def _merge(stored: Any, incoming: Any, depth: int) -> Any:
+    """Overlay `incoming` field by field, `depth` mappings deep. What it lacks keeps its value."""
+    if depth == 0 or not (isinstance(stored, dict) and isinstance(incoming, dict)):
+        return incoming
+    merged = {k: _merge(stored[k], v, depth - 1) if k in stored else v for k, v in incoming.items()}
+    return {**stored, **merged}
+
+
 def plan_import(
     sections: dict[str, dict[str, Any]], current: dict[str, Any], *, include_machine: bool
 ) -> dict[str, Any]:
@@ -460,14 +479,9 @@ def plan_import(
     }
     if include_machine:
         incoming.update(sections.get("machine_specific", {}))
-    preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
-    if isinstance(preferences, dict) and isinstance(stored, dict):
-        # Field by field in each group, as Studio saves them: what the file lacks keeps its value.
-        merged = {**stored, **preferences}
-        for name, group in preferences.items():
-            if isinstance(group, dict) and isinstance(stored.get(name), dict):
-                merged[name] = {**stored[name], **group}
-        incoming["client_preferences"] = merged
+    for key, depth in _MERGE_DEPTHS.items():
+        if key in incoming:
+            incoming[key] = _merge(current.get(key), incoming[key], depth)
     if "rag_embedding_model" in incoming:
         # A stored resolution wins over the legacy rows, so none may outlive the model it was for.
         for key in _RAG_MODEL_KEYS:

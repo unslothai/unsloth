@@ -624,3 +624,40 @@ def test_fields_a_preference_group_in_the_file_does_not_carry_are_kept(tmp_path)
             "updatedAt": 9,
         }
     }
+
+
+def test_personalization_fields_the_file_does_not_carry_are_kept(tmp_path):
+    source = {"personalization": {"profile": {"displayName": "New"}}}
+    fonts = {"customization": {"fonts": {"ui": "Inter"}}, "palette": "standard"}
+    dest = {
+        "personalization": {
+            "profile": {"displayName": "Old", "nickname": "o"},
+            "appearance": fonts,
+        }
+    }
+    assert _transfer(tmp_path, source, dest) == {
+        "personalization": {
+            "profile": {"displayName": "New", "nickname": "o"},
+            "appearance": fonts,
+        }
+    }
+    chat_width = {"personalization": {"appearance": {"customization": {"chatWidth": 80}}}}
+    assert _transfer(tmp_path, chat_width, dest)["personalization"]["appearance"] == {
+        "customization": {"fonts": {"ui": "Inter"}, "chatWidth": 80},
+        "palette": "standard",
+    }
+
+
+def test_menu_entries_that_point_at_saved_prompts_and_apps_stay_on_their_machine(tmp_path):
+    def menu(name, **layout):
+        ids = {"pinnedPromptIds": [name], "pinnedListIds": [name], "recentConnectorIds": [name]}
+        return {"client_preferences": {"plusMenu": {**ids, **layout}}}
+
+    source = menu("a", pins = {"web": True})
+    dest = menu("b", pins = {"mcp": True}, widthPercent = 60)
+    assert _transfer(tmp_path, source, dest) == menu("b", pins = {"web": True}, widthPercent = 60)
+    assert _transfer(tmp_path, source, dest, "--include-machine") == menu(
+        "a", pins = {"web": True}, widthPercent = 60
+    )
+    # Nothing portable is left of a menu that only has such entries.
+    assert _transfer(tmp_path, menu("a"), dest) == dest
