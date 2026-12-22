@@ -2648,6 +2648,79 @@ def test_mlx_chat_dispatches_audio_with_video(monkeypatch, constrained):
     assert call["messages"][-1]["content"] == [{"type": "audio"}]
 
 
+def test_mlx_chat_refuses_a_clip_with_nothing_to_hear(monkeypatch):
+    from fastapi import HTTPException
+
+    import routes.inference as inf
+
+    def _decode(_clip):
+        raise inf._AudioTooShortError(inf._AUDIO_TOO_SHORT_DETAIL)
+
+    backend = _ScriptedBackend(_fixed("a plain answer"))
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_base64", _decode)
+    with pytest.raises(HTTPException) as exc:
+        _call(_request(audio_base64 = "AAAA", stream = False), monkeypatch, backend)
+
+    assert (exc.value.status_code, backend.calls) == (400, [])
+    assert "too short" in str(exc.value.detail)
+
+
+@pytest.mark.parametrize("heard", [[], [320], [320, 480]])
+@pytest.mark.parametrize("stream", [False, True])
+def test_mlx_chat_leaves_out_a_replayed_clip_with_nothing_to_hear(monkeypatch, heard, stream):
+    import base64
+    import io
+    import wave
+
+    import routes.inference as inf
+
+    def _clip(samples):
+        out = io.BytesIO()
+        with wave.open(out, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(b"\x00\x10" * samples)
+        data = base64.b64encode(out.getvalue()).decode()
+        return {"type": "input_audio", "input_audio": {"data": data}, "studio_replay": True}
+
+    def _decode(clip):
+        samples = (len(base64.b64decode(clip)) - 44) // 2
+        if not samples:
+            raise inf._AudioTooShortError(inf._AUDIO_TOO_SHORT_DETAIL)
+        return [0.0] * samples
+
+    backend = _ScriptedBackend(_fixed("a plain answer"))
+    entry = backend.models["sf-model"]
+    entry.update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_loaded_mlx_audio_entry", lambda: entry)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_base64", _decode)
+    question = {"type": "text", "text": "listen"}
+    payload = _request(
+        messages = [
+            {"role": "user", "content": [question, *map(_clip, [0, *heard, 0])]},
+            {"role": "user", "content": "Name one fruit."},
+        ],
+        stream = stream,
+    )
+    response = _call(payload, monkeypatch, backend)
+    if stream:
+        _collect_sse(response)
+
+    (call,) = backend.calls
+    parts = [
+        part["type"]
+        for message in call["messages"]
+        if isinstance(message["content"], list)
+        for part in message["content"]
+    ]
+    assert [len(clip) for clip in call.get("audios") or []] == heard
+    assert parts.count("audio") == len(heard)
+
+
 def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
     from core.inference.chat_template_helpers import ThoughtSpans
 
