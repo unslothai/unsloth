@@ -192,6 +192,8 @@ _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
+    "The model was asked to make it again.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
@@ -1729,7 +1731,8 @@ async def _stream_with_studio_tools(
         provider_error: Any = None
 
         # A model that searches again and finds nothing new is not using the found tools, so declare them.
-        held = exchange is not None and not controller.mcp_search_stalled
+        held = exchange is not None and not controller.release_mcp_listing
+        controller.mcp_listing_held = held
         # Text healing still needs the schemas delivered in search results.
         active_tools = controller.active_tools(include_deferred = not held)
         decoding_tools = controller.active_tools(include_deferred = True) if held else active_tools
@@ -2581,7 +2584,8 @@ async def _stream_with_studio_tools(
             max_reprompts = _MAX_POST_TOOL_REPROMPTS
             reprompts = 0
             fruitless_turns = 0
-        else:
+        # A listing released in this round still owes the model the declared tools.
+        elif not (held and controller.release_mcp_listing):
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.

@@ -209,8 +209,10 @@ def test_matches_that_would_cost_the_reasoning_are_marked(monkeypatch, template,
     async def select(*args, **kwargs):
         return [_SEARCH_SPEC]
 
-    exchange = {"events": [], "messages": [{"role": "tool"}], "names": ["mcp__srv__ping"]}
+    names = ["mcp__srv__ping", "mcp__srv__over_the_cap"]
+    exchange = {"events": [], "messages": [{"role": "tool"}], "names": names}
     monkeypatch.setattr(tools_mod, "mcp_match_exchange", lambda messages, tools: exchange)
+    monkeypatch.setattr(tools_mod, "mcp_restored_names", lambda *args: tuple(names[:1]))
     run = _route(
         monkeypatch,
         65_536,

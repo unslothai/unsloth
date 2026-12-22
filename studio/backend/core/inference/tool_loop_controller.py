@@ -166,7 +166,12 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 _ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
 NoopReason = Literal[
-    "duplicate", "disabled", "forced_mismatch", "render_html_repeat", "awaiting_answer"
+    "duplicate",
+    "disabled",
+    "forced_mismatch",
+    "render_html_repeat",
+    "awaiting_answer",
+    "schema_needed",
 ]
 ToolAction = Literal["execute", NoopReason]
 
@@ -623,18 +628,23 @@ def _coerce_by_property(value: Any, spec: Any, depth: int, repair: bool) -> Any:
     return value
 
 
-def _restore_string_arguments(arguments: Mapping[str, Any], tool: Mapping[str, Any]) -> dict:
-    """A server that never got the tool's schema (Strata) reads every value as JSON, so text such as
-    ``123`` or a JSON file arrives as a number or an object where the tool wants a string."""
+def _restore_string_arguments(
+    arguments: Mapping[str, Any], tool: Mapping[str, Any]
+) -> tuple[dict, bool]:
+    """A server that never got the tool's schema (Strata) reads every value as JSON, so a string arrives as
+    ``123`` or ``true``. False when one cannot be written back exactly: ``3.10`` arrives as ``3.1``."""
     properties = ((tool.get("function") or {}).get("parameters") or {}).get("properties") or {}
-    return {
-        name: json.dumps(value, ensure_ascii = False, indent = 2)
-        if value is not None
-        and not isinstance(value, str)
-        and _read_schema(properties.get(name))[1] == "string"
-        else value
-        for name, value in arguments.items()
-    }
+    restored, exact = dict(arguments), True
+    for name, value in arguments.items():
+        if (
+            value is None
+            or isinstance(value, str)
+            or _read_schema(properties.get(name))[1] != "string"
+        ):
+            continue
+        restored[name] = json.dumps(value, ensure_ascii = False)
+        exact = exact and isinstance(value, int)
+    return restored, exact
 
 
 def coerce_arguments_by_schema(
@@ -1322,6 +1332,11 @@ def _noop_result(
             "not executed because it does not match the required tool choice. "
             "Call the required tool instead."
         )
+    if reason == "schema_needed":
+        return (
+            f"The call to tool '{tool_name}' was not executed because one of its text arguments "
+            "could not be read exactly. The tool is now in your list of tools: make the same call again."
+        )
     return (
         f"One earlier request to call tool '{tool_name}' in this batch was "
         "not executed because that tool is not enabled for this request. Provide the "
@@ -1394,7 +1409,9 @@ class ToolLoopController:
             )
         self._auto_heal_tool_calls = auto_heal_tool_calls
         self._deduplicate_tool_calls = deduplicate_tool_calls
-        self.mcp_search_stalled = False
+        # Matched MCP tools are missing from the declared ones, until a release from the next round on.
+        self.mcp_listing_held = False
+        self.release_mcp_listing = False
         self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
@@ -1623,8 +1640,9 @@ class ToolLoopController:
             tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
-        if extra_schema is not None:
-            arguments = _restore_string_arguments(arguments, extra_schema)
+        exact = True
+        if extra_schema is not None and self.mcp_listing_held:
+            arguments, exact = _restore_string_arguments(arguments, extra_schema)
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
@@ -1662,6 +1680,9 @@ class ToolLoopController:
         elif self._asked_user:
             action = "awaiting_answer"
             noop = "Skipped while waiting for the user's answer."
+        elif not exact:
+            action = "schema_needed"
+            noop = _noop_result("schema_needed", tool_name)
         elif (
             self._deduplicate_tool_calls
             and key in self._successful_keys
@@ -1764,7 +1785,7 @@ class ToolLoopController:
                 } - {None, ""}
                 self._allowed_tool_names |= names
                 if self._mcp_found is not None and names <= self._mcp_found:
-                    self.mcp_search_stalled = True
+                    self.release_mcp_listing = True
                 self._mcp_found = names | (self._mcp_found or set())
             elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
                 # Also while the catalog is listed in full, for a later turn that defers it.
@@ -1821,6 +1842,8 @@ class ToolLoopController:
                 self._force_final_answer = True
         elif decision.action in ("disabled", "render_html_repeat"):
             self._force_final_answer = True
+        elif decision.action == "schema_needed":
+            self.release_mcp_listing = True
         # Any repeat once the rounds have ended, so a later call in the same batch cannot offer a tool again.
         if decision.action == "duplicate" and self._force_final_answer:
             result = _noop_result("duplicate", decision.tool_name, final = True)

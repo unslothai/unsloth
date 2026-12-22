@@ -36171,19 +36171,18 @@ async def _proxy_to_external_provider(
             if _mcp_listing_window:
                 from core.inference.tools import mcp_match_exchange, mcp_restored_names
 
+                # Capped to a share of the window: a held listing can still be released into declarations.
+                loaded_mcp_tools = mcp_restored_names(
+                    chat_messages, external_studio_tools, _mcp_listing_window
+                )
                 # Held on turns without a match too. Other providers can require every
                 # callable tool in their declarations.
                 if payload.thread_id and managed is None and client.supports_mcp_match_exchange:
                     mcp_exchange = mcp_match_exchange(chat_messages, external_studio_tools) or {}
-                    loaded_mcp_tools = tuple(mcp_exchange.get("names", ()))
                     if mcp_exchange.get("messages") and await _loses_thinking_after_tools(
                         payload, client, provider_type, model
                     ):
                         mcp_exchange["costs_thinking"] = True
-                if not loaded_mcp_tools:
-                    loaded_mcp_tools = mcp_restored_names(
-                        chat_messages, external_studio_tools, _mcp_listing_window
-                    )
             if provider_type == "claude_agent":
                 from core.inference.claude_agent_transport import ClaudeAgentTransport
                 _loop_transport = ClaudeAgentTransport(
