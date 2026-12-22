@@ -12,7 +12,12 @@ from dataclasses import dataclass
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from core.inference.mcp_client import _path_key, join_stdio_command, parse_stdio_command
+from core.inference.mcp_client import (
+    _path_key,
+    is_stdio,
+    join_stdio_command,
+    parse_stdio_command,
+)
 
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
@@ -40,6 +45,16 @@ def stdio_argv(
         except ValueError:
             pass
     return [command, *(str(a) for a in args)]
+
+
+def split_saved_command(url: str) -> Optional[str]:
+    try:
+        argv = parse_stdio_command(url) if is_stdio(url) else []
+    except ValueError:
+        return None
+    if len(argv) == 1 and len(split := stdio_argv(argv[0], [])) > 1:
+        return join_stdio_command(split)
+    return None
 
 
 class _Unresolved(ValueError):

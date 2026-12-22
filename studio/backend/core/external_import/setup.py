@@ -50,6 +50,7 @@ class McpServer:
     allowed_tools: Optional[list[str]] = None
     disabled_tools: list[str] = field(default_factory = list)
     problem: Optional[str] = None
+    legacy: Optional[str] = None
 
     @property
     def local(self) -> bool:
@@ -124,6 +125,8 @@ def _server(name: str, spec: dict, reference: Optional[re.Pattern]) -> Optional[
         return server
     if server := _address(name, resolved):
         server.allowed_tools, server.disabled_tools = allowed, disabled
+        if raw := _address(name, spec):
+            server.legacy = _identity(raw.address, raw.headers)
     return server
 
 
@@ -178,7 +181,12 @@ def _codex_servers() -> list[McpServer]:
         return []
     servers = mcp_local_configs._codex_servers(config, [])["mcpServers"]
     # Codex passes everything but its own token settings through as written.
-    return _from_map({k: v for k, v in servers.items() if not v.get("disabled")}, None)
+    found = _from_map({k: v for k, v in servers.items() if not v.get("disabled")}, None)
+    for server in found:
+        table = config["mcp_servers"][server.name]
+        if raw := _address(server.name, {**table, "headers": table.get("http_headers")}):
+            server.legacy = _identity(raw.address, raw.headers)
+    return found
 
 
 def _opencode_config() -> Path:
@@ -289,6 +297,10 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
     return (path, text) if text else (None, "")
 
 
+def _added(server: McpServer, known: set[str]) -> bool:
+    return _identity(server.address, server.headers) in known or server.legacy in known
+
+
 def _identity(address: str, headers) -> str:
     if isinstance(headers, str):
         try:
@@ -299,10 +311,13 @@ def _identity(address: str, headers) -> str:
 
 
 def _known_addresses() -> set[str]:
+    from core.inference.mcp_config_import import split_saved_command
     from storage import mcp_servers_db
     return {
-        _identity(str(row.get("url") or ""), row.get("headers_json"))
+        _identity(url, row.get("headers_json"))
         for row in mcp_servers_db.list_servers()
+        for url in (str(row.get("url") or ""), split_saved_command(str(row.get("url") or "")))
+        if url is not None
     }
 
 
@@ -330,7 +345,7 @@ def preview(key: str) -> dict:
                 "name": s.name,
                 "address": s.address if not s.local else s.address.split(" ", 1)[0],
                 "local": s.local,
-                "added": _identity(s.address, s.headers) in known,
+                "added": _added(s, known),
             }
             for s in servers
         ],
@@ -360,7 +375,7 @@ def import_setup(
     reader = MCP_READERS.get(key)
     known = _known_addresses()
     for server in reader() if reader and wanted else []:
-        if server.name not in wanted or _identity(server.address, server.headers) in known:
+        if server.name not in wanted or _added(server, known):
             continue
         if server.problem:
             warnings.append(f"MCP server {server.name}: {server.problem}")

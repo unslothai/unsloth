@@ -80,7 +80,7 @@ from core.inference.mcp_client import (
     until_signin,
 )
 from core.inference import mcp_connectors, mcp_local_configs
-from core.inference.mcp_config_import import parse_mcp_config
+from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
@@ -1193,6 +1193,8 @@ def _saved_identities(
         oauth = bool(row.get("use_oauth")) and not is_stdio(row["url"])
         credential = None if visible is None else _credential(row["url"], visible, oauth)
         seen.append((row["display_name"], row["url"], credential))
+        if split := split_saved_command(row["url"]):
+            seen.append((row["display_name"], split, credential))
     return seen
 
 

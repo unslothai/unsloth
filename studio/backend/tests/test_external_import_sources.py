@@ -671,6 +671,50 @@ def test_setup_fills_tokens_kept_in_environment_variables(
     assert json.loads(servers["hdr"]["headers_json"]) == {"X-Api-Key": "ghp_real"}
 
 
+def test_setup_counts_a_one_string_command_saved_whole_as_added(cursor_home, client, monkeypatch):
+    from core.inference import mcp_client
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    cursor_home.mkdir(parents = True)
+    command = "npx @playwright/mcp@latest"
+    servers = {"playwright": {"command": command}}
+    (cursor_home / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    url = mcp_client.join_stdio_command([command])
+    mcp_servers_db.create_server(id = "p", display_name = "playwright", url = url)
+    assert client.get("/api/import/cursor/setup").json()["mcpServers"][0]["added"] is True
+    request = {"chats": False, "mcpServers": ["playwright"]}
+    assert client.post("/api/import/cursor", json = request).json()["mcp_servers_added"] == 0
+    assert len(mcp_servers_db.list_servers()) == 1
+
+
+def test_setup_counts_servers_saved_with_their_placeholders_as_added(
+    claude_home, codex_home, monkeypatch, client
+):
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    repo_url = "https://repo.example.com/mcp"
+    token = {"Authorization": "Bearer ${GITHUB_PAT}"}
+    gh = {"url": "https://gh.example.com/mcp", "headers": token}
+    _session(claude_home)
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": {"gh": gh}}))
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        f'[mcp_servers.repo]\nurl = "{repo_url}"\nbearer_token_env_var = "GITHUB_PAT"\n'
+    )
+    for name, url, headers in (("gh", gh["url"], json.dumps(token)), ("repo", repo_url, None)):
+        mcp_servers_db.create_server(
+            id = name, display_name = name, url = url, headers_json = headers, is_enabled = False
+        )
+    for source, name in (("claude", "gh"), ("codex", "repo")):
+        assert client.get(f"/api/import/{source}/setup").json()["mcpServers"][0]["added"] is True
+        request = {"chats": False, "mcpServers": [name]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 0
+    assert len(mcp_servers_db.list_servers()) == 2
+
+
 def test_setup_leaves_arguments_the_server_reads_itself(
     claude_home, codex_home, cursor_home, tmp_path, monkeypatch, client
 ):
