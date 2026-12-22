@@ -119,3 +119,55 @@ def test_peft_projection_casts_are_refreshed_in_place():
         B.data = torch.randn(64, 4)
         remade = U._fast_lora_weights(A, B, torch.bfloat16)
     assert remade[1] is not casts[1]  # new address: the decode graphs re-capture
+
+
+@pytest.mark.parametrize("mode", [torch.inference_mode, torch.no_grad])
+def test_cast_cache_follows_data_writes_on_the_next_generate_call(mode):
+    A, B = _adapters()
+    with mode():
+        A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
+    versions = A._version, B._version
+    # As PEFT's hotswap_adapter writes a same-rank adapter.
+    A.data.copy_(torch.randn_like(A))
+    B.data.copy_(torch.randn_like(B))
+    assert (A._version, B._version) == versions
+    U._count_generate_call()
+    with mode():
+        A2, B2 = U._fast_lora_weights(A, B, torch.bfloat16)
+        again = U._fast_lora_weights(A, B, torch.bfloat16)
+    # In place: a kept decode graph reads the casts by address.
+    assert A2 is A16 and B2 is B16
+    assert again[0] is A16 and again[1] is B16
+    assert torch.equal(A2, A.detach().to(torch.bfloat16))
+    assert torch.equal(B2, B.detach().to(torch.bfloat16))
+
+
+def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path):
+    peft = pytest.importorskip("peft")
+    from peft.utils.hotswap import hotswap_adapter
+
+    class _Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = torch.nn.Linear(16, 32, bias = False)
+
+    torch.manual_seed(0)
+    model = peft.get_peft_model(_Block(), peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+    _, _, A, B, _, _ = U.get_lora_parameters_bias(model.base_model.model.q_proj)
+    with torch.no_grad():
+        B.copy_(torch.randn_like(B))
+    model.save_pretrained(tmp_path)
+    saved = A.detach().clone(), B.detach().clone()
+    with torch.no_grad():
+        A.copy_(torch.randn_like(A))
+        B.copy_(torch.randn_like(B))
+    with torch.inference_mode():
+        casts = U._fast_lora_weights(A, B, torch.bfloat16)
+    hotswap_adapter(model, str(tmp_path), adapter_name = "default")
+    assert torch.equal(A, saved[0]) and torch.equal(B, saved[1])
+    U._count_generate_call()
+    with torch.inference_mode():
+        again = U._fast_lora_weights(A, B, torch.bfloat16)
+    assert again[0] is casts[0] and again[1] is casts[1]
+    assert torch.equal(again[0], saved[0].to(torch.bfloat16))
+    assert torch.equal(again[1], saved[1].to(torch.bfloat16))

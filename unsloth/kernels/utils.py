@@ -2362,6 +2362,14 @@ except Exception:
     pass
 
 
+_GENERATE_CALLS = 0
+
+
+def _count_generate_call():
+    global _GENERATE_CALLS
+    _GENERATE_CALLS += 1
+
+
 def _fast_lora_weights(lora_A, lora_B, dtype):
     if lora_A.dtype == dtype and lora_B.dtype == dtype:
         return lora_A, lora_B
@@ -2370,8 +2378,10 @@ def _fast_lora_weights(lora_A, lora_B, dtype):
     if lora_A.is_inference() or lora_B.is_inference():
         key = (None, None, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
     else:
+        # hotswap_adapter writes through `.data` (no _version bump): keyed on generate() calls too.
         key = (
             _OPTIMIZER_STEPS,
+            _GENERATE_CALLS,
             lora_A._version,
             lora_B._version,
             lora_A.data_ptr(),
