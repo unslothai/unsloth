@@ -564,7 +564,7 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
             data.message = rewrite(data.message)
 
 
-_NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._:/-]+(@.*)?")
+_NOT_A_KEY = re.compile(r"--.*|([A-Za-z]:)?[/\\].*|[~.@].*|[a-z._:/-]+(@.*)?")
 
 
 def _address_hider(url: str):
@@ -720,7 +720,9 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         text = ""
         try:
             sink.seek(0)
-            text = _address_hider(url)(sink.read().decode("utf-8", "replace"))
+            # Colors first: one inside a key would hide it from the search.
+            text = _ANSI_ESCAPE.sub("", sink.read().decode("utf-8", "replace"))
+            text = _address_hider(url)(text)
             sink.close()
             if text and sys.stderr is not None:
                 sys.stderr.write(text)
@@ -729,7 +731,7 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         from utils.native_path_leases import redact_native_paths
 
         # Redact first: whitespace folding or truncation can split a registered path.
-        text = " ".join(_ANSI_ESCAPE.sub("", redact_native_paths(text)).split())
+        text = " ".join(redact_native_paths(text).split())
         if len(text) > _STDERR_TAIL_CHARS:
             text = "..." + text[-_STDERR_TAIL_CHARS:]
         captured.tail = text

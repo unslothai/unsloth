@@ -1577,9 +1577,10 @@ def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, k
     from core.inference import mcp_client
 
     others = "@scope/some-server@1.2.3 org/server@1.2.3 /home/Me/docs --apiKey https://api2.app.test/docs"
-    error = RuntimeError(f"Invalid API key: {key} ({others})")
-    mcp_client._hide_address(error, f"npx -y {others} {arguments}")
-    assert str(error) == f"Invalid API key: ... ({others})"
+    drive = r"C:\Users\Me\server.js"
+    error = RuntimeError(f"Invalid API key: {key} ({others} {drive})")
+    mcp_client._hide_address(error, f"npx -y {others} '{drive}' {arguments}")
+    assert str(error) == f"Invalid API key: ... ({others} {drive})"
 
 
 def test_an_error_that_quotes_a_command_argument_encoded_hides_it():
@@ -1651,15 +1652,17 @@ def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, 
 
     script = tmp_path / "server.py"
     script.write_text(
-        "import sys\nsys.exit('error: unrecognized arguments: ' + ' '.join(sys.argv[1:]))\n"
+        "import sys\nflag, key = sys.argv[1:]\n"
+        "print(f'invalid key {key[:4]}\\x1b[1m{key[4:]}\\x1b[0m', file = sys.stderr)\n"
+        "sys.exit(f'error: unrecognized arguments: {flag} {key}')\n"
     )
     monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
     command = mcp_client.join_stdio_command([sys.executable, str(script), "--api-key", "SECRET1"])
     with capture_logs() as logs:
         result = asyncio.run(routes._test_server(command, None, False, {}))
-    shown = "unrecognized arguments: --api-key ..."
     for text in (result.error, repr(logs), capsys.readouterr().err):
-        assert shown in text and "SECRET1" not in text
+        assert "invalid key ..." in text and "unrecognized arguments: --api-key ..." in text
+        assert "SECRET1" not in text and "ET1" not in text
 
 
 def test_a_needed_sign_in_still_logs_no_sdk_traceback(caplog):
