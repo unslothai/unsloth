@@ -349,7 +349,8 @@ def test_preference_retains_assistant_reasoning():
     build = _pref().build_preference_dataset
     user = {"role": "user", "content": "2+2?"}
     good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
-    bad = dict(good, reasoning_content = "A guess")
+    good["thinking"] = good["reasoning_content"]
+    bad = dict(good, reasoning_content = "A guess", thinking = "A guess")
     paired = {"chosen": [user, good], "rejected": [user, bad]}
     for example in (paired, dict(paired, prompt = [user])):
         ds = _dataset([example])
@@ -816,17 +817,15 @@ def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
     assert tokenizer.apply_chat_template is own
 
 
-@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
-def test_preference_reads_late_reasoning_from_json(tmp_path, key):
+def test_preference_reads_late_reasoning_from_json(tmp_path):
     datasets = pytest.importorskip("datasets")
     user = {"role": "user", "content": "2+2?"}
     good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
+    good["thinking"] = good["reasoning_content"]
     plain = {"role": "assistant", "content": "4"}
     bad = {"role": "assistant", "content": "5"}
     rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
-    rows.append(
-        {"chosen": [user, dict(plain, **{key: "Two pairs make four"})], "rejected": [user, bad]}
-    )
+    rows.append({"chosen": [user, good], "rejected": [user, bad]})
     path = tmp_path / "pairs.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
     dataset = datasets.load_dataset(
@@ -836,30 +835,14 @@ def test_preference_reads_late_reasoning_from_json(tmp_path, key):
     def filled(turn):
         return {key: value for key, value in turn.items() if value is not None}
 
-    for source in (dataset, _dataset(rows)):
-        kto = _pref().build_preference_dataset(source, "kto")[0]
-        assert [filled(turn) for turn in kto[-2]["completion"]] == [good]
-        dpo = _pref().build_preference_dataset(source, "dpo")[0]
-        assert [filled(turn) for turn in dpo[-1]["chosen"]] == [good]
-        assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
+    kto = _pref().build_preference_dataset(dataset, "kto")[0]
+    assert [filled(turn) for turn in kto[-2]["completion"]] == [good]
+    dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
+    assert [filled(turn) for turn in dpo[-1]["chosen"]] == [good]
+    assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 
-@pytest.mark.parametrize("key", ["reasoning_content", "reasoning"])
-def test_preference_response_repeats_the_prompt_with_reasoning(key):
-    user = {"role": "user", "content": "2+2?"}
-    reply = {"role": "assistant", "content": "4"}
-    again = {"role": "user", "content": "Sure?"}
-    yes, no = ({"role": "assistant", "content": text} for text in ("Yes", "No"))
-    history = [user, dict(reply, **{key: "Two pairs make four"}), again]
-    ds = _dataset(
-        [{"prompt": [user, reply, again], "chosen": [*history, yes], "rejected": [*history, no]}]
-    )
-    row = _pref().build_preference_dataset(ds, "dpo")[0][0]
-    assert [m["content"] for m in row["chosen"]] == ["Yes"]
-    assert [m["content"] for m in row["rejected"]] == ["No"]
-
-
-@pytest.mark.parametrize("key", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
 @pytest.mark.parametrize("side", ["chosen", "rejected"])
 def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
     user = {"role": "user", "content": "2+2?"}
@@ -897,6 +880,134 @@ def test_preference_shared_call_may_have_reasoning_on_one_side(both_call):
     asked = (row["prompt"] + row["chosen"])[1]
     assert asked["reasoning_content"] == "It is late"
     assert asked["tool_calls"][0]["function"]["name"] == "refund"
+
+
+def _reasoning_tokenizer(name):
+    from ._chat_template_fixtures import byte_level_tokenizer
+
+    source = (_BACKEND.parent.parent / "unsloth" / "chat_templates.py").read_text(encoding = "utf-8")
+    template = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
+    )
+    return byte_level_tokenizer(template, [], eos_token = "</s>")
+
+
+@pytest.mark.parametrize(
+    "template", ["gptoss_template", "qwen3_template", "gemma4_thinking_template"]
+)
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_reasoning_fields_reach_the_chat_template(field, template):
+    pytest.importorskip("transformers")
+    tokenizer = _reasoning_tokenizer(template)
+    build = _pref().build_preference_dataset
+    user = {"role": "user", "content": "2+2?"}
+    good = {"role": "assistant", "content": "4", field: "Two pairs make four"}
+    bad = {**good, field: "A guess"}
+    plain = {"role": "assistant", "content": "4"}
+
+    def render(row, side):
+        return tokenizer.apply_chat_template(row["prompt"] + row[side], tokenize = False)
+
+    # Reasoning first appears after the first 1,000 row map batch; Arrow fills the rest with None.
+    pairs = [{"prompt": [user], "chosen": [plain], "rejected": [plain]}] * 1000
+    pairs.append({"prompt": [user], "chosen": [good], "rejected": [bad]})
+    for method in ("dpo", "orpo"):
+        rows = build(_dataset(pairs), method)[0]
+        assert render(rows[-1], "chosen").count("Two pairs make four") == 1
+        assert render(rows[-1], "rejected").count("A guess") == 1
+        assert render(rows[0], "chosen") == tokenizer.apply_chat_template(
+            [user, plain], tokenize = False
+        )
+    labelled = [{"completion": [user, plain], "label": True}] * 1000
+    labelled.append({"completion": [user, good], "label": True})
+    labelled.append({"completion": [user, bad], "label": False})
+    for source in (pairs, labelled):
+        rows = build(_dataset(source), "kto")[0]
+        assert render(rows[-2], "completion").count("Two pairs make four") == 1
+        assert render(rows[-1], "completion").count("A guess") == 1
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_openai_gpt_oss_template_accepts_turns_without_reasoning(field):
+    pytest.importorskip("transformers")
+    from utils.datasets.chat_templates import allow_null_thinking
+
+    # OpenAI's published template checks for the key, which breaks on null `thinking`.
+    tokenizer = _reasoning_tokenizer("gptoss_template")
+    tokenizer.chat_template = tokenizer.chat_template.replace(
+        "message.thinking is string", '"thinking" in message'
+    )
+    user = {"role": "user", "content": "2+2?"}
+    plain = {"role": "assistant", "content": "4"}
+    expected = tokenizer.apply_chat_template([user, plain], tokenize = False)
+    good = {**plain, field: "Two pairs make four"}
+    rows = [
+        {"prompt": [user], "chosen": [plain], "rejected": [plain]},
+        {"prompt": [user], "chosen": [good], "rejected": [plain]},
+    ]
+    rows = _pref().build_preference_dataset(_dataset(rows), "dpo")[0]
+    allow_null_thinking(tokenizer)
+
+    def render(row):
+        return tokenizer.apply_chat_template(row["prompt"] + row["chosen"], tokenize = False)
+
+    assert render(rows[0]) == expected
+    assert render(rows[1]).count("Two pairs make four") == 1
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_prompt_column_without_reasoning_still_matches_the_conversation(field):
+    user = {"role": "user", "content": "2+2?"}
+    asked = {"role": "assistant", "content": "Which base?"}
+    base = {"role": "user", "content": "Ten."}
+    history = [user, {**asked, field: "Ask first."}, base]
+    good = {"role": "assistant", "content": "4", field: "Two pairs make four"}
+    bad = {"role": "assistant", "content": "5", field: "A guess"}
+    row = {"prompt": [user, asked, base], "chosen": history + [good], "rejected": history + [bad]}
+    built = _pref().build_preference_dataset(_dataset([row]), "dpo")[0][0]
+    assert [turn["content"] for turn in built["prompt"]] == ["2+2?", "Which base?", "Ten."]
+    assert [turn["content"] for turn in built["chosen"]] == ["4"]
+    assert [turn["content"] for turn in built["rejected"]] == ["5"]
+    assert built["chosen"][0]["thinking"] == "Two pairs make four"
+
+
+@pytest.mark.parametrize("template", ["gptoss_template", "qwen3_template"])
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_reasoning_next_to_a_tool_call_is_rendered(field, template):
+    pytest.importorskip("transformers")
+    pref = _pref()
+    tokenizer = _reasoning_tokenizer(template)
+    user = {"role": "user", "content": "Refund order 71"}
+    call = {"role": "assistant", "content": "", "tool_calls": [_call("refund", {"order": "71"})]}
+    row = {
+        "prompt": [user],
+        "chosen": [{**call, field: "The order is late"}],
+        "rejected": [{**call, field: "A guess"}],
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    with pref.tool_call_rendering(tokenizer, mapped):
+        chosen, rejected = (
+            tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0][side], tokenize = False)
+            for side in ("chosen", "rejected")
+        )
+    assert chosen.count("The order is late") == 1 and "refund" in chosen
+    assert rejected.count("A guess") == 1 and "refund" in rejected
+
+
+def test_reasoning_is_read_once_and_only_from_text():
+    messages = _pref()._messages
+    inline = {"role": "assistant", "content": "<think>\nAdd them\n</think>\n\n4"}
+    assert messages([{**inline, "thinking": "Add them"}]) == [inline]
+    assert messages([{**inline, "reasoning_content": "Add them"}]) == [inline]
+    plain = {"role": "assistant", "content": "4"}
+    for value in (None, "", " ", 7, ["Add them"], {"text": "Add them"}):
+        assert messages([{**plain, "thinking": value, "reasoning": value}]) == [plain]
+    kept = {**plain, "reasoning_content": "Add them", "thinking": "Add them"}
+    assert messages([{**plain, "reasoning_content": " ", "reasoning": "Add them"}]) == [kept]
+    user = {"role": "user", "content": "2+2?"}
+    assert messages([{**user, "thinking": "Add them"}]) == [user]
 
 
 def test_preference_reads_late_tool_calls_from_json(tmp_path):
@@ -1405,6 +1516,8 @@ def _preference_trainer_harness(
     experimental_orpo = False,
 ):
     """Runs UnslothTrainer._train_preference with TRL and Unsloth replaced by recorders."""
+    from utils.datasets.chat_templates import allow_null_thinking
+
     pref = _pref()
     recorded: dict = {}
     fields = trl_fields or {
@@ -1502,6 +1615,7 @@ def _preference_trainer_harness(
         "time": time,
         "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
         "get_training_chat_template": lambda tok, name, fmt: tok,
+        "allow_null_thinking": allow_null_thinking,
         "method_label": pref.method_label,
         "preference_config_kwargs": pref.preference_config_kwargs,
         "tool_call_rendering": pref.tool_call_rendering,
@@ -1594,11 +1708,13 @@ def test_train_preference_orpo_has_no_reference_and_finds_the_experimental_train
 
 def test_train_preference_kto_weights(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _preference_trainer_harness(monkeypatch)
+    host.tokenizer.chat_template = '{% if "thinking" in message %}'
     host._train_preference(
         dataset,
         preference = {"method": "kto", "desirable_weight": 1.33, "undesirable_weight": 1.0},
         output_dir = str(tmp_path),
     )
+    assert host.tokenizer.chat_template == "{% if message.thinking is string %}"
     assert recorded["config_cls"] == "KTOConfig"
     assert recorded["config"]["desirable_weight"] == 1.33
     assert recorded["trainer"]["ref_model"] is None

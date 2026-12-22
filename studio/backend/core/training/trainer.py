@@ -99,7 +99,7 @@ from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
-from utils.datasets.chat_templates import get_training_chat_template
+from utils.datasets.chat_templates import allow_null_thinking, get_training_chat_template
 from utils.datasets.completion_masking import (
     apply_completion_masking,
     count_truncated_drops,
@@ -6110,6 +6110,7 @@ class UnslothTrainer:
                 raise ValueError(
                     "GRPO renders prompts with the model's chat template, and this tokenizer has none."
                 )
+            allow_null_thinking(self.tokenizer)
             reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
             config_args = {
                 "per_device_train_batch_size": self.batch_size,
@@ -6298,6 +6299,7 @@ class UnslothTrainer:
                 raise ValueError(
                     f"{label} renders the pairs with the model's chat template, and this tokenizer has none."
                 )
+            allow_null_thinking(self.tokenizer)
             if getattr(self.tokenizer, "pad_token", None) is None and getattr(
                 self.tokenizer, "eos_token", None
             ):

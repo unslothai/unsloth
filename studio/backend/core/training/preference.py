@@ -398,13 +398,11 @@ def _shared_prefix_row(
     replies_differ = not _same_turn(chosen_messages[-1], rejected_messages[-1])
     history = []
     for left, right in zip(chosen_messages[:limit], rejected_messages):
-        pair = [left, right]
-        if replies_differ:
-            pair = [
-                {"reasoning_content": other.get("reasoning_content"), **turn}
-                for turn, other in ((left, right), (right, left))
-            ]
-        if not _same_turn(*pair):
+        if replies_differ and not (left.get("thinking") and right.get("thinking")):
+            same = _same_turn(_without_reasoning(left), _without_reasoning(right))
+        else:
+            same = _same_turn(left, right)
+        if not same:
             break
         history.append({**right, **left})
     shared = len(history)
@@ -423,6 +421,11 @@ def _shared_prefix_row(
     }
 
 
+def _without_reasoning(turn: dict) -> dict:
+    """The prompt column may leave out the reasoning of its earlier turns."""
+    return {k: v for k, v in turn.items() if k not in ("reasoning_content", "thinking")}
+
+
 def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
     """A response next to an explicit prompt column. A conversation that repeats one of `prompts` keeps
     every turn after it, so multi-turn completions are not cut down to their last reply."""
@@ -437,11 +440,10 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     if _is_empty(messages[-1]):
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
     shared = 0
-    # The prompt column decides the history, so a repeated turn may differ in its reasoning.
     for prompt_turns in prompts:
         limit, matched = min(len(prompt_turns), len(messages) - 1), 0
         while matched < limit and _same_turn(
-            *({**turns[matched], "reasoning_content": None} for turns in (messages, prompt_turns))
+            _without_reasoning(messages[matched]), _without_reasoning(prompt_turns[matched])
         ):
             matched += 1
         shared = max(shared, matched)

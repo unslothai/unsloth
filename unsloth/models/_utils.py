@@ -803,6 +803,21 @@ def _is_eager_only(model_type):
     return any(model_type.startswith(p) for p in _EAGER_ONLY_PREFIXES)
 
 
+def attention_used_in_training(model_type, attn_implementation):
+    """Attention a model resolved to "eager" really runs in training (memory estimates); other names pass through."""
+    if attn_implementation != "eager":
+        return attn_implementation
+    if (
+        model_type == "gpt_oss"
+        and os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+        and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") not in ("1", "partial")
+    ):
+        return "flex_attention"
+    if model_type in _FLEX_PREFERRED_MODELS:
+        return "sdpa"
+    return attn_implementation
+
+
 # Ampere. Below it the flex HOP runs its eager sdpa_dense fallback, whose backward casts softmax_scores but not grad_out; such a card also forces fp16, so a Half query meets a Float grad and the matmul is refused.
 _FLEX_ATTENTION_MIN_CAPABILITY = (8, 0)
 

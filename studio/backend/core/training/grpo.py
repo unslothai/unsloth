@@ -496,8 +496,16 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
-# The names datasets give an assistant turn's reasoning. Most chat templates read the first.
 _REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+
+
+def _reasoning(message: dict, content: str) -> Optional[str]:
+    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
+    for key in _REASONING_KEYS:
+        text = message.get(key)
+        if isinstance(text, str) and text.strip():
+            return None if "</think>" in content and text.strip() in content else text
+    return None
 
 
 def _messages(value: Any) -> Optional[list[dict]]:
@@ -508,17 +516,10 @@ def _messages(value: Any) -> Optional[list[dict]]:
         role = str(m.get("role") or m.get("from") or "user").strip().lower()
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         message = {"role": role, "content": _message_text(m)}
-        reasoning = m.get("reasoning_content")
-        blank = not isinstance(reasoning, str) or not reasoning.strip()
-        # Content that already spells the reasoning out must not repeat it.
-        if blank and "</think>" not in message["content"]:
-            others = (m.get(key) for key in _REASONING_KEYS[1:])
-            reasoning = next(
-                (t for t in others if isinstance(t, str) and t.strip() not in message["content"]),
-                reasoning,
-            )
-        if role == "assistant" and isinstance(reasoning, str) and reasoning:
-            message["reasoning_content"] = reasoning
+        reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
+        if reasoning:
+            # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
+            message["reasoning_content"] = message["thinking"] = reasoning
         out.append(message)
     return out
 
@@ -549,6 +550,7 @@ def _reasoning_message_features(dataset, columns):
             "role": Value("string"),
             "content": Value("string"),
             "reasoning_content": Value("string"),
+            "thinking": Value("string"),
         }
     ]
 
