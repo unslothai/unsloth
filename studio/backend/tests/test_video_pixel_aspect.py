@@ -104,13 +104,13 @@ def _disc_shape(image) -> float:
     return bright.any(axis = 0).sum() / bright.any(axis = 1).sum()
 
 
-@pytest.mark.parametrize("turn", [False, True])
 @pytest.mark.parametrize("aspect", [WIDE, NARROW])
-@pytest.mark.parametrize("reader", _READERS)
+@pytest.mark.parametrize(
+    "reader, turn",
+    [(name, turn) for name, (_, turns) in _READERS.items() for turn in (False, True)[: 1 + turns]],
+)
 def test_a_round_disc_stays_round(tmp_path, reader, aspect, turn):
-    read, turns = _READERS[reader]
-    if turn and not turns:
-        pytest.skip("this reader does not turn clips")
+    read, _ = _READERS[reader]
     image = read(_clip(tmp_path / "c.mp4", aspect, turn = turn, audio = reader == "h3_training"))
     # H3 snaps its frame to 32 px, up to 6% on a frame this small
     assert abs(_disc_shape(image) - 1) < (0.07 if reader == "h3_reference" else 0.03)
@@ -126,6 +126,26 @@ def test_square_pixels_are_untouched(tmp_path, monkeypatch, reader, aspect):
     now = _pixels(read(path))
     monkeypatch.setenv(PIXEL_ASPECT_ENV, "0")
     np.testing.assert_array_equal(now, _pixels(read(path)))
+
+
+def test_cached_training_latents_follow_the_pixel_aspect(tmp_path, monkeypatch):
+    """A clip cached squeezed is encoded again; entries of square clips stay valid."""
+    from core.training.diffusion_h3_trainer import _h3_clip_key
+    from core.training.diffusion_train_extras import PersistentConditioningCache
+
+    cache = PersistentConditioningCache(str(tmp_path / "cache"), "h3", 256)
+
+    def keys(aspect):
+        path = _clip(tmp_path / "c.mp4", aspect, frames = 2)
+        monkeypatch.delenv(PIXEL_ASPECT_ENV, raising = False)
+        now = _h3_clip_key(cache, path, 256, 256, 1, 1)
+        monkeypatch.setenv(PIXEL_ASPECT_ENV, "0")
+        return now, _h3_clip_key(cache, path, 256, 256, 1, 1)
+
+    wide, wide_stored = keys(WIDE)
+    square, square_stored = keys(None)
+    assert wide and wide != wide_stored
+    assert square and square == square_stored
 
 
 @pytest.mark.parametrize("container", ["mp4", "matroska"])

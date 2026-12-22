@@ -628,8 +628,22 @@ def _open_h3_cache(cfg, on_event):
         return None
 
 
+def _pixel_aspect_key(path) -> tuple[str, ...]:
+    """Empty for square pixels, so those entries stay valid; others were cached squeezed before the correction."""
+    import av
+
+    from core.inference.video_frames import pixel_aspect
+
+    try:
+        with av.open(str(path)) as container:
+            aspect = pixel_aspect(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return () if aspect == 1.0 else (f"par{aspect:.4f}",)
+
+
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
-    """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
+    """Covers canvas, frames, fps, audio layout, pixel aspect and clip bytes; None if uncached or unreadable."""
     if pcache is None:
         return None
     try:
@@ -643,6 +657,7 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
+            *_pixel_aspect_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.
