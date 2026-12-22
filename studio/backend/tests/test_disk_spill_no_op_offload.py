@@ -22,7 +22,14 @@ def _no_switch(monkeypatch):
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
 
 
-def _backend(tmp_path, *, moe = True, pages = True, discrete = True, flag_known = True):
+def _backend(
+    tmp_path,
+    *,
+    moe = True,
+    pages = True,
+    discrete = True,
+    flag_known = True,
+):
     # Bazzite field case: RX 9060 XT 16 GB, a qwen35moe GGUF bigger than VRAM plus usable RAM.
     backend, gguf, _sidecar = _spilled_moe_backend(
         tmp_path, card_mib = 16 * 1024, moe = moe, architecture = "qwen35moe", loop_count = None
