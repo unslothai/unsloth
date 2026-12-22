@@ -194,6 +194,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference import model_slots
+from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
@@ -12120,7 +12121,16 @@ def _alias_row_for_its_launch(row: dict) -> dict:
     launches = [model_slots.in_slot(slot, _probe) for slot in (None, *model_slots.visible())]
     if any(launches) or all(launch is None for launch in launches):
         return row
-    shared = ("id", "object", "created", "owned_by", "task", "alias_for", "load_settings")
+    shared = (
+        "id",
+        "object",
+        "created",
+        "owned_by",
+        "task",
+        "capabilities",
+        "alias_for",
+        "load_settings",
+    )
     return _with_openai_residency({**{k: row[k] for k in shared if k in row}, "loaded": False})
 
 
@@ -44582,6 +44592,25 @@ def _add_audio_voices(
             entry["audio_family"] = family
 
 
+def _loaded_gguf_capabilities(llama_backend) -> dict:
+    """Read from the running server, so a load without vision or with another template says so."""
+    flags = {
+        name: getattr(llama_backend, name, None)
+        for name in (
+            "supports_reasoning",
+            "reasoning_style",
+            "reasoning_always_on",
+            "reasoning_effort_levels",
+            "reasoning_effort_default",
+        )
+    }
+    # An API client brings its own tools, which a diffusion model also takes.
+    flags["supports_tools"] = getattr(
+        llama_backend, "supports_tool_passthrough", getattr(llama_backend, "supports_tools", False)
+    )
+    return describe_capabilities(flags, vision = bool(getattr(llama_backend, "is_vision", False)))
+
+
 def _slot_model_objects() -> list[dict]:
     """Shared by LIST and RETRIEVE so both report the same ids and shape; one per loaded local backend still answering to its advertised id"""
     from core.inference.audio_cpp_models import AUDIO_CPP_SEP_AUDIO_TYPE
@@ -44617,6 +44646,16 @@ def _slot_model_objects() -> list[dict]:
             _npu_entry["context_length"] = _npu_resident.context_length
         if _npu_model.max_context_length:
             _npu_entry["max_context_length"] = _npu_model.max_context_length
+        _npu_entry["capabilities"] = describe_capabilities(
+            {
+                "supports_tools": _npu_model.tools,
+                "supports_reasoning": _npu_model.reasoning,
+                "reasoning_style": "enable_thinking",
+                # ryzenai-server reads no thinking switch.
+                "reasoning_always_on": not getattr(_npu_model, "uses_flm", True),
+            },
+            vision = _npu_model.vision,
+        )
         models.append(_npu_entry)
 
     # Check GGUF backend
@@ -44660,6 +44699,8 @@ def _slot_model_objects() -> list[dict]:
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
             _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
+        if "task" not in entry:
+            entry["capabilities"] = _loaded_gguf_capabilities(llama_backend)
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -44715,6 +44756,11 @@ def _slot_model_objects() -> list[dict]:
             entry["context_unbounded_when_batched"] = True
         if _serving["parallel_slots"] is not None:
             entry["parallel_slots"] = _serving["parallel_slots"]
+        if "task" not in entry:
+            entry["capabilities"] = describe_capabilities(
+                _sf_rendered_features(backend, model_info)[0],
+                vision = bool(model_info.get("is_vision")),
+            )
         models.append(entry)
 
     return models
@@ -45323,6 +45369,10 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
             if native is not None:
                 # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
+        # None for weights whose capabilities are only known once loaded.
+        capabilities = getattr(info, "_scan_chat_capabilities", None)
+        if capabilities is not None:
+            obj["capabilities"] = capabilities
         display = getattr(info, "display_name", None)
         if display:
             obj["display_name"] = display
@@ -45487,7 +45537,7 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
     # The listed row's context fields describe its own quant, not this one.
     shared = {
         k: listed[k]
-        for k in ("object", "created", "owned_by", "display_name", "task")
+        for k in ("object", "created", "owned_by", "display_name", "task", "capabilities")
         if k in listed
     }
     if not listed.get("loaded") and listed.get("quant") == variant:

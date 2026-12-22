@@ -234,6 +234,7 @@ class LocalModelInfo(BaseModel):
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
+    _scan_chat_capabilities: Optional[dict] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(

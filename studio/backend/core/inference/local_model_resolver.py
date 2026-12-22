@@ -806,12 +806,27 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
         from utils.paths.path_utils import file_contents_available_locally
 
         selected = entry.preferred_file
-        info._scan_native_context_length = (
-            read_gguf_context_length(selected)
-            if selected and file_contents_available_locally(selected)
-            else None
-        )
+        readable = bool(selected and file_contents_available_locally(selected))
+        info._scan_native_context_length = read_gguf_context_length(selected) if readable else None
+        info._scan_chat_capabilities = _scan_chat_capabilities(info, entry) if readable else None
     return (entry.is_gguf, entry.variants)
+
+
+def _scan_chat_capabilities(info, entry: _LocalGgufEntry) -> Optional[dict]:
+    from core.inference.model_capabilities import unloaded_gguf_capabilities
+    try:
+        return unloaded_gguf_capabilities(
+            entry.preferred_file,
+            getattr(info, "model_id", None) or getattr(info, "id", None),
+            load_path = entry.load_path,
+            variant = entry.variants[0] if entry.variants else None,
+            companion_roots = local_gguf_companion_roots(
+                entry.load_path, repo_level = entry.repo_level_companions
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - a listing never fails for one model's details
+        logger.debug("Could not read the capabilities of %s: %s", entry.loader_id, exc)
+        return None
 
 
 def _advertises_this_ollama_row(info) -> bool:
