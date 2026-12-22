@@ -7,12 +7,15 @@ goes through ``DiffusionBackend.generate`` with both "cards" on the CPU."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -26,13 +29,21 @@ if str(_TESTS) not in sys.path:
 
 from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_cuda_graph as cg  # noqa: E402
+from core.inference import diffusion_engine_router as engine_router  # noqa: E402
 from core.inference import diffusion_families as families  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_prompt_cache as prompt_cache  # noqa: E402
+from core.inference import diffusion_step_skip as step_skip  # noqa: E402
 from core.inference import diffusion_zimage_cfg_split as zs  # noqa: E402
 from test_diffusion_prompt_cache_rows import _qwen3, _Tokenizer  # noqa: E402
 from test_diffusion_zimage_cfg_split import _CONFIG  # noqa: E402
-from test_image_concurrency import _post_while_rendering, studio  # noqa: E402,F401  (fixture)
+from test_image_concurrency import (  # noqa: E402,F401  (fixture)
+    _create,
+    _post_while_rendering,
+    _until,
+    _waiting,
+    studio,
+)
 
 SIDE = 256
 STEPS = 3
@@ -234,7 +245,9 @@ def test_the_odd_image_and_the_next_single_keep_the_token_split(monkeypatch):
 # ------------------------------------------------------------------------------------------- what keeps today's path
 
 
-@pytest.mark.parametrize("case", ["kill", "rows_serial_off", "one_card", "room", "root_hook"])
+@pytest.mark.parametrize(
+    "case", ["kill", "rows_serial_off", "one_card", "room", "root_hook", "step_skip"]
+)
 def test_other_loads_do_not_pair(monkeypatch, case):
     backend, pipe, router = _backend(monkeypatch, two_cards = case != "one_card")
     if case == "kill":
@@ -247,6 +260,8 @@ def test_other_loads_do_not_pair(monkeypatch, case):
         monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (10, 15360))
     elif case == "root_hook":
         pipe.transformer.register_forward_pre_hook(lambda *a: None)
+    elif case == "step_skip":
+        assert step_skip.install_static_step_skip(pipe) == "static"
     got = _render(backend, seed = 7, batch_size = 2)
     assert len(got) == 2
     if router is not None:
@@ -335,3 +350,162 @@ def test_the_route_runs_the_pair_as_one_users_list(studio):  # noqa: F811
     assert call["prompts"] == ["a alice", "a bob"]
     # batch_rows would make the engine batch both rows on the first card
     assert rows == [None]
+
+
+# ------------------------------------------------------------------ two users, the real engine behind the real route
+
+
+def _two_users(
+    monkeypatch,
+    studio,  # noqa: F811
+    prompts,
+    on_pair_step = None,
+):
+    """Alice (who leads) and Bob wait behind Carol's render, then share a pair call. ``on_pair_step(engine)`` runs in
+    the pair's first step. Returns the engine, the router, both responses, what was saved and every call's prompts."""
+    app, _fake, saved = studio
+    engine, pipe, router = _backend(monkeypatch, two_cards = True)
+    engine.status = lambda: {
+        "loaded": True,
+        "repo_id": "r/z",
+        "family": "z-image",
+        "base_repo": "r/z",
+    }
+    monkeypatch.setattr(D, "get_diffusion_backend", lambda: engine)
+    monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
+    calls = []
+    started, release = threading.Event(), threading.Event()
+    generate, run_pair, split = engine.generate, router.run_pair, router._sequence_split
+
+    def spy(**kwargs):
+        calls.append(kwargs.get("prompts") or [kwargs["prompt"]])
+        return generate(**kwargs)
+
+    def carol_holds_the_slot(*args):
+        started.set()
+        assert release.wait(60)
+        return split(*args)
+
+    def pair(*args, **kwargs):
+        if on_pair_step is not None and router.stats["pairs_parallel"] == 0:
+            on_pair_step(engine)
+        return run_pair(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "generate", spy)
+    monkeypatch.setattr(router, "_sequence_split", carol_holds_the_slot)
+    monkeypatch.setattr(router, "run_pair", pair)
+
+    async def run():
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+
+            def post(name, prompt):
+                return asyncio.ensure_future(
+                    client.post(
+                        "/api/inference/images/generate",
+                        json = _create(prompt, steps = STEPS),
+                        headers = {"x-test-account": name},
+                        timeout = 120,
+                    )
+                )
+
+            carol = post("carol", "a lighthouse")
+            await _until(started.is_set, 60)
+            sent = []
+            for name, prompt in zip(("alice", "bob"), prompts):
+                sent.append(post(name, prompt))
+                await _until(lambda: _waiting() == len(sent), 60)
+            release.set()
+            assert (await carol).status_code == 200
+            return await asyncio.gather(*sent)
+
+    responses = asyncio.run(run())
+    assert calls[:2] == [["a lighthouse"], list(prompts)]
+    return engine, router, responses, {r["account"]: r for r in saved}, calls[2:]
+
+
+def _is_solo_render(monkeypatch, record):
+    [want] = _solo(monkeypatch, [(record["prompt"], record["seed"])])
+    _equal(_pixels({"images": [record["image"]]}), [want])
+
+
+FOX, CAT = "a red fox", "a secret cat at night under the stars"
+
+
+def test_two_users_get_their_own_solo_picture_from_one_pair(monkeypatch, studio):  # noqa: F811
+    _engine, router, responses, saved, later = _two_users(monkeypatch, studio, (FOX, CAT))
+    assert [r.status_code for r in responses] == [200, 200], [r.text for r in responses]
+    assert router.stats["pairs_parallel"] == STEPS and later == []
+    assert (saved["alice"]["prompt"], saved["bob"]["prompt"]) == (FOX, CAT)
+    assert FOX not in responses[1].text and CAT not in responses[0].text
+    for name in ("alice", "bob"):
+        _is_solo_render(monkeypatch, saved[name])
+
+
+@pytest.mark.parametrize("stopper, other", [("alice", "bob"), ("bob", "alice")])
+def test_one_users_stop_during_a_pair_leaves_the_other_picture(
+    monkeypatch,
+    studio,  # noqa: F811
+    stopper,
+    other,
+):
+    prompts = {"alice": FOX, "bob": CAT}
+    _engine, _router, responses, saved, later = _two_users(
+        monkeypatch,
+        studio,
+        (FOX, CAT),
+        on_pair_step = lambda engine: engine.cancel_generate(expected_account = stopper),
+    )
+    status = dict(zip(("alice", "bob"), (r.status_code for r in responses)))
+    assert status == {stopper: 409, other: 200}, [r.text for r in responses]
+    assert set(saved) == {"carol", other}
+    assert saved[other]["prompt"] == prompts[other]
+    # Alice leads: her Stop ends the shared call and Bob renders again, alone. Bob only rides in it.
+    assert later == ([[CAT]] if stopper == "alice" else [])
+    if stopper == "bob":
+        _is_solo_render(monkeypatch, saved["alice"])
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+@pytest.mark.parametrize("bad, other", [("alice", "bob"), ("bob", "alice")])
+def test_one_users_error_in_a_pair_leaves_the_other_picture(
+    monkeypatch,
+    studio,  # noqa: F811
+    bad,
+    other,
+    error,
+):
+    prompts = {"alice": FOX, "bob": CAT}
+    call = _Tokenizer.__call__
+
+    def tokenize(self, text, *args, **kwargs):
+        if prompts[bad] in str(text):
+            raise error("this prompt cannot be encoded")
+        return call(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(_Tokenizer, "__call__", tokenize)
+    _engine, _router, responses, saved, later = _two_users(monkeypatch, studio, (FOX, CAT))
+    status = dict(zip(("alice", "bob"), (r.status_code for r in responses)))
+    assert status[other] == 200 and status[bad] >= 400, [r.text for r in responses]
+    assert set(saved) == {"carol", other}
+    assert saved[other]["prompt"] == prompts[other]
+    assert sorted(later) == sorted([[FOX], [CAT]])
+
+
+def test_a_lora_request_never_pairs_with_another_account(monkeypatch, studio):  # noqa: F811
+    engine, _pipe_, _router = _backend(monkeypatch, two_cards = True)
+    app, fake, _saved = studio
+    fake.coalesce_plan = engine.coalesce_plan
+    fake.coalesce_batch_sizes = lambda width, height: frozenset({2})
+    style = {"loras": [{"id": "style-lora", "weight": 0.5}]}
+    for alice, bob in ((style, {}), ({}, style), (style, style)):
+        fake.calls.clear()
+        posts = [
+            ("/api/inference/images/generate", "alice", _create(FOX, **alice)),
+            ("/api/inference/images/generate", "bob", _create(CAT, **bob)),
+        ]
+        responses = _post_while_rendering(app, fake, posts, waiting = 2)
+        assert [r.status_code for r in responses] == [200, 200], [r.text for r in responses]
+        assert [call["prompts"] for call in fake.calls] == [None, None]
+        by_prompt = {call["prompt"]: bool(call["kwargs"].get("loras")) for call in fake.calls}
+        assert by_prompt == {FOX: bool(alice), CAT: bool(bob)}
