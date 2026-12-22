@@ -153,7 +153,15 @@ def _split_projections(parameter, A, B, family):
     )
 
 
-def _convert(model, adapter, tensors, config):
+def _convert(
+    model,
+    adapter,
+    tensors,
+    config,
+    converted = (),
+):
+    from .models._utils import _configured_scaling
+
     family = _family(model)
     modules = _lora_modules(model, adapter)
     stacks = {name: module for name, module in modules.items() if _is_expert_stack(module)}
@@ -163,15 +171,20 @@ def _convert(model, adapter, tensors, config):
             "save_method = 'merged_16bit' and serve the merged model."
         )
     # SGLang takes one r and lora_alpha, no patterns or rsLoRA: pad to the largest rank, fold scaling into lora_B.
-    ranks = {(module.r[adapter], float(module.scaling[adapter])) for module in modules.values()}
-    same = ranks == {(config["r"], config["lora_alpha"] / config["r"])}
-    rank = max(r for r, _ in ranks)
+    served = {}
+    for name, module in modules.items():
+        r, scale = module.r[adapter], float(module.scaling[adapter])
+        if _PREFIX + name in converted:  # saved at rank 2r, its live scale already in lora_B
+            r, scale = 2 * r, _configured_scaling(model, module, adapter)
+        served[name] = r, scale
+    same = set(served.values()) == {(config["r"], config["lora_alpha"] / config["r"])}
+    rank = max(r for r, _ in served.values())
 
-    def fit(module, A, B):
+    def fit(name, A, B):
         if same:
             return A, B
         missing = rank - A.shape[-2]
-        B = B * float(module.scaling[adapter])
+        B = B * served[name][1]
         return torch.nn.functional.pad(A, (0, 0, 0, missing)), torch.nn.functional.pad(
             B, (0, missing)
         )
@@ -188,9 +201,9 @@ def _convert(model, adapter, tensors, config):
                 raise RuntimeError(
                     f"Unsloth: save_method = 'lora_server' cannot change the rank of {name}."
                 )
-            main.update(zip(keys, fit(module, A, B)))
+            main.update(zip(keys, fit(name, A, B)))
             continue
-        A, B = fit(module, *_expert_factors(module, adapter, A, B, family))
+        A, B = fit(name, *_expert_factors(module, adapter, A, B, family))
         if family in _VLLM_STACKED:
             main[keys[0]] = A.reshape(-1, A.shape[-1])
             main[keys[1]] = B.permute(1, 2, 0).reshape(B.shape[1], -1)
@@ -271,6 +284,12 @@ def save_lora_server(
     from peft import PeftModel
     from safetensors.torch import load_file
 
+    from .models._utils import (
+        RESIDUAL_INIT_LORA_WEIGHTS,
+        _residual_lora_rows,
+        lora_saved_relative_to_original_base,
+    )
+
     if not isinstance(model, PeftModel):
         raise RuntimeError(
             "Unsloth: save_method = 'lora_server' saves a LoRA adapter, but this model has none."
@@ -285,13 +304,15 @@ def save_lora_server(
         warned, _warned = _warned, True
         try:
             source = os.path.join(work, "peft")
-            model.save_pretrained(
-                source,
-                safe_serialization = True,
-                selected_adapters = [adapter],
-                is_main_process = is_main_process,
-                **({} if state_dict is None else {"state_dict": state_dict}),
-            )
+            # PiSSA, OLoRA, LoRA-GA, ... train on a rewritten base; a server has the original one.
+            with lora_saved_relative_to_original_base(model) as rewritten:
+                model.save_pretrained(
+                    source,
+                    safe_serialization = True,
+                    selected_adapters = [adapter],
+                    is_main_process = is_main_process,
+                    **({} if state_dict is None else {"state_dict": state_dict}),
+                )
         finally:
             _warned = warned
         if not is_main_process:
@@ -300,8 +321,21 @@ def save_lora_server(
             source = os.path.join(source, adapter)
         with open(os.path.join(source, "adapter_config.json"), encoding = "utf-8") as f:
             config = json.load(f)
+        init = config.get("init_lora_weights")
+        if isinstance(init, str) and init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS:
+            raise RuntimeError(
+                f"Unsloth: this init_lora_weights = {init!r} adapter trained on a rewritten base and cannot be written "
+                "for the original one. Use save_method = 'merged_16bit' and serve the merged model."
+            )
+        rows = ()
+        if rewritten or getattr(model, "_unsloth_residual_save", False):
+            rows = {name for _, _, name in _residual_lora_rows(model, {adapter})}
         converted = _convert(
-            model, adapter, load_file(os.path.join(source, "adapter_model.safetensors")), config
+            model,
+            adapter,
+            load_file(os.path.join(source, "adapter_model.safetensors")),
+            config,
+            rows,
         )
         folder = os.path.join(work, "server") if push_to_hub else os.fspath(save_directory)
         os.makedirs(folder, exist_ok = True)

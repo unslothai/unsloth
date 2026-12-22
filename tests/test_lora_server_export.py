@@ -288,3 +288,50 @@ def test_counts_as_an_adapter_save():
     from unsloth.save import _is_adapter_save_method
     assert _is_adapter_save_method("LoRA-server") and _is_adapter_save_method("lora")
     assert not _is_adapter_save_method("merged_16bit")
+
+
+@pytest.mark.parametrize("rslora", [False, True])
+@pytest.mark.parametrize("snapshot", ["olora", "lora_ga"])  # LoRA-GA also converts the normal save
+def test_rewritten_base_is_saved_for_the_original_one(snapshot, rslora, tmp_path):
+    from unsloth.models._utils import snapshot_residual_lora_init
+
+    torch.manual_seed(0)
+    model = transformers.Qwen3ForCausalLM(transformers.Qwen3Config(**T)).float()
+    original = {n: m.weight.detach().clone() for n, m in model.named_modules() if "proj" in n}
+    model = get_peft_model(
+        model,
+        LoraConfig(
+            r = 4,
+            lora_alpha = 6,
+            use_rslora = rslora,
+            target_modules = ["q_proj", "down_proj"],
+            init_lora_weights = "olora",
+        ),
+    )
+    snapshot_residual_lora_init(model, snapshot)
+    patch_saving_functions(model)
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.add_(torch.randn_like(p) / 10)
+    model.save_pretrained_merged(str(tmp_path), None, save_method = "lora_server")
+    config = json.loads((tmp_path / "adapter_config.json").read_text())
+    served = _served(load_file(tmp_path / "adapter_model.safetensors"), config)
+    assert len(served) == 4 and not config["use_rslora"]
+    for name, delta in served.items():
+        module = model.get_base_model().get_submodule(name)
+        trained = module.base_layer.weight + module.get_delta_weight("default")
+        torch.testing.assert_close(
+            original[name] + delta, trained.detach(), atol = 1e-5, rtol = 1e-5, msg = name
+        )
+
+
+def test_rewritten_base_without_its_initial_factors_is_refused(tmp_path):
+    model = get_peft_model(
+        transformers.Qwen3ForCausalLM(transformers.Qwen3Config(**T)),
+        LoraConfig(target_modules = ["q_proj"], init_lora_weights = "olora"),
+    )
+    patch_saving_functions(model)
+    with pytest.raises(RuntimeError, match = "merged_16bit"):
+        model.save_pretrained_merged(str(tmp_path / "x"), None, save_method = "lora_server")
+    assert not (tmp_path / "x").exists()
