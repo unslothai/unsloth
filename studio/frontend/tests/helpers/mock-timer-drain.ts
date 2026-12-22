@@ -173,6 +173,8 @@ export async function drainMockedTimers(
 }
 
 const ELAPSE_STEP_MS = 50;
+/** Real time, not mocked: the mocked clock runs far ahead while an import is still loading. */
+const MOCKED_CLOCK_REAL_LIMIT_MS = 60_000;
 
 /**
  * Mocks setTimeout for the whole file and returns a wait on the mocked clock: `await elapse(900)`
@@ -207,7 +209,12 @@ export async function onMockedClock<T>(
     running = false;
   });
   finished.catch(() => undefined);
+  const giveUpAt = performance.now() + MOCKED_CLOCK_REAL_LIMIT_MS;
   while (running) {
+    // The loop itself keeps the process alive, so work that never ends would hang the whole run.
+    if (performance.now() > giveUpAt) {
+      throw new Error(`the work had not ended after ${Date.now() - started} ms on the mocked clock`);
+    }
     t.mock.timers.tick(10);
     await new Promise((resolve) => setImmediate(resolve));
   }
