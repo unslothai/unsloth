@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - transformers always brings it
 REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
 # Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
-DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; the same default as the request model
+DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; must match the request model's default
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
 LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
 MAX_REWARDS = 8
@@ -158,14 +158,12 @@ _FRACTION = _re.compile(
     r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
-# A power of ten with an optional mantissa: 3 \times 10^{6}, 1/2 · 10^3, 3x10^6, -10^{6}.
 _POWER_OF_TEN = _re.compile(
     r"(?<![\w.,/^+-])"
     rf"(?:(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
     rf"{_TEX_SPACE}(?:\\times|\\cdot|[×·⋅*xX]){_TEX_SPACE}|(?P<sign>[+-]?))"
     r"10\s*\^\s*(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
 )
-# What makes the power only part of a larger expression: 2 - 10^3, \sqrt{2} \times 10^3, \frac{1}{10^3}, 1{,}200.
 _INSIDE_EXPRESSION = _re.compile(
     r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div|[cdt]?frac)|\}\s*\{|\{,\}"
     r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
@@ -183,7 +181,7 @@ def _power_of_ten_value(match) -> Optional[float]:
         top, bottom, sign, latex_top, latex_bottom = fraction.groups()
         value = Fraction(int(top or latex_top), int(bottom or latex_bottom))
         power = int(exponent)
-        # int() reads at most 4300 digits, so no mantissa brings a larger power back into float range.
+        # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
             return 0.0 if power < 0 or not value else None
         return float((-value if sign == "-" else value) * Fraction(10) ** power)
@@ -192,7 +190,6 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 
 def _trailing_power_of_ten(text: str):
-    """The match whose exponent is the last number, else None."""
     text = text.replace("\N{MINUS SIGN}", "-")
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -302,14 +299,14 @@ def _numeric_match(spec: dict) -> Callable:
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             reference = extract_answer(answer, "auto") if answer is not None else ""
             want = parse_number(reference)
-            # parse_number needs the text around the last number to see a fraction or a power of ten.
+            # last_number takes the full text: parse_number needs the context around the number.
             text = extract_answer(completion, "full" if mode == "last_number" else mode)
             got = parse_number(text)
             if want is None or got is None:
                 scores.append(0.0)
                 continue
             limit = tolerance
-            # The default would accept 0 for 1.6 \times 10^{-19}. A wider tolerance is a choice: keep it absolute.
+            # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
             if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
                 _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
             ):
