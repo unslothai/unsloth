@@ -6862,6 +6862,43 @@ def _spec_draft_sampling_flags(
     return ["--spec-draft-sampling", "probabilistic"]
 
 
+# On Metal each extra token the target checks costs real time, so an unsure draft is a loss.
+_METAL_MTP_P_MIN = "0.5"
+_METAL_MTP_P_MIN_ENV = "UNSLOTH_METAL_MTP_P_MIN"  # 0 / off drops the cut
+_SPEC_DRAFT_LENGTH_FLAGS = frozenset(
+    {
+        "--spec-draft-p-min",
+        "--draft-p-min",
+        "--spec-draft-n-max",
+        "--draft-max",
+        "--draft-n",
+        "--draft",
+        "--spec-draft-n-min",
+        "--draft-min",
+        "--draft-n-min",
+    }
+)
+
+
+def _metal_mtp_p_min_flags(
+    caps: Optional[Mapping[str, Any]],
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """Stops a draft at the first token the drafter gives less than 50%. The caller checks Auto and
+    Metal; any draft length the user set wins."""
+    env = os.environ if env is None else env
+    if not (caps or {}).get("supports_spec_draft_p_min"):
+        return []
+    if str(env.get(_METAL_MTP_P_MIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return []
+    if env.get("LLAMA_ARG_SPEC_DRAFT_P_MIN") or env.get("LLAMA_ARG_SPEC_DRAFT_N_MIN"):
+        return []
+    if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_LENGTH_FLAGS):
+        return []
+    return ["--spec-draft-p-min", _METAL_MTP_P_MIN]
+
+
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
     """User passed --spec-type / --spec-default? llama-server takes one
     --spec-type (comma-separated to chain), so suppress auto-emit."""
@@ -20128,6 +20165,7 @@ class LlamaCppBackend:
                 "supports_kv_unified": False,
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
+                "supports_spec_draft_p_min": False,
                 "supports_spec_draft_adaptive": False,
                 "supports_draft_row_placement": False,
                 "supports_spec_draft_n_ubatch": False,
@@ -20205,6 +20243,7 @@ class LlamaCppBackend:
         supports_kv_unified = False
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
+        supports_spec_draft_p_min = False
         supports_spec_draft_adaptive = False
         supports_draft_row_placement = False
         supports_spec_draft_n_ubatch = False
@@ -20416,6 +20455,7 @@ class LlamaCppBackend:
                     (blocks.get("--spec-draft-sampling") or "").lower(),
                 )
             )
+            supports_spec_draft_p_min = bool(probe_ok and _is_real("--spec-draft-p-min"))
             supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
             supports_draft_row_placement = bool(
                 probe_ok
@@ -20576,6 +20616,7 @@ class LlamaCppBackend:
             "supports_kv_unified": supports_kv_unified,
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
+            "supports_spec_draft_p_min": supports_spec_draft_p_min,
             "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
             "supports_draft_row_placement": supports_draft_row_placement,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
@@ -57374,6 +57415,16 @@ class LlamaCppBackend:
                 or getattr(self, "_architecture", None) == "gemma4"
             ):
                 flags.extend(_spec_draft_sampling_flags(caps, extra_args))
+            # A spill or CPU pick (spilled) is unmeasured and keeps the full draft.
+            if (
+                effective_mode == "auto"
+                and spec_draft_n_max is None
+                and mtp_token == "draft-mtp"
+                and not gpus
+                and not spilled
+                and _llama_backend_is_metal(binary)
+            ):
+                flags.extend(_metal_mtp_p_min_flags(caps, extra_args))
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")
