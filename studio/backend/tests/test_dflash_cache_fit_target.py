@@ -3,9 +3,8 @@
 
 """A DFlash sidecar beside the expert cache on one CUDA card keeps at least 1024 MiB VRAM free (--fit-target).
 
-Qwen4-35B-A3B UD-IQ3_XXS at 64K on a card held to 15,900 MiB: with the planned 512, 12 of 17 starts ran out of memory,
-with one request at a time. The launch-plan golden does not show the 512: its stub llama.cpp does not size the drafter in
-its own fit, so Studio adds a drafter reserve there and the target is 1518. The plans below use a llama.cpp that does."""
+The launch-plan golden cannot show the raise: its stub llama.cpp does not size the drafter in its own fit, so Studio adds
+a reserve and the target is already 1518. The plans below use a llama.cpp that does."""
 
 from __future__ import annotations
 
@@ -144,5 +143,11 @@ def test_launch_plans(tmp_path):
         want = list(argv0)
         want[want.index("--fit-target") + 1] = "1024"
         assert argv == want, on[cid][1]
+        for key in ("env_added", "retry_env_added"):
+            env0, env1 = (
+                {k: v for k, v in side[cid][0][key].items() if k != L._DFLASH_CACHE_FIT_TARGET_ENV}
+                for side in (off, on)
+            )
+            assert env1 == env0, (cid, key)
     assert "spec=mtp" in on[Q4_16_MTP][1] and "np=2" in on[Q4_16_MTP][1]
     assert on[Q4_16_MTP][2] == off[Q4_16_MTP][2], (on[Q4_16_MTP][1], off[Q4_16_MTP][1])
