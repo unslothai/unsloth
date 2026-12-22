@@ -201,7 +201,6 @@ def check_header(page):
         expect(header).to_have_text("3 queuedClear all")
     header.get_by_role("button", name = "Clear all").dblclick()
     expect(rows).to_have_count(3)
-    # A changed queue is asked about again.
     press("Clear all")
     press("Dispatch first")
     expect(header).to_contain_text("2 queued")

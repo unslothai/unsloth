@@ -20,7 +20,6 @@ type ChannelMessage =
   | { type: "claim"; threadId: string; tabId: string }
   | { type: "refuse"; threadId: string; tabId: string };
 
-/** One key per tab: two tabs can each queue prompts for the same chat. */
 type SavedKey = { key: string; tabId: string; threadId: string };
 
 const tabId = `${Date.now()}-${Math.random()}`;
@@ -47,7 +46,6 @@ function queueChannel(): BroadcastChannel | null {
     } else if (message.type === "claim") {
       const claim = pendingClaims.get(message.threadId);
       if (!claim) return;
-      // Two tabs asking at once: one wins.
       if (tabId < message.tabId) {
         channel?.postMessage({ ...message, type: "refuse" });
       } else {
@@ -72,7 +70,6 @@ function savedKeys(): SavedKey[] {
         return { key, tabId: owner, threadId: threadId.join(":") };
       });
   } catch {
-    // Blocked storage.
     return [];
   }
 }
@@ -154,7 +151,6 @@ export function dropClaimedPromptQueue(threadId: string): void {
   claimedKeys.delete(threadId);
 }
 
-/** Removes every tab's copy: the chats are gone. */
 export function forgetPromptQueues(threadIds?: readonly string[]): void {
   for (const { key, threadId } of savedKeys()) {
     if (!threadIds || threadIds.includes(threadId)) writeStorage(key, null);
@@ -164,7 +160,6 @@ export function forgetPromptQueues(threadIds?: readonly string[]): void {
   }
 }
 
-/** Waits for open tabs to answer `message`, then lists the queues closed tabs left. */
 async function abandonedKeys(message: ChannelMessage): Promise<SavedKey[]> {
   const alive = new Set([tabId]);
   const others = savedKeys().some((saved) => saved.tabId !== tabId)
@@ -191,7 +186,6 @@ export async function findSavedPromptQueues(): Promise<string[]> {
   return [...new Set(saved.map(({ threadId }) => threadId))];
 }
 
-/** Skips queues an open tab still holds: both would send them. */
 export function claimPromptQueue(threadId: string): Promise<QueuedPrompt[]> {
   const pending = pendingClaims.get(threadId);
   if (pending) return pending.result;

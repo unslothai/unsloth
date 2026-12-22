@@ -1695,7 +1695,6 @@ function holdPausedPromptQueueItems(run: PromptQueueRun) {
   unpausePromptQueueRun(run);
 }
 
-/** Ahead of held prompts: Stop holds only what was queued before it. */
 function promptQueueFollowUpIndex(run: PromptQueueRun) {
   const activeIndex = Math.max(run.index, 0);
   holdPausedPromptQueueItems(run);
