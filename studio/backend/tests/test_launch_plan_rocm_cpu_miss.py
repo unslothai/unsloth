@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("launch_plan_rocm_cpu_miss")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ONLY = "|v16|g4|r64|hip_cpu_miss_lib"
 CELL = "rocm-linux|%s" + ONLY

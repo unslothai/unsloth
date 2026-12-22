@@ -12,9 +12,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::webview::{
-    DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
-};
+#[cfg(not(target_os = "linux"))]
+use tauri::webview::DownloadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Runtime, State, Url, Webview,
     WebviewBuilder, WebviewUrl,
@@ -207,6 +207,9 @@ struct ViewsState {
     downloads: HashMap<String, Vec<PathBuf>>,
     /// By URL, finishes that couldn't tell which of several reservations they were (`take_finished`).
     unexplained_finishes: HashMap<String, usize>,
+    download_views: HashMap<PathBuf, String>,
+    /// Closed views kept blank until their downloads end, with the local page those need.
+    draining: HashMap<String, Option<LocalPage>>,
     download_starts: HashMap<String, VecDeque<Instant>>,
     polling: bool,
     /** Tabs the reader muted; macOS mutes each page they load, Windows the view once. */
@@ -227,6 +230,90 @@ struct LocalPage {
     proxy: crate::browser_proxy::LocalProxy,
     // A distinct WebView2 environment is necessary: its proxy belongs to the profile.
     profile: tempfile::TempDir,
+}
+
+impl ViewsState {
+    fn is_local(&self, label: &str) -> bool {
+        match self.draining.get(label) {
+            Some(local) => local.is_some(),
+            None => tab_of(label).is_some_and(|tab| self.local_pages.contains_key(tab)),
+        }
+    }
+
+    fn reserve(&mut self, url: &Url, staged: PathBuf, view: Option<&str>) {
+        if let Some(view) = view {
+            self.download_views.insert(staged.clone(), view.into());
+        }
+        self.downloads
+            .entry(url.to_string())
+            .or_default()
+            .push(staged);
+    }
+
+    fn downloading(&self, label: &str) -> bool {
+        self.download_views.values().any(|view| view == label)
+    }
+
+    fn drain(&mut self, label: &str) -> bool {
+        if !self.downloading(label) {
+            return false;
+        }
+        if !self.draining.contains_key(label) {
+            let local = tab_of(label).and_then(|tab| self.local_pages.remove(tab));
+            self.draining.insert(label.to_string(), local);
+        }
+        true
+    }
+
+    fn finish(
+        &mut self,
+        url: &Url,
+        path: Option<&Path>,
+    ) -> (Option<PathBuf>, Vec<PathBuf>, Vec<String>) {
+        let key = url.to_string();
+        let mut unexplained = self.unexplained_finishes.remove(&key).unwrap_or(0);
+        let pending = self.downloads.entry(key.clone()).or_default();
+        let (recorded, retired) = take_finished(pending, &mut unexplained, path);
+        if pending.is_empty() {
+            self.downloads.remove(&key);
+        } else if unexplained > 0 {
+            self.unexplained_finishes.insert(key, unexplained);
+        }
+        let mut drained = Vec::new();
+        for staged in recorded.iter().chain(&retired) {
+            let Some(label) = self.download_views.remove(staged) else {
+                continue;
+            };
+            if self.draining.contains_key(&label) && !self.downloading(&label) {
+                drained.push(label);
+            }
+        }
+        (recorded, retired, drained)
+    }
+
+    fn forget_view(&mut self, label: &str) -> Vec<PathBuf> {
+        if self.draining.remove(label).is_none() {
+            if let Some(tab) = tab_of(label) {
+                self.local_pages.remove(tab);
+            }
+        }
+        let mut lost = Vec::new();
+        self.download_views.retain(|staged, view| {
+            let kept = view != label;
+            if !kept {
+                lost.push(staged.clone());
+            }
+            kept
+        });
+        self.downloads.retain(|_, pending| {
+            pending.retain(|staged| !lost.contains(staged));
+            !pending.is_empty()
+        });
+        let downloads = &self.downloads;
+        self.unexplained_finishes
+            .retain(|url, _| downloads.contains_key(url));
+        lost
+    }
 }
 
 pub fn new_browser_views() -> BrowserViews {
@@ -302,11 +389,16 @@ enum BrowserEvent {
         tab_id: String,
         url: String,
     },
-    /// The page couldn't be protected, so its view was closed before it loaded.
+    /// No `url`: the page couldn't be protected, so its view was closed before it loaded.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Failed {
         tab_id: String,
+        url: Option<String>,
         error: String,
+    },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Stopped {
+        tab_id: String,
     },
     Download {
         tab_id: String,
@@ -728,8 +820,19 @@ fn label_for(tab_id: &str) -> Result<String, String> {
     }
 }
 
-fn tab_of(label: &str) -> Option<&str> {
-    label.strip_prefix(LABEL_PREFIX)
+/// A tab reopened beside its draining view has a numbered label (`tab:2`).
+pub(crate) fn tab_of(label: &str) -> Option<&str> {
+    label.strip_prefix(LABEL_PREFIX)?.split(':').next()
+}
+
+fn free_label(label: String, draining: impl Fn(&str) -> bool) -> String {
+    if !draining(&label) {
+        return label;
+    }
+    (2..)
+        .map(|n| format!("{label}:{n}"))
+        .find(|label| !draining(label))
+        .unwrap_or(label)
 }
 
 pub(crate) fn require_main<R: Runtime>(caller: &Webview<R>) -> Result<(), String> {
@@ -835,8 +938,39 @@ pub(crate) fn emit_download_failed<R: Runtime>(
 }
 
 pub(crate) fn view<R: Runtime>(app: &AppHandle<R>, tab_id: &str) -> Result<Webview<R>, String> {
-    let label = label_for(tab_id)?;
-    app.get_webview(&label).ok_or_else(|| "no such tab".into())
+    label_for(tab_id)?;
+    browser_views(app)
+        .into_iter()
+        .find(|page| tab_of(page.label()) == Some(tab_id) && !draining(app, page.label()))
+        .ok_or_else(|| "no such tab".into())
+}
+
+fn draining<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    let state = app.state::<BrowserViews>();
+    let inner = state.inner.lock().unwrap();
+    inner.draining.contains_key(label)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_stopped<R: Runtime>(page: &Webview<R>) {
+    report_load(page, |tab_id| BrowserEvent::Stopped { tab_id });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_failed<R: Runtime>(page: &Webview<R>, url: String, error: String) {
+    report_load(page, |tab_id| BrowserEvent::Failed {
+        tab_id,
+        url: Some(url),
+        error,
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn report_load<R: Runtime>(page: &Webview<R>, event: impl FnOnce(String) -> BrowserEvent) {
+    let app = page.app_handle();
+    if let Some(tab) = tab_of(page.label()).filter(|_| !draining(app, page.label())) {
+        emit(app, event(tab.to_string()));
+    }
 }
 
 fn refresh_history<R: Runtime>(webview: &Webview<R>) {
@@ -1371,11 +1505,8 @@ pub(crate) fn download_requested<R: Runtime>(
             return false;
         }
         let path = download_destination(&staging, destination, &HashSet::new());
-        inner
-            .downloads
-            .entry(url.to_string())
-            .or_default()
-            .push(path.clone());
+        // A context menu download (`save_as`) reports without its view.
+        inner.reserve(&url, path.clone(), (!save_as).then(|| webview.label()));
         path
     };
     let name = path
@@ -1416,52 +1547,64 @@ pub(crate) fn download_requested<R: Runtime>(
     true
 }
 
-/// Settle a finished download. Needs no view: its tab may have closed meanwhile.
+/// Settle a finished download. Its tab may have closed meanwhile.
 pub(crate) fn download_finished<R: Runtime>(
     app: &AppHandle<R>,
     url: Url,
     path: Option<PathBuf>,
     success: bool,
 ) {
-    let (recorded, retired) = {
+    let (recorded, retired, drained) = {
         let state = app.state::<BrowserViews>();
         let mut inner = state.inner.lock().unwrap();
-        let ViewsState {
-            downloads,
-            unexplained_finishes,
-            ..
-        } = &mut *inner;
-        let key = url.to_string();
-        let mut unexplained = unexplained_finishes.remove(&key).unwrap_or(0);
-        let pending = downloads.entry(key.clone()).or_default();
-        let taken = take_finished(pending, &mut unexplained, path.as_deref());
-        if pending.is_empty() {
-            downloads.remove(&key);
-        } else if unexplained > 0 {
-            unexplained_finishes.insert(key, unexplained);
-        }
-        taken
+        inner.finish(&url, path.as_deref())
     };
     // The reserved path first: the engine may report another spelling of it.
     crate::browser_downloads::finished(app, [recorded.as_deref(), path.as_deref()], success);
     for staged in retired {
         crate::browser_downloads::finished(app, [Some(&staged), None], false);
     }
+    for label in drained {
+        let app = app.clone();
+        // Later: closing the view here would free the callback this runs in.
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<BrowserViews>();
+            let again = state.inner.lock().unwrap().downloading(&label);
+            if let Some(page) = app.get_webview(&label).filter(|_| !again) {
+                let _ = close_now(&page);
+            }
+        });
+    }
 }
 
+/// Emptied until its downloads end: Tauri drops a closed view's `DownloadEvent::Finished`.
 fn close_view<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
+    let state = page.state::<BrowserViews>();
+    if !state.inner.lock().unwrap().drain(page.label()) {
+        return close_now(page);
+    }
+    let _ = page.hide();
+    let _ = page.navigate(Url::parse("about:blank").unwrap());
+    Ok(())
+}
+
+fn close_now<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
-    crate::browser_context_downloads::forget(page);
+    {
+        crate::browser_context_downloads::forget(page);
+        crate::browser_load_errors::forget(page);
+    }
     #[cfg(target_os = "linux")]
     crate::browser_linux::detach(page)?;
     let result = page.close();
-    if let Some(tab) = tab_of(page.label()) {
-        page.state::<BrowserViews>()
-            .inner
-            .lock()
-            .unwrap()
-            .local_pages
-            .remove(tab);
+    let lost = page
+        .state::<BrowserViews>()
+        .inner
+        .lock()
+        .unwrap()
+        .forget_view(page.label());
+    for staged in lost {
+        crate::browser_downloads::finished(page.app_handle(), [Some(&staged), None], false);
     }
     result
 }
@@ -1469,7 +1612,7 @@ fn close_view<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
 #[cfg(target_os = "linux")]
 pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
     for page in browser_views(app) {
-        if let Err(error) = close_view(&page) {
+        if let Err(error) = close_now(&page) {
             log::warn!("Could not close browser page before exit: {error}");
         }
     }
@@ -1482,7 +1625,7 @@ async fn create_view<R: Runtime>(
     bounds: &ViewBounds,
 ) -> Result<Webview<R>, String> {
     let app = caller.app_handle().clone();
-    let label = label_for(tab_id)?;
+    let label = free_label(label_for(tab_id)?, |label| draining(&app, label));
     let tab = tab_id.to_string();
 
     let origin = grantable_origin(&url);
@@ -1504,7 +1647,6 @@ async fn create_view<R: Runtime>(
     let window_app = app.clone();
     let window_tab = tab.clone();
     let window_local = origin.is_some();
-    let download_tab = tab.clone();
 
     let initial = Url::parse("about:blank").unwrap();
     let deferred = url;
@@ -1544,7 +1686,10 @@ async fn create_view<R: Runtime>(
         })
         .on_page_load(move |webview, payload| {
             let app = webview.app_handle();
-            if payload.url().scheme() == "about" || !reportable(payload.url().as_str()) {
+            if payload.url().scheme() == "about"
+                || !reportable(payload.url().as_str())
+                || draining(app, webview.label())
+            {
                 return;
             }
             let url = payload.url().to_string();
@@ -1583,6 +1728,9 @@ async fn create_view<R: Runtime>(
             }
         })
         .on_document_title_changed(move |webview, title| {
+            if draining(webview.app_handle(), webview.label()) {
+                return;
+            }
             emit(
                 webview.app_handle(),
                 BrowserEvent::Title {
@@ -1616,7 +1764,17 @@ async fn create_view<R: Runtime>(
             }
             NewWindowResponse::Deny
         })
-        .on_download(move |webview, event| match event {
+        .initialization_script(PAGE_RESTORE_SCRIPT)
+        .initialization_script(PAGE_SCROLLBAR_SCRIPT)
+        .zoom_hotkeys_enabled(false)
+        .devtools(cfg!(debug_assertions))
+        .focused(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
+    #[cfg(not(target_os = "linux"))]
+    let builder = {
+        let download_tab = tab.clone();
+        builder.on_download(move |webview, event| match event {
             DownloadEvent::Requested { url, destination } => {
                 download_requested(&webview, &download_tab, url, destination, false)
             }
@@ -1626,13 +1784,7 @@ async fn create_view<R: Runtime>(
             }
             _ => false,
         })
-        .initialization_script(PAGE_RESTORE_SCRIPT)
-        .initialization_script(PAGE_SCROLLBAR_SCRIPT)
-        .zoom_hotkeys_enabled(false)
-        .devtools(cfg!(debug_assertions))
-        .focused(false);
-    #[cfg(target_os = "macos")]
-    let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
+    };
     let builder = with_page_profile(builder, &app, local.as_ref())?;
 
     let (position, size) = logical_rect(caller, bounds);
@@ -1645,10 +1797,17 @@ async fn create_view<R: Runtime>(
         let _ = webview.close();
         return Err(error);
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = crate::browser_linux::watch_downloads(&webview).await {
+        let _ = close_now(&webview);
+        return Err(error);
+    }
     #[cfg(target_os = "macos")]
-    crate::browser_layer::place(&webview);
-    #[cfg(target_os = "macos")]
-    crate::browser_context_downloads::watch(&webview, &tab);
+    {
+        crate::browser_layer::place(&webview);
+        crate::browser_context_downloads::watch(&webview, &tab);
+        crate::browser_load_errors::watch(&webview);
+    }
     // A muted tab whose view closed (four at most stay open) opens muted again.
     if app
         .state::<BrowserViews>()
@@ -1843,6 +2002,7 @@ fn load_when_protected<R: Runtime>(webview: &Webview<R>, url: Url) {
                 page.app_handle(),
                 BrowserEvent::Failed {
                     tab_id,
+                    url: None,
                     error: "the page's protections couldn't be set up, so it wasn't opened".into(),
                 },
             );
@@ -2022,7 +2182,7 @@ pub async fn browser_view_show<R: Runtime>(
     let app = webview.app_handle().clone();
     let parked = parked.unwrap_or(false);
     let target = match (&tab_id, &bounds) {
-        (Some(tab_id), Some(bounds)) => Some(match app.get_webview(&label_for(tab_id)?) {
+        (Some(tab_id), Some(bounds)) => Some(match view(&app, tab_id).ok() {
             Some(view) => {
                 let (mut position, size) = logical_rect(&webview, bounds);
                 if parked {
@@ -2066,17 +2226,10 @@ pub async fn browser_view_show<R: Runtime>(
     if let Some(view) = &target {
         view.show().map_err(|error| error.to_string())?;
     }
-    let capturing: HashSet<String> = state
-        .inner
-        .lock()
-        .unwrap()
-        .capturing
-        .iter()
-        .filter_map(|tab_id| label_for(tab_id).ok())
-        .collect();
+    let capturing = state.inner.lock().unwrap().capturing.clone();
     for view in browser_views(&app) {
         if Some(view.label()) != target.as_ref().map(|view| view.label())
-            && !capturing.contains(view.label())
+            && !tab_of(view.label()).is_some_and(|tab| capturing.contains(tab))
         {
             let _ = view.hide();
         }
@@ -2113,8 +2266,7 @@ pub async fn browser_view_open_background<R: Runtime>(
     bounds: ViewBounds,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let label = label_for(&tab_id)?;
-    if webview.app_handle().get_webview(&label).is_some() {
+    if view(webview.app_handle(), &tab_id).is_ok() {
         return Ok(());
     }
     let url = parse_page_url(
@@ -2234,7 +2386,6 @@ pub async fn browser_view_navigate<R: Runtime>(
             viewport_width: main.size.to_logical::<f64>(scale).width,
         };
         close_view(&page).map_err(|e| e.to_string())?;
-        views.inner.lock().unwrap().local_pages.remove(&tab_id);
         let page = create_view(&webview, &tab_id, url, &bounds).await?;
         // Linux attaches new views hidden, and `browser_view_show` won't show a tab already shown.
         if views.inner.lock().unwrap().shown.as_deref() == Some(tab_id.as_str()) {
@@ -2664,7 +2815,6 @@ pub fn browser_view_close<R: Runtime>(
         inner.committed.remove(&tab_id);
         inner.download_starts.remove(&tab_id);
         inner.placed.remove(&tab_id);
-        inner.local_pages.remove(&tab_id);
         if forget_local.unwrap_or(true) {
             inner.local.remove(&tab_id);
         }
@@ -2689,28 +2839,21 @@ pub async fn browser_view_clear_data<R: Runtime>(
     let app = webview.app_handle().clone();
     // An account switch closes the pages first, so none can write the old account's data back.
     let closing = close_views.unwrap_or(false);
-    let local_tabs = {
+    let pages = browser_views(&app);
+    let closed: Vec<_> = {
         let mut inner = state.inner.lock().unwrap();
         inner.local.clear();
-        let tabs: Vec<_> = inner.local_pages.keys().cloned().collect();
-        inner.local_pages.clear();
-        tabs
-    };
-    for tab in local_tabs {
-        if let Ok(page) = view(&app, &tab) {
-            let _ = close_view(&page);
-        }
-    }
-    if closing {
-        {
-            let mut inner = state.inner.lock().unwrap();
+        if closing {
             inner.urls.clear();
             inner.committed.clear();
             set_shown(&state, &mut inner, None);
         }
-        for page in browser_views(&app) {
-            let _ = close_view(&page);
-        }
+        let closed = |page: &Webview<R>| closing || inner.is_local(page.label());
+        pages.into_iter().filter(closed).collect()
+    };
+    // Not `close_view`: a page's unload writes would land after the clear.
+    for page in closed {
+        let _ = close_now(&page);
     }
     let live = if closing {
         None
@@ -3160,6 +3303,76 @@ mod tests {
     }
 
     use super::*;
+
+    const A: &str = "unsloth-browser-a";
+
+    fn reserved(names: &[&str], view: Option<&str>) -> (ViewsState, Vec<(Url, PathBuf)>) {
+        let mut inner = ViewsState::default();
+        let all = names.iter().map(|name| {
+            let url = Url::parse(&format!("https://example.com/{name}")).unwrap();
+            inner.reserve(&url, name.into(), view);
+            (url, name.into())
+        });
+        let all = all.collect();
+        (inner, all)
+    }
+
+    #[test]
+    fn a_closed_view_stays_until_its_last_download_ends() {
+        assert!(!ViewsState::default().drain(A));
+        let (mut inner, all) = reserved(&["one", "two"], Some(A));
+        assert!(inner.drain(A));
+        assert!(inner.finish(&all[0].0, Some(&all[0].1)).2.is_empty());
+        assert_eq!(inner.finish(&all[1].0, Some(&all[1].1)).2, [A]);
+        assert!(inner.downloads.is_empty() && inner.download_views.is_empty());
+    }
+
+    #[test]
+    fn a_view_closed_at_once_frees_only_its_own_downloads() {
+        let (mut inner, all) = reserved(&["one"], Some(A));
+        inner.reserve(&all[0].0, "other".into(), Some("unsloth-browser-b"));
+        assert_eq!(inner.forget_view(A), [PathBuf::from("one")]);
+        assert_eq!(inner.downloads[all[0].0.as_str()], [PathBuf::from("other")]);
+    }
+
+    #[test]
+    fn a_context_menu_download_does_not_hold_its_view() {
+        let (mut inner, _) = reserved(&["image"], None);
+        assert!(!inner.drain(A) && inner.forget_view(A).is_empty());
+        assert_eq!(inner.downloads.len(), 1);
+    }
+
+    #[test]
+    fn a_tab_reopens_beside_the_view_it_closed() {
+        assert_eq!(free_label(A.into(), |_| false), A);
+        let reopened = free_label(A.into(), |label| label == A);
+        assert_eq!(reopened, format!("{A}:2"));
+        assert_eq!(tab_of(&reopened), Some("a"));
+
+        let local = || {
+            let origin = Url::parse("http://localhost:17860/").unwrap().origin();
+            LocalPage {
+                proxy: crate::browser_proxy::LocalProxy::new(origin.clone()).unwrap(),
+                origin,
+                profile: tempfile::tempdir().unwrap(),
+            }
+        };
+        let (mut inner, _) = reserved(&["one"], Some(A));
+        inner.local_pages.insert("a".into(), local());
+        assert!(inner.drain(A) && inner.is_local(A) && !inner.is_local(&reopened));
+        inner.local_pages.insert("a".into(), local());
+        inner.forget_view(A);
+        assert!(inner.is_local(&reopened));
+    }
+
+    #[test]
+    fn linux_downloads_are_handled_per_context_not_per_view() {
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let (before, _) = code.split_once(".on_download(").unwrap();
+        assert!(before.contains("#[cfg(not(target_os = \"linux\"))]\n    let builder = {"));
+        assert!(code.contains("browser_linux::watch_downloads(&webview)"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -3723,6 +3936,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(bounds.viewport_width, 5.0);
+        let failed = BrowserEvent::Failed {
+            tab_id: "t1".into(),
+            url: None,
+            error: "offline".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({ "kind": "failed", "tabId": "t1", "url": null, "error": "offline" })
+        );
     }
 
     #[test]
