@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The compiler is one 9 MB CommonJS file. `import` scans all of it for export names in every test
-// process and recompiles it; `require` with Node's compile cache costs a third of that.
+// `require`, not `import`: ESM import scans the 9 MB CommonJS compiler for its export names in every process.
 import * as nodeModule from "node:module";
 import { fileURLToPath } from "node:url";
 

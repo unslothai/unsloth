@@ -8,13 +8,10 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-// The render cold-starts Vite and runs beside thousands of tests on Windows, so a 30 s cap failed
-// unrelated PRs; the cap only stops a hung child.
+// 120 s: a 30 s cap failed unrelated Windows PRs; the cap only stops a hung child.
 const RENDER_TIMEOUT_MS = 120_000;
 
-// Vite's Markdown plugin graph retains close hooks after SSR, so the real renderer runs in an
-// isolated process that can terminate them once the markup is produced. One process renders every
-// case: loading the Markdown module graph is nearly all of the time.
+// Vite's Markdown plugins keep close hooks alive after SSR, so render in a child process that exits: one process serves all cases.
 const RENDER_CASES = String.raw`
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

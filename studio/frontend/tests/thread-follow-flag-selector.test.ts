@@ -18,7 +18,6 @@ const CSS = readSrc("index.css");
 
 function followSelectors(): string[] {
   const out: string[] = [];
-  // (?<![^{}]) starts a match only where a rule does; without it the scan is quadratic in the stylesheet.
   const re = /(?<![^{}])([^{}]*\[data-aui-following\][^{}]*)\{/g;
   for (const m of CSS.matchAll(re)) {
     const prelude = m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();

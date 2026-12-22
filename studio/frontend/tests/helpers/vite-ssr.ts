@@ -9,11 +9,7 @@ import { ICONS, iconsModulePath } from "./icons-module.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-/**
- * A Vite server only for `ssrLoadModule`, with vite.config.ts's aliases but none of its plugins.
- * The full config costs each test file several CPU seconds that SSR never uses: Tailwind's ESM
- * loader hook, the CSS plugins, the file watcher and prebundling the whole app for a browser.
- */
+/** SSR-only Vite server: vite.config.ts's aliases without its plugins; the full config costs seconds per test file. */
 export function createSsrServer(): Promise<ViteDevServer> {
   return createServer({
     appType: "custom",

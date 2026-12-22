@@ -49,7 +49,6 @@ export function resolve(specifier, context, next) {
 
 const stripped = new Map();
 
-/** Node strips types once per URL, so without this every scenario strips the whole store again. */
 export function load(url, context, next) {
   const file = url.split("?")[0];
   // stripTypeScriptTypes is Node 22.13+.

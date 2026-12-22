@@ -49,7 +49,6 @@ test("a router that rewrites the address while a new page fills in is read at it
 });
 
 test("a page that navigates away while it fills in is not read as the new page", async (t) => {
-  // The new page never reports its load, so the action waits out its 30 s limit.
   const { result: { result } } = await onMockedClock(t, () =>
     navigate("a2", "https://example.com/docs", (tabId, call) => {
       if (call === 2) useBrowserStore.getState().navigate(tabId, { url: "https://other.example.org/" }, { replace: false });

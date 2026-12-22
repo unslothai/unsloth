@@ -309,7 +309,6 @@ test("a table's toolbar buttons are drawn like the code block's", () => {
 
 test("no positional pseudo-class sits above .relative or button in a selector", () => {
   const css = readSrc("index.css");
-  // (?<![^{}]) starts a match only where a rule does; without it the scan is quadratic in the stylesheet.
   const rules = css.match(/(?<![^{}])[^{}]+\{/g) ?? [];
   const offenders = rules.filter((rule) => POSITIONAL_ANCESTOR.test(rule));
   assert.deepEqual(

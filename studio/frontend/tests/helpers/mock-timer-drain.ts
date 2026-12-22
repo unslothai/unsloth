@@ -176,11 +176,7 @@ const ELAPSE_STEP_MS = 50;
 /** Real time, not mocked: the mocked clock runs far ahead while an import is still loading. */
 const MOCKED_CLOCK_REAL_LIMIT_MS = 60_000;
 
-/**
- * Mocks setTimeout for the whole file and returns a wait on the mocked clock: `await elapse(900)`
- * runs what 900 ms would have run, without the 900 ms. It steps, so work between two timers settles
- * as it would have, and waits for `barrier` (work with no timer, such as an import) at each step.
- */
+/** Mocks setTimeout. `elapse(ms)` ticks in 50 ms steps so chained timers settle, awaiting `barrier` (no-timer work) each step. */
 export function mockElapsedTime(barrier?: Barrier): (ms: number) => Promise<void> {
   mock.timers.enable({ apis: ["setTimeout"] });
   return async (ms) => {
@@ -194,10 +190,6 @@ export function mockElapsedTime(barrier?: Barrier): (ms: number) => Promise<void
   };
 }
 
-/**
- * Runs `work` with setTimeout and Date mocked, moving that clock until the work ends, so a retry
- * ladder or a time limit costs no real time. `elapsedMs` is how long it took on the mocked clock.
- */
 export async function onMockedClock<T>(
   t: TestContext,
   work: () => Promise<T>,

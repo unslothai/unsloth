@@ -42,7 +42,6 @@ function transpileCommonJs(path: string, source: string): string {
   return outputText;
 }
 
-/** Run a shipped src module with every import replaced by a stub. */
 export function loadWithStubs<T>(
   moduleUrl: URL,
   stubs: Record<string, unknown>,

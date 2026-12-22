@@ -790,7 +790,6 @@ test("a frozen stamp does not rearm across SSE reconnects", async () => {
         limit = setTimeout(() => r(timedOut), 20_000);
       }),
     ]);
-    // Left running, it keeps this process open for the rest of the 20 s.
     clearTimeout(limit);
     assert.notEqual(outcome, timedOut, "reconnects kept the follower alive indefinitely");
     assert.equal(stalled, true, "a frozen stamp must not rearm on reconnect");
