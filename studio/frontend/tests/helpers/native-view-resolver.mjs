@@ -28,6 +28,7 @@ const STUBS = {
     export const onNativeViewsClosed = (callback) => { globalThis.nativeViewsClosed = callback; return () => {}; };
     export const clearNativeBrowsingData = async () => {};
     export const localOriginGranted = (tabId, url) => Boolean(globalThis.nativeViewGranted?.(tabId, url));
+    export const reopenedTabReady = () => globalThis.nativeViewReady;
     export const setLocalViewCloser = (close) => { globalThis.nativeViewCloseLocal = close; };
   `),
   "./favicon": stub("export const proxiedFavicon = async () => null;"),

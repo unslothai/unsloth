@@ -18,6 +18,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
 import { EnterFullViewIcon } from "./icons";
+import { reopenClosedTab } from "./native-support";
 import { useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
@@ -73,7 +74,7 @@ export function BrowserToggleButton({
     "reopenBrowserTab",
     (event) => {
       event.preventDefault();
-      useBrowserStore.getState().reopenTab();
+      reopenClosedTab();
     },
     { enabled: active },
   );
