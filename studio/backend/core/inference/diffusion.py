@@ -6064,10 +6064,10 @@ def _flux2_rows_pairable(
     state: Any,
     guidance: Any = None,
     steps: Any = None,
+    width: Any = None,
+    height: Any = None,
 ) -> bool:
-    """Whether two FLUX.2 Klein images on this load can render at once, one per card at batch 1 (the shape both cards
-    already render): two waiting requests in one call, or the images of one request two at a time. ``guidance`` /
-    ``steps`` None: the load's default."""
+    """Whether two FLUX.2 Klein images can render at once on this load, one per card at batch 1. None: the default."""
     if getattr(getattr(state, "family", None), "name", None) != "flux.2-klein":
         return False
     pipe = getattr(state, "pipe", None)
@@ -6086,7 +6086,7 @@ def _flux2_rows_pairable(
             steps = getattr(default_request(pipe), "steps", None)
         if _step_cache_couples_rows(state, steps):
             return False
-        return flux2_rows_pair_refusal(pipe) is None
+        return flux2_rows_pair_refusal(pipe, width, height) is None
     except Exception:  # noqa: BLE001 - unknown: render alone
         return False
 
@@ -20564,6 +20564,11 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone and state.family.name == "flux.2-klein":
+                    # This request's steps (step cache) and canvas (room on the second card), not the load's defaults.
+                    rows_alone = rows_pairs = _flux2_rows_pairable(
+                        state, guidance, steps, width, height
+                    )
                 if rows_alone:
                     logger.info(
                         "diffusion.rows_alone: %d images render one per call (%s)",
@@ -22013,7 +22018,7 @@ class DiffusionBackend:
         if policy["mode"] == "serial":
             if state is not None and (
                 _flux3_pair_coalesce(self, state, guidance)
-                or _flux2_rows_pairable(state, guidance, steps)
+                or _flux2_rows_pairable(state, guidance, steps, width, height)
             ):
                 from .image_request_batching import batch_max
 

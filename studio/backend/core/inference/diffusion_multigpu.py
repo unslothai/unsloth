@@ -5001,6 +5001,8 @@ class CfgParallelRouter:
         self.warm_primary: set = set()
         self.warm_replica: set = set()
         self._pair_job: Optional[dict] = None
+        # cards of the load's selection, the idle ones included
+        self.load_cards = 2
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
         # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
@@ -5328,8 +5330,9 @@ class CfgParallelRouter:
         self.stats["rows_alone_steps"] += 1
         return joined
 
-    def rows_pair_refusal(self) -> Optional[str]:
-        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None."""
+    def rows_pair_refusal(self, *, tokens: Optional[int] = None) -> Optional[str]:
+        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None. ``tokens``:
+        of one row."""
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
@@ -5357,10 +5360,12 @@ class CfgParallelRouter:
             hooked = _hooks_present(module)
             if hooked is not None:
                 return f"denoiser carries hooks ({hooked})"
-            need = replica_need_mib(module)
+            need = replica_need_mib(module, tokens)
             free, total = self._secondary_free_total_mib()
             if free is not None and need + _replica_reserve_mib(free, total) > free:
                 return f"replica needs {need} MiB, {free} MiB free on {self.secondary}"
+        elif tokens:
+            return self._split_room_refusal(module, None, tokens = tokens)
         return None
 
     def _skip_split(self, reason: str) -> None:
@@ -5533,6 +5538,7 @@ class CfgParallelRouter:
         latent: Any,
         *,
         lend_for_pair: bool = False,
+        tokens: Optional[int] = None,
     ) -> Optional[str]:
         """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
         else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
@@ -5540,7 +5546,7 @@ class CfgParallelRouter:
         sticky CUDA launch failure."""
         if module is None:
             return None
-        tokens = latent_tokens(module, latent)
+        tokens = tokens or latent_tokens(module, latent)
         admitted = self.admitted_tokens
         if not tokens or (admitted is not None and int(tokens) <= int(admitted)):
             return None
@@ -6372,7 +6378,11 @@ def is_flux2_pair_key(prompt_key: Any) -> bool:
     )
 
 
-def flux2_rows_pair_refusal(pipe: Any) -> Optional[str]:
+def flux2_rows_pair_refusal(
+    pipe: Any,
+    width: Any = None,
+    height: Any = None,
+) -> Optional[str]:
     """Why a call of two FLUX.2 images on this load cannot run one image per card (the batch split), or None."""
     if (os.environ.get(FLUX2_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return f"{FLUX2_PAIRS_ENV}=0"
@@ -6382,7 +6392,13 @@ def flux2_rows_pair_refusal(pipe: Any) -> Optional[str]:
         return "pipeline cannot be tracked"
     if router is None:
         return "CFG-parallel not armed"
-    return router.rows_pair_refusal()
+    if router.load_cards != 2:
+        return f"{router.load_cards} cards: pairs are measured on two"
+    tokens = None
+    if width and height:
+        from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+        tokens = (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+    return router.rows_pair_refusal(tokens = tokens)
 
 
 def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
@@ -6776,6 +6792,7 @@ def install_cfg_parallel(
                 )
                 router.inner = graph
                 router.automatic_idle_only = automatic
+                router.load_cards = 1 + len(selection.secondaries)
                 # this load's own encoders on the replica card: not another process's use at the build's idle check
                 router.own_mib = int(own.get(best, 0))
                 router.encoder_card = best in own

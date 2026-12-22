@@ -7,11 +7,15 @@ step on. Every other FLUX.2 load renders as before. CPU only."""
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import sys
+import threading
 import time
 import types
 from pathlib import Path
 
+import httpx
 import pytest
 
 _TESTS = Path(__file__).resolve().parent
@@ -20,11 +24,14 @@ if str(_TESTS) not in sys.path:
 
 from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_batch_trace as trace  # noqa: E402
+from core.inference import diffusion_engine_router as engine_router  # noqa: E402
 from core.inference import diffusion_families as families  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference.diffusion_cuda_graph import current_batch_rows  # noqa: E402
 from test_image_concurrency import (  # noqa: E402,F401  (fixture)
+    _create,
     _post_while_rendering,
+    _until,
     _waiting,
     studio,
 )
@@ -40,10 +47,15 @@ class _Pipe:
 
 
 class _Router:
-    def __init__(self, refusal = None):
+    def __init__(
+        self,
+        refusal = None,
+        cards = 2,
+    ):
         self.refusal = refusal
+        self.load_cards = cards
 
-    def rows_pair_refusal(self):
+    def rows_pair_refusal(self, tokens = None):
         return self.refusal
 
 
@@ -65,6 +77,7 @@ def _engine(
     cache_auto = True,
     steps = 4,
     nvidia = True,
+    cards = 2,
 ):
     engine = D.DiffusionBackend()
     pipe = _Pipe(distilled)
@@ -80,7 +93,9 @@ def _engine(
         transformer_cache = None,
     )
     if router is not None:
-        monkeypatch.setitem(mg._CFG_ROUTERS, pipe, _Router(None if router == "ok" else router))
+        monkeypatch.setitem(
+            mg._CFG_ROUTERS, pipe, _Router(None if router == "ok" else router, cards)
+        )
     monkeypatch.setitem(
         mg._DEFAULT_REQUESTS, pipe, types.SimpleNamespace(steps = steps, guided = False)
     )
@@ -189,7 +204,7 @@ def test_four_users_render_as_two_pairs(studio):  # noqa: F811
 STEPS = 4
 
 
-def _denoiser():
+def _denoiser(joint_attention_dim = 24):
     torch = pytest.importorskip("torch")
     flux2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
     torch.manual_seed(0)
@@ -200,7 +215,7 @@ def _denoiser():
         num_single_layers = 1,
         attention_head_dim = 16,
         num_attention_heads = 2,
-        joint_attention_dim = 24,
+        joint_attention_dim = joint_attention_dim,
         timestep_guidance_channels = 16,
         mlp_ratio = 2.0,
         axes_dims_rope = (4, 4, 4, 4),
@@ -356,3 +371,275 @@ def test_a_second_card_too_full_for_the_next_encode_gets_no_copy_and_keeps_the_i
     assert (
         engine._flux3_rows_alone(engine._state, 1.0) is False
     )  # and the load goes back to its batched call
+
+
+def test_the_step_cache_reads_this_requests_steps(monkeypatch):
+    engine = _engine(monkeypatch)
+    assert engine.coalesce_batch_sizes(1024, 1024, guidance = 1.0, steps = 28) == frozenset()
+    assert D._flux2_rows_pairable(engine._state, 1.0, 28) is False
+    assert D._flux2_rows_pairable(engine._state, 1.0, 4) is True
+
+
+def test_three_cards_keep_todays_path(monkeypatch):
+    engine = _engine(monkeypatch, cards = 3)
+    assert engine.coalesce_plan("a fox", False) is None
+    assert engine._flux3_rows_alone(engine._state, 1.0) is False
+
+
+# ------------------------------------------------------------- the whole engine and route, on a tiny real pipeline
+
+SIDE = 256
+FOX, CAT, OWL = "a red fox", "a secret cat at night under the stars", "an owl"
+
+
+def _tiny_engine(monkeypatch, *, two_cards):
+    torch = pytest.importorskip("torch")
+    diffusers = pytest.importorskip("diffusers")
+    pytest.importorskip("transformers")
+    from core.inference import diffusion_prompt_cache as prompt_cache
+    from test_diffusion_prompt_cache_rows import _qwen3, _Tokenizer
+
+    def register(self, **kwargs):
+        for name, module in kwargs.items():
+            self.register_to_config(**{name: (type(module).__module__, type(module).__name__)})
+            setattr(self, name, module)
+
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKLFlux2(
+        block_out_channels = (8, 8, 8, 8),
+        layers_per_block = 1,
+        latent_channels = 4,
+        norm_num_groups = 4,
+        sample_size = SIDE,
+    ).eval()
+    model = _denoiser(joint_attention_dim = 96)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(diffusers.DiffusionPipeline, "register_modules", register)
+        pipe = diffusers.Flux2KleinPipeline(
+            scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
+            vae = vae,
+            text_encoder = _qwen3(layers = 28),
+            tokenizer = _Tokenizer(),
+            transformer = model,
+            is_distilled = True,
+        )
+    prompt_cache.install(pipe, identity = {"family": "flux.2-klein"})
+    router = None
+    if two_cards:
+        router = mg.CfgParallelRouter(
+            model,
+            primary = "cpu",
+            secondary = "cpu",
+            replica_factory = lambda: mg.build_replica(model, torch.device("cpu")),
+        )
+        model.forward = router
+        monkeypatch.setitem(mg._CFG_ROUTERS, pipe, router)
+        mg.note_default_request(pipe, guided = False, steps = STEPS)
+    monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda p: True)
+    engine = D.DiffusionBackend()
+    family = next(f for f in families._FAMILIES if f.name == "flux.2-klein")
+    engine._state = D._LoadState(
+        pipe, family, "r/k", "r/k", "cpu", "float32", False, cache_auto = True
+    )
+    return engine, router
+
+
+def _render(engine, **kw):
+    import numpy as np
+
+    call = {"prompt": FOX, "steps": STEPS, "guidance": 1.0, "width": SIDE, "height": SIDE}
+    out = engine.generate(**{**call, "live_preview": False, **kw})
+    return [np.asarray(image.convert("RGB")) for image in out["images"]]
+
+
+def _solo(monkeypatch, jobs):
+    engine, _router = _tiny_engine(monkeypatch, two_cards = False)
+    return [_render(engine, prompt = p, seed = s)[0] for p, s in jobs]
+
+
+def _same_picture(a, b):
+    # The latents are bit-equal; decoding two at once on the CPU may round a pixel by one.
+    return abs(a.astype(int) - b.astype(int)).max() <= 1
+
+
+def test_a_request_for_three_pictures_is_a_pair_and_a_single(monkeypatch):
+    want = _solo(monkeypatch, [(FOX, s) for s in (7, 8, 9)])
+    engine, router = _tiny_engine(monkeypatch, two_cards = True)
+    done = []
+    split = router._sequence_split
+
+    def progress(*args):
+        done.append((engine._gen.step, engine._gen.total_steps))
+        return split(*args)
+
+    monkeypatch.setattr(router, "_sequence_split", progress)
+    got = _render(engine, seed = 7, batch_size = 3)
+    assert router.stats["pairs_parallel"] == STEPS and router.disabled_reason is None
+    # Only the third picture reaches the token split, and the bar runs on from the pair's steps.
+    assert len(done) == STEPS and {total for _step, total in done} == {2 * STEPS}
+    assert [step for step, _total in done] == sorted(step for step, _total in done)
+    assert done[0][0] >= STEPS
+    assert len(got) == 3 and all(_same_picture(a, b) for a, b in zip(got, want))
+    assert not _same_picture(want[0], want[1])
+
+
+def test_a_many_step_request_never_runs_two_rows_through_one_step_cache(monkeypatch):
+    engine, router = _tiny_engine(monkeypatch, two_cards = True)
+    pairs = []
+    render = D.flux3_rows_pair_render
+    monkeypatch.setattr(
+        D, "flux3_rows_pair_render", lambda p, on: (pairs.append(on), render(p, on))[1]
+    )
+    assert len(_render(engine, seed = 7, batch_size = 2, steps = 24)) == 2
+    assert pairs == [False] and router.stats["rows_alone_steps"] == 0
+
+
+def test_a_canvas_too_large_for_the_second_card_does_not_pair(monkeypatch):
+    engine, router = _tiny_engine(monkeypatch, two_cards = True)
+    _render(engine, seed = 7, batch_size = 2)
+    assert router.replica is not None
+    small = (SIDE, SIDE)
+    monkeypatch.setattr(mg, "replica_activation_mib", lambda module, tokens = None: 5000)
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (3000, 15109))
+    assert engine.coalesce_batch_sizes(*small, guidance = 1.0, steps = STEPS) == frozenset({2})
+    assert engine.coalesce_batch_sizes(2048, 2048, guidance = 1.0, steps = STEPS) == frozenset()
+    # The next request of the size the copy was built for still pairs.
+    assert router.disabled_reason is None
+
+
+def _two_users(
+    monkeypatch,
+    studio,
+    on_step = None,
+):  # noqa: F811
+    """Alice (FOX) and Bob (CAT) wait behind Carol (OWL) and share one call."""
+    app, _fake, saved = studio
+    engine, router = _tiny_engine(monkeypatch, two_cards = True)
+    engine.status = lambda: {
+        "loaded": True,
+        "repo_id": "r/k",
+        "family": "flux.2-klein",
+        "base_repo": "r/k",
+    }
+    monkeypatch.setattr(D, "get_diffusion_backend", lambda: engine)
+    monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
+    calls, seen = [], {}
+    started, release = threading.Event(), threading.Event()
+    paired, resume = threading.Event(), threading.Event()
+    generate, run_pair, split = engine.generate, router.run_pair, router._sequence_split
+
+    @functools.wraps(generate)  # the route reads the signature for live_preview
+    def spy(**kwargs):
+        calls.append((kwargs.get("prompts") or [kwargs["prompt"]], kwargs.get("live_preview")))
+        return generate(**kwargs)
+
+    def carol_holds_the_slot(*args):
+        started.set()
+        assert release.wait(60)
+        return split(*args)
+
+    def pair(*args, **kwargs):
+        if router.stats["pairs_parallel"] == 1:
+            paired.set()
+            assert resume.wait(60)
+        return run_pair(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "generate", spy)
+    monkeypatch.setattr(router, "_sequence_split", carol_holds_the_slot)
+    monkeypatch.setattr(router, "run_pair", pair)
+
+    async def run():
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+
+            def post(name, prompt):
+                return asyncio.ensure_future(
+                    client.post(
+                        "/api/inference/images/generate",
+                        json = _create(prompt, steps = STEPS),
+                        headers = {"x-test-account": name},
+                        timeout = 120,
+                    )
+                )
+
+            carol = post("carol", OWL)
+            await _until(started.is_set, 60)
+            alice = post("alice", FOX)
+            await _until(lambda: _waiting() == 1, 60)
+            bob = post("bob", CAT)
+            await _until(lambda: _waiting() == 2, 60)
+            release.set()
+            assert (await carol).status_code == 200
+            await _until(lambda: paired.is_set() or (alice.done() and bob.done()), 60)
+            for name in ("alice", "bob"):
+                got = await client.get(
+                    "/api/inference/images/generate-progress", headers = {"x-test-account": name}
+                )
+                seen[name] = got.json()
+            if on_step is not None:
+                on_step(engine)
+            resume.set()
+            return await asyncio.gather(alice, bob)
+
+    replies = dict(zip(("alice", "bob"), asyncio.run(run())))
+    assert [call[0] for call in calls[:2]] == [[OWL], [FOX, CAT]]
+    assert calls[1][1] is False  # no preview: it would show the first row to both
+    return replies, {r["account"]: r for r in saved}, [call[0] for call in calls[2:]], seen
+
+
+def _is_solo_render(monkeypatch, record):
+    import numpy as np
+    [want] = _solo(monkeypatch, [(record["prompt"], record["seed"])])
+    assert _same_picture(np.asarray(record["image"].convert("RGB")), want)
+
+
+def test_two_users_share_a_pair_and_each_gets_a_solo_picture(monkeypatch, studio):  # noqa: F811
+    replies, saved, later, seen = _two_users(monkeypatch, studio)
+    assert {k: r.status_code for k, r in replies.items()} == {"alice": 200, "bob": 200}
+    assert later == [] and FOX not in replies["bob"].text and CAT not in replies["alice"].text
+    assert (saved["alice"]["prompt"], saved["bob"]["prompt"]) == (FOX, CAT)
+    for name in ("alice", "bob"):
+        assert seen[name]["active"] is True and not seen[name].get("preview")
+        _is_solo_render(monkeypatch, saved[name])
+
+
+@pytest.mark.parametrize("stoppers", [("alice",), ("bob",), ("alice", "bob")])
+def test_a_stop_during_a_pair_ends_only_its_own_request(monkeypatch, studio, stoppers):  # noqa: F811
+    def stop(engine):
+        for name in stoppers:
+            engine.cancel_generate(expected_account = name)
+
+    replies, saved, later, _seen = _two_users(monkeypatch, studio, on_step = stop)
+    want = {name: 409 if name in stoppers else 200 for name in ("alice", "bob")}
+    assert {k: r.status_code for k, r in replies.items()} == want, [
+        r.text for r in replies.values()
+    ]
+    assert set(saved) == {"carol", *(name for name, code in want.items() if code == 200)}
+    # Alice leads the call: her Stop ends it, and Bob's picture renders again alone.
+    assert later == ([[CAT]] if stoppers == ("alice",) else [])
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+@pytest.mark.parametrize("bad, other", [("alice", "bob"), ("bob", "alice")])
+def test_one_failing_request_of_a_pair_leaves_the_other_picture(
+    monkeypatch,
+    studio,  # noqa: F811
+    bad,
+    other,
+    error,
+):
+    from test_diffusion_prompt_cache_rows import _Tokenizer
+
+    prompts = {"alice": FOX, "bob": CAT}
+    call = _Tokenizer.__call__
+
+    def tokenize(self, text, *args, **kwargs):
+        if prompts[bad] in str(text):
+            raise error("this prompt cannot be encoded")
+        return call(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(_Tokenizer, "__call__", tokenize)
+    replies, saved, later, _seen = _two_users(monkeypatch, studio)
+    assert replies[other].status_code == 200 and replies[bad].status_code >= 400
+    assert set(saved) == {"carol", other} and saved[other]["prompt"] == prompts[other]
+    assert sorted(later) == sorted([[FOX], [CAT]])
