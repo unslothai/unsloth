@@ -5,7 +5,6 @@
 
 import "@/i18n/en/surfaces";
 // Avatar removed — caused circular crop on image thumbnails
-import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   AttachmentCardPreview,
   attachmentPreview,
@@ -15,6 +14,7 @@ import { useLocale, useT } from "@/i18n";
 import { longAttachmentTokens } from "@/features/chat/attachment-length";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -295,8 +295,6 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
 
 type PastedTextVariant = "card" | "row" | "pill";
 
-const PASTED_PREVIEW = { kind: "text" } as const;
-
 const PastedTextIcon: FC<{ className: string }> = ({ className }) => (
   <HugeiconsIcon
     icon={TextAlignLeft01Icon}
@@ -332,10 +330,10 @@ const ShowInTextField: FC<{ attachment: PastedTextAttachment }> = ({ attachment 
       type="button"
       title={label}
       onClick={show}
-      className="flex w-full items-center justify-center gap-0.5 border-t border-border/60 bg-background px-2 py-1 text-ui-11 leading-tight text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:outline-none"
+      className="flex max-w-full items-center self-start rounded-sm text-ui-11 font-semibold leading-ui-15 text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
-      <span className="truncate">{label}</span>
-      <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3 shrink-0" />
+      <span className="truncate underline underline-offset-2">{label}</span>
+      <HugeiconsIcon icon={ChevronRightStandardIcon} strokeWidth={2.5} className="ml-px size-2.5 shrink-0" />
     </button>
   );
 };
@@ -347,8 +345,8 @@ const PastedTextAttachmentUI: FC<{
 }> = ({ attachment, isComposer, variant }) => {
   const t = useT();
   const { file, sentText } = attachment;
+  const longNote = useLongFileNote();
   const opening = useMemo(() => pastedTextOpening(file, sentText), [file, sentText]);
-  const start = useMemo(() => new File([opening], "paste.txt", { type: "text/plain" }), [opening]);
   const title = pastedTextTitle(opening) || t("chatComposer.attachment.pasted");
   const bytes = file?.size ?? attachment.sentBytes;
   const sizeLabel = bytes === undefined ? t("chatComposer.attachment.pasted") : formatBytes(bytes);
@@ -363,14 +361,16 @@ const PastedTextAttachmentUI: FC<{
           CARD_SURFACE,
         )}
         type="button"
-        {...label}
+        aria-label={label["aria-label"]}
       >
-        <FileCardBody
-          name={title}
-          kind="text"
-          icon={<PastedTextIcon className="size-3.25" />}
-          preview={<AttachmentCardPreview file={start} preview={PASTED_PREVIEW} fallback={<CardCenter />} />}
-        />
+        <span
+          className={cn(
+            "mx-2.5 mt-2.5 min-w-0 flex-1 overflow-hidden whitespace-pre-wrap break-words text-ui-11 leading-ui-15 text-foreground [mask-image:linear-gradient(to_bottom,black_45%,transparent)]",
+            longNote ? "mb-11" : "mb-7",
+          )}
+        >
+          {opening.slice(0, 500).trimStart().replace(/\n\s*\n/g, "\n")}
+        </span>
       </button>
     ) : variant === "row" ? (
       <button
@@ -415,8 +415,15 @@ const PastedTextAttachmentUI: FC<{
     >
       <AttachmentPreviewDialog redactFromReload={isComposer}>{chip}</AttachmentPreviewDialog>
       {variant === "card" ? (
-        <div className="absolute inset-x-px bottom-6 flex flex-col">
-          <LongFile className="static" />
+        <div className="absolute right-1 bottom-2 left-[calc(var(--spacing)*2.5+1px)] flex flex-col">
+          {longNote ? (
+            <span
+              title={longNote}
+              className="truncate text-ui-10 leading-ui-15 text-amber-700 dark:text-amber-300"
+            >
+              {longNote}
+            </span>
+          ) : null}
           <ShowInTextField attachment={attachment} />
         </div>
       ) : null}
@@ -497,7 +504,7 @@ const FailedFile: FC = () => {
   );
 };
 
-const LongFile: FC<{ className?: string }> = ({ className }) => {
+function useLongFileNote(): string | null {
   const t = useT();
   const locale = useLocale();
   const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
@@ -509,16 +516,19 @@ const LongFile: FC<{ className?: string }> = ({ className }) => {
   if (tokens === null) return null;
   const short = (count: number) =>
     new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 0 }).format(count);
-  const label = t("chatComposer.attachment.long", { tokens: short(tokens) });
-  return (
+  return limit !== null && tokens > limit
+    ? t("chatComposer.attachment.longerThanModel", { limit: short(limit) })
+    : t("chatComposer.attachment.long", { tokens: short(tokens) });
+}
+
+const LongFile: FC = () => {
+  const note = useLongFileNote();
+  return note === null ? null : (
     <p
-      title={label}
-      className={cn(
-        "absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11 leading-tight text-amber-900 dark:bg-amber-950 dark:text-amber-200",
-        className,
-      )}
+      title={note}
+      className="absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11 leading-tight text-amber-900 dark:bg-amber-950 dark:text-amber-200"
     >
-      {limit !== null && tokens > limit ? t("chatComposer.attachment.longerThanModel", { limit: short(limit) }) : label}
+      {note}
     </p>
   );
 };
