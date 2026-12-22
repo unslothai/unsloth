@@ -139,10 +139,13 @@ def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tup
         "try: ctypes.CDLL(sys.argv[1], os.RTLD_NOW)\n"
         "except OSError as exc: print(exc); sys.exit(3)\n"
     )
+    from utils.child_stdio import utf8_child_env
+
     try:
         result = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", script, str(library)],
-            env = env,
+            # -I ignores PYTHONIOENCODING, so utf8 mode is set too.
+            [sys.executable, "-I", "-S", "-X", "utf8", "-c", script, str(library)],
+            env = utf8_child_env(env),
             capture_output = True,
             text = True,
             encoding = "utf-8",
