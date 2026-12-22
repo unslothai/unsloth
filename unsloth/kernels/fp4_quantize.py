@@ -34,9 +34,8 @@ NVFP4_GROUP = 16
 MXFP4_GROUP = 32
 # e4m3 holds 2^-9 (subnormal) .. 2^8 exactly: 17 octaves of power-of-two MX scales under one global scale.
 _E4M3_POW2_SPAN = 17
-_CHUNK_ELEMENTS = (
-    1 << 23
-)  # quantized per step: the fp32 temporaries are about 8 times this, 0.25 GiB
+# Values quantized per step: the fp32 temporaries take about 8 times this, 0.25 GiB.
+_CHUNK_ELEMENTS = 1 << 23
 # Largest finite power of two in fp32: a global scale above it is inf, and 0 * inf decodes all-zero blocks to NaN.
 _FP32_POW2_MAX = 2.0**127
 
@@ -196,7 +195,8 @@ def nvfp4_quantize_weight(weight, method = None):
     method = nvfp4_weight_quant_method(method)
     top = _E4M3_MAX_4OVER6 if method == "4over6" else _E4M3_MAX
     N, K = weight.shape
-    amax = weight.abs().amax().to(torch.float32)
+    low, high = torch.aminmax(weight)  # abs() would copy the whole weight
+    amax = torch.maximum(-low, high).to(torch.float32)
     g = torch.where(amax > 0, (top * _E2M1_MAX) / amax, torch.ones_like(amax))
     # amax below ~1e-35 would need a global scale past fp32: cap it (the block scales come out smaller).
     g = g.clamp(max = _FP32_POW2_MAX)

@@ -107,14 +107,17 @@ def test_planned_sizes_match_the_loaded_model(tmp_path, monkeypatch, config, exp
     assert planned == real if fmt == "nvfp4" else real <= planned < 1.15 * real
 
 
+@pytest.mark.parametrize("chunk", [None, 1 << 16], ids = ["one_step", "many_steps"])
 @pytest.mark.parametrize("fmt", FORMATS)
-def test_load_peak_covers_the_quantizer(fmt):
+def test_load_peak_covers_the_quantizer(monkeypatch, fmt, chunk):
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_iter
     from torch.utils.weak import WeakIdKeyDictionary
 
-    from unsloth.kernels.fp4_quantize import fp4_quantize_weight
+    from unsloth.kernels import fp4_quantize
 
+    if chunk is not None:
+        monkeypatch.setattr(fp4_quantize, "_CHUNK_ELEMENTS", chunk)
     oq = load_models_module("onthefly_quant")
 
     class Peak(TorchDispatchMode):
@@ -139,9 +142,12 @@ def test_load_peak_covers_the_quantizer(fmt):
     model = torch.nn.Sequential(torch.nn.Linear(1024, 2048, bias = False, dtype = torch.bfloat16))
     weight = model[0].weight.detach().clone()
     with Peak() as measured:
-        fp4_quantize_weight(weight, fmt)
+        source = weight.view_as(weight)  # the 16-bit source is alive throughout
+        packed = fp4_quantize.fp4_quantize_weight(source, fmt)
     model.to("meta")
-    assert measured.peak <= oq._apply_planned_sizes(model, fmt) < 2.5 * measured.peak
+    # The packed weight is part of the planned model size, not of the load peak.
+    needed = measured.peak - sum(t.nbytes for t in packed)
+    assert needed <= oq._apply_planned_sizes(model, fmt) < 2.5 * needed
 
 
 def _cards(monkeypatch, count, free):
