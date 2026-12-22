@@ -132,6 +132,34 @@ def _same_turn(left: dict, right: dict) -> bool:
     return _normalize_tool_call_arguments([left]) == _normalize_tool_call_arguments([right])
 
 
+def _nine_char_call_ids(turns: list[dict]) -> list[dict]:
+    """Every call and result with a nine-alphanumeric id. An id depends only on the turns before it,
+    so a prompt renders the same alone and in front of a reply."""
+    from core.inference.chat_template_helpers import _NINE_CHAR_ID, _nine_char_id
+
+    def fixed(value):
+        return value if _NINE_CHAR_ID.fullmatch(value) else _nine_char_id(value)
+
+    out, pending, count = [], [], 0
+    for turn in turns:
+        if turn.get("tool_calls"):
+            calls = []
+            for call in turn["tool_calls"]:
+                calls.append({**call, "id": fixed(call.get("id") or f"call{count:05d}")})
+                count += 1
+            pending += [call["id"] for call in calls]
+            turn = {**turn, "tool_calls": calls}
+        elif turn["role"] == "tool":
+            result_id = turn.get("tool_call_id")
+            # A result without an id answers the oldest open call.
+            result_id = fixed(result_id) if result_id else (pending[0] if pending else "call00000")
+            if result_id in pending:
+                pending.remove(result_id)
+            turn = {**turn, "tool_call_id": result_id}
+        out.append(turn)
+    return out
+
+
 def _tool_call_form(render):
     """How this chat template takes tool calls: arguments as objects, as strings, or one call per
     message (Llama 3, gpt-oss). None when it renders no tool calls."""
@@ -163,8 +191,19 @@ def _tool_call_form(render):
         except Exception:
             continue
         if all(f"{mark}name" in text and f"{mark}value" in text for mark in marks):
-            return form
-    return None
+            break
+    else:
+        return None
+    # Mistral's templates raise on a missing id, and some on any id that is not nine characters.
+    any_ids = [
+        {**calls[0], "id": "call_0123456789"},
+        {k: v for k, v in calls[1].items() if k != "id"},
+    ]
+    try:
+        render(form([probe[0], {**probe[1], "tool_calls": any_ids}]), tokenize = False)
+    except Exception:
+        return lambda turns: _nine_char_call_ids(form(turns))
+    return form
 
 
 def _without_tool_calls(turns: list[dict]) -> list[dict]:
@@ -211,7 +250,7 @@ def tool_call_rendering(tokenizer, dataset):
         turns = _drop_none_values(conversation)
         if form is not None:
             return render(form(turns), *args, **kwargs)
-        if turns[-1].get("tool_calls") and not turns[-1]["content"].strip():
+        if turns[-1].get("tool_calls") and not _content_text(turns[-1].get("content")).strip():
             raise PreferenceConfigError(
                 "A response is only a tool call, which this model's chat template does not render."
             )

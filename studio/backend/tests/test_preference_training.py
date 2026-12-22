@@ -384,6 +384,16 @@ def _template_with_object_arguments(call):  # Qwen
     return function["name"] + "".join(f"{k}={v}" for k, v in function["arguments"].items())
 
 
+class _MapTokenizer:
+    def apply_chat_template(self, turns, **kwargs):
+        calls = [call["function"] for turn in turns for call in turn.get("tool_calls") or []]
+        return "".join(f"{call['name']}{call['arguments']}" for call in calls)
+
+
+def _render_chosen(row, tokenizer):
+    return {"text": tokenizer.apply_chat_template(row["chosen"])}
+
+
 @pytest.mark.parametrize(
     "show, limit, expected",
     [
@@ -414,10 +424,111 @@ def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, ex
     with pref.tool_call_rendering(tokenizer, mapped):
         assert tokenizer.apply_chat_template(mapped[0]["chosen"]) == "Hm " + expected
         if show is None:
-            call_only = [dict(mapped[0]["chosen"][0], content = "")]
-            with pytest.raises(pref.PreferenceConfigError, match = "only a tool call"):
-                tokenizer.apply_chat_template(call_only)
+            # TRL 1.x hands a vision processor content parts instead of a string.
+            for empty in ("", [{"type": "text", "text": ""}]):
+                call_only = [dict(mapped[0]["chosen"][0], content = empty)]
+                with pytest.raises(pref.PreferenceConfigError, match = "only a tool call"):
+                    tokenizer.apply_chat_template(call_only)
     assert vars(tokenizer) == {}
+
+
+def test_call_ids_a_mistral_template_refuses_are_rewritten():
+    pref = _pref()
+
+    class Tokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            out = []
+            for turn in turns:
+                ids = [call.get("id") for call in turn.get("tool_calls") or []]
+                if turn["role"] == "tool":
+                    ids = [turn.get("tool_call_id")]
+                assert all(value and len(value) == 9 and value.isalnum() for value in ids)
+                names = [
+                    call["function"]["name"] + str(call["function"]["arguments"])
+                    for call in turn.get("tool_calls") or []
+                ]
+                out.append(f"{turn['role']}:{turn['content']}{names}{ids}")
+            return "|".join(out)
+
+    def call(name, call_id):
+        return {**_call(name, {"x": 1}), "id": call_id}
+
+    # One OpenAI id, one missing id, and results that name the first call and nothing.
+    prompt = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [call("f", "call_abc123XYZ"), call("g", None)],
+        },
+        {"role": "tool", "content": "one", "tool_call_id": "call_abc123XYZ"},
+        {"role": "tool", "content": "two", "tool_call_id": None},
+        {"role": "user", "content": "more"},
+    ]
+    row = {
+        "prompt": prompt,
+        "chosen": [{"role": "assistant", "content": "a", "tool_calls": [call("f", "call_2")]}],
+        "rejected": [{"role": "assistant", "content": "b", "tool_calls": [call("g", "abcdef123")]}],
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = Tokenizer()
+    with pref.tool_call_rendering(tokenizer, mapped):
+        alone = tokenizer.apply_chat_template(mapped[0]["prompt"])
+        full = tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0]["rejected"])
+        tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0]["chosen"])
+    assert full.startswith(alone + "|") and full.endswith("['abcdef123']")
+    first, second = alone.split("|")[1].rsplit("[", 1)[1].strip("]").split(", ")
+    assert first != second
+    assert f"one[][{first}]" in alone and f"two[][{second}]" in alone
+
+
+def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from datasets.fingerprint import Hasher
+
+    pref = _pref()
+    reply = {"role": "assistant", "content": "ok"}
+    path = tmp_path / "rows.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "prompt": f"q{i}",
+                    "chosen": [{**reply, "tool_calls": [_call("f", {"x": i})]}],
+                    "rejected": [{**reply, "tool_calls": [_call("g", {"x": i})]}],
+                }
+            )
+            + "\n"
+            for i in range(4)
+        ),
+        encoding = "utf-8",
+    )
+    ds = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    mapped = pref.build_preference_dataset(ds, "dpo")[0]
+    tokenizer = _MapTokenizer()
+    plain = Hasher.hash(tokenizer)
+
+    def render(num_proc = None):
+        return mapped.map(
+            _render_chosen,
+            fn_kwargs = {"tokenizer": tokenizer},
+            num_proc = num_proc,
+            load_from_cache_file = False,
+        )
+
+    with pytest.raises(RuntimeError, match = "constructor"):
+        with pref.tool_call_rendering(tokenizer, mapped):
+            wrapped = Hasher.hash(tokenizer)
+            one, two = render(), render(num_proc = 2)
+            raise RuntimeError("constructor")
+    assert one["text"][:] == two["text"][:] == [f"f{{'x': {i}}}" for i in range(4)]
+    assert one._fingerprint == two._fingerprint
+    # A cache written without the calls is never reused, and the next run hashes the same.
+    assert wrapped != plain == Hasher.hash(tokenizer)
+    with pref.tool_call_rendering(tokenizer, mapped):
+        assert Hasher.hash(tokenizer) == wrapped
 
 
 @pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
