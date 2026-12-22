@@ -280,6 +280,9 @@ def _native_path_log_spellings(path: str) -> tuple[str, ...]:
 
 
 def redact_native_paths(value: str) -> str:
+    # Read without the lock: the list never shrinks to empty.
+    if not _NATIVE_PATH_REDACTIONS:
+        return value
     with _REDACTION_LOCK:
         paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
     redacted = value
