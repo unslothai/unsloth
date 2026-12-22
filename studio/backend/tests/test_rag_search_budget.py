@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core.inference import tools  # noqa: E402
 from core.inference.safetensors_agentic import run_safetensors_tool_loop  # noqa: E402
+from core.inference.tool_loop_controller import RagSearchProgress  # noqa: E402
 from test_llama_cpp_tool_loop import (  # noqa: E402
     _backend_and_payloads,
     _done,
@@ -146,3 +147,9 @@ def test_searches_that_find_nothing_new_are_nudged_not_refused(
 def test_a_new_passage_clears_the_nudge(monkeypatch, run):
     _, results, _ = _search(monkeypatch, run, lambda n: 0 if n < 4 else 1)
     assert [i for i, result in enumerate(results) if NUDGE in result] == [3, 7]
+
+
+@pytest.mark.parametrize("tail", ["[1]", '["a.pdf"]', '[{"text": 5}]', '[{"chunkId": [1]}]'])
+def test_a_quoted_message_that_looks_like_a_source_map_is_left_alone(tail):
+    result = f"[1.1.0 user] What does this log mean?{tools.RAG_SOURCES_SENTINEL}{tail}"
+    assert RagSearchProgress().annotate("search_conversation", result) == result
