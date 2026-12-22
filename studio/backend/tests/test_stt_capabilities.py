@@ -94,7 +94,7 @@ def test_other_engines_and_unknown_models_are_plain_text(
         "accent_hint": expected_engine == "mtmd",
         "aligner": None,
         "cpu_only": False,
-        "max_seconds": 4 * 3600,
+        "max_seconds": 4 * 3600 if expected_engine else 30 * 60,
     }
 
 
