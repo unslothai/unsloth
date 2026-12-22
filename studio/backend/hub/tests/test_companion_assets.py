@@ -606,7 +606,10 @@ def test_a_vae_only_prequant_fetch_is_not_a_dependent(monkeypatch):
     assert impact["blocked_by"] == [gguf]
 
 
-def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypatch):
+@pytest.mark.parametrize(
+    "denoiser", ["Qwen-Image-2.1-FP8.safetensors", "Qwen-Image-2.1-INT8-ConvRot.safetensors"]
+)
+def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypatch, denoiser):
     """The base stays out of Free up space, yet its own delete is not refused by the hosted repo."""
     prequant = "unsloth/Qwen-Image-2.1-FP8"
     base = "Qwen/Qwen-Image-2.1"
@@ -615,7 +618,7 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
         _repo(
             prequant,
             [
-                ("Qwen-Image-2.1-FP8.safetensors", 7_120_000_000),
+                (denoiser, 7_120_000_000),
                 ("vae/qwen_image_2.1_vae_bf16.safetensors", 680_000_000),
             ],
         ),
@@ -628,6 +631,51 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
     assert impact["blocked_by"] == []
     assert [row["repo_id"] for row in impact["freeable_companions"]] == [prequant]
+
+
+def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
+    prequant = "unsloth/Qwen-Image-2.1-FP8"
+    base = "Qwen/Qwen-Image-2.1"
+    _install(
+        monkeypatch,
+        _repo(prequant, [("my-own.safetensors", 7_120_000_000)]),
+        _base_repo(base),
+    )
+    assert companion_cleanup.companion_dependents(base, ignore_repo_ids = [base]) == [prequant]
+
+
+def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
+    """A name the table misses reads as a user's checkpoint. Switches off: a cached file outlives its switch."""
+    from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
+
+    monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
+    monkeypatch.delenv("UNSLOTH_PREQUANT_SAFETENSORS_TWINS", raising = False)
+    requested = set()
+    for convrot in (None, "1", "0"):
+        if convrot is None:
+            monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CONVROT", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CONVROT", convrot)
+        for _registry, fam in companion_assets._family_tables():
+            bases = [None, fam.base_repo, *(getattr(fam, "named_variant_bases", ()) or ())]
+            bases += [row[0] for row in getattr(fam, "prequant_variant_repos", ()) or ()]
+            rows = getattr(fam, "prequant_filenames", ()) or ()
+            tasks = [None, *(row[1] for row in rows if len(row) == 3)]
+            for scheme in ("int8", "fp8", "nvfp4", "mxfp8"):
+                for base in bases:
+                    for task in tasks:
+                        source = resolve_prequant_source(fam, scheme, base_repo = base, task = task)
+                        if source is None or source.kind != "repo":
+                            continue
+                        for name in candidate_filenames_of(source):
+                            requested.add((scheme, source.location.lower(), name.lower()))
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CONVROT", "0")
+    monkeypatch.setenv("UNSLOTH_PREQUANT_SAFETENSORS_TWINS", "0")
+    table = companion_assets._hosted_component_table()
+    listed = {row for row in requested if row[1] in table}
+    assert {scheme for scheme, _repo_id, _name in listed} >= {"int8", "fp8", "nvfp4"}
+    assert sorted(row for row in listed if row[2] not in table[row[1]]) == []
 
 
 def test_a_pre_cast_encoder_fetch_is_not_a_dependent(monkeypatch):
