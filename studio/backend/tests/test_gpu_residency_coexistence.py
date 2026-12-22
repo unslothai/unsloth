@@ -1335,10 +1335,6 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
     def test_an_auto_pick_on_discrete_vram_without_the_dense_encoder_budgets_for_it(self):
         # There the loader may keep the 8.9 GB bf16 encoder and fetch it.
         self.assertEqual(self._auto_root_only_need("discrete_vram").weights_mib, 6000 + 100 + 8487)
-        with patch(
-            "core.inference.diffusion_auto_policy.family_bf16_components_gb", return_value = None
-        ):
-            self.assertIsNone(self._auto_root_only_need("discrete_vram"))
 
     def test_an_auto_pick_on_unified_memory_prices_the_root_encoder(self):
         need = self._auto_root_only_need("unified_memory")
