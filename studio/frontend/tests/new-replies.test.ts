@@ -5,14 +5,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  markRead,
-  newReplyCount,
-} from "../src/components/assistant-ui/new-replies.ts";
+  isAutomaticRunStart,
+  markAutomaticRunStart,
+} from "../src/components/assistant-ui/automatic-run-start.ts";
 import {
-  isQueuedRunStart,
-  markQueuedRunStart,
-} from "../src/components/assistant-ui/queued-run-start.ts";
+  type ReadMark,
+  markRead,
+  newReplies,
+} from "../src/components/assistant-ui/new-replies.ts";
 
+const newReplyCount = (
+  mark: ReadMark,
+  messages: Parameters<typeof newReplies>[1],
+) => newReplies(mark, messages).length;
 const text = (value: string) => ({ type: "text", text: value });
 const thinking = { type: "reasoning", text: "hm" };
 const search = { type: "tool-call", toolName: "web_search", result: "ok" };
@@ -129,13 +134,28 @@ test("switching to an older branch adds no new replies", () => {
   assert.equal(newReplyCount(mark, branch), 0);
 });
 
-test("a queued prompt marks its run start, unless steering cancelled the reply before it", async () => {
-  markQueuedRunStart("steered", {
-    status: { type: "incomplete", reason: "cancelled" },
-  });
-  assert.equal(isQueuedRunStart("steered"), false);
-  markQueuedRunStart("queued", { status: { type: "complete" } });
-  assert.equal(isQueuedRunStart("queued"), true);
+test("a cut reply that continues under a new id is not new", () => {
+  const mark = markRead("t", [user("u1"), reply("a1", [text("Once")])], 200);
+  const continued = reply("a1b", [text("Once upon a time")], 210);
+  assert.equal(newReplyCount(mark, [user("u1"), continued]), 0);
+});
+
+test("a reply scrolled into view stops counting, the ones after it do not", () => {
+  const mark = markRead("t", [user("u1")], 200);
+  const messages = [
+    user("u1"),
+    reply("a1", [text("One")], 210, "complete"),
+    user("u2", 220),
+    reply("a2", [text("Two")], 220, "complete"),
+  ];
+  assert.deepEqual(newReplies(mark, messages), [3, 1]);
+  const seen = markRead("t", messages.slice(0, 2), mark.at);
+  assert.deepEqual(newReplies(seen, messages), [3]);
+});
+
+test("an automatic run is marked only while it starts", async () => {
+  markAutomaticRunStart("t");
+  assert.equal(isAutomaticRunStart("t"), true);
   await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(isQueuedRunStart("queued"), false);
+  assert.equal(isAutomaticRunStart("t"), false);
 });

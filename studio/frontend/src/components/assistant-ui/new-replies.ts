@@ -19,66 +19,72 @@ interface ReplyMessage {
 export interface ReadMark {
   readonly threadId: string;
   readonly at: number;
+  readonly lastIndex: number;
   readonly lastId: string | undefined;
   readonly lastAnswers: number;
 }
 
-export function answerCount(message: ReplyMessage): number {
-  let answers = 0;
+export function answerStarts(message: ReplyMessage): number[] {
+  const starts: number[] = [];
   let inAnswer = false;
-  for (const part of message.content) {
+  message.content.forEach((part, index) => {
     if (part.type === "reasoning" || part.type === "tool-call") {
       inAnswer = false;
-      if (part.toolName === ASK_USER_TOOL_NAME && part.result !== undefined)
-        answers += 1;
+      if (part.toolName === ASK_USER_TOOL_NAME && part.result !== undefined) {
+        starts.push(index);
+      }
     } else if (
       !inAnswer &&
       (part.type === "image" ||
         (part.type === "text" && /\S/.test(part.text ?? "")))
     ) {
       inAnswer = true;
-      answers += 1;
+      starts.push(index);
     }
-  }
+  });
   if (
-    answers === 0 &&
+    starts.length === 0 &&
     message.content.length > 0 &&
     message.status?.type === "complete"
-  )
-    return 1;
-  return answers;
+  ) {
+    starts.push(message.content.length - 1);
+  }
+  return starts;
 }
 
 export function markRead(
   threadId: string,
   messages: readonly ReplyMessage[],
-  now = Date.now(),
+  at = Date.now(),
 ): ReadMark {
   const last = messages.at(-1);
   return {
     threadId,
-    at: now,
+    at,
+    lastIndex: messages.length - 1,
     lastId: last?.id,
-    lastAnswers: last?.role === "assistant" ? answerCount(last) : 0,
+    lastAnswers: last?.role === "assistant" ? answerStarts(last).length : 0,
   };
 }
 
-export function newReplyCount(
+export function newReplies(
   mark: ReadMark,
   messages: readonly ReplyMessage[],
-): number {
-  let count = 0;
+): number[] {
+  const found: number[] = [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    const marked = message.id === mark.lastId;
+    // By index too: continuing a cut reply replaces it under a new id.
+    const marked = message.id === mark.lastId || i === mark.lastIndex;
     // Older than the mark: a branch switch, not a new reply.
     if (!marked && (message.createdAt?.getTime() ?? 0) < mark.at) break;
     if (
       message.role === "assistant" &&
-      answerCount(message) > (marked ? mark.lastAnswers : 0)
-    )
-      count += 1;
+      answerStarts(message).length > (marked ? mark.lastAnswers : 0)
+    ) {
+      found.push(i);
+    }
     if (marked) break;
   }
-  return count;
+  return found;
 }

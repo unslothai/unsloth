@@ -132,11 +132,27 @@ test("turning auto-scroll on mid-run releases a park", () => {
   assert.match(HOOK, /unsubscribePreferences\(\);/);
 });
 
-test("a queued prompt sent behind a reply leaves a reader who scrolled up in place", () => {
+test("a run Studio starts by itself leaves a reader who scrolled up in place", () => {
   const at = HOOK.indexOf('useAuiEvent("thread.runStart"');
   const runStart = HOOK.slice(at, HOOK.indexOf("\n  });", at));
   assert.match(
     runStart,
-    /if \(\s*userDetachedRef\.current &&\s*!parkedRef\.current &&\s*isQueuedRunStart\([^;]*\{[^}]*return;\s*\}[\s\S]*pinToBottom\("instant"\);/,
+    /if \(\s*userDetachedRef\.current &&\s*!parkedRef\.current &&\s*isAutomaticRunStart\([^;]*\{[^}]*return;\s*\}[\s\S]*pinToBottom\("instant"\);/,
+  );
+});
+
+test("queued prompts, auto-continue and group speakers count as started by Studio", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(
+    thread,
+    /if \(queuedMidReply && !steered\) markAutomaticRunStart\(state\.id\);\s*const appendResult = thread\.append\(/,
+  );
+  assert.match(
+    thread,
+    /recordAutoContinue\(parentId\);\s*markAutomaticRunStart\([\s\S]*?startContinuation\(\)/,
+  );
+  assert.match(
+    readSrc("features/characters/chat/group-round-controller.tsx"),
+    /markAutomaticRunStart\([^;]*;\s*ask\(next, name\);/,
   );
 });

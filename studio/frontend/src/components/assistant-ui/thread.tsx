@@ -202,7 +202,7 @@ import {
   withAttachmentOriginal,
   priorPassTiming,
 } from "@/features/chat";
-import { markQueuedRunStart } from "@/components/assistant-ui/queued-run-start";
+import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
 import { ThreadScrollToBottom } from "@/components/assistant-ui/thread-scroll-to-bottom";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import {
@@ -5175,9 +5175,11 @@ const Composer: FC<{
           ) {
             return;
           }
-          if (queuedMidReply) {
-            markQueuedRunStart(state.id, thread.getState().messages.at(-1));
-          }
+          const replied = thread.getState().messages.at(-1)?.status;
+          // Steering cancels the reply first, and should still scroll down.
+          const steered =
+            replied?.type === "incomplete" && replied.reason === "cancelled";
+          if (queuedMidReply && !steered) markAutomaticRunStart(state.id);
           const appendResult = thread.append(
             queuedPromptMessage(readyPrompt),
           ) as unknown;
@@ -8905,6 +8907,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
         holdAutoContinueRun(messageId, runThreadId);
         // Started even if unmounted, and recorded BEFORE the run so an empty round spends its budget.
         recordAutoContinue(parentId);
+        markAutomaticRunStart(aui.threadListItem().getState().id);
         // The run's own promise is what ends the hold if this preflight is stopped.
         watchAutoContinueRun(messageId, runThreadId, startContinuation());
         return;

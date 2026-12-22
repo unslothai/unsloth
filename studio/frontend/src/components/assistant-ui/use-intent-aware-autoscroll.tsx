@@ -4,7 +4,7 @@
 "use client";
 
 import { ROW_DISTANT_ATTRIBUTE } from "@/components/assistant-ui/distant-rows";
-import { isQueuedRunStart } from "@/components/assistant-ui/queued-run-start";
+import { isAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useAui, useAuiEvent } from "@assistant-ui/react";
 import {
@@ -749,7 +749,7 @@ export function useIntentAwareAutoScroll(): {
     if (
       userDetachedRef.current &&
       !parkedRef.current &&
-      isQueuedRunStart(aui.threadListItem().getState().id)
+      isAutomaticRunStart(aui.threadListItem().getState().id)
     ) {
       runStartedHereRef.current = false;
       return;

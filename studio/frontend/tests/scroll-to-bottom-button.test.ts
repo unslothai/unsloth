@@ -59,7 +59,7 @@ test("the button never selects the message list, so a streamed token does not re
   for (const selector of selectors) {
     assert.match(
       selector,
-      /isRunning|newReplyCount\(|threadListItem\.(id|remoteId)/,
+      /isRunning|newReplies\(|threadListItem\.(id|remoteId)/,
     );
   }
 });
