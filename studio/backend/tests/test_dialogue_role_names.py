@@ -166,6 +166,20 @@ def test_embedded_images_stay_on_disk(first):
     assert (rows[0]["conversations"][0]["content"][0]["image"] is None) == (first == "text")
 
 
+def test_columns_a_saved_dataset_hides_stay_hidden():
+    dataset = _vision_rows(["human", "gpt"], "image path in part, conversations")
+    dataset = dataset.add_column("messages", [[{"role": "human", "content": "draft"}]])
+    result = format_and_template_dataset(
+        dataset.with_format(columns = ["conversations"]),
+        model_name = "vlm",
+        tokenizer = None,
+        is_vlm = True,
+    )
+    (row,) = result["dataset"]
+    assert list(row) == ["conversations"]
+    assert [turn["role"] for turn in row["conversations"]] == _CHAT
+
+
 def test_each_conversation_is_read_on_its_own():
     chats = [["input", "output"], ["user", "assistant", "output"], ["Narrator", "input"], []]
     dataset = Dataset.from_dict(

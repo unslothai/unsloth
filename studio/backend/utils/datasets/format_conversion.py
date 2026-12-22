@@ -311,7 +311,9 @@ def name_vision_turns(rows):
             features = getattr(rows, "features", None),
         )
     # Renamed as rows are read: a list would hold every image, and map would encode them again.
-    return rows.with_transform(functools.partial(_rename_vision_batch, column))
+    # Only the columns already shown: a saved dataset can hide some.
+    rename = functools.partial(_rename_vision_batch, column)
+    return rows.with_transform(rename, columns = list(first))
 
 
 _SOURCE_COLUMN = "__unsloth_source_row"
