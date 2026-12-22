@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    OAUTH_FLOW_WEB,
     REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
@@ -115,7 +116,6 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
-    oauth_sign_in_state,
     oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
@@ -15752,6 +15752,10 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
             await asyncio.to_thread(ensure_runtime)
         if hosted_blender.is_server(server):
             return hosted_blender.tools()
+    oauth = oauth_client_kwargs(server)
+    if server.get("use_oauth") and _MCP_ALLOW_DISABLED.get():
+        # Nobody is there to sign in during a scheduled run: this flow refuses instead of opening a window.
+        oauth["oauth_flow"] = OAUTH_FLOW_WEB
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
@@ -15759,7 +15763,7 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
             server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
         ),
         use_oauth = bool(server.get("use_oauth")),
-        **oauth_client_kwargs(server),
+        **oauth,
     )
 
 
@@ -15806,13 +15810,6 @@ async def _refresh_mcp_tools(server: dict) -> None:
     await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
-async def _mcp_signed_in(server: dict) -> bool:
-    if not server.get("use_oauth"):
-        return True
-    state = await oauth_sign_in_state(server["url"], **oauth_client_kwargs(server))
-    return state == "signed_in"
-
-
 async def get_enabled_mcp_tools(
     include_stdio: bool = True, server_ids: set[str] | None = None
 ) -> list[dict]:
@@ -15826,14 +15823,8 @@ async def get_enabled_mcp_tools(
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
-    # A scheduled run fails without its apps, so it also tries one that just failed or listed nothing, unless
-    # that waits on a sign-in.
+    # A scheduled run fails without its apps, so it also tries one that just failed or listed nothing.
     scheduled = _MCP_ALLOW_DISABLED.get()
-    retried = {
-        s["id"]
-        for s in servers
-        if scheduled and not _mcp_offers_tools(s) and await _mcp_signed_in(s)
-    }
     uncached = [
         s
         for s in servers
@@ -15841,7 +15832,7 @@ async def get_enabled_mcp_tools(
         or (
             (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
             if hosted_blender.is_server(s) or hosted_runtime(s)
-            else s["id"] in retried or needs_discovery(s["id"])
+            else needs_discovery(s["id"]) or (scheduled and not _mcp_offers_tools(s))
         )
     ]
     if uncached:
@@ -15864,7 +15855,9 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
+                # A chat can still ask for the sign-in that a scheduled run refused.
+                if not (scheduled and sign_in_required(payload)):
+                    record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])

@@ -8,7 +8,6 @@ import json
 import sqlite3
 import sys
 import threading
-from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1795,23 +1794,19 @@ def test_a_run_fails_when_one_selected_mcp_server_has_no_tools(monkeypatch, sele
         mcp_client.invalidate_tool_cache()
 
 
-@pytest.mark.parametrize(
-    "use_oauth, state, tried",
-    [(False, "signed_out", True), (True, "signed_in", True), (True, "signed_out", False)],
-)
-def test_a_run_tries_an_mcp_server_that_failed_a_moment_ago(monkeypatch, use_oauth, state, tried):
+@pytest.mark.parametrize("use_oauth", [False, True])
+def test_a_run_tries_an_mcp_server_that_failed_a_moment_ago(monkeypatch, use_oauth):
     from core.inference import mcp_client, tools
     from storage import mcp_servers_db
 
-    async def recovered(**kwargs):
-        return [{"name": "lookup"}]
+    flows = []
 
-    async def sign_in_state(url, **oauth):
-        return state
+    async def recovered(oauth_flow = None, **kwargs):
+        flows.append(oauth_flow)
+        return [{"name": "lookup"}]
 
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
     monkeypatch.setattr(tools, "list_tools_async", recovered)
-    monkeypatch.setattr(tools, "oauth_sign_in_state", sign_in_state)
     mcp_servers_db.create_server(
         "search", "Search", "https://search.example/mcp", use_oauth = use_oauth
     )
@@ -1827,9 +1822,35 @@ def test_a_run_tries_an_mcp_server_that_failed_a_moment_ago(monkeypatch, use_oau
         return completion("Done.")
 
     try:
-        # Without a saved login a probe would open a sign-in window and wait for it.
-        with nullcontext() if tried else pytest.raises(RunFailed, match = "'Search'"):
-            generate(monkeypatch, producer, task = make_task(mcpServerIds = ["search"]))
+        generate(monkeypatch, producer, task = make_task(mcpServerIds = ["search"]))
+        # The web flow refuses a sign-in; the local one would open a window and wait. Chats keep theirs.
+        assert flows == ["web" if use_oauth else None]
+        mcp_client.invalidate_tool_cache()
+        asyncio.run(tools.get_enabled_mcp_tools())
+        assert flows[1:] == [None]
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_never_opens_a_sign_in_window_nor_keeps_a_chat_from_it():
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    mcp_servers_db.create_server("search", "Search", "http://127.0.0.1:9/mcp", use_oauth = True)
+    refused = []
+
+    async def run():
+        tools.set_mcp_server_scope(["search"], allow_disabled = True)
+        try:
+            await tools._discover_mcp_tools(mcp_servers_db.get_server("search"))
+        except Exception as exc:
+            refused.append(mcp_client.sign_in_required(exc))
+        return await tools.get_enabled_mcp_tools()
+
+    try:
+        assert asyncio.run(asyncio.wait_for(run(), 20)) == []
+        assert refused and refused[0]
+        assert mcp_client.needs_discovery("search")
     finally:
         mcp_client.invalidate_tool_cache()
 
