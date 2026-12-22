@@ -629,7 +629,7 @@ def _open_h3_cache(cfg, on_event):
 
 
 def _hdr_key(path) -> tuple[str, ...]:
-    """Empty for SDR clips, so those entries stay valid; HDR clips were cached flat before the conversion."""
+    """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
     import av
 
     from core.inference.video_color import hdr_transfer

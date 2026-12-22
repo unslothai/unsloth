@@ -11,10 +11,9 @@ DECODE_BT709_ENV = "UNSLOTH_VIDEO_DECODE_BT709"
 # BT.709, unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
 _MATRICES = (1, 2, 5, 6, 7, 9, 10)
 _RANGE_JPEG = 2
-# "0" leaves HLG and PQ clips in their coded values, which look flat and grey as SDR.
 HDR_TO_SDR_ENV = "UNSLOTH_VIDEO_HDR_TO_SDR"
 _PQ, _HLG = 16, 18
-_PEAK = 1000 / 203  # peak over reference white, in nits
+_PEAK = 1000 / 203
 
 
 def tagged_rgb_kwargs(frame: Any) -> dict:
@@ -51,8 +50,7 @@ def _hdr_table(transfer: int) -> Any:
     if transfer == _HLG:  # the BT.2100 system gamma at 1000 nits
         luma = rgb @ [0.2627, 0.6780, 0.0593]
         rgb *= np.maximum(luma / _PEAK, 1e-9)[..., None] ** 0.2
-    # Reference White Tone Mapping (SMPTE ST 2094-50 annex C) for a 1000 nit clip on an SDR screen, as Chrome draws
-    # HDR video: half light up to reference white, then a smooth shoulder that reaches white at the peak.
+    # Reference White Tone Mapping (SMPTE ST 2094-50 annex C), as Chrome draws HDR video
     peak = rgb.max(-1, keepdims = True)
     t = np.sqrt(1.69 + 4 * (_PEAK - 2.3) * np.maximum(peak - 1, 0)) - 1.3
     t = np.minimum(t / (2 * (_PEAK - 2.3)), 1)
@@ -72,7 +70,6 @@ def _hdr_table(transfer: int) -> Any:
 
 
 def hdr_transfer(stream: Any) -> int:
-    """The HLG or PQ tag of a clip whose frames ``sdr_image`` converts, else 0."""
     if os.environ.get(HDR_TO_SDR_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     try:
@@ -80,12 +77,11 @@ def hdr_transfer(stream: Any) -> int:
         transfer, primaries = int(context.color_trc), int(context.color_primaries)
     except (AttributeError, TypeError, ValueError):
         return 0
-    # BT.2020 or untagged primaries
     return transfer if transfer in (_PQ, _HLG) and primaries in (2, 9) and _can_convert() else 0
 
 
 def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
-    """A filter graph that already holds the table: (graph, frame input, output). Keep all three referenced."""
+    """Returns (graph, frame input, output); keep all three referenced."""
     from fractions import Fraction
 
     import av
@@ -109,7 +105,6 @@ def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
 
 @functools.lru_cache(maxsize = 1)
 def _can_convert() -> bool:
-    """False on an FFmpeg build without a usable haldclut: HDR clips then keep their coded values."""
     try:
         _hdr_graph(_HLG, 16, 16)
     except Exception:  # noqa: BLE001 -- PyAV's error type for a missing filter or option varies
@@ -117,12 +112,11 @@ def _can_convert() -> bool:
     return True
 
 
-_idle_graph: dict = {}  # the last graph used, for the next frame of the clip
-_IDLE_MAX_PIXELS = 1920 * 1088  # a graph holds on to its last frames
+_idle_graph: dict = {}
+_IDLE_MAX_PIXELS = 1920 * 1088
 
 
 def sdr_image(image: Any, stream: Any) -> Any:
-    """An RGB frame of an HLG or PQ clip as SDR; any other clip's frame is returned as is. Cheapest after a downscale."""
     transfer = hdr_transfer(stream)
     if not transfer:
         return image

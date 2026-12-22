@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HLG and PQ phone clips are read as SDR, in the colours Chrome shows for them."""
-
 from __future__ import annotations
 
 import functools
@@ -23,7 +21,7 @@ from core.inference.video_cosmos3 import decode_continuation_clip  # noqa: E402
 from core.rag.media import _video_items  # noqa: E402
 
 HLG, PQ = 18, 16
-# BT.2020 light in nits -> what Chrome 156 draws on a canvas for a 10-bit VP9 clip of it (HLG, PQ)
+# light in nits -> what Chrome 156 draws for a 10-bit VP9 clip of it (HLG, PQ)
 _CHART = (
     ((43.8, 43.8, 43.8), (92, 92, 92), (92, 92, 92)),
     ((203, 203, 203), (187, 187, 187), (187, 187, 187)),
@@ -152,7 +150,6 @@ def test_every_other_clip_keeps_its_pixels(tmp_path, monkeypatch, reader, transf
 
 
 def test_cached_training_latents_follow_the_conversion(tmp_path, monkeypatch):
-    """An HDR clip cached flat is encoded again; entries of SDR clips stay valid."""
     from core.training.diffusion_h3_trainer import _h3_clip_key
     from core.training.diffusion_train_extras import PersistentConditioningCache
 
