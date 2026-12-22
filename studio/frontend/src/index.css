@@ -4761,7 +4761,6 @@ html[data-chat-font] .aui-root {
 		flex-shrink: 0;
 		margin: calc(3px * var(--pick-s)) calc(10px * var(--pick-s));
 	}
-	/* Out to the card's edge, so the floating thumb runs beside the rows, not over them. */
 	.workspace-picker-scroll {
 		position: relative;
 		display: flex;

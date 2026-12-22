@@ -158,7 +158,6 @@ function useFolderChanges(
   return state?.projectId === projectId ? state : null;
 }
 
-/** Mounts what it holds once it is near the view, so opening every file stays quick. */
 function WhenNear({
   height,
   children,
@@ -181,7 +180,6 @@ function WhenNear({
 
 const HOLD_MS = 1200;
 
-/** Scrolls to a file and stays there while the diffs around it load, until the reader scrolls. */
 function holdInView(list: HTMLElement, path: string): void {
   const until = performance.now() + HOLD_MS;
   const stop = new AbortController();

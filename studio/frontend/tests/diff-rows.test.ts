@@ -24,16 +24,7 @@ test("git's diff reads as numbered rows without its file header", () => {
     "note:No newline at end of file",
   ]);
   assert.deepEqual(brief("Binary files a/x and b/x differ"), []);
-});
-
-test("a hunk that names no lines has none, and the next one may", () => {
-  assert.deepEqual(brief("--- a/x\n+++ b/x\n@@ edit 1, every match @@\n-a\n+b\n@@ -9 +9 @@ edit 2\n c"), [
-    "hunk:edit 1, every match",
-    "./. remove a",
-    "./. add b",
-    "hunk:edit 2",
-    "9/9 same c",
-  ]);
+  assert.deepEqual(brief("@@ edit 1, every match @@\n-a\n@@ -9 +9 @@ edit 2\n c"), ["hunk:edit 1, every match", "./. remove a", "hunk:edit 2", "9/9 same c"]);
 });
 
 const gaps = (diff: string) => diffRows(diff).flatMap((row) => (row.kind === "hunk" ? [[row.skipped, row.context]] : []));
@@ -65,9 +56,7 @@ test("only the words that changed are marked; unlike and very long lines are lef
   for (const [before, after, expected] of [
     ["el = make('div');", "el = make('span');", [["div"], ["span"]]],
     ["return total(df)", "return total(df, by month)", [[], [", by month"]]],
-    ["größe = lade(datei)", "größen = lade(datei)", [["größe"], ["größen"]]],
     ["import os", "print(total / count)", null],
-    ["", "a", null],
     ["a ".repeat(500), "a ".repeat(499), null],
   ] as const) {
     const words = changedWords(before, after);

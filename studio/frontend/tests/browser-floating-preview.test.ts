@@ -119,17 +119,13 @@ test("Escape puts a dragged or resized window back and saves nothing", () => {
   const release = floatSurface(surface as never);
   const before = placed();
   const escape = () => {
-    const key = { key: "Escape", preventDefault() {}, stopPropagation() {} };
-    for (const listener of [...(windowListeners.get("keydown") ?? [])]) listener(key as never);
+    for (const listener of [...(windowListeners.get("keydown") ?? [])]) listener({ key: "Escape", preventDefault() {}, stopPropagation() {} } as never);
   };
   for (const edge of ["move", "sw"] as const) {
     drag(edge, [950, 70], [600, 400], escape);
-    assert.deepEqual(placed(), before, edge);
-    assert.equal(attributes.has("data-floating-gesture"), false);
-    assert.equal(lastPressDragged(), true);
+    assert.deepEqual([placed(), attributes.has("data-floating-gesture"), lastPressDragged()], [before, false, true], edge);
   }
-  assert.equal(storage.has("unsloth_browser_floating_preview"), false);
-  assert.equal(windowListeners.get("keydown")?.size, 0);
+  assert.deepEqual([storage.has("unsloth_browser_floating_preview"), windowListeners.get("keydown")?.size], [false, 0]);
   release();
 });
 

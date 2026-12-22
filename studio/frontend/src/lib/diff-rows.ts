@@ -40,7 +40,6 @@ export function diffRows(diff: string): DiffRow[] {
       rows.push({
         kind: "hunk",
         text: hunk[3] || hunk[4] || "",
-        // unifiedDiff numbers its own hunks "edit 1"; that is no function.
         context: /^edit \d+$/.test(hunk[4] ?? "") ? "" : (hunk[4] ?? ""),
         before,
         after,
@@ -65,7 +64,6 @@ export function diffRows(diff: string): DiffRow[] {
   return rows;
 }
 
-/** The new file's lines, if the diff still fits them: only then can what it leaves out be shown. */
 export function sourceLines(
   rows: readonly DiffRow[],
   source: string | undefined,

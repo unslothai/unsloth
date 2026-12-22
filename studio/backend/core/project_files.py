@@ -153,10 +153,7 @@ def open_file(
     path: Optional[str],
     skip_names: frozenset = frozenset(),
 ) -> tuple[int, int]:
-    """A read-only descriptor and size for a regular file inside root, at any depth.
-
-    Same rules as the listing: no .git, no sensitive names, no link that leads out. The caller closes it.
-    """
+    """A read-only descriptor and size, under the listing's rules. The caller closes it."""
     parts = relative_parts(path)
     if not parts or (len(parts) == 1 and parts[0] in skip_names) or not os.path.isdir(root):
         raise ProjectPathError(path)
@@ -508,7 +505,7 @@ def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Op
 
 
 def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
-    """Line counts by path, and each renamed path's old one. A rename is "counts, NUL, old, NUL, new"."""
+    """Counts by path, and old path by new. A rename is "counts, NUL, old, NUL, new"."""
     counts, renames = {}, {}
     records = iter(numstat.split(b"\0"))
     for record in records:
@@ -525,9 +522,7 @@ def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
 
 
 def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -> list[dict]:
-    """The list as the diffs show it: git status can pair files its diff against the commit does not."""
     for new in [new for new, old in renames.items() if not _shows_rename(root, old)]:
-        # Its diff is the whole file, so the rename's few changed lines are not its counts.
         counts.pop(new, None)
         del renames[new]
     listed = {c["path"] for c in changes}
@@ -550,7 +545,7 @@ def _shows_rename(
     old: str,
     skip_names: frozenset = frozenset(),
 ) -> bool:
-    """A hidden file's old name and lines stay hidden; a folder there now would match the files below it."""
+    """Not for a hidden old name, nor a folder there now, whose files the diff would match."""
     return not (
         old in skip_names
         or any(_hidden_name(part) for part in old.split("/"))
@@ -749,7 +744,6 @@ def git_file_diff(
     skip_names: frozenset = frozenset(),
     scope: str = "uncommitted",
 ) -> dict:
-    """One changed file's diff. Same path rules as the listing."""
     parts = relative_parts(path)
     root = os.path.realpath(root)
     git = shutil.which("git")

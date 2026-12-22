@@ -229,7 +229,6 @@ function Detail({ item }: { item: Item }) {
     const read = () => setDetail(item.detail?.() ?? null);
     read();
     if (item.state !== "running") return;
-    // A running call's arguments may still be streaming in.
     const timer = window.setInterval(read, DETAIL_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [item]);

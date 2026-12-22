@@ -1171,7 +1171,6 @@ export function FilesProjectBridge() {
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
     if (!projectId) return;
-    // Files and the branch also change outside the app, so coming back to it reads them again.
     window.addEventListener("focus", rereadProject);
     return () => window.removeEventListener("focus", rereadProject);
   }, [projectId]);
@@ -1335,8 +1334,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : // Unsloth's menu surface around the sidebar's sections and rows.
-              "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
+            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
         )}
         style={
           filesPage

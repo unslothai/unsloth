@@ -78,7 +78,6 @@ const ERROR_PREFIXES = [
   "No query provided",
 ];
 
-// How the run tools in studio/backend/core/inference/tools.py report a bad exit and a timeout.
 const RUN_FAILED = /^Exit code -?\d+:|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
 const RUN_TOOLS = new Set(["python", "code_execution", "terminal"]);
 
@@ -424,7 +423,6 @@ export function researchState(status: string): ActivityState {
   return status === "failed" ? "failed" : "running";
 }
 
-/** An approved deep_research call stays in its reply beside the run it started: the run's row covers it. */
 export function withoutResearchCall<
   T extends Pick<ToolActivity, "kind" | "state" | "messageId">,
 >(items: readonly T[], runMessageId: string | null | undefined): T[] {

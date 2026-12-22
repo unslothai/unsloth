@@ -323,11 +323,11 @@ test("scripted editing cannot claim typing but keyboard editors and paste can", 
 
 test("the latest three loading pages stay live, so switching tabs doesn't stop a download", () => {
   const ids = openTabs(["1", "2", "3", "4", "5", "6"].map((name) => `https://${name}.example/`));
-  const live = () => ids.map((id) => liveTabIds(ids, tabs(), ids[5]).has(id));
-  for (const id of ids.slice(0, 5)) useBrowserStore.getState().updateTab(id, { loading: true });
-  assert.deepEqual(live(), [false, true, true, true, true, true]);
-  for (const id of ids) useBrowserStore.getState().updateTab(id, { loading: false });
-  assert.deepEqual(live(), [false, false, false, false, true, true]);
+  const live = (loading: boolean) => {
+    for (const id of ids.slice(0, 5)) useBrowserStore.getState().updateTab(id, { loading });
+    return ids.map((id) => Number(liveTabIds(ids, tabs(), ids[5]).has(id))).join("");
+  };
+  assert.deepEqual([live(true), live(false)], ["011111", "000011"]);
   useBrowserStore.getState().updateTab(ids[0], { loading: true });
   assert.ok(visit(ids).includes(ids[0]));
 });

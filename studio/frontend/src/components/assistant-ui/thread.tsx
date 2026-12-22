@@ -4583,7 +4583,6 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      // A side chat's composer outlives its view, so remounting the view keeps the text it holds.
       if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }

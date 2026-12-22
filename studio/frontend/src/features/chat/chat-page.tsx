@@ -5516,7 +5516,6 @@ export function ChatPage({
       (projectOverview &&
         projectBrowserBaseline !== null &&
         browserOpenSequence > projectBrowserBaseline));
-  // One instance only: the button registers the panel's shortcuts.
   const panelToggle =
     view.mode === "single" || view.mode === "project" ? (
       <BrowserToggleButton
