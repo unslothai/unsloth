@@ -8,8 +8,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -50,7 +50,7 @@ export function KeyRevealCard({
       setSaving(false);
     }
   };
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1800);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Preselected so Ctrl+C works where the copy button cannot.
@@ -59,12 +59,7 @@ export function KeyRevealCard({
   }, []);
 
   const handleCopy = async () => {
-    if (await copyToClipboard(rawKey)) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } else {
-      selectToken(inputRef.current);
-    }
+    if (!(await copy(rawKey))) selectToken(inputRef.current);
   };
 
   return (

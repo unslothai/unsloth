@@ -483,10 +483,10 @@ import { resolveGreeting } from "@/features/profile/greeting";
 import { usePublishedFrame } from "@/features/settings/hooks/use-published-frame";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { isTauri } from "@/lib/api-base";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { InternetGlyph } from "@/lib/internet-icon";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
 import { MicIcon } from "@/lib/mic-icon";
@@ -9627,26 +9627,16 @@ const RewindMessageButton: FC = () => {
 const CopyButton: FC = () => {
   const t = useT();
   const aui = useAui();
-  const [copied, setCopied] = useState(false);
-  const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
-  const handleCopy = async () => {
+  const handleCopy = () => {
     // getCopyText reads content only, and a long paste sits in an attachment.
     const pasted = attachmentsPastedText(aui.message().getState().attachments);
     // Strip image tokens or the clipboard gets `[[img:0123456789ab]]` where the picture was.
     const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
       .filter((part) => part.length > 0)
       .join("\n\n");
-    if (await copyToClipboard(text)) {
-      setCopied(true);
-      if (resetTimeoutRef.current) {
-        clearTimeout(resetTimeoutRef.current);
-      }
-      resetTimeoutRef.current = setTimeout(() => {
-        setCopied(false);
-        resetTimeoutRef.current = null;
-      }, COPY_RESET_MS);
-    }
+    void copy(text);
   };
 
   return (

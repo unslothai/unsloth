@@ -16,9 +16,9 @@ import type {
 } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -1406,20 +1406,12 @@ function IconButton({
 }
 
 function CopySummaryButton({ build }: { build: () => string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   return (
     <IconButton
       label={copied ? "Copied" : "Copy summary"}
       icon={copied ? Tick02Icon : Copy01Icon}
-      onClick={() => {
-        void copyToClipboard(build()).then((ok) => {
-          if (!ok) {
-            return;
-          }
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
+      onClick={() => void copy(build())}
     />
   );
 }
