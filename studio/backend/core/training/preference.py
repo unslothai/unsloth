@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Optional
 
-from .grpo import _content_text, _finite, _message_text, _row_system_prompt
+from .grpo import _content_text, _finite, _messages, _reasoning_message_features, _row_system_prompt
 
 METHODS = ("dpo", "orpo", "kto")
 METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
@@ -91,24 +91,6 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
 
 
 # ---------------------------------------------------------------- rows
-
-
-def _messages(value: Any) -> Optional[list[dict]]:
-    """Normalize roles and content, retaining the assistant reasoning used by chat templates."""
-    if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
-        return None
-    out = []
-    for m in value:
-        role = str(m.get("role") or m.get("from") or "user").strip().lower()
-        role = {"human": "user", "gpt": "assistant"}.get(role, role)
-        message = {"role": role, "content": _message_text(m)}
-        # Preference pairs can differ only in their reasoning. Let the model's
-        # chat template decide how to render it, including the thinking tags.
-        reasoning = m.get("reasoning_content")
-        if role == "assistant" and isinstance(reasoning, str) and reasoning:
-            message["reasoning_content"] = reasoning
-        out.append(message)
-    return out
 
 
 def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
@@ -235,28 +217,16 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
 
 def _reasoning_schema(dataset, cols: dict, method: str) -> dict:
     """Keep the Arrow schema stable when reasoning first appears after the first map batch."""
-    features = getattr(dataset, "features", None) or {}
-    for name in cols.values():
-        column = features.get(name)
-        turn = (
-            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
-        )
-        if isinstance(turn, dict) and "reasoning_content" in turn:
-            from datasets import Features, Value
+    messages = _reasoning_message_features(dataset, cols.values())
+    if messages is None:
+        return {}
+    from datasets import Features, Value
 
-            messages = [
-                {
-                    "role": Value("string"),
-                    "content": Value("string"),
-                    "reasoning_content": Value("string"),
-                }
-            ]
-            if method == "kto":
-                output = {"prompt": messages, "completion": messages, "label": Value("bool")}
-            else:
-                output = {"prompt": messages, "chosen": messages, "rejected": messages}
-            return {"features": Features(output)}
-    return {}
+    if method == "kto":
+        output = {"prompt": messages, "completion": messages, "label": Value("bool")}
+    else:
+        output = {"prompt": messages, "chosen": messages, "rejected": messages}
+    return {"features": Features(output)}
 
 
 def build_preference_dataset(
