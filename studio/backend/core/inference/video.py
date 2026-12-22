@@ -14678,6 +14678,16 @@ class VideoBackend:
         if effective_speed != SPEED_OFF:
             from .video_ltx25_qk_rope import install_ltx2_fused_qk_rope
             ltx2_qk_rope_engaged = install_ltx2_fused_qk_rope(pipe, logger = logger) > 0
+        # LTX-2.5 GGUF on Turing / Volta: float16 matmuls and attention in the float32 DiT. Off keeps the exact float32
+        # render; every load first puts the shared attention dispatch back.
+        from . import diffusion_fp16_attention, diffusion_gguf_fp16
+
+        diffusion_fp16_attention.uninstall()
+        gguf_fp16_engaged = False
+        if fam.name == "ltx-2.5" and kind == "gguf" and effective_speed != SPEED_OFF:
+            gguf_fp16_engaged = (
+                diffusion_gguf_fp16.install_gguf_fp16(pipe, target.torch_device, logger = logger) > 0
+            )
         # LTX-2.x STG gate order is fidelity, so also on SPEED_OFF; UNSLOTH_LTX25_STG_GATES=0 = diffusers'.
         from .video_ltx25_stg_gates import install_ltx2_stg_gates
 
@@ -14752,6 +14762,8 @@ class VideoBackend:
                     speed_optims += ("ltx2_full_mask_drop",)
                 if ltx2_qk_rope_engaged:
                     speed_optims += ("ltx2_fused_qk_rope",)
+                if gguf_fp16_engaged:
+                    speed_optims += ("gguf_fp16",)
                 if wan_fused_engaged:
                     speed_optims += ("wan_fused_adaln",)
                 if lowram_target is not None:
