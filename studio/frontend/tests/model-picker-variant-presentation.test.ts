@@ -180,7 +180,6 @@ test("an H3 quant chip is the quant alone, because the column is capped", () => 
     ggufQuantChipLabel("minimax_h3_ref2va-UD-Q3_K_XL"),
     "UD-Q3_K_XL",
   );
-  // A suffix still on, and a shard counter, read alike.
   assert.equal(
     ggufQuantChipLabel("minimax_h3_ref2va_pruned-Q4_K_M.gguf"),
     "Q4_K_M",
@@ -215,7 +214,6 @@ test("an ordinary quant key is left exactly as it is", () => {
 });
 
 test("the picker label is unchanged by the key-shaped parse", () => {
-  // The optional suffix must not change what a ROW reads under its heading.
   const pruned = variant("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", 9);
   assert.equal(
     ggufVariantPickerLabel(pruned, {
@@ -243,5 +241,22 @@ test("a lowercase quant key displays in quant case, but the key stays raw", () =
   assert.equal(
     ggufVariantPickerLabel({ ...raw, display_label: "bf16 · full" }),
     "bf16 · full",
+  );
+});
+
+test("a key naming no quant shows as GGUF, not its clipped file stem (#21197)", () => {
+  assert.equal(ggufQuantChipLabel("PaddleOCR-VL-1.8-GGUF"), "GGUF");
+  assert.equal(ggufQuantChipLabel("distilled/model"), "GGUF");
+  assert.equal(ggufQuantChipLabel("Qwen3-4B-Instruct"), "GGUF");
+  assert.equal(
+    ggufQuantChipLabel("paddleocr-vl-1.8-f16"),
+    "paddleocr-vl-1.8-f16",
+  );
+  assert.equal(ggufQuantChipLabel("MXFP4_MOE"), "MXFP4_MOE");
+  assert.equal(ggufQuantChipLabel("TQ1_0"), "TQ1_0");
+  assert.equal(ggufQuantChipLabel("IQ4_XS-3.53bpw"), "IQ4_XS-3.53bpw");
+  assert.equal(
+    ggufQuantDetailLabel("PaddleOCR-VL-1.8-GGUF"),
+    "PaddleOCR-VL-1.8-GGUF",
   );
 });

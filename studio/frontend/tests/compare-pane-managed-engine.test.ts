@@ -7,7 +7,10 @@ import { readSrc } from "./helpers/kit.ts";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "../src/features/chat/lib/engine-launch-fields.ts";
+
+import { engineForModel } from "../src/lib/managed-engine.ts";
 
 const composer = readSrc("features/chat/shared-composer.tsx");
 const start = composer.indexOf("const paneEngine = ");
@@ -18,6 +21,8 @@ const paneFieldsBody = new Function(
   "ownConfig",
   "reconcilePersistedGpuIds",
   "engineLaunchFieldsFromParams",
+  "nonStackEngineFields",
+  "engineForModel",
   `${composer.slice(start, end)} return paneEngineFields;`,
 );
 const paneFields = (
@@ -30,6 +35,8 @@ const paneFields = (
     ownConfig,
     reconcile,
     engineLaunchFieldsFromParams,
+    nonStackEngineFields,
+    engineForModel,
   );
 const reconcile = (ids: number[] | null) => ids;
 
@@ -65,7 +72,8 @@ test("a compare pane loads its remembered vLLM or SGLang settings", () => {
   assert.equal(tuned.engine_kv_cache_dtype, "fp8");
   assert.equal(tuned.engine_seed, 0);
   assert.equal(tuned.engine_gpu_memory_utilization, 0.5);
-  assert.equal(composer.match(/\.\.\.paneEngineFields,/g)?.length, 2);
+  assert.equal(composer.match(/\.\.\.paneEngineFields,/g)?.length, 1);
+  assert.match(composer, /loadModel\(\{\s*\.\.\.panePayload\(\),/);
 });
 
 test("a default or GGUF compare pane keeps the default backend and no GPU pick", () => {

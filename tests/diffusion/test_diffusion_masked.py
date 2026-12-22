@@ -583,13 +583,15 @@ class _WithHead(_Bidirectional):
 
 @pytest.mark.parametrize("name", ["llada", "dream", "nemotron_labs_diffusion"])
 def test_hidden_state_loss_matches_dense_logits(name):
+    from unsloth.models.diffusion_loss import fusable_head
+
     # The fused path swaps the head for its input and projects per chunk; it must equal the logits path.
     inputs, _ = _batch()
     fused, dense = _WithHead(), _Bidirectional()
     dense.load_state_dict(fused.state_dict())
     fused_loss, _ = _ours(name, fused, inputs, 3)
     dense_loss, _ = _ours(name, dense, inputs, 3)
-    assert fused.__dict__["_unsloth_diffusion_fused_head"] == (fused.head, fused.head)
+    assert fusable_head(fused, fused) is fused.head
     assert "forward" not in vars(fused.head)  # the swap is undone
     torch.testing.assert_close(fused_loss, dense_loss, rtol = 1e-6, atol = 1e-6)
     fused_loss.backward()
@@ -612,10 +614,182 @@ def test_dream_zero_noise_level_is_finite(monkeypatch):
 
 
 def test_fused_head_rechecked_after_head_is_replaced():
-    # A head wrapped after the first loss call (e.g. PEFT modules_to_save) must not reuse the cached decision.
+    # A head wrapped after the first loss call (e.g. PEFT modules_to_save) must take the dense path.
     from unsloth.models.diffusion_loss import fusable_head
 
     model = _WithHead()
     assert fusable_head(model, model) is model.head
     model.head = torch.nn.Sequential(model.head)
     assert fusable_head(model, model) is None
+
+
+def test_output_head_hook_installed_after_first_loss():
+    from accelerate.hooks import ModelHook, add_hook_to_module
+
+    class Softcap(ModelHook):
+        def post_forward(self, module, output):
+            return 0.5 * torch.tanh(output / 0.5)
+
+    inputs, _ = _batch()
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    _ours("llada", fused, inputs, 3)
+    for model in (fused, dense):
+        add_hook_to_module(model.head, Softcap())
+    forward = fused.head.forward
+
+    loss, _ = _ours("llada", fused, inputs, 3)
+    expected, _ = _ours("llada", dense, inputs, 3)
+    torch.testing.assert_close(loss, expected)
+    loss.backward()
+    expected.backward()
+    torch.testing.assert_close(fused.head.weight.grad, dense.head.weight.grad)
+    assert fused.head.forward is forward
+
+
+@pytest.mark.parametrize("kind", ["forward_hook", "forward_pre_hook", "instance_forward"])
+def test_output_head_wrapped_after_first_loss_takes_the_dense_path(kind):
+    from unsloth.models.diffusion_loss import fusable_head
+
+    softcap = lambda out: 0.5 * torch.tanh(out / 0.5)
+    inputs, _ = _batch()
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    _ours("llada", fused, inputs, 3)
+    for model in (fused, dense):
+        if kind == "forward_hook":
+            model.head.register_forward_hook(lambda m, a, out: softcap(out))
+        elif kind == "forward_pre_hook":
+            model.head.register_forward_pre_hook(lambda m, a: (softcap(a[0]),))
+        else:
+            model.head.forward = lambda x, f = model.head.forward: softcap(f(x))
+    forward = vars(fused.head).get("forward")
+    assert fusable_head(fused, fused) is None
+
+    loss, _ = _ours("llada", fused, inputs, 3)
+    expected, _ = _ours("llada", dense, inputs, 3)
+    torch.testing.assert_close(loss, expected)
+    loss.backward()
+    expected.backward()
+    for (n, a), b in zip(fused.named_parameters(), dense.parameters()):
+        torch.testing.assert_close(a.grad, b.grad, msg = n)
+    assert vars(fused.head).get("forward") is forward
+
+
+def _window_trainer(model, world = 1):
+    from collections import defaultdict
+    from unsloth.models.diffusion_trainer import DiffusionTrainer
+
+    trainer = DiffusionTrainer.__new__(DiffusionTrainer)
+    trainer.diffusion_profile = _profile("nemotron_labs_diffusion")
+    trainer.model, trainer._diffusion_metrics = model, defaultdict(list)
+    trainer.args = SimpleNamespace(average_tokens_across_devices = True, world_size = world)
+    trainer.accelerator = SimpleNamespace(num_processes = world, gather = lambda t: t.reshape(1))
+    trainer._prepare_inputs = lambda inputs: inputs
+    return trainer
+
+
+def test_nemotron_accumulation_window_matches_one_batch():
+    # Nemotron's forward returns (sum_loss, num_mask_tokens): one shared count per accumulation window.
+    inputs, _ = _batch()
+    rows = [{k: v[i : i + 1] for k, v in inputs.items()} for i in range(len(inputs["input_ids"]))]
+    model, reference = _Bidirectional(), _Bidirectional()
+    trainer = _window_trainer(model)
+    torch.manual_seed(5)
+    samples, count = trainer.get_batch_samples(iter(rows), len(rows), "cpu")
+    masks = [s["_diffusion_masked_batch"][3] for s in samples]
+    assert int(count) == sum(int(m.sum()) for m in masks) and len({int(m.sum()) for m in masks}) > 1
+    total = sum(trainer.compute_loss(model, s, num_items_in_batch = count) for s in samples)
+    total.backward()
+
+    prepared = [
+        None if parts[0] is None else torch.cat(parts)
+        for parts in zip(*(s["_diffusion_masked_batch"] for s in samples))
+    ]
+    full = {**inputs, "_diffusion_masked_batch": tuple(prepared)}
+    loss, _, _ = trainer.diffusion_profile.compute_loss(reference, full, None)
+    loss.backward()
+    torch.testing.assert_close(total, loss, rtol = 1e-6, atol = 1e-6)
+    for (n, a), b in zip(model.named_parameters(), reference.parameters()):
+        torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-7, msg = n)
+    assert trainer.compute_loss(model, samples[0]).item() == pytest.approx(
+        trainer.diffusion_profile.compute_loss(model, samples[0], None)[0].item()
+    )
+
+
+def _ddp(model, tmp_path):
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(
+            reason = "torch built without the gloo backend (needed for a one-rank CPU process group)"
+        )
+    store = dist.FileStore(str(tmp_path / "store"), 1)
+    dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
+    return torch.nn.parallel.DistributedDataParallel(model)
+
+
+@pytest.mark.parametrize("name", ["llada", "nemotron_labs_diffusion"])
+def test_ddp_frozen_head_never_builds_full_logits(name, tmp_path, monkeypatch):
+    import torch.distributed as dist
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from unsloth.models import diffusion_loss
+
+    # 16-row chunks, so a [B, T, V] tensor can only come from the dense logits route.
+    monkeypatch.setattr(diffusion_loss, "_CHUNK_BYTES", 1)
+    inputs, _ = _batch()
+    rows = inputs["input_ids"].numel()
+
+    class Watch(TorchDispatchMode):
+        full = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor) and t.dim() and t.shape[-1] == VOCAB:
+                    Watch.full += t.numel() >= rows * VOCAB
+            return out
+
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    for model in (fused, dense):
+        model.head.requires_grad_(False)
+    try:
+        wrapped = _ddp(fused, tmp_path)
+        with Watch():
+            loss, _ = _ours(name, wrapped, inputs, 3)
+            loss.backward()
+        assert Watch.full == 0
+        assert diffusion_loss.fusable_head(wrapped, fused) is fused.head
+        assert "forward" not in vars(fused.head)
+
+        expected, _ = _ours(name, dense, inputs, 3)
+        expected.backward()
+        torch.testing.assert_close(loss, expected, rtol = 1e-6, atol = 1e-6)
+        for (n, a), b in zip(fused.named_parameters(), dense.parameters()):
+            if b.grad is not None:
+                torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-6, msg = n)
+
+        # A trainable head would get its gradient outside the forward DDP traced: keep logits.
+        fused.head.requires_grad_(True)
+        assert diffusion_loss.fusable_head(wrapped, fused) is None
+    finally:
+        dist.destroy_process_group()
+
+
+def test_sharded_wrappers_keep_the_dense_route():
+    from unsloth.models.diffusion_loss import fusable_head
+
+    model = _WithHead()
+    model.head.requires_grad_(False)
+    for wrapper in ("FullyShardedDataParallel", "DeepSpeedEngine"):
+        outer = type(wrapper, (torch.nn.Module,), {})()
+        outer.module = model
+        assert fusable_head(outer, model) is None

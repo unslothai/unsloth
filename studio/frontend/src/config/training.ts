@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ModelType } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  ModelType,
+  QatScheme,
+} from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -17,10 +23,8 @@ export const TARGET_MODULES = [
   "down_proj",
 ];
 
-/** CPT trains embeddings via modules_to_save; keep them visible in the UI. */
 export const CPT_EMBEDDING_MODULES = ["embed_tokens", "lm_head"] as const;
 
-/** CPT requires embed_tokens and lm_head in addition to standard LoRA modules. */
 export const CPT_TARGET_MODULES = [...TARGET_MODULES, ...CPT_EMBEDDING_MODULES];
 
 const CPT_UI_TARGET_MODULES = ["all-linear", ...CPT_TARGET_MODULES] as const;
@@ -39,7 +43,6 @@ export function isCptAllLinearTargetModules(
   );
 }
 
-/** Preserve all-linear model defaults for CPT. */
 export function resolveCptTargetModules(
   currentTargetModules: readonly string[],
 ): string[] {
@@ -106,14 +109,22 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  { value: "adamw_bnb_8bit", label: "AdamW BNB 8-bit" },
+  // Same optimizer as adamw_8bit (Unsloth's 8-bit kernels, with or without bitsandbytes).
+  { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_torch_8bit", label: "AdamW 8-bit (torchao)" },
+  { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "lion_8bit", label: "Lion 8-bit" },
+  { value: "paged_lion_8bit", label: "Paged Lion 8-bit" },
+  { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
+  { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
+  { value: "muon", label: "Muon" },
+  { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 
-// MLX trainer optimizers (Apple Silicon); must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's
-// mlx/trainer.py. The CUDA/torch names above are remapped to AdamW on MLX.
+// Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.
 export const MLX_OPTIMIZER_OPTIONS: ReadonlyArray<{
   value: string;
   label: string;
@@ -132,14 +143,125 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
-/** Method-aware learning rate defaults; the backend mirrors these in
- * studio/backend/assets/configs/. */
+/** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
 export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
 export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
+/** GRPO policy updates (Unsloth's GRPO notebooks); the SFT default is far too high for them. */
+export const LR_DEFAULT_GRPO = 5e-6;
+/** DPO / ORPO / KTO (Unsloth's preference notebooks train at 5e-6 to 8e-6). */
+export const LR_DEFAULT_PREFERENCE = 5e-6;
+
+export const PREFERENCE_METHODS = ["dpo", "orpo", "kto"] as const;
+export type PreferenceMethod = (typeof PREFERENCE_METHODS)[number];
+export type DpoLossType = "sigmoid" | "ipo" | "hinge";
+export type KtoLossType = "kto" | "apo_zero_unpaired";
+export type PreferenceLossType = DpoLossType | KtoLossType;
+
+/** Blank columns auto-detect; null numbers keep TRL's defaults. */
+export interface PreferenceConfig {
+  method: PreferenceMethod;
+  promptColumn: string;
+  chosenColumn: string;
+  rejectedColumn: string;
+  /** KTO only. */
+  completionColumn: string;
+  /** KTO only. */
+  labelColumn: string;
+  systemPrompt: string;
+  beta: number | null;
+  lossType: PreferenceLossType | null;
+  desirableWeight: number | null;
+  undesirableWeight: number | null;
+  maxPromptLength?: number;
+}
+
+export const DEFAULT_PREFERENCE_CONFIG: PreferenceConfig = {
+  method: "dpo",
+  promptColumn: "",
+  chosenColumn: "",
+  rejectedColumn: "",
+  completionColumn: "",
+  labelColumn: "",
+  systemPrompt: "",
+  beta: null,
+  lossType: null,
+  desirableWeight: null,
+  undesirableWeight: null,
+};
+
+export const GRPO_REWARD_TYPES = [
+  "numeric_match",
+  "exact_match",
+  "xml_format",
+  "regex_match",
+  "length_penalty",
+] as const;
+export type GrpoRewardType = (typeof GRPO_REWARD_TYPES)[number];
+
+export interface GrpoReward {
+  type: GrpoRewardType;
+  weight: number;
+  /** regex_match only. */
+  pattern?: string;
+  /** numeric_match only: absolute tolerance. */
+  tolerance?: number;
+  /** length_penalty only. */
+  targetChars?: number;
+  /** Request fields the UI has no control for (API runs, YAML), sent back unchanged. */
+  options?: GrpoRewardOptions;
+}
+
+export interface GrpoRewardOptions {
+  extract?: "auto" | "full" | "xml_answer" | "boxed" | "hash" | "last_line" | "last_number";
+  case_sensitive?: boolean;
+  full_match?: boolean;
+  think_tag?: string;
+  answer_tag?: string | null;
+}
+
+export type GrpoLossType = "grpo" | "bnpo" | "dr_grpo" | "dapo";
+
+/** Optional fields left null keep Unsloth's GRPO defaults. */
+export interface GrpoConfig {
+  promptColumn: string;
+  answerColumn: string;
+  systemPrompt: string;
+  numGenerations: number;
+  maxCompletionLength: number;
+  /** No UI control; kept so a restored run keeps its prompt budget. */
+  maxPromptLength?: number | null;
+  temperature: number;
+  beta: number | null;
+  lossType: GrpoLossType | null;
+  useVllm: boolean;
+  vllmGpuMemoryUtilization: number | null;
+  importanceSamplingCorrection: boolean | null;
+  rewards: GrpoReward[];
+}
+
+export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
+  promptColumn: "",
+  answerColumn: "",
+  systemPrompt: "",
+  numGenerations: 4,
+  maxCompletionLength: 256,
+  temperature: 1,
+  beta: null,
+  lossType: null,
+  useVllm: false,
+  vllmGpuMemoryUtilization: null,
+  importanceSamplingCorrection: null,
+  rewards: [
+    { type: "numeric_match", weight: 2 },
+    { type: "xml_format", weight: 0.5 },
+  ],
+};
 
 // Also the advanced-settings summary's "unchanged" reference while CPT is selected.
 export const CPT_LORA_HYPERPARAMS = {
@@ -159,14 +281,16 @@ export const DEFAULT_HYPERPARAMS = {
   lrSchedulerType: "linear",
   loraRank: 16,
   loraAlpha: 32,
-  loraDropout: 0.05,
+  loraDropout: 0,
   loraVariant: "lora" as const,
+  loraPlusRatio: null as number | null,
   batchSize: 4,
   gradientAccumulation: 8,
   weightDecay: 0.001,
   warmupSteps: 5,
   maxSteps: 60,
   saveSteps: 0,
+  saveTotalLimit: 2,
   evalSteps: 0.0,
   earlyStoppingPatience: 0,
   drafterEnabled: false,
@@ -176,12 +300,21 @@ export const DEFAULT_HYPERPARAMS = {
   drafterEpochs: 1,
   drafterLearningRate: null as number | null,
   drafterDraftSteps: 3,
-  packing: false,
-  trainOnCompletions: false,
+  packing: true,
+  trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
-  offloadLayers: 0 as number | "auto",
+  ggufInt8Base: "auto" as GgufInt8Base,
+  loraBasePrecision: "default" as LoraBasePrecision,
+  qatScheme: "none" as QatScheme,
+  qatDistill: 0,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
+  offloadExpertLoraLowerRank: false,
   prefetchDepth: 2 as number | "auto",
   randomSeed: 3407,
   enableWandb: false,

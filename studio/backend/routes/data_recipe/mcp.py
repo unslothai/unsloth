@@ -14,7 +14,11 @@ from auth.authentication import (
     authenticated_via_api_key,
     require_ui_session_for_local_commands,
 )
-from core.data_recipe.service import build_mcp_providers, recipe_has_stdio_mcp
+from core.data_recipe.service import (
+    build_mcp_providers,
+    recipe_has_stdio_mcp,
+    require_ui_session_for_host_env_credentials,
+)
 from loggers import get_logger
 from models.data_recipe import (
     McpToolsListRequest,
@@ -26,8 +30,7 @@ from utils.utils import safe_error_detail
 logger = get_logger(__name__)
 router = APIRouter()
 
-# A stdio provider is a command this host would run, so only a UI session may supply one. Annotated, not a
-# Depends default, so a direct call gets False.
+# Only UI sessions may supply stdio commands, since this host would run them; Annotated so direct calls get False.
 ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]
 
 
@@ -38,6 +41,7 @@ def list_mcp_tools(
     # Caller-supplied and probed immediately, so gate before any is built.
     if recipe_has_stdio_mcp({"mcp_providers": payload.mcp_providers}):
         require_ui_session_for_local_commands(via_api_key)
+    require_ui_session_for_host_env_credentials(payload.mcp_providers, via_api_key)
     try:
         from data_designer.engine.mcp import io as mcp_io
     except ImportError as exc:
@@ -58,7 +62,7 @@ def list_mcp_tools(
     providers: list[McpToolsProviderResult] = []
     tool_to_providers: dict[str, list[str]] = defaultdict(list)
 
-    from core.inference.mcp_client import stdio_mcp_enabled
+    from core.inference.mcp_client import McpAccessRefused, stdio_mcp_enabled
 
     for provider_payload in payload.mcp_providers:
         provider_name = str(provider_payload.get("name", "")).strip()
@@ -101,7 +105,9 @@ def list_mcp_tools(
             providers.append(
                 McpToolsProviderResult(
                     name = provider.name or provider_name,
-                    error = safe_error_detail(exc, fallback = "Failed to load tools."),
+                    error = str(exc)
+                    if isinstance(exc, McpAccessRefused)
+                    else safe_error_detail(exc, fallback = "Failed to load tools."),
                 )
             )
 

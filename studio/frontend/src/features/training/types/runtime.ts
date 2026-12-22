@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RunParallelInfo } from "./parallel";
+
 export type TrainingPhase =
   | "idle"
   | "downloading_model"
@@ -17,6 +19,14 @@ export type TrainingPhase =
   | "error"
   | "stopped";
 
+interface DrafterProgress {
+  state: "generating" | "training" | "done" | "failed";
+  completed_prompts?: number;
+  total_prompts?: number;
+  step: number | null;
+  total_steps: number | null;
+}
+
 export interface TrainingStatusResponse {
   job_id: string;
   start_request_id?: string | null;
@@ -27,6 +37,8 @@ export interface TrainingStatusResponse {
   message: string;
   error: string | null;
   warnings?: string[];
+  /** Multi-GPU layout of the run; null for legacy and single-process runs. */
+  parallel?: unknown;
   details?: {
     epoch?: number;
     step?: number;
@@ -35,6 +47,7 @@ export interface TrainingStatusResponse {
     learning_rate?: number;
     // null = explicit clear (run stopped without saving); absent = unchanged.
     output_dir?: string | null;
+    drafter?: DrafterProgress | null;
     model_download_repo_id?: string | null;
   } | null;
   metric_history?: {
@@ -45,7 +58,35 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
+    rl?: RlMetricPoint[];
   } | null;
+}
+
+export interface RlMetrics {
+  reward?: number;
+  reward_std?: number;
+  kl?: number;
+  completion_length?: number;
+  clipped_ratio?: number;
+  rewards?: Record<string, number>;
+  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
+  /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
+  chosen_reward?: number;
+  rejected_reward?: number;
+  reward_margin?: number;
+  /** Share of pairs whose chosen reward beats the rejected one (DPO, ORPO). */
+  reward_accuracy?: number;
+  log_odds_ratio?: number;
+  nll_loss?: number;
+}
+
+export interface RlMetricPoint extends RlMetrics {
+  step: number;
 }
 
 export interface TrainingMetricsResponse {
@@ -74,6 +115,7 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
+  rl_metrics?: RlMetrics | null;
 }
 
 export interface TrainingSeriesPoint {
@@ -89,12 +131,14 @@ export interface TrainingRuntimeState {
   message: string;
   error: string | null;
   warnings: string[];
+  parallel: RunParallelInfo | null;
   isHydrating: boolean;
   hasHydrated: boolean;
   isStarting: boolean;
   startRequestId: string | null;
   startError: string | null;
   startModelName: string | null;
+  drafterProgress: DrafterProgress | null;
   modelDownloadRepoId: string | null;
   startDatasetName: string | null;
   startHfToken: string | null;
@@ -120,11 +164,11 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;
   selectedHistoryRunId: string | null;
-  // True while the studio "Current Run" tab is the active view, so the sidebar can highlight it.
   currentRunViewActive: boolean;
 }
 
@@ -162,6 +206,7 @@ export type TrainingRuntimeStore = TrainingRuntimeState &
   TrainingRuntimeActions;
 
 export interface TrainingViewData {
+  drafterProgress?: DrafterProgress | null;
   phase: TrainingPhase;
   currentStep: number;
   totalSteps: number;
@@ -171,8 +216,10 @@ export interface TrainingViewData {
   currentEpoch: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  // True when a newer run reused this run's output_dir (resume), so its on-disk contents differ.
+  // A newer run reused this output_dir (resume), so its on-disk contents differ.
   resumedLater?: boolean;
+  // False once a past run's output folder is gone. Unset for the live run.
+  artifactsAvailable?: boolean;
   progressPercent: number;
   elapsedSeconds: number | null;
   etaSeconds: number | null;
@@ -182,6 +229,7 @@ export interface TrainingViewData {
   error: string | null;
   warnings: string[];
   isTrainingRunning: boolean;
+  parallel?: RunParallelInfo | null;
 
   modelName: string;
   projectName: string | null;

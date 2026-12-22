@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Free Cloudflare quick tunnel for Unsloth's 0.0.0.0 launches.
-
-The raw http://<ip>:<port> is often unreachable (https-vs-http, blocked ports, closed security groups); a
-cloudflared quick tunnel gives a free https://*.trycloudflare.com URL that works anywhere, with no account or
-domain. Best-effort throughout: any failure collapses to "no URL" and Unsloth keeps running. Stdlib only
-(back-end imports are lazy) so it is safe to import early.
-"""
+"""Cloudflared quick tunnel for 0.0.0.0 launches; best-effort, failure gives no URL and Unsloth
+keeps running; stdlib only, lazy backend imports, safe to import early."""
 
 from __future__ import annotations
 
@@ -33,6 +28,8 @@ _REGISTERED_MARKER = "Registered tunnel connection"
 _RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
 _READY_TIMEOUT = 15.0
+# A Restart response travels over the old connector, so it keeps serving this long after the swap.
+_HANDOFF_CLOSE_GRACE = 20.0
 # No URL means the trycloudflare.com request failed; cloudflared exits at once or on its own 15s timeout.
 _NO_URL_RETRY_DELAYS = (2.0, 5.0)
 # run.py starts the tunnel before the CLI banner, so no-URL retries only start if they end within this.
@@ -40,12 +37,18 @@ _NO_URL_RETRY_BUDGET = 30.0
 _OUTPUT_TAIL_LINES = 8
 _DOWNLOAD_TIMEOUT = 60
 
-# A registered edge connection does not mean the hostname resolves yet, so the URL is fetched once before it is
-# advertised.
+# A registered connection does not mean the hostname resolves; probe before advertising.
 _PUBLIC_PROBE_PATH = "/api/health"
 _PUBLIC_PROBE_MARKER = "Unsloth UI Backend"
-# One deadline for DNS propagation + the health probe, bounding the startup stall.
-_PUBLIC_PROBE_TIMEOUT = 45.0
+_PUBLIC_PROBE_MARKER_RE = re.compile(
+    rb'"service"\s*:\s*"' + re.escape(_PUBLIC_PROBE_MARKER.encode()) + rb'"'
+)
+_PUBLIC_PROBE_READ_LIMIT = 4096
+# cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
+_RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
+RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
+# The edge can answer 530 for ~35s after registering (#23967); 45s left too little room for the fallback.
+_PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
 
@@ -54,8 +57,7 @@ _DNS_POLL_DELAY = 2.0
 # Retry transient DoH failures, but give up fast when DoH is blocked outright.
 _DNS_MAX_DOH_ERRORS = 3
 _DOH_URL = "https://cloudflare-dns.com/dns-query?name={host}&type=A"
-# The resolver negative-caches a miss of its own, so a query sent before the record can exist blinds the poll
-# for that cache's lifetime. Hold off first.
+# The resolver negative-caches early misses too, so hold off first.
 _DNS_INITIAL_GRACE = 3.0
 # A blinded poll cannot recover, so bound its share of the shared deadline.
 _DNS_WAIT_MAX = 20.0
@@ -63,10 +65,24 @@ _DNS_WAIT_MAX = 20.0
 # Cloudflare's edge routes by TLS SNI, so it serves the tunnel before the hostname resolves anywhere.
 _EDGE_HOST = "trycloudflare.com"
 _EDGE_PROBE_RETRY_DELAY = 0.5
-# Bound the wait so the hostname fallback keeps most of the shared deadline.
-_EDGE_WAIT_MAX = 15.0
+_EDGE_WAIT_MAX = 60.0
 # A network that blocks the edge blocks every attempt, so stop spending the wait.
 _EDGE_MAX_UNREACHABLE = 2
+
+_probe_detail = threading.local()
+
+
+def _note_probe(detail: str) -> None:
+    _probe_detail.text = detail
+
+
+def _last_probe() -> str:
+    return getattr(_probe_detail, "text", None) or "no probe ran"
+
+
+def _describe_error(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 def _windows_hidden_kwargs() -> dict:
@@ -88,8 +104,7 @@ def _lifetime_kwargs() -> dict:
 
 
 def _adopt_pid(pid: int) -> None:
-    """Record cloudflared so a force quit does not strand it (macOS has no
-    PDEATHSIG). Best-effort, like _lifetime_kwargs above."""
+    """Record cloudflared so a force quit cannot strand it (macOS has no PDEATHSIG); best-effort."""
     try:
         from utils.process_lifetime import adopt_pid
         adopt_pid(pid)
@@ -172,12 +187,7 @@ def _download(
     attempts: int = _DOWNLOAD_ATTEMPTS,
     timeout: float = _DOWNLOAD_TIMEOUT,
 ) -> bool:
-    """Download url to dest via urllib (temp file + atomic rename), retried. Best-effort -> bool.
-
-    Attempts share one budget rather than each getting `timeout`, so a failing download
-    costs about what the single attempt before it did, and the terminal cases below skip the
-    pauses: run.py starts the launch tunnel inline, where one of them delays the banner.
-    """
+    """Attempts share one budget, and terminal errors skip the pauses that would delay the launch banner."""
     import socket
     import ssl
     import tempfile
@@ -191,9 +201,8 @@ def _download(
         if remaining <= 0:
             break
         tmp_path: Optional[Path] = None
-        # Set where the failure is known to be the transfer, because nothing else separates
-        # it from the local filesystem: ENOSPC from a full disk and ENETUNREACH from a dropped
-        # link both arrive as a bare OSError. Identity, so a close mid-unwind stays local.
+        # Set only where the failure is known to be the transfer: ENOSPC and ENETUNREACH both arrive
+        # as bare OSError.
         transfer_exc: Optional[BaseException] = None
         try:
             dest.parent.mkdir(parents = True, exist_ok = True)
@@ -356,14 +365,29 @@ def _edge_addresses() -> list:
         resolved = socket.getaddrinfo(_EDGE_HOST, 443, type = socket.SOCK_STREAM)
     except Exception:
         return addresses
+    families = set()
     for info in resolved:
         address = info[4][0]
         # macOS reports the A records as IPv4-mapped under AF_INET6; the mapped and bare forms are one frontend.
         if address.startswith("::ffff:"):
             address = address[len("::ffff:") :]
-        if address not in addresses:
+        # One per family: when the resolver lists IPv6 first, a host without an IPv6 route never tries IPv4.
+        family = ":" in address
+        if family not in families:
+            families.add(family)
             addresses.append(address)
-    return addresses[:2]
+    return addresses
+
+
+def _is_studio_health(body: bytes) -> bool:
+    """Whether ``body`` is Studio's /api/health. The probes read only the start of it: with the ModelScope
+    hub source the reply carries a ~20 KB page map, so the JSON arrives cut off and cannot be parsed, but
+    "service" leads it. A complete body is still judged by its parsed value."""
+    import json
+    try:
+        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
+    except Exception:
+        return _PUBLIC_PROBE_MARKER_RE.search(body) is not None
 
 
 def _probe_edge(
@@ -387,22 +411,21 @@ def _probe_edge(
                 tls.sendall(request)
                 response = http.client.HTTPResponse(tls, method = "GET")
                 response.begin()
-                body = response.read(4096)
-    except Exception:
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+    except Exception as exc:
+        _note_probe(f"edge {address} unreachable ({_describe_error(exc)})")
         return None
-    try:
-        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
-    except Exception:
-        return False
+    if _is_studio_health(body):
+        return True
+    _note_probe(f"edge {address} answered HTTP {response.status} without Studio's health reply")
+    return False
 
 
 def _verify_through_edge(host: str, deadline: float) -> bool:
-    """Verify at the edge, which selects the tunnel by SNI rather than by address. Error 1033 and an intercepting
-    proxy's own page are both answers and are not told apart here, so only the marker ends the wait. Nothing
-    answering at all is this path being blocked, which the hostname may still get through.
-    """
+    """Edge match is by SNI; error 1033 and proxy pages both answer, so only the marker ends the wait."""
     addresses = _edge_addresses()
     if not addresses:
+        _note_probe(f"could not resolve {_EDGE_HOST}")
         return False
     deadline = min(deadline, time.monotonic() + _EDGE_WAIT_MAX)
     unreachable = 0
@@ -430,27 +453,36 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
 
     deadline = time.monotonic() + timeout
     host = urlsplit(url).hostname
+    edge_detail = "skipped, the URL has no hostname"
     if host:
+        _note_probe("")
         if _verify_through_edge(host, deadline):
             return True
-        # The edge never served the tunnel, so fall back to the hostname and pay the DoH wait that keeps an
-        # early OS lookup from caching the miss.
+        edge_detail = _last_probe()
+        # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
     probe_url = f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}"
     while True:
-        # Drain cloudflared's output: capture the first trycloudflare URL and the first edge-connection
-        # registration, and keep draining so it never blocks on a full pipe.
+        # Drain cloudflared output past the first URL and edge registration; a full pipe would block it
         try:
             req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
             with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
-                body = response.read(4096)
-            if json.loads(body).get("service") == _PUBLIC_PROBE_MARKER:
+                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+            if _is_studio_health(body):
                 return True
-        except Exception:
-            pass
+            hostname_detail = f"HTTP {response.status} without Studio's health reply"
+        except Exception as exc:
+            hostname_detail = _describe_error(exc)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            logging.getLogger(__name__).warning(
+                "Cloudflare URL %s did not verify within %.0fs: edge probe: %s; hostname probe: %s",
+                url,
+                timeout,
+                edge_detail,
+                hostname_detail,
+            )
             return False
         time.sleep(min(_PUBLIC_PROBE_RETRY_DELAY, remaining))
 
@@ -516,8 +548,7 @@ class CloudflareTunnel:
                 return
             _set_studio_tunnel_runtime_active(self, True)
             try:
-                # PDEATHSIG binds to the forking thread, so spawning from the settings worker would kill cloudflared
-                # when it returns.
+                # PDEATHSIG binds to the forking thread; spawning from the settings worker would kill cloudflared.
                 proc = _spawn_child(
                     lambda: subprocess.Popen(
                         cmd,
@@ -535,8 +566,7 @@ class CloudflareTunnel:
             except Exception:
                 _set_studio_tunnel_runtime_active(self, False)
                 raise
-            # Adopt before dropping the lock: a racing stop() would otherwise forget it and this would record
-            # whatever inherited the pid.
+            # Adopt before dropping the lock: a racing stop() forgets the pid, so this would record a reused pid.
             _adopt_pid(proc.pid)
             self._proc = proc
         threading.Thread(
@@ -548,8 +578,7 @@ class CloudflareTunnel:
             if proc.stdout is not None:
                 for line in proc.stdout:
                     self._tail.append(line.rstrip())
-                    # stdout closed -> cloudflared has exited. Record why, and unblock any waiters at once
-                    # instead of letting them wait out the full timeout.
+                    # Once stdout closes cloudflared has exited: record why and wake waiters at once.
                     if self.url is None:
                         match = _URL_RE.search(line)
                         if match:
@@ -578,9 +607,8 @@ class CloudflareTunnel:
                 callback(self)
 
     def wait_for_ready(self, timeout: float = _READY_TIMEOUT) -> Optional[str]:
-        """Block until the tunnel is actually serving -- the URL has been minted *and* at least one edge connection
-        has registered -- or until timeout. Returns the URL only when ready, so callers never advertise a URL
-        that would return Cloudflare error 1033 (HTTP 530)."""
+        """Waits for the URL and an edge connection; returns it only when ready, to avoid Cloudflare
+        1033."""
         self._ready_event.wait(timeout)
         return self.url if self.ready else None
 
@@ -613,8 +641,7 @@ class CloudflareTunnel:
             _set_studio_tunnel_runtime_active(self, False)
             return True
         else:
-            # Preserve both the stop handle and the fail-closed trust state when termination could not be
-            # confirmed. A later stop can retry.
+            # Keep the stop handle and fail-closed state when termination is unconfirmed; a later stop retries.
             with self._lock:
                 if self._proc is None:
                     self._proc = proc
@@ -649,8 +676,7 @@ class CloudflareTunnel:
             return running
 
 
-# Single serving process per Unsloth launch, so one module-level tunnel handle is enough; the lock guards the
-# start/stop/shutdown races.
+# One serving process per launch, so one tunnel handle; the lock guards start/stop/shutdown races
 _active_tunnel: Optional[CloudflareTunnel] = None
 _active_lock = threading.Lock()
 _start_lock = threading.Lock()
@@ -671,6 +697,7 @@ _tunnel_runtime_callback: Optional[Callable[[bool], None]] = None
 _tunnel_runtime_lock = threading.Lock()
 _tunnel_runtime_count = 0
 _tunnels_pending_stop = set()
+_detached_tunnels: list = []
 _TUNNEL_OWNERS = frozenset({"launch", "settings", "colab"})
 
 
@@ -835,12 +862,7 @@ def start_studio_tunnel(
     admission: Optional[Tuple[int, int]] = None,
     origin_host: str = "localhost",
 ) -> Optional[str]:
-    """Start a quick tunnel and return its public URL once it is actually serving, or None
-    (best-effort). Waits for cloudflared to both mint the URL and register an edge connection, then
-    fetches /api/health over the public URL, so the caller never advertises a link that yields
-    Cloudflare error 1033 (HTTP 530) or an unresolvable host. If a URL is minted but no connection
-    registers within the window (e.g. quic is blocked on this network), retries once forcing the
-    http2 protocol. On any failure the tunnel is stopped and None is returned."""
+    """Returns the URL only after /api/health answers over it, so no dead link (1033) is advertised."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
     global _tunnel_state, _tunnel_owner, _tunnel_url, _tunnel_error, _tunnel_port
     if managed_by not in _TUNNEL_OWNERS:
@@ -936,8 +958,7 @@ def start_studio_tunnel(
                         or _shutdown_requested
                         or _active_tunnel is not tunnel
                     ):
-                        # Detach and tear down: returning this URL would leave a live public tunnel no later
-                        # stop_studio_tunnel() can reach.
+                        # Returning this URL would leave a live tunnel no stop_studio_tunnel() can reach.
                         aborted = True
                         was_active = False
                         if _active_tunnel is tunnel:
@@ -964,8 +985,10 @@ def start_studio_tunnel(
                     return None
                 return url
             saw_url = tunnel.url is not None
-            retry_no_url = not saw_url and bool(no_url_delays)
             tail = tunnel.output_tail() if hasattr(tunnel, "output_tail") else ""
+            # A refusal for asking too often is not cured by asking again in two seconds.
+            rate_limited = not saw_url and _RATE_LIMITED_RE.search(tail) is not None
+            retry_no_url = not saw_url and not rate_limited and bool(no_url_delays)
             logging.getLogger(__name__).warning(
                 "cloudflared attempt failed (protocol=%s, url=%s, registered=%s)%s",
                 protocol or "auto",
@@ -993,8 +1016,7 @@ def start_studio_tunnel(
                 elif generation == _tunnel_generation and _active_tunnel is tunnel:
                     if stopped:
                         _active_tunnel = None
-                        # Reset from "stopping" before a retry, or stop_studio_tunnel() early-returns and stops
-                        # nothing.
+                        # Reset from "stopping" before a retry, or stop_studio_tunnel() early-returns.
                         if _tunnel_state == "stopping" and (protocol is None or retry_no_url):
                             _tunnel_state = "starting"
                     else:
@@ -1011,6 +1033,9 @@ def start_studio_tunnel(
                     if _wait_before_retry(no_url_delays.pop(0)):
                         return None
                     continue
+            if rate_limited:
+                _set_failed(generation, managed_by, port, RATE_LIMITED_ERROR)
+                return None
             if not saw_url:
                 _set_failed(generation, managed_by, port, "cloudflared did not produce a URL")
                 return None
@@ -1022,6 +1047,86 @@ def start_studio_tunnel(
         return None
 
 
+def _take_detached_locked() -> tuple:
+    found = tuple(_detached_tunnels)
+    _detached_tunnels.clear()
+    return found
+
+
+def handoff_studio_tunnel(
+    port: int, *, admission: Tuple[int, int], origin_host: str
+) -> Optional[str]:
+    """Replace the online tunnel; the old one serves for a grace, or comes back if the new one fails."""
+    global _active_tunnel
+
+    with _active_lock:
+        if (
+            not _accepting_starts
+            or _tunnel_state != "online"
+            or _active_tunnel is None
+            or _tunnels_pending_stop_snapshot()
+            # the previous old connector may still carry the tab issuing this Restart
+            or _detached_tunnels
+            or admission != (_tunnel_lifecycle, _tunnel_generation)
+        ):
+            return None
+        prior = _active_tunnel
+        # start_studio_tunnel would otherwise kill the connector carrying this request
+        _active_tunnel = None
+        _detached_tunnels.append(prior)
+    url = None
+    try:
+        url = start_studio_tunnel(
+            port, managed_by = "settings", admission = admission, origin_host = origin_host
+        )
+    finally:
+        if url:
+            closer = threading.Timer(_HANDOFF_CLOSE_GRACE, _stop_detached_tunnel, (prior,))
+            closer.daemon = True
+            closer.start()
+        else:
+            _restore_detached_tunnel(prior)
+    return url
+
+
+def _stop_detached_tunnel(tunnel) -> None:
+    with _active_lock:
+        if tunnel not in _detached_tunnels:
+            return
+        _detached_tunnels.remove(tunnel)
+    tunnel.stop()
+
+
+def _restore_detached_tunnel(tunnel) -> None:
+    global _active_tunnel, _tunnel_state, _tunnel_error
+
+    with _active_lock:
+        if tunnel not in _detached_tunnels:
+            return
+        _detached_tunnels.remove(tunnel)
+        url = getattr(tunnel, "url", None)
+        untouched = _tunnel_state == "online" and _tunnel_url == url
+        if (
+            _accepting_starts
+            and not _shutdown_requested
+            and _active_tunnel is None
+            and (_tunnel_state in {"off", "error"} or untouched)
+            and not _tunnels_pending_stop_snapshot()
+            and url
+            and tunnel.is_running()
+        ):
+            failure = _tunnel_error
+            _active_tunnel = tunnel
+            _set_online_locked(url)
+            _tunnel_error = failure
+            return
+        if untouched:
+            _set_tunnel_url_locked(None)
+            _tunnel_state = "error"
+            _tunnel_error = getattr(tunnel, "error", None) or "cloudflared exited"
+    tunnel.stop()
+
+
 def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
     """Terminate the active tunnel, if any. Idempotent."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
@@ -1030,11 +1135,12 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
         if admission is not None and admission != (_tunnel_lifecycle, _tunnel_generation):
             return
         if _tunnel_state == "stopping":
-            # Latch so an in-flight start_studio_tunnel won't start a fresh tunnel (e.g. its http2 retry) after
-            # we have already torn down.
+            # Latch so an in-flight start_studio_tunnel cannot restart after teardown, e.g. its http2 retry
             _shutdown_requested = True
             _cancel_retry.set()
             _tunnel_generation += 1
+            for detached in _take_detached_locked():
+                threading.Thread(target = detached.stop, daemon = True).start()
             return
         _shutdown_requested = True
         _cancel_retry.set()
@@ -1042,7 +1148,10 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
         stop_generation = _tunnel_generation
         tunnel = _active_tunnel
         pending = _tunnels_pending_stop_snapshot()
-        tunnels = list(dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending))
+        detached = _take_detached_locked()
+        tunnels = list(
+            dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending + detached)
+        )
         _tunnel_state = "stopping" if tunnels else "off"
         _set_tunnel_url_locked(None)
         _tunnel_error = None

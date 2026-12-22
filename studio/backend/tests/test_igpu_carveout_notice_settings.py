@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Dismissal of the integrated-GPU memory notice.
-
-Once dismissed it must stay dismissed, but only for the allocation it was dismissed
-at: a user who acts on the advice, raises the allocation and later runs short again
-is in a new situation and worth telling.
-"""
+"""A dismissed iGPU notice stays dismissed only for the allocation it was dismissed at."""
 
 import sys
 from pathlib import Path
@@ -23,7 +18,6 @@ class TestAFreshInstall:
         assert notice.notice_already_dismissed(32.0) is False
 
     def test_an_unknown_allocation_is_not_silenced(self):
-        # Nothing dismissed yet, so even an unreadable allocation may speak.
         assert notice.notice_already_dismissed(None) is False
 
 
@@ -34,22 +28,18 @@ class TestDismissal:
         assert notice.notice_already_dismissed(32.0) is True
 
     def test_it_stays_silent_at_a_smaller_allocation(self):
-        # Lowering the allocation is not new information: they were already told.
         notice.dismiss_notice(64.0)
         assert notice.notice_already_dismissed(32.0) is True
 
     def test_it_speaks_again_after_the_user_raises_the_allocation(self):
-        # Acted on the advice and hit the ceiling again: worth one more mention.
         notice.dismiss_notice(32.0)
         assert notice.notice_already_dismissed(64.0) is False
 
     def test_a_driver_rounding_difference_does_not_re_show_it(self):
-        # A driver-reported byte count reads 95.83 against a 96.00 setting.
         notice.dismiss_notice(95.83)
         assert notice.notice_already_dismissed(95.9) is True
 
     def test_dismissal_only_ever_rises(self):
-        # A stale client reporting an old, smaller allocation must not re-arm it.
         notice.dismiss_notice(64.0)
         notice.dismiss_notice(16.0)
         assert notice.get_dismissed_at_gb() == 64.0
@@ -81,9 +71,7 @@ class TestCorruptRows:
 
 
 class TestAHostileDismissalValue:
-    """`current_gb` arrives in a client-controlled POST body, and Python's json accepts
-    `Infinity`, so a value no machine will ever exceed really can reach this -- and
-    storing it would silence the notice permanently."""
+    """current_gb is client-controlled and json accepts Infinity; storing that would silence the notice."""
 
     @pytest.mark.parametrize(
         "value",
@@ -121,23 +109,117 @@ class TestTheToleranceBoundary:
     """The slack is a tenth of a GB, and both sides arrive rounded to a tenth."""
 
     def test_a_reading_exactly_one_tenth_above_stays_dismissed(self):
-        # The client dismisses at the rounded value the advice showed (95.8), and a
-        # later boot reading 95.9 is one tenth away. Binary floats put 95.8 + 0.1 at
-        # 95.89999999999999, so the float comparison called it not dismissed.
+        # 95.8 + 0.1 is 95.89999999999999 in binary floats.
         assert 95.8 + 0.1 == pytest.approx(95.9), "the float is only 1 ulp off"
         assert (95.9 <= 95.8 + 0.1) is False, "which is what the old comparison read"
         notice.dismiss_notice(95.8)
         assert notice.notice_already_dismissed(95.9) is True
 
     def test_two_tenths_above_still_speaks(self):
-        # The slack is one tenth, not "anything close". A real change must be heard.
         notice.dismiss_notice(95.8)
         assert notice.notice_already_dismissed(96.0) is False
 
     def test_the_boundary_holds_across_the_ladder(self):
-        # Every rung the ladder can suggest, dismissed at its rounded reading.
         for rung in (4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128):
             reading = round(rung - 0.2, 1)
             notice.dismiss_notice(reading)
             assert notice.notice_already_dismissed(round(reading + 0.1, 1)) is True, rung
             assert notice.notice_already_dismissed(round(reading + 0.2, 1)) is False, rung
+
+
+class TestClearDismissal:
+    def test_clearing_re_arms_the_notice(self):
+        notice.dismiss_notice(32.0)
+        notice.clear_dismissal()
+        assert notice.get_dismissed_at_gb() is None
+        assert notice.notice_already_dismissed(32.0) is False
+
+    def test_a_later_dismissal_starts_from_nothing(self):
+        # dismiss_notice only raises the record, so clearing must remove it.
+        notice.dismiss_notice(64.0)
+        notice.clear_dismissal()
+        notice.dismiss_notice(16.0)
+        assert notice.get_dismissed_at_gb() == 16.0
+
+    def test_clearing_a_notice_never_dismissed_is_harmless(self):
+        notice.clear_dismissal()
+        assert notice.get_dismissed_at_gb() is None
+
+
+class TestTheRoutes:
+    @pytest.fixture
+    def client(self, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import routes.inference as inference_routes
+        import routes.settings as settings
+
+        resident = {"advice": None}
+
+        def _resident():
+            if isinstance(resident["advice"], Exception):
+                raise resident["advice"]
+            return resident["advice"]
+
+        monkeypatch.setattr(inference_routes, "resident_carveout_advice", _resident)
+        app = FastAPI()
+        app.include_router(settings.router)
+        app.dependency_overrides[settings.get_current_subject] = lambda: "admin"
+        return TestClient(app, raise_server_exceptions = False), resident
+
+    ADVICE = {
+        "current_gb": 32.0,
+        "needed_gb": 42.9,
+        "suggested_gb": 48,
+        "machine_gb": 127.8,
+        "host_left_gb": 79.8,
+        "message": "Weights need about 43 GB ...",
+    }
+
+    def test_a_fresh_install_reports_nothing(self, client):
+        c, _ = client
+        response = c.get("/igpu-carveout-notice")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": None, "advice": None}
+
+    def test_delete_undoes_the_toast_action(self, client):
+        c, _ = client
+        assert c.post("/igpu-carveout-notice/dismiss", json = {"current_gb": 32}).status_code == 200
+        assert c.get("/igpu-carveout-notice").json()["dismissed_at_gb"] == 32.0
+
+        response = c.delete("/igpu-carveout-notice/dismiss")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": None}
+        assert c.get("/igpu-carveout-notice").json()["dismissed_at_gb"] is None
+        assert notice.notice_already_dismissed(32.0) is False
+
+    def test_the_advice_is_shown_even_while_dismissed(self, client):
+        c, resident = client
+        resident["advice"] = self.ADVICE
+        c.post("/igpu-carveout-notice/dismiss", json = {"current_gb": 32})
+        assert c.get("/igpu-carveout-notice").json() == {
+            "dismissed_at_gb": 32.0,
+            "advice": self.ADVICE,
+        }
+
+    def test_an_unreadable_backend_reports_no_advice_not_an_error(self, client):
+        c, resident = client
+        resident["advice"] = RuntimeError("backend went away")
+        notice.dismiss_notice(32.0)
+        response = c.get("/igpu-carveout-notice")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": 32.0, "advice": None}
+
+    def test_a_failed_clear_is_reported_not_swallowed(self, client, monkeypatch):
+        import storage.studio_db as studio_db
+
+        c, _ = client
+        notice.dismiss_notice(32.0)
+
+        def _boom(*_args, **_kwargs):
+            raise OSError("database is locked")
+
+        monkeypatch.setattr(studio_db, "upsert_app_settings", _boom)
+        assert c.delete("/igpu-carveout-notice/dismiss").status_code == 500
+        assert notice.get_dismissed_at_gb() == 32.0

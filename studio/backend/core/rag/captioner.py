@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vision-model helpers for ingestion: figure captioning and scanned-page OCR.
-
-Both turn pixels into indexable text and are a no-op (never raise) without a loaded
-vision model. They reuse the chat model's vision endpoint, so it must be served with
-``--ubatch-size`` >= one image's tokens (some encoders, e.g. Gemma, attend
-non-causally and abort otherwise); Unsloth's vision chat already requires this."""
+"""Figure captioning and scanned-page OCR for ingestion; no-op (never raises) without a loaded
+GGUF or MLX vision model; the GGUF chat endpoint needs --ubatch-size >= the tokens of one image."""
 
 from __future__ import annotations
 
@@ -45,9 +41,7 @@ def _collapse_runaway(
     max_repeat: int = 3,
     max_total: int = 8,
 ) -> str:
-    """Cap runaway repetition: vision models sometimes loop a line many times. Keep
-    each distinct line to ``max_repeat`` in a row and ``max_total`` total, and collapse
-    blank-line floods, so a degenerate page cannot flood the index."""
+    """Caps repeated lines: ``max_repeat`` in a row, ``max_total`` per line; blank runs collapsed."""
     out: list[str] = []
     seen: dict[str, int] = {}
     prev: str | None = None
@@ -69,21 +63,28 @@ def _collapse_runaway(
     return "\n".join(out)
 
 
+_IN_PROCESS = "in-process"
+
+
 def vision_endpoint() -> tuple[str, str] | None:
-    """``(base_url, model)`` for a loaded vision GGUF model, else None."""
     try:
-        from routes.inference import get_llama_cpp_backend
+        from routes.inference import _peek_inference_backend, get_llama_cpp_backend
+
         backend = get_llama_cpp_backend()
         if getattr(backend, "is_loaded", False) and getattr(backend, "is_vision", False):
             return backend.base_url, "local"
+        orchestrator = _peek_inference_backend()
+        if orchestrator is not None and orchestrator._serves_mlx():
+            name = orchestrator.active_model_name
+            if (orchestrator.models.get(name) or {}).get("is_vision"):
+                return _IN_PROCESS, name
     except Exception:  # noqa: BLE001 - never let discovery break ingestion
         return None
     return None
 
 
 def _vision_auth_headers() -> dict | None:
-    """Bearer header for the backend's API, or None. Vision calls share the chat
-    endpoint, so they need the same key under direct-stream (``--api-key``) mode."""
+    """Bearer header or None. Vision calls need that key under direct-stream (--api-key) mode."""
     try:
         from routes.inference import get_llama_cpp_backend
         return get_llama_cpp_backend()._auth_headers or None
@@ -92,8 +93,6 @@ def _vision_auth_headers() -> dict | None:
 
 
 def _direct_llama_slot():
-    """Count this call against the chat backend's slots for its duration: it reaches
-    llama-server directly, so nothing else makes the slot readout show it as busy."""
     try:
         from routes.inference import _direct_llama_request
         return _direct_llama_request()
@@ -111,8 +110,16 @@ def _vision_complete(
     max_tokens: int,
     temperature: float = 0.0,
 ) -> str | None:
-    """One image-in / text-out call to the loaded vision model's OpenAI-compatible
-    endpoint. Returns the stripped text or ``None`` on empty/failure (non-fatal)."""
+    """Vision call (image in, text out); returns stripped text, or None on empty or failure."""
+    if base_url == _IN_PROCESS:
+        return _mlx_vision_complete(
+            model,
+            image_bytes,
+            prompt = prompt,
+            timeout = timeout,
+            max_tokens = max_tokens,
+            temperature = temperature,
+        )
     import httpx
 
     data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
@@ -152,6 +159,73 @@ def _vision_complete(
         return None
 
 
+def _mlx_vision_complete(
+    model: str,
+    image_bytes: bytes,
+    *,
+    prompt: str,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+) -> str | None:
+    import contextvars
+    import io
+    import threading
+
+    from PIL import Image
+
+    try:
+        from core.inference.llama_cpp import _text_outside_think
+        from core.inference.orchestrator import GenStreamError
+        from routes.inference import _peek_inference_backend, _sf_rendered_features
+
+        backend = _peek_inference_backend()
+        if backend is None or backend.active_model_name != model or not backend._serves_mlx():
+            return None
+        features, _ = _sf_rendered_features(backend, backend.models[model])
+        can_disable = features.get("supports_reasoning") and not features.get("reasoning_always_on")
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        logger.debug("MLX vision request failed", exc_info = True)
+        return None
+    cancel = threading.Event()
+    reply: list[str] = []
+
+    def generate() -> None:
+        text = ""
+        try:
+            with _direct_llama_slot():
+                for chunk in backend.generate_chat_response(
+                    messages = [{"role": "user", "content": prompt}],
+                    image = image,
+                    temperature = temperature,
+                    max_new_tokens = max_tokens,
+                    enable_thinking = False if can_disable else None,
+                    cancel_event = cancel,
+                ):
+                    if isinstance(chunk, GenStreamError):
+                        return
+                    if isinstance(chunk, str):
+                        text = chunk
+            # The slot can free after a switch: another model's reply is not this one's caption.
+            if backend.active_model_name == model:
+                reply.append(
+                    _text_outside_think(text) if features.get("supports_reasoning") else text
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("MLX vision request failed", exc_info = True)
+
+    # The worker's generation lock can be held by a long chat: bound the wait, not just the decode.
+    run = contextvars.copy_context().run
+    worker = threading.Thread(target = run, args = (generate,), name = "rag-mlx-vision", daemon = True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        cancel.set()
+        return None
+    return (reply[0].strip() or None) if reply else None
+
+
 def _caption_one(base_url: str, model: str, image_bytes: bytes, timeout: float) -> str | None:
     return _vision_complete(
         base_url,
@@ -161,6 +235,25 @@ def _caption_one(base_url: str, model: str, image_bytes: bytes, timeout: float) 
         timeout = timeout,
         max_tokens = config.CAPTION_MAX_TOKENS,
     )
+
+
+_DESCRIBE_PROMPT = (
+    "Describe this image in one sentence for search: the main subjects, the setting, "
+    "and any clearly visible text. Output only the sentence."
+)
+
+
+def describe_image(image_bytes: bytes, endpoint: tuple[str, str]) -> str | None:
+    base_url, model = endpoint
+    text = _vision_complete(
+        base_url,
+        model,
+        image_bytes,
+        prompt = _DESCRIBE_PROMPT,
+        timeout = config.CAPTION_TIMEOUT_S,
+        max_tokens = 96,
+    )
+    return " ".join(text.split()) if text else None
 
 
 def _ocr_one(base_url: str, model: str, image_bytes: bytes, timeout: float) -> str | None:
@@ -213,9 +306,7 @@ def ocr_pages(
     endpoint: tuple[str, str] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[int, str]:
-    """OCR rendered page PNGs (keyed by 1-based page number) to text; ``{}`` when there
-    is no vision model or no pages. The caller (`ingestion._ocr_scanned_pages`) owns the
-    on/off policy. Bounded by ``OCR_MAX_PAGES``."""
+    """OCR via vision model; 1-based page keys; {} if none; caller gates; cap at OCR_MAX_PAGES."""
     if not page_pngs:
         return {}
     ep = endpoint or vision_endpoint()
@@ -235,9 +326,7 @@ def ocr_pages(
 
 
 def merge_page_captions(captions: dict[int, list[str]]) -> dict[int, list[str]]:
-    """Merge a page's per-tile captions into one deduped block: drop lines repeated
-    across overlapping tiles (first kept, order preserved), then ``_collapse_runaway``,
-    so ``splice_captions`` adds a single figure block per page."""
+    """Dedupes overlapping tile captions per page, keeping first occurrences, then collapses runaways."""
     out: dict[int, list[str]] = {}
     for page, caps in captions.items():
         seen: set[str] = set()
@@ -257,8 +346,7 @@ def merge_page_captions(captions: dict[int, list[str]]) -> dict[int, list[str]]:
 
 
 def splice_captions(pages: list, captions: dict[int, list[str]]) -> list:
-    """Append captions to their page's text so the chunker indexes them, keeping
-    figures attributable in retrieved chunks. Returns new ``Page`` objects."""
+    """Appends captions to page text so chunks keep figures attributable; returns new Pages."""
     if not captions:
         return pages
     from .parsers import Page

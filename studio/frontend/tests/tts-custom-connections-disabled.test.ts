@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #9214: "Enable connections" is a frontend-only flag, so the request guard is the
-// whole enforcement; custom TTS posted assistant text with connections switched off.
+// "Enable connections" is frontend-only, so the request guard is the whole enforcement.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as speechText from "../src/features/chat/voice/speech-text.ts";
+import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -16,6 +17,8 @@ type Adapter = {
   generateCustomTtsAudio: (
     text: string,
     signal?: AbortSignal,
+    voiceName?: string,
+    override?: { providerId?: string; providerModel?: string; providerInstructions?: string },
   ) => Promise<string>;
 };
 
@@ -36,7 +39,6 @@ type StubProvider = {
   updatedAt?: number;
 };
 
-/** The adapter with both stores faked and a fetch that only logs. */
 function load(
   connectionsEnabled: boolean,
   {
@@ -73,10 +75,14 @@ function load(
     {
       "@/features/auth": {
         authFetch: async (
-          _input: string,
+          input: string,
           init: { body: string },
           options?: { beforeRetry?: () => void },
         ) => {
+          // The Unsloth Studio engine first lists the loaded models; it is not a speech request.
+          if (input === "/api/inference/loaded-models") {
+            return { ok: true, json: async () => ({ data: [] }) };
+          }
           if (beforeAuthenticatedRetry) {
             beforeAuthenticatedRetry();
             options?.beforeRetry?.();
@@ -89,9 +95,22 @@ function load(
           };
         },
       },
+      // The Unsloth Studio engine's model lookup.
+      "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
+      "../../settings/api/openai-model-catalog": {
+        audioModelsFromCatalog: () => [],
+        builtinVoiceFor: () => "",
+        loadedSpeechModelId: () => null,
+      },
       "../search-images/search-images": {
         stripSearchImageTokens: (text: string) => text,
       },
+      "../voice/speech-text": speechText,
+      "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
+      "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/read-aloud-selection": { takeReadSelection: () => null },
+      "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
+      "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
         markdownToSpeechText: toSpeech,
       },
@@ -169,11 +188,14 @@ test("custom TTS defaults a blank voice for strict OpenAI-compatible endpoints",
 
 test("read-aloud sends the speech text, not the markdown source (#12547)", async () => {
   const { adapter, posted } = load(true, {
-    toSpeech: (text) => `spoken(${text})`,
+    toSpeech: (text) => `Spoken ${text.replaceAll("*", "")}`,
   });
   new adapter.StudioSpeechSynthesisAdapter().speak("**Done.**");
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(JSON.parse(posted[0]).messages[0].content, "spoken(**Done.**)");
+  // The model lookup adds a request before the speech one.
+  for (let i = 0; i < 20 && posted.length === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(JSON.parse(posted[0]).messages[0].content, "Spoken Done.");
 });
 
 test("custom TTS rejects a deleted provider even when Voice settings is unmounted", async () => {
@@ -290,6 +312,7 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
             accessToken = null;
             refreshToken = null;
           },
+          getAuthSessionMark: () => "session",
           getAuthToken: () => accessToken,
           getRefreshToken: () => refreshToken,
           mustChangePassword: () => false,
@@ -323,7 +346,7 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
   }
 });
 
-// #9214: a failed key migration leaves the connection selectable on the retained key.
+// A failed key migration leaves the connection selectable on the retained key.
 test("custom TTS forwards a retained legacy key when the connection has none saved", async () => {
   const { adapter, posted } = load(true, {
     providers: [
@@ -355,8 +378,7 @@ test("custom TTS sends no key when the connection already has one saved", async 
   assert.equal("encrypted_api_key" in JSON.parse(posted[0]), false);
 });
 
-// #9214: a deleted connection left ttsProviderId persisted, so the select pointed at a
-// missing item and every read aloud posted the stale id. Mirrors the dictation guard.
+// A deleted connection must not leave a stale ttsProviderId posted on every read aloud.
 test("the custom TTS selection is dropped when its connection disappears", () => {
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
@@ -367,4 +389,51 @@ test("the custom TTS selection is dropped when its connection disappears", () =>
     voiceTab,
     /value=\{hasSelectedTtsConnection \? ttsProviderId : ""\}/,
   );
+});
+
+test("a character's own connection, model and style reach the speech request (#23595)", async () => {
+  const { adapter, posted } = load(true, {
+    providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
+  });
+  await adapter.generateCustomTtsAudio("hello", undefined, "", {
+    providerId: "macbook",
+    providerModel: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+    providerInstructions: " Warm and slow. ",
+  });
+  // The Settings voice (af_sky) belongs to the Settings connection, so it is not sent elsewhere.
+  assert.deepEqual(JSON.parse(posted[0]), {
+    input: "hello",
+    provider_id: "macbook",
+    model: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+    voice: "alloy",
+    instructions: "Warm and slow.",
+  });
+});
+
+test("a character on the Settings connection keeps its model and voice unless it picks its own", async () => {
+  const { adapter, posted } = load(true);
+  await adapter.generateCustomTtsAudio("hello", undefined, "nova", { providerInstructions: "Calm." });
+  assert.deepEqual(JSON.parse(posted[0]), {
+    input: "hello",
+    provider_id: "conn-1",
+    model: "kokoro",
+    voice: "nova",
+    instructions: "Calm.",
+  });
+});
+
+test("a character's connection without a model, or one that was removed, fails without touching Settings", async () => {
+  const { adapter, posted, clearedProviderIds } = load(true, {
+    providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
+  });
+  await assert.rejects(
+    adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "macbook" }),
+    /This character's connection has no speech model/,
+  );
+  await assert.rejects(
+    adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "gone", providerModel: "kokoro" }),
+    /This character's connection no longer exists/,
+  );
+  assert.deepEqual(posted, []);
+  assert.deepEqual(clearedProviderIds, []);
 });

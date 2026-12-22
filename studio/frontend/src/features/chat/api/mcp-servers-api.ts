@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
 import {
   getMcpServerMutationEpoch,
@@ -17,6 +17,11 @@ export type McpImageInputMapping = {
   encoding: "base64" | "data_url";
 };
 
+export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
+export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
+
+export type SlackPermission = "private" | "messages" | "send" | "upload";
+
 export interface McpServerConfig {
   id: string;
   builtin_id: string | null;
@@ -27,20 +32,46 @@ export interface McpServerConfig {
   use_oauth: boolean;
   oauth_client_id?: string | null;
   has_oauth_client_secret?: boolean;
+  oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
+  connector_id?: string | null;
+  oauth_flow?: "web" | null;
+  slack_permissions?: SlackPermission[] | null;
+  disabled_tools?: string[];
+  all_chat_tools_off?: boolean;
+  probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface McpServerProbeResult {
+  telegram_webhook?: boolean;
+  access_refused?: boolean;
+  discord_app?: { application_id: string; message_content: boolean } | null;
+  sign_in_required?: boolean;
   ok: boolean;
   tool_count: number;
   error: string | null;
+  probe_id?: string | null;
 }
 
+async function settleMcpProbe(
+  result: McpServerProbeResult,
+): Promise<McpServerProbeResult> {
+  while (result.probe_id) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    result = await mcpRequest<McpServerProbeResult>(
+      `/probes/${result.probe_id}`,
+    );
+  }
+  return result;
+}
+
+export type EditorMcpId = "unity" | "unreal" | "godot" | "figma" | "roblox";
+
 export interface McpBuiltinConfig {
-  builtin_id: "blender";
+  builtin_id: "blender" | EditorMcpId;
   display_name: string;
   server_id: string | null;
   is_enabled: boolean;
@@ -48,7 +79,10 @@ export interface McpBuiltinConfig {
   unavailable_reason: string | null;
   port: number;
   blender_path: string;
-  min_blender_version: string;
+  min_blender_version: string | null;
+  project_path?: string;
+  installed?: boolean | null;
+  hosted?: boolean;
 }
 
 export interface BlenderMcpSettings {
@@ -56,10 +90,13 @@ export interface BlenderMcpSettings {
   blender_path: string;
 }
 
+// detect: the one app to look up (a disk read); the rest report installed: null.
 export function listMcpBuiltins(
   waitForPendingMutations = true,
+  detect?: string,
 ): Promise<McpBuiltinConfig[]> {
-  const read = () => mcpRequest<McpBuiltinConfig[]>("/builtins");
+  const path = detect === undefined ? "/builtins" : `/builtins?detect=${encodeURIComponent(detect)}`;
+  const read = () => mcpRequest<McpBuiltinConfig[]>(path);
   return waitForPendingMutations
     ? readAfterPendingMcpServerMutations(read)
     : readMcpServerMutationSnapshot(read);
@@ -78,12 +115,49 @@ export function testBlenderMcp(
 ): Promise<
   McpServerProbeResult & {
     blender_ready?: boolean;
+    blender_path?: string | null;
     blender_error?: string | null;
   }
 > {
   return mcpRequest("/builtins/blender/test", {
     method: "POST",
     body: payload,
+  });
+}
+
+export interface EditorMcpSettings {
+  port: number | null;
+  project_path: string;
+}
+
+export function updateEditorMcp(
+  id: EditorMcpId,
+  payload: EditorMcpSettings & { is_enabled: boolean; consent: boolean },
+): Promise<McpBuiltinConfig> {
+  return trackMcpServerMutation(
+    mcpRequest(`/builtins/${id}`, { method: "PUT", body: payload }),
+  );
+}
+
+export function testEditorMcp(
+  id: EditorMcpId,
+  payload: EditorMcpSettings & { consent: boolean },
+): Promise<
+  McpServerProbeResult & {
+    editor_ready?: boolean | null;
+    editor_error?: string | null;
+  }
+> {
+  return mcpRequest(`/builtins/${id}/test`, { method: "POST", body: payload });
+}
+
+/** Copies Unsloth's level-save toolset into an Unreal project; loads on the next editor start. */
+export function installUnrealTools(
+  projectPath: string,
+): Promise<{ files: string[]; restart_required: boolean }> {
+  return mcpRequest("/builtins/unreal/install-tools", {
+    method: "POST",
+    body: { project_path: projectPath },
   });
 }
 
@@ -104,17 +178,7 @@ let mcpServerSettlementListRequest: {
   promise: Promise<McpServerConfig[]>;
 } | null = null;
 
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const { detail, message } = body as { detail?: unknown; message?: unknown };
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
-}
-
-async function mcpRequest<T>(
+export async function mcpRequest<T>(
   path: string,
   init?: { method?: string; body?: object },
 ): Promise<T> {
@@ -126,8 +190,18 @@ async function mcpRequest<T>(
   // 204 No Content (DELETE) has no body — calling .json() would throw.
   if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(parseErrorText(response.status, json));
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`),
+      { status: response.status },
+    );
+  }
   return json as T;
+}
+
+export function mcpErrorStatus(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
 }
 
 export function listMcpServers({
@@ -183,6 +257,7 @@ export function listMcpServers({
 }
 
 export function createMcpServer(payload: {
+  pendingSetup?: boolean;
   displayName: string;
   url: string;
   headers?: Record<string, string>;
@@ -190,12 +265,17 @@ export function createMcpServer(payload: {
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
+  connectorId?: string | null;
+  slackPermissions?: SlackPermission[];
+  oauthFlow?: "web" | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
       method: "POST",
       body: {
+        pending_setup: payload.pendingSetup,
         display_name: payload.displayName,
         url: payload.url,
         headers: payload.headers ?? null,
@@ -203,7 +283,11 @@ export function createMcpServer(payload: {
         use_oauth: payload.useOauth ?? false,
         oauth_client_id: payload.oauthClientId ?? null,
         oauth_client_secret: payload.oauthClientSecret ?? null,
+        oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
+        connector_id: payload.connectorId ?? null,
+        slack_permissions: payload.slackPermissions,
+        oauth_flow: payload.oauthFlow ?? null,
       },
     }),
   );
@@ -221,7 +305,13 @@ export function updateMcpServer(
     oauthClientId?: string | null;
     /** omit to keep the stored secret */
     oauthClientSecret?: string;
+    oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
+    oauthFlow?: "web" | null;
+    slackPermissions?: SlackPermission[];
+    disabledTools?: string[];
+    enableTools?: string[];
+    disableTools?: string[];
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -235,29 +325,50 @@ export function updateMcpServer(
     body.oauth_client_id = payload.oauthClientId;
   if (payload.oauthClientSecret !== undefined)
     body.oauth_client_secret = payload.oauthClientSecret;
+  if (payload.oauthCallbackHost !== undefined)
+    body.oauth_callback_host = payload.oauthCallbackHost;
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
+  if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
+  if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
+  if (payload.enableTools) body.enable_tools = payload.enableTools;
+  if (payload.disableTools) body.disable_tools = payload.disableTools;
+  if (payload.disabledTools !== undefined)
+    body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}`, { method: "PUT", body }),
   );
 }
 
-export function deleteMcpServer(serverId: string): Promise<void> {
+export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise<void> {
+  const condition = ifUpdatedAt ? `?if_updated_at=${encodeURIComponent(ifUpdatedAt)}` : "";
   return trackMcpServerMutation(
-    mcpRequest(`/${serverId}`, { method: "DELETE" }),
+    mcpRequest(`/${serverId}${condition}`, { method: "DELETE" }),
   );
 }
 
 export function refreshMcpServerTools(
   serverId: string,
 ): Promise<McpServerProbeResult> {
-  return mcpRequest(`/${serverId}/refresh`, { method: "POST" });
+  return mcpRequest<McpServerProbeResult>(`/${serverId}/refresh`, {
+    method: "POST",
+  }).then(settleMcpProbe);
+}
+
+export interface McpServerToolInfo {
+  name: string;
+  inputSchema?: unknown;
+  title?: string | null;
+  description?: string;
+  readOnly?: boolean;
+  destructive?: boolean;
 }
 
 export function listMcpServerTools(
   serverId: string,
-): Promise<{ name: string; inputSchema?: unknown }[]> {
-  return mcpRequest(`/${serverId}/tools`);
+  options: { permissions?: boolean } = {},
+): Promise<McpServerToolInfo[]> {
+  return mcpRequest(`/${serverId}/tools${options.permissions ? "?permissions=true" : ""}`);
 }
 
 export interface ResearchMcpTool {
@@ -271,15 +382,32 @@ export function listResearchMcpTools(): Promise<ResearchMcpTool[]> {
   return mcpRequest("/research-tools");
 }
 
+export interface McpOauthSignin {
+  url: string;
+  authorization_url: string;
+}
+
+export function listMcpOauthSignins(): Promise<McpOauthSignin[]> {
+  return mcpRequest("/oauth/pending");
+}
+
+export function completeMcpOauthSignin(callbackUrl: string): Promise<void> {
+  return mcpRequest("/oauth/complete", {
+    method: "POST",
+    body: { callback_url: callbackUrl },
+  });
+}
+
 export function testMcpServer(payload: {
   url: string;
   headers?: Record<string, string>;
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   serverId?: string;
 }): Promise<McpServerProbeResult> {
-  return mcpRequest("/test", {
+  return mcpRequest<McpServerProbeResult>("/test", {
     method: "POST",
     body: {
       url: payload.url,
@@ -287,9 +415,10 @@ export function testMcpServer(payload: {
       use_oauth: payload.useOauth ?? false,
       oauth_client_id: payload.oauthClientId ?? null,
       oauth_client_secret: payload.oauthClientSecret ?? null,
+      oauth_callback_host: payload.oauthCallbackHost ?? null,
       server_id: payload.serverId ?? null,
     },
-  });
+  }).then(settleMcpProbe);
 }
 
 export function decodeMcpStdioCommand(url: string): Promise<McpStdioCommand> {
@@ -308,8 +437,7 @@ export function encodeMcpStdioCommand(payload: McpStdioCommand): Promise<{
   });
 }
 
-// Bulk-import servers from a standard mcpServers JSON config (Claude Desktop, Cursor, Cline, VS
-// Code). The backend skips duplicates and reports per-entry errors instead of failing the batch.
+// Backend skips duplicates and reports per-entry errors instead of failing the batch.
 export function importMcpServers(
   config: unknown,
 ): Promise<McpServerImportResult> {
@@ -332,7 +460,7 @@ export interface McpUiResource {
 
 export interface McpUiToolCallResult {
   content: Record<string, unknown>[];
-  structured_content: Record<string, unknown> | null;
+  structured_content: unknown;
   is_error: boolean;
   meta: Record<string, unknown> | null;
 }

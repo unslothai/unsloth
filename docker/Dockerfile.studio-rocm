@@ -86,6 +86,7 @@ ARG UNSLOTH_NOTEBOOKS_REF=main
 ENV UNSLOTH_STUDIO_HOME=/opt/unsloth-studio \
     UNSLOTH_STUDIO_APP=/opt/unsloth-studio-app \
     UNSLOTH_STUDIO_DOCUMENTS_HOME=/opt/unsloth-studio/documents \
+    UNSLOTH_STUDIO_SKILLS_HOME=/opt/unsloth-studio/skills \
     UV_CACHE_DIR=/opt/unsloth-studio-app/uv-cache \
     JUPYTER_PORT=8888 \
     UNSLOTH_STUDIO_PORT=8000 \
@@ -177,6 +178,9 @@ RUN set -eux \
  && mkdir -p "${UNSLOTH_STUDIO_APP}" \
  && find "${UNSLOTH_STUDIO_HOME}" -mindepth 1 -maxdepth 1 ! -name cache -exec mv -t "${UNSLOTH_STUDIO_APP}" {} + \
  && bash /usr/local/bin/unsloth-studio-home \
+ && { "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -m compileall -q -j 4 --invalidation-mode checked-hash \
+        -x '/(tests|node_modules)/' "${UNSLOTH_STUDIO_APP}" \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -c "import os, sys, studio; print('Studio venv', sys.prefix, 'imports studio from', studio.__file__); assert os.path.realpath(studio.__file__).startswith(os.path.realpath('${UNSLOTH_STUDIO_HOME}/src') + '/'), studio.__file__"
 
 COPY supervisord.conf /etc/supervisor/supervisord.conf
@@ -293,6 +297,9 @@ RUN chmod +x /usr/local/bin/unsloth-studio-home \
              /usr/local/bin/unsloth-studio-password \
              /usr/local/bin/unsloth-studio-run \
              /usr/local/bin/unsloth-jupyter-tunnel
+# Studio reads this to show Docker update steps in Settings.
+RUN . /etc/unsloth-rocm-build \
+ && echo "unsloth/unsloth-rocm:${ROCM_GFX:+${ROCM_GFX}-}studio" > /etc/unsloth-studio-image
 
 # Studio and JupyterLab. Both bind 0.0.0.0 in the container; publish with -p.
 EXPOSE 8000 8888

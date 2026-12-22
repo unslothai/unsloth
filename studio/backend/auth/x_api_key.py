@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Accept an sk-unsloth key in ``x-api-key``, the header Anthropic clients send (SDKs, the Microsoft 365
-add-ins). Rewritten to a Bearer before anything runs, so every ``Authorization`` reader (auth dependency,
-keyless classifier, keep-warm, MCP) sees one credential instead of learning a second scheme."""
+"""Rewrites an sk-unsloth key from x-api-key into a Bearer Authorization header before auth runs."""
 
 from __future__ import annotations
 
@@ -18,8 +16,7 @@ def _authorization_is_empty(value: bytes) -> bool:
 
 
 def bearer_from_x_api_key(headers) -> list | None:
-    """Headers with the key as ``Authorization``, or None to leave them alone. A Bearer always wins, and a
-    non sk-unsloth value (a keyless client's dummy) keeps today's handling."""
+    """x-api-key to Authorization; None if a Bearer is set or the key is not sk-unsloth."""
     keys = []
     authorization = []
     for name, value in headers:

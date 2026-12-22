@@ -193,7 +193,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            git+https://github.com/meta-pytorch/OpenEnv.git
+            git+https://github.com/openenv/OpenEnv.git
             numpy
         """,
         )
@@ -436,6 +436,9 @@ class TestInstallPythonStackSubprocessMock:
             mock.patch.object(ips, "_has_rocm_gpu", return_value = False),
             mock.patch("subprocess.run", side_effect = mock_run),
             mock.patch.object(ips, "_bootstrap_uv", return_value = True),
+            # The mocked subprocess writes no wheel metadata, so the no-torch pair probe (#16157)
+            # would find nothing; model a feed that serves a compatible Unsloth / Zoo pair.
+            mock.patch.object(ips, "_no_torch_pair", return_value = ("2026.11.1", "2026.11.1", 0)),
             mock.patch.object(ips, "LOCAL_DD_UNSTRUCTURED_PLUGIN", Path("/fake/plugin")),
             mock.patch("pathlib.Path.is_dir", return_value = True),
             mock.patch("pathlib.Path.is_file", return_value = True),
@@ -658,6 +661,16 @@ class TestInstallShNoTorchFlag:
         """CPU hint message must exist in install.sh."""
         assert "No GPU detected" in self.source, "CPU hint message not found in install.sh"
         assert "--no-torch" in self.source, "--no-torch suggestion not found in CPU hint"
+
+    def test_skip_torch_substep_names_the_chat_only_install(self):
+        """#21554: Desktop's Chat only box sets UNSLOTH_NO_TORCH; the substep must say so, not
+        "--no-torch or Intel Mac", and keep the Intel Mac wording for that case."""
+        assert "--no-torch or Intel Mac" not in self.source
+        assert 'substep "skipping PyTorch (Intel Mac x86_64)."' in self.source
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in self.source
+        ps1 = (self.install_sh.parent / "install.ps1").read_text(encoding = "utf-8")
+        assert "--no-torch flag set" not in ps1
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in ps1
 
     def test_no_torch_flag_parsing_subprocess(self):
         """--no-torch flag sets _NO_TORCH_FLAG=true (subprocess test)."""

@@ -3,15 +3,17 @@
 
 import { toast } from "@/lib/toast";
 
-/** One id, so the second call REPLACES rather than stacks. */
 export const LOAD_WARNING_TOAST_ID = "model-load-warning";
 
-export function showLoadWarning(warning: string | null | undefined): void {
+export function showLoadWarning(
+  warning: string | null | undefined,
+  title = "Model loaded with a warning",
+): void {
   if (!warning) {
     toast.dismiss(LOAD_WARNING_TOAST_ID);
     return;
   }
-  toast.warning("Model loaded with a warning", {
+  toast.warning(title, {
     id: LOAD_WARNING_TOAST_ID,
     description: warning,
     duration: 12000,

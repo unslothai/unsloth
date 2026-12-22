@@ -132,7 +132,7 @@ def _known_cache_root(monkeypatch, tmp_path):
 
 @pytest.fixture
 def _cuda_trainer():
-    # Continuation needs the CUDA trainer; an Apple Silicon runner would take the MLX refusal.
+    # On the CUDA trainer only PEFT weight names count as adapter weights.
     with patch("core.training.training.should_use_mlx_training_backend", return_value = False):
         yield
 
@@ -276,6 +276,25 @@ def test_hf_dataset_preflight_rejects_invalid_repo_id():
     assert exc_info.value.detail["code"] == "hf_dataset_verification_failed"
 
 
+@pytest.mark.parametrize("builder", ["pandas", "json"])
+def test_hf_dataset_preflight_rejects_datasets_builder_names(builder):
+    """load_dataset takes its own builders ahead of the Hub and reads the worker's cwd with them."""
+    route = _load_route_module("training_route_hf_dataset_preflight_builder_name")
+
+    class FakeApi:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("unexpected Hub metadata call")
+
+    with (
+        patch.dict(sys.modules, _fake_hf_modules(FakeApi)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        route._preflight_hf_dataset_request(_request(hf_dataset = builder, dataset_known_cached = True))
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["code"] == "hf_dataset_verification_failed"
+
+
 def test_hf_dataset_preflight_skips_local_sources(tmp_path):
     route = _load_route_module("training_route_local_dataset_skips_hf_preflight")
     dataset_path = tmp_path / "dataset.jsonl"
@@ -283,8 +302,8 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
     request = _request(
         hf_dataset = None,
         local_datasets = [str(dataset_path)],
-        model_format = "gguf",
     )
+    stop = HTTPException(status_code = 400, detail = {"code": "model_gate", "message": "stop"})
 
     with (
         patch.object(route, "get_training_backend", return_value = _refusing_backend()),
@@ -294,14 +313,13 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
             "_preflight_hf_dataset_request",
             side_effect = AssertionError("unexpected Hub call"),
         ),
+        patch.object(route, "_reject_untrainable_model_request", side_effect = stop),
         patch.object(route.asyncio, "to_thread", _inline_to_thread),
         pytest.raises(HTTPException) as exc_info,
     ):
         _start(route, request, run_dataset_preflight = True)
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_model_gguf_not_trainable"
-    assert "GGUF" in exc_info.value.detail["message"]
+    assert exc_info.value is stop
 
 
 def test_hf_dataset_preflight_accepts_usable_selected_cache(tmp_path):
@@ -352,7 +370,6 @@ def test_hf_dataset_preflight_verifies_an_unpinned_repo_with_a_stray_cache(tmp_p
 
 
 def test_hf_dataset_preflight_accepts_an_unpinned_cached_repo_offline(tmp_path):
-    # Offline there is no Hub to verify against, so a cached copy still starts.
     route = _load_route_module("training_route_unpinned_dataset_offline")
 
     class UnexpectedApi:
@@ -448,12 +465,6 @@ def test_hf_dataset_preflight_rejects_before_backend_start():
     ("model_format", "training_type", "code", "expected"),
     [
         (
-            "gguf",
-            "LoRA/QLoRA",
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only",
-        ),
-        (
             "adapter",
             "Full Finetuning",
             "training_model_adapter_not_trainable",
@@ -520,7 +531,7 @@ def test_untrainable_gate_refuses_cached_hub_adapter_snapshot_for_lora(tmp_path)
     assert exc_info.value.detail["code"] == "training_hub_adapter_unsupported"
 
 
-@pytest.mark.parametrize("runner", ["embedding", "decision", "mlx"])
+@pytest.mark.parametrize("runner", ["embedding", "decision"])
 def test_start_refuses_adapter_dir_where_runner_builds_a_fresh_adapter(tmp_path, runner):
     route = _load_route_module(f"training_route_adapter_dir_{runner}")
     (tmp_path / "adapter_config.json").write_text("{}")
@@ -532,12 +543,43 @@ def test_start_refuses_adapter_dir_where_runner_builds_a_fresh_adapter(tmp_path,
         is_decision = runner == "decision",
     )
 
-    with patch(
-        "core.training.training.should_use_mlx_training_backend",
-        return_value = runner == "mlx",
-    ):
-        exc_info = _shared_setup_2(request, route)
+    exc_info = _shared_setup_2(request, route)
     assert exc_info.value.detail["code"] == "training_model_adapter_not_trainable"
+
+
+@pytest.mark.parametrize("weights", ["adapter_model.safetensors", "adapters.safetensors"])
+def test_mlx_start_continues_a_peft_or_mlx_adapter_dir(tmp_path, weights):
+    route = _load_route_module(f"training_route_mlx_adapter_dir_{weights}")
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / weights).write_bytes(b"x")
+    request = _request(model_name = str(tmp_path), model_format = "adapter")
+
+    with patch("core.training.training.should_use_mlx_training_backend", return_value = True):
+        result = route._reject_untrainable_model_request(request)
+    assert result.model_name == str(tmp_path.resolve())
+
+
+def test_mlx_start_refuses_a_bin_only_peft_adapter_dir(tmp_path):
+    route = _load_route_module("training_route_mlx_bin_adapter_dir")
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "adapter_model.bin").write_bytes(b"x")
+    request = _request(model_name = str(tmp_path), model_format = "adapter")
+
+    with patch("core.training.training.should_use_mlx_training_backend", return_value = True):
+        exc_info = _shared_setup_2(request, route)
+    assert exc_info.value.detail["code"] == "training_local_model_adapter_weights_missing"
+
+
+@pytest.mark.usefixtures("_cuda_trainer")
+def test_cuda_start_refuses_an_mlx_only_adapter_dir(tmp_path):
+    route = _load_route_module("training_route_cuda_mlx_adapter_dir")
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "adapters.safetensors").write_bytes(b"x")
+    request = _request(model_name = str(tmp_path), model_format = "adapter")
+
+    exc_info = _shared_setup_2(request, route)
+    assert exc_info.value.detail["code"] == "training_local_model_adapter_weights_missing"
 
 
 @pytest.mark.parametrize("refused", [True, False])
@@ -937,14 +979,14 @@ def test_start_rejects_partial_adapter_local_dir(tmp_path):
     assert "missing adapter_model weights" in exc_info.value.detail["message"]
 
 
-def test_start_rejects_gguf_only_local_dir(tmp_path):
+def test_start_rejects_an_unreadable_gguf_only_local_dir(tmp_path):
     route = _load_route_module("training_route_reject_gguf_dir")
     (tmp_path / "model-Q4_K_M.gguf").write_bytes(b"x")
     request = _request(model_name = str(tmp_path))
 
     exc_info = _shared_setup_5(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
@@ -954,8 +996,8 @@ def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_rejects_incomplete_local_probe(tmp_path):
@@ -1057,8 +1099,8 @@ def test_untrainable_gate_does_not_trust_claimed_safetensors(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_inspects_verified_snapshot_path(tmp_path):
@@ -1583,8 +1625,8 @@ def test_untrainable_gate_rejects_remote_gguf_only_repository():
             route._reject_untrainable_model_request(request)
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_remote_model_gguf_only"
-    assert "GGUF-only remote models are inference-only" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_not_downloaded"
+    assert "Download it from Chat first" in exc_info.value.detail["message"]
 
 
 def test_remote_format_probe_preserves_root_level_repo_id():
@@ -1607,8 +1649,7 @@ def test_remote_format_probe_preserves_root_level_repo_id():
 
 
 def test_remote_format_probe_resolves_the_bicodec_alias():
-    # "Spark-TTS-0.5B/LLM" is a registry alias, not a repo: probing it literally 404s, so preflight
-    # has to probe what the trainer downloads.
+    # "Spark-TTS-0.5B/LLM" is a registry alias; preflight probes what the trainer downloads.
     route = _load_route_module("training_route_remote_bicodec_alias")
     info = SimpleNamespace(
         siblings = [
@@ -1817,9 +1858,7 @@ def test_streaming_rejects_cached_dataset_hints(cache_overrides):
 @pytest.mark.parametrize(
     ("request_overrides", "expected"),
     [
-        ({"training_type": "Continued Pretraining"}, "Continued Pretraining"),
         ({"is_embedding": True}, "Embedding model training"),
-        ({"is_dataset_audio": True}, "Audio dataset training"),
         ({"use_loftq": True}, "LoftQ"),
     ],
 )
@@ -1840,9 +1879,8 @@ def test_mlx_start_rejects_unsupported_training_config(request_overrides, expect
     assert expected in exc_info.value.detail
 
 
-def test_mlx_start_accepts_dora():
-    # LoftQ is asserted alongside DoRA so a gate that stopped refusing anything at all
-    # cannot pass this test.
+def test_mlx_start_accepts_dora_cpt_and_audio_datasets():
+    # LoftQ alongside DoRA so a gate that refuses nothing cannot pass.
     from utils.hardware import hardware
 
     route = _load_route_module("training_route_mlx_accepts_dora")
@@ -1850,6 +1888,8 @@ def test_mlx_start_accepts_dora():
     with patch.object(hardware, "DEVICE", hardware.DeviceType.MLX):
         route._validate_training_platform(_request(use_dora = True))
         route._validate_training_platform(_request(is_decision = True))
+        route._validate_training_platform(_request(training_type = "Continued Pretraining"))
+        route._validate_training_platform(_request(is_dataset_audio = True))
         with pytest.raises(HTTPException) as exc_info:
             route._validate_training_platform(_request(use_loftq = True))
 
@@ -1860,7 +1900,7 @@ def test_mlx_start_detects_hardware_before_platform_validation():
     from utils.hardware import hardware
 
     route = _load_route_module("training_route_mlx_warm_platform_reject")
-    request = _request(training_type = "Continued Pretraining")
+    request = _request(use_loftq = True)
     detection_calls = 0
 
     def detect_mlx():
@@ -1879,7 +1919,7 @@ def test_mlx_start_detects_hardware_before_platform_validation():
 
     assert detection_calls == 1
     assert exc_info.value.status_code == 400
-    assert "Continued Pretraining" in exc_info.value.detail
+    assert "LoftQ" in exc_info.value.detail
 
 
 def test_route_forwards_cache_reference_fields():
@@ -2051,13 +2091,10 @@ def test_unscoped_reset_cannot_touch_a_live_run(monkeypatch):
         backend, "force_terminate", lambda **_kw: pytest.fail("unscoped reset terminated a run")
     )
 
-    # A stop was already requested, so this is the pre-rework cancel-then-dismiss flow and
-    # the client may clear its UI. Still no force_terminate: the stub above would fail.
     assert backend.reset_training_state() == "superseded"
     assert backend.reset_training_state(expected_job_id = "job_old") == "superseded"
 
-    # No stop requested, so a bodyless reset of a live run is stale: 409, not a 200 that
-    # would tell an older client a running job had been cleared.
+    # No stop requested: a bodyless reset of a live run is stale, 409.
     backend._cancel_requested = False
     assert backend.reset_training_state() == "active"
 
@@ -2247,6 +2284,33 @@ def test_resume_resource_provenance_restores_model_structure():
 
 
 @pytest.mark.parametrize(
+    "stored, client, expected",
+    [
+        ({"lora_base_precision": "nvfp4", "load_in_4bit": False}, {}, ("nvfp4", None)),
+        ({"qat_scheme": "int4", "load_in_4bit": False}, {}, ("default", "int4")),
+        ({}, {"lora_base_precision": "fp8_lora"}, ("default", None)),
+        ({}, {"qat_scheme": "int8"}, ("default", None)),
+    ],
+)
+def test_resume_restores_low_precision_from_the_source_run(stored, client, expected):
+    route = _load_route_module("training_route_resume_low_precision")
+    request = _request(**client)
+    resume_run = {
+        "model_name": "unsloth/test",
+        "config_json": {
+            "model_name": "unsloth/test",
+            "training_type": "LoRA/QLoRA",
+            "hf_dataset": "org/dataset",
+            **stored,
+        },
+    }
+
+    route._prepare_resume_resource_provenance(request, resume_run)
+
+    assert (request.lora_base_precision, request.qat_scheme) == expected
+
+
+@pytest.mark.parametrize(
     "invalid_structure",
     [
         {"lora_r": 0},
@@ -2425,7 +2489,7 @@ def test_pending_hub_model_resume_before_attestation_is_allowed():
         },
     }
 
-    actual_repo_id, requires_exact_model, requires_exact_dataset, _, _ = (
+    actual_repo_id, requires_exact_model, requires_exact_dataset, _, _, _ = (
         route._prepare_resume_resource_provenance(request, resume_run)
     )
 
@@ -2907,8 +2971,9 @@ def test_worker_rejects_inference_only_model_formats():
         assert (
             worker._untrainable_model_format_error({**lora_adapter, runner_flag: True}) is not None
         )
-    with patch.object(worker, "_uses_mlx_training_backend", return_value = True):
-        assert worker._untrainable_model_format_error(lora_adapter) is not None
+    # The MLX runner continues a saved adapter too.
+    with patch("core.training.training.should_use_mlx_training_backend", return_value = True):
+        assert worker._untrainable_model_format_error(lora_adapter) is None
     assert worker._untrainable_model_format_error({"model_format": "safetensors"}) is None
     assert worker._untrainable_model_format_error({}) is None
 
@@ -3113,9 +3178,12 @@ def test_worker_4bit_tier_check_uses_model_load_target():
     snapshot = "/cache/models--org--model/snapshots/deadbeef"
     checked: list[tuple[str, str | None]] = []
 
-    with patch(
-        "utils.transformers_version.latest_tier_active_for",
-        side_effect = lambda target, token: checked.append((target, token)) or True,
+    with (
+        patch(
+            "utils.transformers_version.latest_tier_active_for",
+            side_effect = lambda target, token: checked.append((target, token)) or True,
+        ),
+        patch("utils.transformers_version._load_config_json", return_value = None),
     ):
         enabled = worker._effective_training_load_in_4bit(
             {"load_in_4bit": True},
@@ -3130,9 +3198,9 @@ def test_worker_4bit_tier_check_uses_model_load_target():
 def test_worker_strict_resume_rejects_4bit_tier_change():
     from core.training import worker
     from core.training.provenance import ExactResumeResourcesUnavailable
-    with patch(
-        "utils.transformers_version.latest_tier_active_for",
-        return_value = True,
+    with (
+        patch("utils.transformers_version.latest_tier_active_for", return_value = True),
+        patch("utils.transformers_version._load_config_json", return_value = None),
     ):
         with pytest.raises(ExactResumeResourcesUnavailable, match = "original 4-bit"):
             worker._effective_training_load_in_4bit(
@@ -3545,6 +3613,78 @@ def test_worker_cached_auto_eval_without_split_metadata_stays_offline(monkeypatc
     assert eval_dataset is None
     assert cache_calls == ["train"]
     assert warnings == []
+
+
+@pytest.mark.parametrize("eval_steps", [0, 0.1])
+def test_mlx_streaming_loads_lazily_and_caps_a_separate_eval_split(eval_steps):
+    from core.training import worker
+    from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES
+
+    class _Stream:
+        def __init__(self, split):
+            self.split, self.taken = split, None
+
+        def take(self, count):
+            self.taken = count
+            return self
+
+    loads: list[dict] = []
+
+    def load_dataset(path, **kwargs):
+        loads.append({"path": path, **kwargs})
+        return _Stream(kwargs["split"])
+
+    config = {
+        "hf_dataset": "org/dataset",
+        "subset": "sub",
+        "train_split": "train",
+        "eval_split": "validation",
+        "eval_steps": eval_steps,
+        "dataset_streaming": True,
+    }
+
+    dataset, eval_dataset = worker._load_hf_train_and_eval_datasets(
+        config, None, load_dataset, lambda _message: None
+    )
+
+    assert dataset.split == "train" and dataset.taken is None
+    assert all(load["streaming"] is True and load["name"] == "sub" for load in loads)
+    if eval_steps:
+        assert eval_dataset.split == "validation"
+        assert eval_dataset.taken == STREAMING_EVAL_MAX_SAMPLES
+    else:
+        assert eval_dataset is None and len(loads) == 1
+
+
+class _SliceStream:
+    def __init__(self):
+        self.calls = []
+
+    def skip(self, count):
+        self.calls.append(("skip", count))
+        return self
+
+    def take(self, count):
+        self.calls.append(("take", count))
+        return self
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "calls"),
+    [
+        (None, None, []),
+        (3, None, [("skip", 3)]),
+        (None, 9, [("take", 10)]),
+        (5, 9, [("skip", 5), ("take", 5)]),
+        (5, 3, [("skip", 5), ("take", 0)]),
+    ],
+)
+def test_mlx_streaming_slice_is_lazy(start, end, calls):
+    from core.training import worker
+
+    stream = _SliceStream()
+    assert worker._slice_streaming_dataset(stream, start, end) is stream
+    assert stream.calls == calls
 
 
 def test_worker_model_retry_refreshes_tokenizer_before_dataset():
@@ -3966,8 +4106,7 @@ def test_a_run_stored_by_an_older_install_still_renders():
 
 
 def test_a_json_integer_too_large_for_a_float_is_disabled_not_a_500():
-    """`float()` on a huge JSON int raises OverflowError, which is not a ValueError, so it
-    escaped the validator and 500d the start endpoint."""
+    """A huge JSON int makes float() raise OverflowError, not ValueError, which escaped the check."""
     huge = "1" + "0" * 310
     assert isinstance(json.loads(huge), int)
     with pytest.raises(OverflowError):
@@ -3985,3 +4124,20 @@ def test_the_shared_cadence_gate_survives_an_unrepresentable_integer():
     """`evaluation_enabled` caught only TypeError and ValueError, so this took down every caller."""
     from core.training.eval_dataset import evaluation_enabled
     assert evaluation_enabled(int("1" + "0" * 310)) is False
+
+
+def test_a_cached_gguf_start_does_not_announce_a_download(tmp_path, monkeypatch):
+    from core.training import training as training_module
+
+    monkeypatch.setattr(training_module, "_resolve_model_snapshot", lambda *a, **k: None)
+    base = {"model_name": "unsloth/Qwen3.5-0.8B-GGUF", "model_known_cached": True}
+
+    warnings: list[str] = []
+    training_module._apply_model_cache_pin(
+        {**base, "gguf_file": str(tmp_path / "Qwen3.5-0.8B-Q4_K_M.gguf")}, warnings
+    )
+    assert warnings == []
+
+    warnings = []
+    training_module._apply_model_cache_pin(dict(base), warnings)
+    assert any("not found on disk" in w for w in warnings)

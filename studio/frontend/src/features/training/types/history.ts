@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RlMetricPoint } from "./runtime";
+
 export interface TrainingRunSummary {
   id: string;
   status: "running" | "completed" | "stopped" | "error";
@@ -15,7 +17,6 @@ export interface TrainingRunSummary {
   final_loss: number | null;
   output_dir: string | null;
   can_resume: boolean;
-  /** Why resume is unavailable, when the resource provenance is the cause. */
   resume_blocked_reason?: string | null;
   resumed_later: boolean;
   artifacts_available?: boolean;
@@ -44,6 +45,8 @@ export interface TrainingRunMetrics {
   eval_step_history: number[];
   final_epoch: number | null;
   final_num_tokens: number | null;
+  /** GRPO / RL runs only; absent from older backends. */
+  rl_history?: RlMetricPoint[];
 }
 
 export interface TrainingRunDetailResponse {

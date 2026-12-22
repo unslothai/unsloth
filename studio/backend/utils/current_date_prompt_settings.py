@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-import json
+import os
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -122,6 +122,10 @@ _PROBE_SPECIAL_TOKENS = {
     f"{name}_token": f"UNSLOTH_DATE_PROBE_{name.upper()}"
     for name in ("bos", "eos", "pad", "unk", "sep", "cls", "mask")
 }
+# Names the probe passes itself; a caller's template kwarg of the same name would collide.
+PROBE_RENDER_KEYS = frozenset(
+    {"messages", "tools", "documents", "add_generation_prompt", *_PROBE_SPECIAL_TOKENS}
+)
 # a catalog a tool request's branch can render, for probing the template it selects.
 PROBE_TOOLS = [
     {
@@ -135,36 +139,15 @@ PROBE_TOOLS = [
 ]
 
 
-def _render_probe(
-    chat_template: str,
-    messages: list[dict],
-    today: date,
-    tools: list | None = None,
-    controls: dict | None = None,
-) -> str:
+def _compile_probe(chat_template: str, today: date):
+    from core.inference.chat_template_helpers import chat_template_tojson
+
     from jinja2.exceptions import TemplateError
     from jinja2.ext import Extension
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
         raise TemplateError(message)
-
-    def tojson(
-        value,
-        ensure_ascii = False,
-        indent = None,
-        separators = None,
-        sort_keys = False,
-    ):
-        # Transformers replaces Jinja's HTML-safe filter, so templates render ordinary JSON rather
-        # than escaping <, >, &, and apostrophes. The probe must compare the same bytes.
-        return json.dumps(
-            value,
-            ensure_ascii = ensure_ascii,
-            indent = indent,
-            separators = separators,
-            sort_keys = sort_keys,
-        )
 
     class _GenerationTag(Extension):
         tags = {"generation"}
@@ -173,24 +156,27 @@ def _render_probe(
             next(parser.stream)
             return parser.parse_statements(["name:endgeneration"], drop_needle = True)
 
-    # Match the syntax accepted by transformers' chat-template renderer. The generation block only
-    # marks assistant-token spans there, so it is a transparent wrapper for this text-only probe.
+    # Match transformers' chat-template syntax; a generation block is transparent in this text-only probe.
     env = ImmutableSandboxedEnvironment(
         trim_blocks = True,
         lstrip_blocks = True,
         extensions = [_GenerationTag, "jinja2.ext.loopcontrols"],
     )
-    env.filters["tojson"] = tojson
+    env.filters["tojson"] = chat_template_tojson
     env.globals["raise_exception"] = raise_exception
     # the user's day, so a default that dates itself (or works out yesterday) is dated for them.
     env.globals["strftime_now"] = today.strftime
-    return env.from_string(chat_template).render(
+    return env.from_string(chat_template)
+
+
+def _render_probe(template, messages: list[dict], tools: list | None, controls: dict) -> str:
+    return template.render(
         messages = messages,
         tools = tools,
         documents = None,
         add_generation_prompt = False,
         **_PROBE_SPECIAL_TOKENS,
-        **(controls or {}),
+        **controls,
     )
 
 
@@ -200,30 +186,61 @@ def _is_whitespace_normalized_substring(value: str, container: str) -> bool:
 
 
 @lru_cache(maxsize = 16)
+def template_accepts_followup_system(
+    chat_template: str | None, date_line: str, controls: tuple
+) -> bool:
+    """A second system turn must survive both replay and eviction of the preceding exchange."""
+    if not chat_template:
+        return False
+    try:
+        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+        template = _compile_probe(chat_template, today)
+        history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}]
+        for turns in (history, []):
+            messages = [
+                {"role": "system", "content": date_line},
+                *turns,
+                {"role": "system", "content": _PROBE_SYSTEM},
+                {"role": "user", "content": _PROBE_USER},
+            ]
+            rendered = _render_probe(template, messages, None, dict(controls))
+            before, after = rendered.split(_PROBE_SYSTEM)
+            if (
+                date_line not in before
+                or _PROBE_USER not in after
+                or (turns and "Hello" not in before)
+            ):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+@lru_cache(maxsize = 16)
 def template_system_turn(
     chat_template: str | None,
     today: date,
     tools: bool = False,
     controls: tuple = (),
 ) -> tuple[bool, str | None]:
-    """How a system turn the chat did not send renders in this template on ``today``.
-
-    Whether one renders at all, and the default system prompt it has to carry so the prompt reads as
-    the template's own render: "" when there is none, None when no system turn reproduces it (the
-    template rewrites what it is given). A template the probe cannot render takes one carrying nothing.
-    """
+    """Default is empty when the template has none or the probe cannot render; None when no system turn reproduces it."""
     if not chat_template:
         return True, ""
     catalog = PROBE_TOOLS if tools else None
     kwargs = dict(controls)
     renders_chat = False
+    prefix = None
+    try:
+        template = _compile_probe(chat_template, today)
+    except Exception:
+        return True, ""
     # some templates read message text only from content parts, as a vision processor sends it.
     for content in (lambda text: text, lambda text: [{"type": "text", "text": text}]):
         user = {"role": "user", "content": content(_PROBE_USER)}
 
         def render(system: str | None) -> str:
             turns = [{"role": "system", "content": content(system)}] if system is not None else []
-            return _render_probe(chat_template, [*turns, user], today, catalog, kwargs)
+            return _render_probe(template, [*turns, user], catalog, kwargs)
 
         try:
             bare = render(None)
@@ -240,9 +257,18 @@ def template_system_turn(
         without_system = head + tail
         if _is_whitespace_normalized_substring(bare, without_system):
             return True, ""
+        if prefix is None:
+            try:
+                prefix = _render_probe(template, [], catalog, kwargs)
+            except Exception:
+                # A template that reads messages[0] cannot render no chat: take what both renders open with.
+                prefix = os.path.commonprefix([bare, head])
+        # what the template writes before any message, like BOS or GLM's [gMASK]<sop>, is no turn.
+        fixed = len(prefix) if bare.startswith(prefix) and head.startswith(prefix) else 0
+        if fixed and _is_whitespace_normalized_substring(bare[fixed:], without_system[fixed:]):
+            return True, ""
         if len(bare) <= len(without_system) or not bare.startswith(head) or not bare.endswith(tail):
-            # The explicit-system branch changes more than inserting the supplied text. Treat its
-            # native default as non-replayable instead of silently replacing it with the date.
+            # Replaying it would silently replace the native default with the date, so the branch is non-replayable.
             return True, None
         default = bare[len(head) : len(bare) - len(tail)]
         try:

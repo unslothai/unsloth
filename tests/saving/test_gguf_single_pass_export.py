@@ -191,6 +191,45 @@ def test_parallel_quants_env_kill_switch(monkeypatch, tmp_path):
     assert h.max_concurrency == 1
 
 
+def _container(monkeypatch, tmp_path, limit, used):
+    import types
+
+    import psutil
+
+    xet = pytest.importorskip("unsloth_zoo.hf_xet_tuning")
+    pytest.importorskip("unsloth_zoo.memory_budget")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.max").write_text(str(limit))
+    (cgroup / "memory.current").write_text(str(used))
+    gib = 1024**3
+    monkeypatch.delenv("UNSLOTH_HOST_BUDGET_CGROUP", raising = False)
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: types.SimpleNamespace(total = 1024 * gib, available = 512 * gib),
+    )
+    monkeypatch.setattr(xet, "_cgroup_v2_dirs", lambda: [cgroup])
+    monkeypatch.setattr(xet, "_cgroup_v1_dirs", lambda controller: [])
+    monkeypatch.setattr(save_mod, "IS_KAGGLE_ENVIRONMENT", False)
+    monkeypatch.setattr(save_mod, "IS_COLAB_ENVIRONMENT", False)
+
+
+def test_parallel_quants_respect_a_container_memory_limit(monkeypatch, tmp_path):
+    # The 4-byte base needs 10 bytes for two llama-quantize passes; the container has 6 left.
+    _container(monkeypatch, tmp_path, limit = 1 << 20, used = (1 << 20) - 6)
+    h = _Harness(monkeypatch, tmp_path, quantize_delays = {"q4_k_m": 0.05, "q5_k_m": 0.05})
+    _run(tmp_path, ["q4_k_m", "q5_k_m"])
+    assert h.max_concurrency == 1, "two quantize passes would not fit in the container"
+
+
+def test_parallel_quants_still_overlap_in_a_roomy_container(monkeypatch, tmp_path):
+    _container(monkeypatch, tmp_path, limit = 1 << 30, used = 0)
+    h = _Harness(monkeypatch, tmp_path, quantize_delays = {"q4_k_m": 0.2, "q5_k_m": 0.2})
+    _run(tmp_path, ["q4_k_m", "q5_k_m"])
+    assert h.max_concurrency == 2
+
+
 def test_duplicate_methods_quantize_once(monkeypatch, tmp_path):
     h = _Harness(monkeypatch, tmp_path)
     _run(tmp_path, ["q4_k_m", "q4_k_m"])

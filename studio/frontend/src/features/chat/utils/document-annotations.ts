@@ -3,13 +3,17 @@
 
 export type DocumentAnnotation = { quote: string; request: string };
 
-/** A file's annotations, or a web page's: `file` is then the page's title and `url` its address. */
-export type DocumentAnnotations = { file: string; url?: string; items: DocumentAnnotation[] };
+/** A file's annotations, a web page's (`file` is its title, `url` its address), or this chat's replies (`chat`). */
+export type DocumentAnnotations = {
+  file: string;
+  url?: string;
+  chat?: boolean;
+  items: DocumentAnnotation[];
+};
 
 const TAG = "document_annotations";
 const MIME = "text/plain";
 
-// Like pasted text: the File identity marks it while it sits in the composer.
 const annotationsByFile = new WeakMap<File, DocumentAnnotations>();
 
 export function createAnnotationsFile(annotations: DocumentAnnotations): File {
@@ -28,22 +32,26 @@ export function annotationsOfFile(
   return file === undefined ? undefined : annotationsByFile.get(file);
 }
 
-// One line with no quotes or tags: a page picks its title, and must not end the block early.
+// One line with no quotes or tags, so a page title cannot end the block early.
 const quoteAttr = (value: string) => value.replace(/[\r\n"<>]/g, " ");
 
-/** What the model reads: JSON items, so the chip can parse them back from a stored message. */
 export function annotationsContentText({
   file,
   url,
+  chat,
   items,
 }: DocumentAnnotations): string {
   return [
     url
       ? `<${TAG} file="${quoteAttr(file)}" url="${quoteAttr(url)}">`
-      : `<${TAG} file="${quoteAttr(file)}">`,
+      : chat
+        ? `<${TAG} file="${quoteAttr(file)}" chat="true">`
+        : `<${TAG} file="${quoteAttr(file)}">`,
     url
       ? `The user selected parts of the web page ${quoteAttr(file)} (${quoteAttr(url)}) and asked a question or made a request about each. Answer each request about its selection.`
-      : `The user selected parts of ${quoteAttr(file)} and asked for a change or a question on each. Apply each request to its selection.`,
+      : chat
+        ? "The user selected passages from your earlier replies in this chat. A request is the user's comment on its selection; an empty request means the selection is context for the message that follows."
+        : `The user selected parts of ${quoteAttr(file)} and asked for a change or a question on each. Apply each request to its selection.`,
     JSON.stringify(
       items.map((item) => ({ selection: item.quote, request: item.request })),
       null,
@@ -61,12 +69,15 @@ export function parseAnnotationsContent(
   text: string | undefined,
 ): DocumentAnnotations | null {
   if (!text || !isAnnotationsContent(text)) return null;
-  // The header is the first line: its attributes never hold a newline, but a page's address can be long.
-  const header = /^<document_annotations file="([^"]*)"(?: url="([^"]*)")?>/.exec(
+  const header = /^<document_annotations file="([^"]*)"(?: url="([^"]*)")?( chat="true")?>/.exec(
     text.split("\n", 1)[0],
   );
   const file = header?.[1] ?? "";
-  const source = header?.[2] ? { file, url: header[2] } : { file };
+  const source = header?.[2]
+    ? { file, url: header[2] }
+    : header?.[3]
+      ? { file, chat: true }
+      : { file };
   const start = text.indexOf("\n[");
   const end = text.lastIndexOf("]");
   if (start === -1 || end < start) return { ...source, items: [] };

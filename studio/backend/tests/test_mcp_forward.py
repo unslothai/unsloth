@@ -193,6 +193,19 @@ def test_a_streamed_upload_is_refused():
         "/api/inference/../../api/auth/api-keys",
         "/v1/videos/%2e%2e/%2e%2e/api/auth/api-keys",
         "/api/inference",
+        "/api/hub/active-downloads",
+        "/api/hub/gguf-download-progress",
+        "/api/hub/token/validate",
+        "/api/hub/transport-status",
+        "/api/hub/cached-gguf",
+        "/api/hub/download/../token",
+        "/api/inference/images/gallery/../file",
+        "/api/inference/images/gallery/../../status",
+        "/api/inference/images/gallery/%2e%2e/file",
+        "/api/inference/images/gallery/.%2e/file",
+        "/api/inference/images/gallery/..%5cstatus",
+        "/v1/audio/gallery/./file",
+        "/api/hub/download/./cancel",
     ],
 )
 def test_a_path_outside_the_allowlist_raises(path):
@@ -208,10 +221,21 @@ def test_a_path_outside_the_allowlist_raises(path):
         "/api/inference/status",
         "/api/hub/gguf-variants",
         "/api/settings/embedding-model",
+        "/api/hub/download",
+        "/api/hub/download-status",
+        "/api/hub/download-progress",
+        "/api/hub/download/cancel",
     ],
 )
 def test_allowlisted_paths_pass_the_check(path):
-    assert checked_path(httpx.URL(FORWARD_BASE_URL + path)) == path
+    assert checked_path(httpx.URL(FORWARD_BASE_URL + path), raw_path = path) == path
+
+
+def test_dot_in_query_or_segment_passes_checked_path():
+    raw = "/api/inference/images/gallery/x%2ey/file?next=/../status"
+    assert checked_path(httpx.URL(FORWARD_BASE_URL + raw), raw_path = raw) == (
+        "/api/inference/images/gallery/x.y/file"
+    )
 
 
 def test_padded_bodies_parse():

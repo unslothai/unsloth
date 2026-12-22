@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rendered hover, focus, touch, layout and streaming coverage lives in
-// tests/studio/playwright_user_message_time.py. These checks pin the production
-// call sites to those tested components and cover invalid/estimated dates.
+// Rendered coverage lives in tests/studio/playwright_user_message_time.py.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
@@ -24,7 +22,7 @@ test("user messages use the tested footer and focus/touch reveal", () => {
   assert.match(message, /tabIndex=\{0\}/);
   assert.match(message, /\{\.\.\.focusReveal\}/);
   assert.match(message, /<UserMessageFooter>/);
-  assert.match(message, /<UserMessageActionBar>/);
+  assert.match(message, /<UserMessageActionBar showTime=\{showTime\}>/);
   assert.match(message, /aui-user-reveal-sentinel/);
   assert.match(message, /aui-user-message-content-wrapper flex w-full/);
   assert.match(ACTIONS, /autohide="always"/);

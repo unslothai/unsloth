@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  StudioDictationAdapter,
-  isStudioDictationAvailable,
-  notifyStudioDictationUnavailable,
-} from "@/features/chat";
 import { useT } from "@/i18n";
 import { DragDropVerticalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { MicIcon } from "@/lib/mic-icon";
-import { Tick02Icon } from "@/lib/tick-icon";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -23,12 +15,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { annotateScript } from "./api";
+import { type Box, CommentForm, Mark, SURFACE } from "./annotate-parts";
 import { canScreenshot } from "./screenshot-support";
 import { screenshotPage } from "./capture";
 import { type AnnotateEvent, type AnnotateRect, MAX_MARKS } from "./frame-message";
 import { startNativeAnnotate } from "./native-annotate";
 import { focusPanel, nativeViewBounds } from "./native-view";
-import { type FrameCommand, frameRect, onFrameAnnotate, sendFrameCommand } from "./page-frame";
+import { type FrameCommand, frameRect, frameScale, onFrameAnnotate, sendFrameCommand } from "./page-frame";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { useBrowserStore } from "./store";
 
@@ -64,7 +57,6 @@ type Frame = { left: number; top: number; width: number; height: number; zoom: n
 type Pending = { id: number | null; ranges: Range[]; places?: (Place | null)[]; quote: string; frame?: Frame };
 /** Where a range sits in a virtualized page: its text offsets, or the path to the element it selects. */
 type Place = { item: string; start: number; end: number; text: string } | { item: string; path: number[]; tag: string };
-type Box = { left: number; top: number; width: number; height: number };
 
 function hasOwnText(element: Element): boolean {
   return [...element.childNodes].some(
@@ -94,7 +86,6 @@ function pdfLine(span: Element): Range[] {
     });
 }
 
-/** A block's own content: an image whole, a list item up to the lists nested in it. */
 function blockRange(block: Element): Range {
   const range = document.createRange();
   if (block.tagName === "IMG") {
@@ -485,7 +476,7 @@ export function AnnotateLayer({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setFrame((value) => value + 1));
     };
-    // Reduced motion gives zoom a 0.01ms transition, so content settles when it ends.
+    // A zoom that transitions settles when it ends; an instant one is redrawn by the [zoom] effect below.
     const zoomed = (event: TransitionEvent) => event.propertyName === "zoom" && redraw();
     page.addEventListener("scroll", redraw, { capture: true, passive: true });
     page.addEventListener("transitionend", zoomed, true);
@@ -685,7 +676,7 @@ export function AnnotateLayer({
       {shownHover ? (
         <div
           className={cn(
-            "absolute rounded-md border-[1.5px] border-primary/70 transition-[left,top,width,height,opacity] duration-150 ease-out group-data-[scrolling]/annotate:transition-none motion-reduce:transition-none",
+            "absolute rounded-md border-[1.5px] border-wash-70 transition-[left,top,width,height,opacity] duration-150 ease-out group-data-[scrolling]/annotate:transition-none motion-reduce:transition-none",
             hoverBox && !area ? "opacity-100" : "opacity-0",
           )}
           style={shownHover}
@@ -693,7 +684,7 @@ export function AnnotateLayer({
       ) : null}
       {area ? (
         <div
-          className="absolute rounded-md border-[1.5px] border-dashed border-primary/70 bg-primary/5"
+          className="absolute rounded-md border-[1.5px] border-dashed border-wash-70 bg-wash-5"
           style={area}
         />
       ) : null}
@@ -746,170 +737,12 @@ export function AnnotateLayer({
   );
 }
 
-function Mark({
-  box,
-  label,
-  number,
-  onOpen,
-}: { box: Box; label: string; number: number; onOpen?: () => void }) {
-  return (
-    <>
-      <div
-        className="absolute animate-in rounded-md border-[1.5px] border-dashed border-primary/60 bg-primary/5 fade-in-0 duration-150"
-        style={box}
-      />
-      <button
-        type="button"
-        data-annotate-ui=""
-        aria-label={label}
-        title={label}
-        onClick={onOpen}
-        disabled={!onOpen}
-        className="pointer-events-auto absolute flex size-8 animate-in cursor-pointer items-center justify-center rounded-full rounded-bl-[4px] bg-primary text-ui-13 font-semibold tabular-nums text-primary-foreground shadow-md ring-2 ring-background transition-transform fade-in-0 zoom-in-50 duration-150 hover:scale-110 disabled:cursor-default"
-        style={{ left: box.left + box.width - 14, top: box.top - 18 }}
-      >
-        {number}
-      </button>
-    </>
-  );
-}
-
 const CURSOR =
   "absolute top-0 left-0 size-7 rounded-full rounded-bl-[4px] bg-primary shadow-md ring-2 ring-background transition-[opacity,scale] duration-100 data-[shown=false]:scale-50 data-[shown=false]:opacity-0 motion-reduce:transition-none";
 
 function markNumber<Item extends { id: number }>(items: Item[], id: number | null): number {
   const index = id === null ? -1 : items.findIndex((item) => item.id === id);
   return index === -1 ? items.length + 1 : index + 1;
-}
-
-// Deep shadow and faint rim so it stands out on dark pages.
-const SURFACE =
-  "border border-border bg-background text-foreground shadow-[0_8px_28px_-6px_rgba(0,0,0,0.18)] dark:border-white/10 dark:bg-neutral-800 dark:text-white dark:shadow-[0_12px_40px_-4px_rgba(0,0,0,0.85),0_4px_12px_-2px_rgba(0,0,0,0.6)]";
-
-/** Voice typing into a comment, as the composer's microphone does. */
-function useCommentDictation(draft: string, onDraft: (value: string) => void) {
-  const t = useT();
-  const session = useRef<ReturnType<StudioDictationAdapter["listen"]> | null>(null);
-  const [listening, setListening] = useState(false);
-  useEffect(() => () => session.current?.cancel(), []);
-  const start = () => {
-    if (!isStudioDictationAvailable()) {
-      notifyStudioDictationUnavailable();
-      return;
-    }
-    let base = draft;
-    const joined = (text: string) =>
-      base && text && !base.endsWith(" ") ? `${base} ${text}` : base + text;
-    try {
-      const next = new StudioDictationAdapter({ chatId: null }).listen();
-      session.current = next;
-      setListening(true);
-      next.onSpeech((result) => {
-        if (session.current !== next) return;
-        const text = joined(result.transcript);
-        if (result.isFinal !== false) base = text;
-        onDraft(text);
-      });
-      const end = () => {
-        if (session.current !== next) return;
-        session.current = null;
-        setListening(false);
-      };
-      next.onSpeechEnd(end);
-      next.onEnd?.(end);
-    } catch (error) {
-      session.current = null;
-      setListening(false);
-      toast.error(t("browser.annotate.dictateFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    }
-  };
-  const stop = () => void session.current?.stop();
-  return { listening, toggle: () => (listening ? stop() : start()) };
-}
-
-function CommentForm({
-  inputRef,
-  box,
-  layer,
-  draft,
-  onDraft,
-  onSave,
-  placeholder,
-}: {
-  placeholder?: string;
-  inputRef: RefObject<HTMLInputElement | null>;
-  box: Box;
-  layer: { width: number; height: number };
-  draft: string;
-  onDraft: (value: string) => void;
-  onSave: () => void;
-}) {
-  const t = useT();
-  const dictation = useCommentDictation(draft, onDraft);
-  const width = Math.min(448, Math.max(240, layer.width - 24));
-  const top =
-    box.top + box.height + 8 + 48 > layer.height
-      ? Math.max(8, box.top - 56)
-      : box.top + box.height + 8;
-  const left = Math.min(Math.max(12, box.left + box.width - width), layer.width - width - 12);
-  const micLabel = t(dictation.listening ? "browser.annotate.stopDictating" : "browser.annotate.dictate");
-  // The tick replaces the microphone unless it is listening, so dictation can always be stopped.
-  const canSave = Boolean(draft.trim()) && !dictation.listening;
-  return (
-    <form
-      data-annotate-ui=""
-      data-annotate-chrome=""
-      data-native-cover=""
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSave();
-      }}
-      className={cn(
-        "pointer-events-auto absolute flex h-12 animate-in items-center gap-2 rounded-full pr-1.5 pl-5 fade-in-0 zoom-in-95 duration-150",
-        SURFACE,
-      )}
-      style={{ top, left, width }}
-    >
-      <input
-        ref={inputRef}
-        value={draft}
-        onChange={(event) => onDraft(event.target.value)}
-        placeholder={placeholder ?? t("browser.annotate.placeholder")}
-        aria-label={placeholder ?? t("browser.annotate.placeholder")}
-        className="min-w-0 flex-1 bg-transparent text-ui-15 outline-none placeholder:text-muted-foreground dark:placeholder:text-neutral-400"
-      />
-      {canSave ? (
-        <button
-          type="submit"
-          aria-label={t("browser.annotate.save")}
-          title={t("browser.annotate.save")}
-          className="flex size-9 shrink-0 animate-in cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity fade-in-0 zoom-in-75 duration-150 hover:opacity-90"
-        >
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4.5" />
-        </button>
-      ) : (
-        <button
-          type="button"
-          aria-label={micLabel}
-          title={micLabel}
-          aria-pressed={dictation.listening}
-          onClick={() => {
-            dictation.toggle();
-            inputRef.current?.focus();
-          }}
-          className={cn(
-            "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-white",
-            dictation.listening &&
-              "animate-pulse bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground dark:bg-primary dark:text-primary-foreground dark:hover:bg-primary dark:hover:text-primary-foreground",
-          )}
-        >
-          <MicIcon className="size-4.5" />
-        </button>
-      )}
-    </form>
-  );
 }
 
 function AnnotateBar({
@@ -963,7 +796,7 @@ function AnnotateBar({
       data-annotate-chrome=""
       data-native-inset={besidePage ? "" : undefined}
       className={cn(
-        "pointer-events-auto absolute bottom-5 left-1/2 flex h-12 items-center gap-1 rounded-2xl pr-1.5 pl-2.5 text-ui-15",
+        "pointer-events-auto absolute bottom-5 left-1/2 flex h-12 items-center gap-1 rounded-full pr-1.5 pl-2.5 text-ui-15",
         SURFACE,
       )}
       style={{
@@ -988,7 +821,7 @@ function AnnotateBar({
       <button
         type="button"
         onClick={onExit}
-        className="h-9 cursor-pointer whitespace-nowrap rounded-xl px-3 transition-colors hover:bg-muted dark:hover:bg-neutral-700"
+        className="h-9 cursor-pointer whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted dark:hover:bg-neutral-700"
       >
         {t("browser.annotate.cancel")}
       </button>
@@ -997,7 +830,7 @@ function AnnotateBar({
           type="button"
           onClick={onSend}
           disabled={sendDisabled}
-          className="h-9 cursor-pointer whitespace-nowrap rounded-xl bg-primary px-4 font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
+          className="cursor-pointer whitespace-nowrap rounded-full bg-action px-3 py-2 font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
         >
           {t("browser.annotate.send")}
         </button>
@@ -1032,7 +865,7 @@ export function WebAnnotateLayer({
   url,
   page,
   native = false,
-}: { tabId: string; title: string; url: string; page: HTMLElement | null; native?: boolean }) {
+}: { tabId: string; title: string; url?: string; page: HTMLElement | null; native?: boolean }) {
   const t = useT();
   const layerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -1093,7 +926,6 @@ export function WebAnnotateLayer({
   const send = async () => {
     const outgoing = committed();
     if (outgoing.length === 0 || !sendAnnotations || sending) return;
-    // One at a time: a second click while staging would add the annotations twice.
     setSending(true);
     // Keep the open comment and close its form, so a native view shows again for the screenshot.
     setItems(outgoing);
@@ -1101,7 +933,7 @@ export function WebAnnotateLayer({
     setDraft("");
     const files = await annotationScreenshot(page);
     const sent = await sendAnnotations(
-      { file: title || url, url, items: outgoing.map(({ quote, request }) => ({ quote, request })) },
+      { file: title || url || "", url, items: outgoing.map(({ quote, request }) => ({ quote, request })) },
       files,
     ).finally(() => setSending(false));
     if (sent) exit();
@@ -1228,7 +1060,7 @@ export function WebAnnotateLayer({
   // Native views report CSS pixels; scale by their zoom.
   const bounds = native ? nativeViewBounds(tabId) : null;
   const frame = bounds ? { left: bounds.x, top: bounds.y } : (frameRect(tabId) ?? origin);
-  const scale = bounds ? zoom : 1;
+  const scale = bounds ? zoom : frameScale(tabId);
   const rect = pending ? rects.get(pending.id) : null;
   const pendingBox: Box | null = rect
     ? {

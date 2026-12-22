@@ -4,7 +4,10 @@
 import { cn } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { ownerPaletteColor } from "../lib/avatar-theme";
-import { useHfOwnerAvatar } from "../lib/hf-owner-avatar";
+import {
+  expireHfOwnerAvatarUrl,
+  useHfOwnerAvatar,
+} from "../lib/hf-owner-avatar";
 import {
   type ProviderLogo,
   resolveOwnerProviderLogo,
@@ -13,10 +16,10 @@ import {
 type AvatarSize = "xs" | "sm" | "md" | "lg";
 
 const SIZES: Record<AvatarSize, string> = {
-  xs: "size-5 rounded-[8px] text-ui-9",
-  sm: "size-7 rounded-[10px] text-ui-11",
-  md: "size-9 rounded-[12px] text-ui-13",
-  lg: "size-12 rounded-[15px] text-ui-16",
+  xs: "size-5 rounded-sm text-ui-9",
+  sm: "size-7 rounded-sm text-ui-11",
+  md: "size-9 rounded-md text-ui-13",
+  lg: "size-12 rounded-lg text-ui-16",
 };
 
 const UNSLOTH_OWNER_LOGO: ProviderLogo = {
@@ -49,6 +52,48 @@ function avatarImageRetryDelay(failures: number): number {
   );
 }
 
+/** Hides a URL whose <img> failed, then retries it with backoff instead of for the mount's life. */
+export function useAvatarImageRetry(url: string | null): {
+  show: boolean;
+  onLoad: () => void;
+  onError: () => void;
+} {
+  const [failedImage, setFailedImage] = useState<FailedAvatarImage | null>(
+    null,
+  );
+  const blocked =
+    Boolean(url) && failedImage?.url === url && !failedImage.retryReady;
+
+  useEffect(() => {
+    const activeFailure = url && failedImage?.url === url ? failedImage : null;
+    if (!activeFailure || activeFailure.retryReady) {
+      return;
+    }
+    const timer = globalThis.setTimeout(() => {
+      setFailedImage((current) =>
+        current?.url === url && !current.retryReady
+          ? { ...current, retryReady: true }
+          : current,
+      );
+    }, avatarImageRetryDelay(activeFailure.failures));
+    return () => globalThis.clearTimeout(timer);
+  }, [url, failedImage]);
+
+  return {
+    show: Boolean(url) && !blocked,
+    onLoad: () => setFailedImage(null),
+    onError: () => {
+      if (!url) return;
+      expireHfOwnerAvatarUrl(url);
+      setFailedImage((current) => ({
+        url,
+        failures: current?.url === url ? current.failures + 1 : 1,
+        retryReady: false,
+      }));
+    },
+  };
+}
+
 export function OwnerAvatar({
   owner,
   repoName,
@@ -57,19 +102,11 @@ export function OwnerAvatar({
   remote = true,
 }: {
   owner: string;
-  /**
-   * Repo name (after `owner/`). For an eligible owner (currently "unsloth"),
-   * renders the matched upstream provider's logo instead of the HF profile pic
-   * (e.g. an Unsloth Qwen2.5 re-upload shows the Qwen logo).
-   */
+  /** Repo name after `owner/`; for eligible owners renders the upstream provider's logo. */
   repoName?: string;
   size?: AvatarSize;
   className?: string;
-  /**
-   * When false, never fetch the owner's HF profile picture; show a local
-   * provider logo or colored-initial tile instantly. Virtualized list rows pass
-   * `false` to avoid a per-row request storm; the inspector keeps `true`.
-   */
+  /** False skips the HF profile fetch; virtualized rows pass false to avoid request storms. */
   remote?: boolean;
 }) {
   const providerLogo = resolveOwnerProviderLogo(owner, repoName);
@@ -83,7 +120,7 @@ export function OwnerAvatar({
     );
   }
 
-  if (isUnslothOwner(owner) && !remote) {
+  if (isUnslothOwner(owner)) {
     return (
       <ProviderLogoTile
         provider={UNSLOTH_OWNER_LOGO}
@@ -105,12 +142,13 @@ export function OwnerAvatar({
 export function useAvatarImageUrl(
   owner: string,
   repoName?: string,
+  remote = true,
 ): string | null {
   const provider = resolveOwnerProviderLogo(owner, repoName);
   const isUnsloth = isUnslothOwner(owner);
   const remoteUrl = useHfOwnerAvatar(
     owner.trim() || "?",
-    provider == null && !isUnsloth,
+    remote && provider == null && !isUnsloth,
   );
   if (provider) {
     return provider.treatment === "original" ? provider.logoPath : null;
@@ -128,8 +166,8 @@ function ProviderLogoTile({
   className?: string;
 }) {
   const altLabel = `${provider.name} logo`;
-  const bgClass =
-    provider.background === "white" ? "bg-white" : "bg-transparent";
+  const hasTileBg = provider.background === "white";
+  const bgClass = hasTileBg ? "bg-white" : "bg-transparent";
 
   if (provider.treatment === "original") {
     const fit = provider.fit ?? "contain";
@@ -138,7 +176,8 @@ function ProviderLogoTile({
         role="img"
         aria-label={altLabel}
         className={cn(
-          "hub-avatar-tile inline-flex shrink-0 items-center justify-center overflow-hidden",
+          hasTileBg && "hub-avatar-tile",
+          "inline-flex shrink-0 items-center justify-center overflow-hidden",
           bgClass,
           SIZES[size],
           className,
@@ -158,7 +197,6 @@ function ProviderLogoTile({
     );
   }
 
-  // mono treatments paint a silhouette via CSS mask; host text color drives its color.
   const colorClass =
     provider.treatment === "mono-black" ? "text-black" : "text-foreground";
   return (
@@ -166,7 +204,8 @@ function ProviderLogoTile({
       role="img"
       aria-label={altLabel}
       className={cn(
-        "hub-avatar-tile inline-flex shrink-0 items-center justify-center overflow-hidden",
+        hasTileBg && "hub-avatar-tile",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden",
         bgClass,
         colorClass,
         SIZES[size],
@@ -200,37 +239,15 @@ function DefaultAvatar({
   const initial = owned[0]?.toUpperCase() ?? "?";
   const color = ownerPaletteColor(owned);
   const remoteUrl = useHfOwnerAvatar(owned, remote);
-  const [failedImage, setFailedImage] = useState<FailedAvatarImage | null>(
-    null,
-  );
-  const imageBlocked =
-    Boolean(remoteUrl) &&
-    failedImage?.url === remoteUrl &&
-    !failedImage.retryReady;
-  const showImage = Boolean(remoteUrl) && !imageBlocked;
-
-  useEffect(() => {
-    const activeFailure =
-      remoteUrl && failedImage?.url === remoteUrl ? failedImage : null;
-    if (!activeFailure || activeFailure.retryReady) {
-      return;
-    }
-
-    const timer = globalThis.setTimeout(() => {
-      setFailedImage((current) =>
-        current?.url === remoteUrl && !current.retryReady
-          ? { ...current, retryReady: true }
-          : current,
-      );
-    }, avatarImageRetryDelay(activeFailure.failures));
-    return () => globalThis.clearTimeout(timer);
-  }, [remoteUrl, failedImage]);
+  const image = useAvatarImageRetry(remoteUrl);
+  const showImage = image.show;
 
   return (
     <span
       style={showImage ? undefined : { backgroundColor: color }}
       className={cn(
-        "hub-avatar-tile inline-flex shrink-0 items-center justify-center overflow-hidden font-semibold text-white",
+        !showImage && "hub-avatar-tile",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden font-semibold text-white",
         SIZES[size],
         className,
       )}
@@ -242,17 +259,8 @@ function DefaultAvatar({
           alt=""
           decoding="async"
           className="size-full object-cover"
-          onLoad={() => setFailedImage(null)}
-          onError={() => {
-            if (!remoteUrl) {
-              return;
-            }
-            setFailedImage((current) => ({
-              url: remoteUrl,
-              failures: current?.url === remoteUrl ? current.failures + 1 : 1,
-              retryReady: false,
-            }));
-          }}
+          onLoad={image.onLoad}
+          onError={image.onError}
         />
       ) : (
         initial

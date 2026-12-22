@@ -18,6 +18,7 @@ Public API (never raises; returns None when sensors are unavailable):
 
 import ctypes
 import struct
+import threading
 import time
 from typing import Iterable, Optional
 
@@ -65,7 +66,6 @@ def _average_valid_temps(values: Iterable[float]) -> Optional[float]:
 
 
 def _is_gpu_energy_channel(name: str) -> bool:
-    # Exact "GPU Energy" plus "DIE_N_GPU Energy" on Ultra chips; the separate
     # "GPU SRAM*" channels are not GPU core power.
     return name.endswith("GPU Energy") and "SRAM" not in name
 
@@ -208,17 +208,16 @@ def _from_cfstr(cf: ctypes.CDLL, ref: Optional[int]) -> str:
 
 
 class _SMCConnection:
-    """Connection to AppleSMCKeysEndpoint; discovers "Tg*" GPU temp keys once."""
+    """Connection to AppleSMCKeysEndpoint; discovers "Tg*" GPU and "Tp*"/"Te*" CPU temp keys once."""
 
     def __init__(self):
         self._iokit = _load_iokit()
         self._conn = self._open()
         self._key_info_cache: dict[int, _SMCKeyInfo] = {}
-        self.gpu_keys = [
-            key
-            for key in self._all_keys()
-            if key.startswith("Tg") and self.read_float(key) is not None
-        ]
+        keys = [key for key in self._all_keys() if key.startswith(("Tg", "Tp", "Te"))]
+        readable = [key for key in keys if self.read_float(key) is not None]
+        self.gpu_keys = [key for key in readable if key.startswith("Tg")]
+        self.cpu_keys = [key for key in readable if not key.startswith("Tg")]
 
     def _open(self) -> int:
         iterator = ctypes.c_uint32(0)
@@ -314,6 +313,10 @@ class _SMCConnection:
         readings = (self.read_float(key) for key in self.gpu_keys)
         return _average_valid_temps(value for value in readings if value is not None)
 
+    def cpu_temperature_c(self) -> Optional[float]:
+        readings = (self.read_float(key) for key in self.cpu_keys)
+        return _average_valid_temps(value for value in readings if value is not None)
+
 
 class _IOReportEnergy:
     """Persistent subscription to the "Energy Model" group for GPU wattage."""
@@ -332,8 +335,7 @@ class _IOReportEnergy:
         )
         if not self._sub:
             raise OSError("IOReportCreateSubscription failed")
-        # Sample with the channels IOReport subscribes us to, not the requested
-        # group (matches macmon); fall back if the OS leaves it unset.
+        # Sample the channels IOReport subscribed (as macmon does); fall back if unset.
         self._sample_channels = subscribed if subscribed else self._channels
         self._channels_key = _cfstr(self._cf, "IOReportChannels")
         self._prev: Optional[tuple[int, float]] = None
@@ -380,6 +382,8 @@ _smc: Optional[_SMCConnection] = None
 _smc_failed = False
 _energy: Optional[_IOReportEnergy] = None
 _energy_failed = False
+# Two polling threads: gpu_power_w releases the previous CF sample, so unlocked it double-frees.
+_sensor_lock = threading.Lock()
 
 
 def read_gpu_temperature_c() -> Optional[float]:
@@ -388,27 +392,41 @@ def read_gpu_temperature_c() -> Optional[float]:
     if _smc_failed:
         return None
     try:
-        if _smc is None:
-            _smc = _SMCConnection()
-        return _smc.gpu_temperature_c()
+        with _sensor_lock:
+            if _smc is None:
+                _smc = _SMCConnection()
+            return _smc.gpu_temperature_c()
     except Exception as e:
         _smc_failed = True
         logger.warning("Apple SMC GPU temperature unavailable: %s", e)
         return None
 
 
-def read_gpu_power_w() -> Optional[float]:
-    """Average GPU power in watts since the previous call, or None.
+def read_cpu_temperature_c() -> Optional[float]:
+    global _smc, _smc_failed
+    if _smc_failed:
+        return None
+    try:
+        with _sensor_lock:
+            if _smc is None:
+                _smc = _SMCConnection()
+            return _smc.cpu_temperature_c()
+    except Exception as e:
+        _smc_failed = True
+        logger.warning("Apple SMC CPU temperature unavailable: %s", e)
+        return None
 
-    The first call establishes the baseline sample and returns None.
-    """
+
+def read_gpu_power_w() -> Optional[float]:
+    """Average GPU watts since the previous call; the first call only sets the baseline and returns None."""
     global _energy, _energy_failed
     if _energy_failed:
         return None
     try:
-        if _energy is None:
-            _energy = _IOReportEnergy()
-        return _energy.gpu_power_w()
+        with _sensor_lock:
+            if _energy is None:
+                _energy = _IOReportEnergy()
+            return _energy.gpu_power_w()
     except Exception as e:
         _energy_failed = True
         logger.warning("Apple IOReport GPU power unavailable: %s", e)

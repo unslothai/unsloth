@@ -27,6 +27,18 @@ def home(monkeypatch, tmp_path):
     # machine with image models downloaded, they would be listed beside the private ones.
     monkeypatch.delitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HOME", raising = False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    # The scan also reads hf_default_cache_dir() (ignores XDG), the LM Studio / Hermes / Ollama / oMLX dirs and ./models.
+    from hub.services.models import local_inventory
+
+    monkeypatch.setattr(local_inventory, "hf_default_cache_dir", lambda: tmp_path / "default_hub")
+    for name in (
+        "lmstudio_model_dirs",
+        "hermes_model_dirs",
+        "ollama_model_dirs",
+        "omlx_model_dirs",
+    ):
+        monkeypatch.setattr(local_inventory, name, lambda: [])
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
     monkeypatch.setattr(models_route, "_local_model_task", lambda info: mas.IMAGE_TASK)
     mas.invalidate_index()
@@ -81,10 +93,12 @@ def test_the_owner_still_gets_one_cached_scan(home, monkeypatch):
     monkeypatch.setattr(
         models_route,
         "collect_local_models",
-        lambda root: (scans.append(root), real(root))[1],
+        lambda root, **kwargs: (scans.append(root), real(root, **kwargs))[1],
     )
 
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["owner-flux"]
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["owner-flux"]
     assert len(scans) == 1
     assert list(index._index) == [(OWNER.account_id, mas.IMAGE_TASK)]
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == []
+    assert len(scans) == 1

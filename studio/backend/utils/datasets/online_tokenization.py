@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Online (overlapped) dataset tokenization for the plain-text SFT path. TRL's ``_prepare_dataset`` maps over every row before ``train()`` may begin: the largest fixed startup cost (97s of 106s of preparation on 100k rows of OpenMathReasoning at ``dataset_num_proc = 8``), and all of it overlappable with the GPU, so this module moves it into the DataLoader workers. Four pieces, all needed together: ``datasets.Dataset.with_transform`` attaches a per-batch tokenizer that runs on ``__getitem__`` and returns an immutable *view* (``set_transform`` would mutate the caller's object, which the preview/eval code also holds); TRL gets ``dataset_kwargs = {"skip_prepare_dataset": True}`` so it does not map over the view and materialise the pass we are avoiding, the same hook Unsloth's VLM branch uses; ``dataloader_num_workers`` > 0 with prefetch and persistent workers runs the tokenizer overlapped with the GPU; and a prewarm barrier pulls ``max(grad_accum, workers * prefetch)`` microbatches before ``train()``, since plain prefetch does not promise the first ``__next__``. The transform reproduces ``unsloth_zoo.dataset_utils.sft_prepare_dataset``'s tokenize step exactly (truncation, ``max_length``, double-BOS rule), so rows are byte-identical to the eager path, and anything where that is not provable stays eager; see :func:`decide_online_tokenization`. Two costs worth stating: the pass gate counts TRAIN passes only, so a lazy eval split is re-tokenized on every evaluation where the eager map tokenized once, which scales with ``eval_steps``; and the workers are persistent by design (the barrier's workers must survive into ``train()``), so they need explicit shutdown at the end, see :func:`release_train_dataloader`."""
+"""Online tokenization for the plain-text SFT path: tokenize in DataLoader workers, not TRL's up-front map. Persistent workers must be shut down with :func:`release_train_dataloader`."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ class OnlineTokenizationDecision:
 
 
 def env_override() -> Optional[bool]:
-    """``UNSLOTH_STUDIO_ONLINE_TOKENIZATION``: 0/false forces off, 1/true forces on. Unset returns None and the gates decide. Forcing on only drops the heuristic gates (row count, epoch count); correctness gates always stand, since the lazy path on a VLM or pre-tokenized split does not train differently, it fails."""
+    """``UNSLOTH_STUDIO_ONLINE_TOKENIZATION``: 0/false forces off, 1/true forces on. Unset returns None and the gates decide. Forcing on only drops the heuristic gates (host memory, row count, epoch count); correctness gates always stand, since the lazy path on a VLM or pre-tokenized split does not train differently, it fails."""
     raw = os.environ.get(ENV_FLAG)
     if raw is None:
         return None
@@ -213,8 +213,43 @@ def resolve_worker_count(desired: Optional[int] = None) -> int:
     return int(min(available, MAX_ONLINE_WORKERS))
 
 
+def host_memory_snapshot() -> Optional[tuple]:
+    """(this process's RSS, host RAM it can still allocate) in bytes, or None when unreadable. Available is capped
+    by cgroup headroom: in a container psutil sees the whole machine, not the limit that OOM-kills the fork."""
+    try:
+        import psutil
+        from utils import host_memory
+
+        rss = int(psutil.Process().memory_info().rss)
+        available = host_memory.usable_mib(
+            int(psutil.virtual_memory().available) // (1 << 20), host_memory.cgroup_headroom_mib()
+        )
+        return None if available is None else (rss, int(available) << 20)
+    except Exception:  # noqa: BLE001 - unreadable reads as "no pressure"
+        return None
+
+
+def host_memory_fork_veto(
+    offload_layers: Any = 0, host_memory: Optional[tuple] = None
+) -> Optional[str]:
+    """Why forking this trainer could run the host out of RAM, or None. A forked child shares the parent's pages copy-on-write, and every page the parent rewrites while the child lives is then held twice: on a 180B MoE with Block Swap a 122 GiB trainer took the host from 128 to 174 GiB within 7s of the fork and was OOM-killed. Covers DataLoader workers and ``Dataset.map`` pools alike."""
+    if offload_layers:
+        return "Block Swap keeps offloaded layers in host RAM, which a fork would duplicate"
+    snapshot = host_memory_snapshot() if host_memory is None else host_memory
+    if snapshot is None:
+        return None
+    rss, available = snapshot
+    if rss <= available:
+        return None
+    gib = 1024**3
+    return (
+        f"trainer holds {rss / gib:.1f} GiB of host RAM with {available / gib:.1f} GiB "
+        f"available, more than a fork can safely duplicate"
+    )
+
+
 def prewarm_batch_count(grad_accum: int, workers: int, prefetch_factor: int) -> int:
-    """Microbatches to pull before ``train()``: ``grad_accum`` because step 1 needs that many, and ``workers * prefetch_factor`` because that is the in-flight depth to fill."""
+    """Nonzero marks the run as online; the preflight pulls one batch, not this many."""
     return max(1, int(grad_accum or 1), int(workers or 0) * int(prefetch_factor or 0))
 
 
@@ -252,6 +287,8 @@ def decide_online_tokenization(
     workers: Optional[int] = None,
     prefetch_factor: int = DEFAULT_PREFETCH_FACTOR,
     resolved_max_steps_epochs: Optional[float] = None,
+    offload_layers: Any = 0,
+    host_memory: Optional[tuple] = None,
 ) -> OnlineTokenizationDecision:
     """Decide whether this run may tokenize online. Pure, GPU-free, testable. Every gate is a veto, correctness before cost, so the log reads "off (VLM)" rather than "off (dataset too small)" when both are true."""
     checks: list = []
@@ -326,6 +363,10 @@ def decide_online_tokenization(
     checks.append(("correctness gates", True))
 
     forced = override is True
+
+    memory_veto = None if forced else host_memory_fork_veto(offload_layers, host_memory)
+    if memory_veto is not None:
+        return veto(memory_veto)
 
     if row_count is None:
         try:

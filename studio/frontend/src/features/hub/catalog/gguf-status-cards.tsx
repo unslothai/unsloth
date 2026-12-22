@@ -7,6 +7,7 @@ import {
   type DownloadJob,
   type DownloadJobProgress,
   useHttpPartialsResumable,
+  useRepoDownload,
 } from "../download-manager";
 import { DotTag } from "./dot-tag";
 import {
@@ -78,11 +79,7 @@ export function GgufDownloadStatusCard({
   );
 }
 
-/**
- * Shown when a download is in flight but the variant list isn't loaded. Keeps the
- * live job as source of truth so progress + cancel survive a remount instead of
- * being replaced by the variant-status card.
- */
+/** Keeps the live job as source of truth so progress and cancel survive a remount. */
 export function GgufDownloadingFallbackCard({
   job,
   progress,
@@ -118,5 +115,17 @@ export function GgufDownloadingFallbackCard({
         />
       </DownloadCard>
     </div>
+  );
+}
+
+export function ActiveGgufDownloadStrip({ repoId }: { repoId: string }) {
+  const job = useRepoDownload({ kind: "model", repoId });
+  if (!job.progress) return null;
+  return (
+    <GgufDownloadingFallbackCard
+      job={job}
+      progress={job.progress}
+      cancelling={job.cancelling}
+    />
   );
 }

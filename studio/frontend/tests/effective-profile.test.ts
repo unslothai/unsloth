@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { addressName } from "../src/features/profile/utils/address-name.ts";
 import { decodeJwtSubject } from "../src/features/profile/utils/jwt-subject.ts";
 import { initialsFromName } from "../src/features/profile/utils/avatar-initials.ts";
 
@@ -23,6 +24,7 @@ test("account identity supplies the sidebar name and avatar unless a display nam
     ),
     {
       "@/features/auth": { getAuthToken: () => token, OWNER_USERNAME: "unsloth" },
+      "../utils/address-name": { addressName },
       "../utils/jwt-subject": { decodeJwtSubject },
       "../stores/user-profile-store": {
         useUserProfileStore: (select: (state: typeof profile) => unknown) =>
@@ -31,10 +33,7 @@ test("account identity supplies the sidebar name and avatar unless a display nam
     },
   );
 
-  // A managed account shows the username its owner chose, verbatim. The owner's own
-  // id is the reserved literal "unsloth", which is the product name in lower case, so
-  // that ONE id displays as "Unsloth" rather than spelling the brand wrongly on every
-  // default install. sessionSub keeps the real subject either way.
+  // The owner's reserved id "unsloth" displays as "Unsloth"; other usernames show verbatim.
   for (const [username, shown] of [
     ["unsloth", "Unsloth"],
     ["alice", "alice"],

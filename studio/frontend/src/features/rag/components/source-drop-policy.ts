@@ -16,28 +16,69 @@ export const RAG_SOURCE_UPLOAD_ACCEPT = [
 export const SUPPORTED_SOURCES_HINT =
   "Supported: documents, spreadsheets, slides, e-books, email, text and code files.";
 
-const ACCEPTED_UPLOAD_EXTS = new Set(RAG_SOURCE_UPLOAD_ACCEPT.split(","));
+export const RAG_MEDIA_SOURCE_EXTENSIONS = [
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mkv",
+  ".m4v",
+] as const;
 
-// `accept` only filters the picker, so a drop can carry anything, including an
-// extension-less folder entry the backend would reject.
-export function isSupportedSourceName(name: string): boolean {
+export const RAG_LIBRARY_UPLOAD_ACCEPT = [
+  RAG_SOURCE_UPLOAD_ACCEPT,
+  ...RAG_MEDIA_SOURCE_EXTENSIONS,
+].join(",");
+
+export const SUPPORTED_LIBRARY_SOURCES_HINT =
+  "Supported: documents, spreadsheets, slides, e-books, email, text and code files, images and videos.";
+
+function hasAcceptedExt(name: string, accepted: Set<string>): boolean {
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return false;
-  return ACCEPTED_UPLOAD_EXTS.has(name.slice(dot).toLowerCase());
+  return accepted.has(name.slice(dot).toLowerCase());
 }
 
-/** Split a drop into what can be indexed and the names of what cannot, so the
- * caller can report the rejects instead of discarding them silently. */
-export function partitionSupported<T>(
+const ACCEPTED_UPLOAD_EXTS = new Set(RAG_SOURCE_UPLOAD_ACCEPT.split(","));
+const ACCEPTED_LIBRARY_EXTS = new Set(RAG_LIBRARY_UPLOAD_ACCEPT.split(","));
+
+// `accept` only filters the picker; a drop can carry anything.
+export function isSupportedSourceName(name: string): boolean {
+  return hasAcceptedExt(name, ACCEPTED_UPLOAD_EXTS);
+}
+
+export function isSupportedLibrarySourceName(name: string): boolean {
+  return hasAcceptedExt(name, ACCEPTED_LIBRARY_EXTS);
+}
+
+function partitionBy<T>(
   entries: T[],
   nameOf: (entry: T) => string,
+  isSupported: (name: string) => boolean,
 ): { supported: T[]; unsupported: string[] } {
   const supported: T[] = [];
   const unsupported: string[] = [];
   for (const entry of entries) {
     const name = nameOf(entry);
-    if (isSupportedSourceName(name)) supported.push(entry);
+    if (isSupported(name)) supported.push(entry);
     else unsupported.push(name);
   }
   return { supported, unsupported };
+}
+
+export function partitionSupported<T>(
+  entries: T[],
+  nameOf: (entry: T) => string,
+): { supported: T[]; unsupported: string[] } {
+  return partitionBy(entries, nameOf, isSupportedSourceName);
+}
+
+export function partitionLibrarySupported<T>(
+  entries: T[],
+  nameOf: (entry: T) => string,
+): { supported: T[]; unsupported: string[] } {
+  return partitionBy(entries, nameOf, isSupportedLibrarySourceName);
 }

@@ -3,14 +3,22 @@
 
 export { LoginPage } from "./login-page";
 export { ChangePasswordPage } from "./change-password-page";
-export { authFetch, logout, refreshSession } from "./api";
+export {
+  authFetch,
+  logout,
+  refreshSession,
+  refreshSessionOutcome,
+} from "./api";
 export { AUTH_SESSION_ENDING_EVENT } from "./session-events";
+export { fetchAuthStatus } from "./login-client";
 export {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_MARK_KEY,
   AUTH_SESSION_STORED_EVENT,
   AUTH_TOKEN_KEY,
   clearAuthTokens,
+  ensureAuthSessionMark,
+  getAuthSessionMark,
   getAuthToken,
   getAuthSessionEpoch,
   getPostAuthRoute,
@@ -24,6 +32,7 @@ export {
 export {
   clearTauriAuthFailure,
   getTauriAuthFailure,
+  markDesktopSignedOut,
   tauriAutoAuth,
 } from "./tauri-auto-auth";
 export {

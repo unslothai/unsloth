@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { TrainingSeriesPoint } from "@/features/training";
+import type { RlMetricPoint, TrainingSeriesPoint } from "@/features/training";
 import { type ReactElement, Suspense, lazy, useMemo } from "react";
 
 const ChartsContent = lazy(() =>
@@ -25,6 +25,8 @@ interface ChartsSectionProps {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  /** GRPO runs: reward / KL / completion length per step. */
+  rlHistory?: RlMetricPoint[];
 }
 
 export function ChartsSection({
@@ -36,6 +38,7 @@ export function ChartsSection({
   lrHistory,
   gradNormHistory,
   evalLossHistory,
+  rlHistory,
 }: ChartsSectionProps): ReactElement | null {
   const series = useMemo(
     () => ({
@@ -76,13 +79,18 @@ export function ChartsSection({
           {SKELETON_KEYS.map((key) => (
             <div
               key={key}
-              className="h-[calc(280px*var(--ui-space-scale,1))] 4xl:h-[calc(360px*var(--ui-space-scale,1))] rounded-xl border bg-muted/30 animate-pulse"
+              className="h-[calc(280px*var(--ui-space-scale,1))] 4xl:h-[calc(360px*var(--ui-space-scale,1))] rounded-2xl border bg-muted/30 animate-pulse"
             />
           ))}
         </div>
       }
     >
-      <ChartsContent metrics={series} isTraining={isTraining} evalEnabled={evalEnabled} />
+      <ChartsContent
+        metrics={series}
+        isTraining={isTraining}
+        evalEnabled={evalEnabled}
+        rlHistory={rlHistory}
+      />
     </Suspense>
   );
 }

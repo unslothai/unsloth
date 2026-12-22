@@ -1,11 +1,8 @@
-# Model defaults for unsloth/all-MiniLM-L6-v2
-# Based on All_MiniLM_L6_v2.py embedding notebook
-
+# Model defaults for unsloth/all-MiniLM-L6-v2, based on All_MiniLM_L6_v2.py embedding notebook
 training:
   max_seq_length: 512
-  # num_epochs: 2
   num_epochs: 0
-  learning_rate: 2e-4
+  learning_rate: 1e-3
   batch_size: 256
   gradient_accumulation_steps: 1
   warmup_ratio: 0.03

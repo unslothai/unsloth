@@ -78,7 +78,6 @@ def test_the_native_catalog_carries_per_model_capabilities(monkeypatch):
     by_id = {m["id"]: m for m in models}
     assert by_id["qwen3:8b"]["capabilities"] == ["completion", "tools", "thinking"]
     assert by_id["llama3.2:3b"]["capabilities"] == ["completion", "tools"]
-    # A row that says nothing must not read as "explicitly not thinking".
     assert "capabilities" not in by_id["vicuna:7b"]
 
 
@@ -114,7 +113,6 @@ def test_a_non_ollama_provider_never_queries_tags(monkeypatch):
     [
         (["thinking"], ["thinking"]),
         ([], []),
-        # Foreign shapes are dropped, never surfaced as a broken capability list.
         ("thinking", None),
         ({"thinking": True}, None),
         (["thinking", 3, "", None], ["thinking"]),
@@ -154,3 +152,32 @@ def test_the_models_route_surfaces_capabilities(monkeypatch):
         ("llama3.2:3b", []),
         ("vicuna:7b", None),
     ]
+
+
+def test_the_chat_catalog_omits_embedding_only_ollama_models(monkeypatch):
+    _stub_http(
+        monkeypatch,
+        v1_payload = {
+            "data": [
+                {"id": "qwen2.5:0.5b", "owned_by": "library"},
+                {"id": "nomic-embed-text:latest", "owned_by": "library"},
+                {"id": "vicuna:7b", "owned_by": "library"},
+            ]
+        },
+        tags_payload = {
+            "models": [
+                {"name": "qwen2.5:0.5b", "capabilities": ["completion", "tools"]},
+                {"name": "nomic-embed-text:latest", "capabilities": ["embedding"]},
+                {"name": "vicuna:7b"},
+            ]
+        },
+    )
+    monkeypatch.setattr(providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: None)
+    payload = ProviderModelsRequest(
+        provider_type = "ollama",
+        base_url = "http://127.0.0.1:11434/v1",
+    )
+    result = asyncio.new_event_loop().run_until_complete(
+        providers_route.list_provider_models(payload, "tester", False)
+    )
+    assert [m.id for m in result] == ["qwen2.5:0.5b", "vicuna:7b"]

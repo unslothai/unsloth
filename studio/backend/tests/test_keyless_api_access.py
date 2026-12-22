@@ -42,6 +42,7 @@ from utils.keyless_api_access import (
     get_keyless_api_access_settings,
     get_keyless_api_tools_enabled,
     keyless_request_allowed,
+    normalize_request_path,
     scope_covers,
     set_keyless_api_access,
 )
@@ -111,13 +112,13 @@ def subject_of(request):
     return asyncio.run(get_current_subject(resolve(request)))
 
 
-INFERENCE_POST_PATHS = "/v1/chat/completions /v1/chat/count_tokens /v1/completions /v1/embeddings /v1/messages /v1/messages/count_tokens /v1/responses".split()
+INFERENCE_POST_PATHS = "/v1/chat/completions /v1/chat/count_tokens /v1/completions /v1/embeddings /v1/messages /v1/messages/count_tokens /v1/responses /v1/audio/speech".split()
 
 
 def test_exact_route_matrix_matches_registered_topology():
     from routes.inference import router
 
-    denied_posts = "/v1/load /v1/unload /v1/validate /v1/generate/stream /v1/audio/speech /v1/audio/run /v1/audio/inputs /v1/audio/voices /v1/audio/translations /v1/images/generations /v1/external/openai/containers/create /v1x/chat".split()
+    denied_posts = "/v1/load /v1/unload /v1/validate /v1/generate/stream /v1/audio/run /v1/audio/inputs /v1/audio/voices /v1/audio/translations /v1/images/generations /v1/external/openai/containers/create /v1x/chat".split()
     allowed = {("POST", path) for path in INFERENCE_POST_PATHS} | {
         ("GET", "/v1/models"), ("GET", "/v1/models/unsloth/model")}
     denied = {("POST", path) for path in denied_posts} | {
@@ -136,9 +137,61 @@ def test_exact_route_matrix_matches_registered_topology():
     assert intended <= registered
 
 
+# Every API route outside /api, by whether the inference scope serves it without a key. A new route fails until it is placed here.
+KEYLESS_INFERENCE_ROUTES = {tuple(entry.split()) for entry in """
+GET /models|GET /props|GET /version|GET /v1/models|GET /v1/models/{model_id:path}|GET /v1/props
+POST /tokenize|POST /detokenize|POST /v1/chat/completions|POST /v1/chat/count_tokens|POST /v1/completions
+POST /v1/embeddings|POST /v1/messages|POST /v1/messages/count_tokens|POST /v1/responses|POST /v1/systemone
+POST /v1/audio/speech""".replace("\n", "|").split("|") if entry}
+KEYED_ROUTES = {tuple(entry.split()) for entry in """
+POST /v1/chat/compact
+GET /metrics|GET /slots|POST /models/load|POST /models/unload
+POST /v1/load|POST /v1/unload|GET /v1/load-progress|POST /v1/validate|GET /v1/status|GET /v1/llama-flags
+POST /v1/estimate-memory|POST /v1/mlx-drafters|POST /v1/int8-prefill-availability|POST /v1/ane-prefill-availability
+POST /v1/fast-verify-availability|POST /v1/generate/stream|GET /v1/unsloth/capabilities
+GET /v1/chat/completions/resume/{stream_id}|POST /v1/chat/completions/resume/{stream_id}|DELETE /v1/chat/completions/resume/{stream_id}
+POST /v1/audio/transcriptions|POST /v1/audio/translations|POST /v1/audio/generate|POST /v1/audio/run|POST /v1/audio/analyze
+POST /v1/audio/cancel|POST /v1/audio/inputs|GET /v1/audio/inputs/{input_id}/file|DELETE /v1/audio/inputs/{input_id}
+GET /v1/audio/voices|POST /v1/audio/voices|PATCH /v1/audio/voices/{voice_id}|DELETE /v1/audio/voices/{voice_id}
+GET /v1/audio/voices/{voice_id}/file|GET /v1/audio/gallery/{audio_id}/file|GET /v1/audio/gallery/{audio_id}/file-signed
+GET /v1/audio/gallery/{audio_id}/signed-url|POST /v1/images/generations
+GET /v1/videos|POST /v1/videos|GET /v1/videos/{video_id}|DELETE /v1/videos/{video_id}|GET /v1/videos/{video_id}/content
+POST /v1/files|GET /v1/files|GET /v1/files/{file_id}|GET /v1/fine_tuning/jobs|POST /v1/fine_tuning/jobs
+GET /v1/fine_tuning/jobs/{job_id}|POST /v1/fine_tuning/jobs/{job_id}/cancel|GET /v1/fine_tuning/jobs/{job_id}/checkpoints
+GET /v1/fine_tuning/jobs/{job_id}/events|POST /v1/fine_tuning/jobs/{job_id}/pause|POST /v1/fine_tuning/jobs/{job_id}/resume
+POST /v1/sandbox-download-link|GET /v1/sandbox/{session_id}|POST /v1/sandbox/{session_id}/open
+POST /v1/sandbox/{session_id}/reveal|POST /v1/sandbox/{session_id}/upload|GET /v1/sandbox/{session_id}/{filename:path}
+POST /v1/external/openai/containers/create|POST /v1/external/openai/containers/delete|POST /v1/external/openai/containers/list
+GET /p|GET /p/_assets/{asset_path:path}|GET /p/{run}|GET /p/{run}/{checkpoint}|GET /p/{run}/v1/models
+GET /p/{run}/{checkpoint}/v1/models|POST /p/{run}/v1/chat/completions|POST /p/{run}/{checkpoint}/v1/chat/completions
+GET /openapi.json|GET /docs|GET /docs/oauth2-redirect|GET /redoc|GET /recipes|GET /recipes/{rest:path}""".replace("\n", "|").split("|") if entry}
+
+
+def _app_routes(router, prefix = ""):
+    # FastAPI >= 0.141 keeps included routers as lazy entries instead of flattening them.
+    for route in router.routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _app_routes(original, prefix + route.include_context.prefix)
+        elif getattr(route, "methods", None):
+            yield prefix + route.path, route
+
+
+def test_every_api_route_is_classified_for_the_inference_scope():
+    import main
+
+    registered = {(method, normalize_request_path(path)) for path, route in _app_routes(main.app.router)
+                  if getattr(route, "name", "") != "_probe_not_found"
+                  and not path.startswith("/api/") and path not in ("/", "/{full_path:path}")
+                  for method in route.methods - {"HEAD"}}
+    assert ("POST", "/v1/chat/completions") in registered
+    unclassified = registered - KEYLESS_INFERENCE_ROUTES - KEYED_ROUTES
+    assert not unclassified, f"Decide whether keyless inference access serves {sorted(unclassified)}"
+    assert {route for route in registered if scope_covers("inference", *route)} == KEYLESS_INFERENCE_ROUTES
+
+
 def test_the_allowlisted_studio_paths_name_routes_that_exist():
-    # The matrix above pins the /v1 router. This one covers the studio router, whose
-    # paths carry a mount prefix, so a rename there cannot silently strand an entry.
+    # Covers the studio router, whose paths carry a mount prefix.
     from routes.inference import studio_router
     from utils.keyless_api_access import _INFERENCE_ROUTES
 
@@ -307,7 +360,7 @@ def test_concurrent_stale_cache_misses_coalesce_into_one_sqlite_read(monkeypatch
     for t in threads:
         t.start()
     entered.wait(timeout = 10)
-    time.sleep(0.2)  # let followers queue
+    time.sleep(0.2)
     clock[0] = keyless._SETTINGS_CACHE_TTL_S + 1.0
     release.set()
     for t in threads:
@@ -350,7 +403,7 @@ def test_concurrent_keyless_checks_through_the_real_entrypoint_stay_bounded(monk
 
     with ThreadPoolExecutor(max_workers = pool_workers) as pool:
         futures = [pool.submit(asgi_request_is_keyless, scope) for _ in range(n_requests)]
-        time.sleep(0.2)  # fill the pool
+        time.sleep(0.2)
         late_future = pool.submit(asgi_request_is_keyless, scope)
         release.set()
         results = [f.result(timeout = 10) for f in futures]
@@ -971,7 +1024,6 @@ def test_tool_policy_and_api_identity(monkeypatch):
     assert request.state.keyless_api_admitted is True
     assert admitted_without_credential(resolve(request)) is True
     assert admitted_without_session(request) is True
-    # Same verdict before one is recorded: read as credentialed, it would skip the keyless guards.
     assert admitted_without_session(request_for(headers = {"Authorization": "Bearer "})) is True
     assert inference._request_has_api_key(request) is True
     assert inference._request_used_api_key(request) is True
@@ -1039,11 +1091,7 @@ def test_desktop_password_setup_does_not_block_keyless_access(monkeypatch):
 
 
 def test_setup_is_still_owed_after_keyless_access():
-    """Admitting a keyless caller must not settle the password setup it skipped.
-
-    The UI routes to /change-password off ``/api/auth/status``, which takes no auth
-    dependency, and off the 403 a browser session still gets. Keyless reaches neither.
-    """
+    """Keyless admission must not settle the password setup; the UI finds it via /api/auth/status."""
     from routes.auth import auth_status
 
     seed_user(must_change_password = True)
@@ -1063,11 +1111,7 @@ def test_setup_is_still_owed_after_keyless_access():
 
 
 def test_browser_guards_hold_before_password_setup():
-    """A page on another site stays out while the seeded password is still in place.
-
-    The gate that no longer applies to keyless callers was incidentally doubling for
-    these, so they are pinned here on their own footing.
-    """
+    """Browser guards must hold before password setup on their own, not via the gate keyless now skips."""
     seed_user(must_change_password = True)
     set_keyless_api_access("inference")
     for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "none"},
@@ -1100,7 +1144,12 @@ def test_protected_side_effect_guards_remain_wired():
     )
     assert all(
         "request_admitted_without_credential" in inspect.getsource(handler)
-        for handler in (video.get_gallery_video_signed_url, rag.document_file_url)
+        for handler in (
+            video.get_gallery_video_signed_url,
+            rag.document_file_url,
+            inference.get_gallery_image_signed_url,
+            inference.get_gallery_audio_signed_url,
+        )
     )
     assert "request_admitted_without_credential" in inspect.getsource(
         inference.openai_image_generations
@@ -1170,7 +1219,6 @@ def test_the_keyless_load_probe_runs_off_the_event_loop(monkeypatch):
     seed_user(); set_keyless_api_access("full")
     request = request_for(headers = {"Host": "localhost:8888"})
     assert admitted_without_session(request)
-    # as the middleware leaves it, so the admission fallback skips the predicate
     keyless.mark_keyless_admission(request, True)
     threads: list[int] = []
     real = keyless._keyless_request_allowed_for_scope
@@ -1206,4 +1254,18 @@ def test_the_keyless_load_probe_waits_out_a_settings_refresh(monkeypatch):
     finally:
         refresher.join()
     assert held_back is False
+
+
+def test_settings_report_keyless_suspended_while_a_managed_account_exists(monkeypatch):
+    from auth import policy
+    from routes import settings as settings_routes
+
+    seed_user()
+    set_keyless_api_access("inference")
+    request = SimpleNamespace(app = SimpleNamespace(state = app_state()))
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: False)
+    assert settings_routes._keyless_api_access_response(request).suspended_by_accounts is False
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
+    response = settings_routes._keyless_api_access_response(request)
+    assert (response.scope, response.suspended_by_accounts) == ("inference", True)
 # fmt: on

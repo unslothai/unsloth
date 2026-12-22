@@ -198,32 +198,53 @@ def test_builtin_specs_cover_every_former_install_site():
         "arch_fusions",
         "qwenimage21_fast_step",
         "flux2_rope",
+        "flux3_rope",
         "rocm_fused",
         "wan_fused",
         "qwenimage21_real_rope",
         "qwenimage_real_rope",
         "zimage_fused",
         "qwenimage21_fused",
+        "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
+        "flux_convrot_fused",
+        "moss_fused",
+        "mps_glue",
     }
     # the former hand-kept teardown list is now a registry group
     assert {s.name for s in ap.specs(group = ap.GROUP_FUSED_DIT)} == {
         "flux2_rope",
+        "flux3_rope",
+        "flux3_fp16_attn",
+        "flux3_qk_rope",
         "rocm_fused",
+        "mps_glue",
         "qwenimage_real_rope",
         "zimage_fused",
         "qwenimage21_fused",
+        "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
+        "flux_convrot_fused",
+        "flux_convrot_fused_load",
+        "moss_fused",
     }
     # every spec answers its module's existing kill switch name
     envs = {s.name: s.env for s in ap.specs()}
     assert envs["arch_fusions"] == "UNSLOTH_DIFFUSION_ARCH_PATCHES"
     assert envs["wan_fused"] == "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
     assert envs["zimage_fused"] == "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
+    assert envs["flux_convrot_fused"] == "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
+    assert envs["flux_convrot_fused_load"] == "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
     # order inside the regional compile: Q2.1 real RoPE before the int8 swap, the rest after it
     assert [s.name for s in ap.specs(ap.STAGE_PRE_INT8)] == ["qwenimage21_real_rope"]
     assert [s.name for s in ap.specs(ap.STAGE_PRE_COMPILE)] == [
         "qwenimage_real_rope",
         "zimage_fused",
         "qwenimage21_fused",
+        "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
+        "flux_convrot_fused",
+        "moss_fused",
     ]
 
 
@@ -348,7 +369,11 @@ def test_registered_family_detection():
     assert not plan_mod.family_has_data(None)
 
 
-def test_plan_reasons_mirror_the_primitive_gates():
+def test_plan_reasons_mirror_the_primitive_gates(monkeypatch):
+    from core.inference import diffusion_speed as ds
+
+    # The compile gate checks the runtime first; pin it so a host without Triton (Windows, macOS) reaches the family gate.
+    monkeypatch.setattr(ds, "torch_compile_runtime_available", lambda: True)
     model = _toy_model(block_src_sync = False)
     pipe = types.SimpleNamespace(transformer = model)
     fam = types.SimpleNamespace(name = "z-image", supports_torch_compile = False)
@@ -359,6 +384,11 @@ def test_plan_reasons_mirror_the_primitive_gates():
     assert off.reason("compiled") == "speed off"
     eager = plan_mod.build_plan(pipe, _target(), family = fam, backend = "image", speed_mode = "eager")
     assert eager.reason("compiled") == "eager tier does not compile"
+    monkeypatch.setattr(ds, "torch_compile_runtime_available", lambda: False)
+    no_triton = plan_mod.build_plan(
+        pipe, _target(), family = fam, backend = "image", speed_mode = "default"
+    )
+    assert no_triton.reason("compiled").startswith("torch.compile unavailable in this process")
 
 
 def _generic_run(

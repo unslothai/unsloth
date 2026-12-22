@@ -230,8 +230,7 @@ def test_a_compound_scope_does_not_name_a_larger_sibling(hub):
 
 
 def test_a_timestamped_asr_holds_the_forced_aligner_it_opened(monkeypatch):
-    # Qwen3-ASR attaches the aligner only for Timestamps and reports ASR as loaded, so the
-    # folder-scoped guard let a live aligner be deleted.
+    # Timestamped ASR holds the aligner, which a folder-scoped guard missed, so it was deleted.
     from core.inference import stt_audiocpp_sidecar
     from hub.services.models import deletion
 
@@ -289,7 +288,9 @@ def test_cached_path_and_reveal_of_a_folder_row(hub, monkeypatch):
     revealed = []
     monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
     monkeypatch.setattr(path_utils, "reveal_in_file_manager", lambda path: revealed.append(path))
-    asyncio.run(rm.reveal_cached_model(repo_id = QWEN, variant = None, current_subject = "x"))
+    asyncio.run(
+        rm.reveal_cached_model(repo_id = QWEN, variant = None, cache_path = None, current_subject = "x")
+    )
     assert revealed == [snap / "Qwen3-TTS-12Hz-0.6B-Base-GGUF"]
     with pytest.raises(HTTPException) as err:
         _path(QWEN, "Q4_K_M")
@@ -297,6 +298,96 @@ def test_cached_path_and_reveal_of_a_folder_row(hub, monkeypatch):
     with pytest.raises(HTTPException) as err:
         _path("a/b/c", "")
     assert err.value.status_code == 400
+
+
+def test_reveal_of_a_folder_row_opens_the_copy_in_its_own_cache(hub, tmp_path, monkeypatch):
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from hub.utils import hf_cache_state
+    from utils import hf_cache_settings
+    from utils.paths import path_utils
+
+    old = tmp_path / "old" / "hub"
+    _add_snapshot(old, "b" * 40, FILES, main = True)
+    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [hub, old])
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **_kwargs: [hub, old])
+    cache_inventory.invalidate_hf_cache_scans()
+    revealed = []
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    for root, sha in ((old, "b" * 40), (hub, "a" * 40)):
+        snap = root / SNAPSHOT.parent.parent / "snapshots" / sha
+        for variant, expected in (
+            (None, snap / QWEN_FILE.split("/")[0]),
+            ("Q8_0", snap / QWEN_FILE),
+        ):
+            revealed.clear()
+            asyncio.run(
+                rm.reveal_cached_model(
+                    repo_id = QWEN,
+                    variant = variant,
+                    cache_path = str(root / SNAPSHOT.parent.parent),
+                    current_subject = "x",
+                )
+            )
+            assert revealed == [expected]
+
+
+def test_reveal_of_a_folder_row_in_another_cache_skips_a_newer_snapshot_without_it(
+    hub, tmp_path, monkeypatch
+):
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from hub.utils import hf_cache_state
+    from utils import hf_cache_settings
+    from utils.paths import path_utils
+
+    old = tmp_path / "old" / "hub"
+    older = _add_snapshot(old, "c" * 40, {QWEN_FILE: "qwen3_tts"}, main = False)
+    for blob in (old / SNAPSHOT.parent.parent / "blobs").iterdir():
+        os.utime(blob, (1_000_000_000, 1_000_000_000))
+    _add_snapshot(old, "d" * 40, {"Kokoro-82M-GGUF/kokoro-82m-q4_0.gguf": "kokoro_tts"}, main = True)
+    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [hub, old])
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **_kwargs: [hub, old])
+    cache_inventory.invalidate_hf_cache_scans()
+    acm.forget()
+    revealed = []
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    asyncio.run(
+        rm.reveal_cached_model(
+            repo_id = QWEN,
+            variant = None,
+            cache_path = str(old / SNAPSHOT.parent.parent),
+            current_subject = "x",
+        )
+    )
+    assert revealed == [older / "Qwen3-TTS-12Hz-0.6B-Base-GGUF"]
+
+
+def test_reveal_of_a_folder_row_in_a_differently_cased_cache_dir(hub, monkeypatch):
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from utils.paths import path_utils
+
+    cased = hub / "models--Audio-CPP--Audio.cpp-GGUF"
+    (hub / SNAPSHOT.parent.parent).rename(cased)
+    cache_inventory.invalidate_hf_cache_scans()
+    acm.forget()
+    revealed = []
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    for cache_path in (None, str(cased)):
+        revealed.clear()
+        asyncio.run(
+            rm.reveal_cached_model(
+                repo_id = QWEN, variant = None, cache_path = cache_path, current_subject = "x"
+            )
+        )
+        assert revealed == [cased / "snapshots" / ("a" * 40) / "Qwen3-TTS-12Hz-0.6B-Base-GGUF"]
 
 
 def test_cached_path_of_a_folder_only_in_an_older_snapshot(hub):
@@ -843,3 +934,29 @@ def test_cached_path_of_a_folder_skips_a_newer_snapshot_missing_voice_files(hub)
     _add_snapshot(hub, "a" * 40, {rel: "pocket_tts"}, main = True)
     acm.forget()
     assert acm.folder_snapshot_dir(f"{AUDIO_CPP_REPO}/PocketTTS-GGUF") == older / "PocketTTS-GGUF"
+
+
+@pytest.mark.parametrize("local_path, packaged", [("audio-cpp/Yue2-3B-GGUF", True), ("dir", False)])
+def test_a_package_repo_row_lists_its_packages(hub, tmp_path, monkeypatch, local_path, packaged):
+    from hub.services.models import gguf_variants
+
+    sentinel = object()
+    seen = []
+
+    async def packages(repo_id, hf_token, offline):
+        seen.append(repo_id)
+        return sentinel
+
+    monkeypatch.setattr(gguf_variants, "_audio_cpp_variants_answer", packages)
+    if local_path == "dir":
+        local_path = str(tmp_path / "my-models")
+        (tmp_path / "my-models").mkdir()
+    try:
+        answer = asyncio.run(
+            gguf_variants.get_gguf_variants_answer(
+                "audio-cpp/Yue2-3B-GGUF", offline = True, local_path = local_path
+            )
+        )
+    except Exception:
+        answer = None
+    assert (answer is sentinel) is packaged and bool(seen) is packaged

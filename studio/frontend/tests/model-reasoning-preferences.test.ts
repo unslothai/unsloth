@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 import type { ExternalReasoningCapabilities } from "../src/features/chat/provider-capabilities.ts";
@@ -16,9 +17,15 @@ const {
   useModelReasoningEffortStore,
   pinnedReasoningEffort,
 } = await import("../src/features/model-picker/components/model-selector/model-reasoning-effort.ts");
+const {
+  persistReasoningEnabled,
+  pinnedReasoningEnabled,
+  resolveReasoningEnabledOnLoad,
+} = await import("../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts");
 const { resolveExternalReasoningEffort } = await import("../src/features/chat/provider-capabilities.ts");
 
 const KEY = "unsloth_model_reasoning_effort";
+const ENABLED_KEY = "unsloth_model_reasoning_enabled";
 const MODEL = "external::review::reasoning-model";
 const THREAD = "review-thread";
 const CAPS: ExternalReasoningCapabilities = {
@@ -31,11 +38,7 @@ const CAPS: ExternalReasoningCapabilities = {
 type RuntimeModule = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
 const runtimeUrl = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url).href;
 
-// Each boot imports a fresh copy of the runtime store, but every copy writes to the same
-// settingsHttp and threadRows stubs. A copy left with a debounced write (400 ms, on the real
-// clock) would land it in the NEXT test's stubs after they were reset: on a slow runner the
-// eject test saw an earlier test's { reasoningEffort: "low" } PUT and failed. Drain the
-// previous copy before resetting.
+// Drain the previous store copy's 400 ms debounced write, or it lands in the next test's stubs.
 let previousRuntime: RuntimeModule | null = null;
 
 async function boot(scenario: string, paired: boolean | null = true): Promise<RuntimeModule> {
@@ -304,6 +307,163 @@ test("eject restores effort before a snapshotless chat captures its defaults", a
   assert.equal(store.getState().reasoningEffort, "low");
 });
 
+test("thinking pins survive eject and outrank the family default on reload", () => {
+  storageData.clear();
+  persistReasoningEnabled("qwen-32b", false);
+  persistReasoningEnabled("qwen-9b", true);
+  assert.equal(storageData.get(`${ENABLED_KEY}::qwen-32b`), "false");
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      pinned: pinnedReasoningEnabled("qwen-32b"),
+      reloadingSameModel: false,
+      previousEnabled: true,
+      reasoningDefault: true,
+    }),
+    false,
+  );
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      pinned: pinnedReasoningEnabled("qwen-9b"),
+      reloadingSameModel: false,
+      previousEnabled: false,
+      reasoningDefault: false,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: true,
+      supportsReasoning: true,
+      supportsReasoningOff: false,
+      pinned: false,
+      reloadingSameModel: false,
+      previousEnabled: false,
+      reasoningDefault: true,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: false,
+      pinned: false,
+      reloadingSameModel: false,
+      previousEnabled: false,
+      reasoningDefault: true,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      pinned: null,
+      reloadingSameModel: true,
+      previousEnabled: false,
+      reasoningDefault: true,
+    }),
+    false,
+  );
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      pinned: null,
+      reloadingSameModel: false,
+      previousEnabled: false,
+      reasoningDefault: true,
+    }),
+    true,
+  );
+});
+
+test("a same-model reload keeps the live value over a stale pin", () => {
+  for (const previousEnabled of [true, false]) {
+    assert.equal(
+      resolveReasoningEnabledOnLoad({
+        reasoningAlwaysOn: false,
+        supportsReasoning: true,
+        supportsReasoningOff: true,
+        pinned: !previousEnabled,
+        reloadingSameModel: true,
+        previousEnabled,
+        reasoningDefault: true,
+      }),
+      previousEnabled,
+    );
+  }
+});
+
+test("adopting a resident model at page start does not read the thinking pin", () => {
+  const source = readFileSync(
+    new URL("../src/features/chat/lib/apply-inference-status-to-store.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /const pinnedThinking = options\.adoptingExistingServerModel\s*\?\s*null\s*:\s*pinnedReasoningEnabled\(checkpointId\);/,
+  );
+});
+
+test("a load reads the thinking pin under the load path as well as the catalog id", () => {
+  const source = readFileSync(
+    new URL("../src/features/chat/hooks/use-chat-model-runtime.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /pinned:\s*pinnedReasoningEnabled\(loadPath\)\s*\?\?\s*pinnedReasoningEnabled\(modelId\),/,
+  );
+});
+
+test("a reload of the resident load path counts as a same-model reload for thinking", () => {
+  const source = readFileSync(
+    new URL("../src/features/chat/hooks/use-chat-model-runtime.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /reloadingSameModel:\s*reloadingSameModel \|\|\s*\(previousCheckpoint === loadPath &&/,
+  );
+});
+
+test("turning thinking off pins the loaded checkpoint; persist false does not", async () => {
+  const runtime = await boot("thinking-pin");
+  const store = runtime.useChatRuntimeStore;
+  store.getState().setReasoningEnabled(false);
+  assert.equal(pinnedReasoningEnabled(MODEL), false);
+  assert.equal(storageData.get(`${ENABLED_KEY}::${MODEL}`), "false");
+  store.getState().setReasoningEnabled(true, { persist: false });
+  assert.equal(pinnedReasoningEnabled(MODEL), false);
+  store.getState().setReasoningEnabled(true);
+  assert.equal(pinnedReasoningEnabled(MODEL), true);
+  store.getState().setReasoningEnabled(false);
+  store.getState().clearCheckpoint();
+  assert.equal(store.getState().reasoningEnabled, true);
+  assert.equal(pinnedReasoningEnabled(MODEL), false);
+  assert.equal(
+    resolveReasoningEnabledOnLoad({
+      reasoningAlwaysOn: false,
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      pinned: pinnedReasoningEnabled(MODEL),
+      reloadingSameModel: false,
+      previousEnabled: store.getState().reasoningEnabled,
+      reasoningDefault: true,
+    }),
+    false,
+  );
+});
+
 test("eject restores the active thread's effort without persisting the pin", async (t) => {
   const runtime = await boot("eject-thread");
   const store = runtime.useChatRuntimeStore;
@@ -316,4 +476,53 @@ test("eject restores the active thread's effort without persisting the pin", asy
   await runtime.awaitStartedThreadScopedSettingsWrites();
   assert.equal(threadRows.rows.get(THREAD)?.reasoningEffort, "low");
   assert.equal(settingsHttp.puts.some((patch) => "reasoningEffort" in patch), false);
+});
+
+test("deleting a connection clears its selected model without changing the chat", async () => {
+  const runtime = await boot("deleted-provider");
+  const store = runtime.useChatRuntimeStore;
+  const key = "unsloth_chat_last_external_checkpoint";
+  const deletedModel = "external::removed-connection::claude-haiku-4-5";
+
+  store.getState().setCheckpoint(deletedModel, null);
+  runtime.clearDeletedProviderSelection("removed-connection");
+  assert.equal(store.getState().params.checkpoint, "");
+  assert.equal(storageData.has(key), false);
+  assert.equal(store.getState().activeThreadId, THREAD);
+
+  store.getState().setCheckpoint(MODEL, null);
+  runtime.clearDeletedProviderSelection("removed-connection");
+  assert.equal(store.getState().params.checkpoint, MODEL);
+  assert.equal(storageData.get(key), MODEL);
+
+  // This tab still shows the removed model while another tab remembers a different one.
+  store.getState().setCheckpoint(deletedModel, null);
+  storageData.set(key, MODEL);
+  runtime.clearDeletedProviderSelection("removed-connection");
+  assert.equal(store.getState().params.checkpoint, "");
+  assert.equal(storageData.get(key), MODEL);
+});
+
+test("deleting the selected connection preserves another chat's tool run", async () => {
+  const runtime = await boot("deleted-provider-with-active-tool");
+  const store = runtime.useChatRuntimeStore;
+  const otherChat = "other-chat";
+  const tool = "terminal-call";
+  const owner = () => {};
+  const state = store.getState();
+
+  state.setCheckpoint("external::removed-connection::claude-haiku-4-5", null);
+  state.setToolStatus(otherChat, "terminal", owner);
+  state.appendToolLiveOutput(tool, "in progress");
+  state.setToolFullOutput("earlier-call", "completed output");
+  state.setLiveCompacting(otherChat, true);
+
+  runtime.clearDeletedProviderSelection("removed-connection");
+
+  const after = store.getState();
+  assert.equal(after.params.checkpoint, "");
+  assert.equal(after.toolStatusByThreadId[otherChat]?.[0]?.owner, owner);
+  assert.equal(after.toolLiveOutput[tool], "in progress");
+  assert.equal(after.toolFullOutput["earlier-call"], "completed output");
+  assert.equal(after.liveGenerationByThreadId[otherChat]?.compacting, true);
 });

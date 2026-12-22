@@ -57,6 +57,23 @@ _TABLE_A = [
     ("win_short_name", r"C:\Models\MYMODE~1", "MYMODE~1"),
     ("win_double_dot_name", r"C:\Models\MyModel..v2", "MyModel..v2"),
     ("repeated_seps", "D:\\Models\\\\MyModel", "MyModel"),
+    (
+        "hf_snapshot_gguf",
+        "/c/hub/models--unsloth--Qwen3.5-0.8B-GGUF/snapshots/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+        "Qwen3.5-0.8B",
+    ),
+    (
+        "hf_snapshot_trailing",
+        "/c/hub/models--unsloth--Qwen3-8B/snapshots/" + "a" * 40 + "/",
+        "Qwen3-8B",
+    ),
+    (
+        "hf_snapshot_windows",
+        "C:\\hf\\hub\\models--org--My-GGUF-Model\\snapshots\\" + "0" * 40,
+        "My-GGUF-Model",
+    ),
+    ("hf_snapshot_not_a_commit", "/c/hub/models--unsloth--Qwen3-8B/snapshots/main", "main"),
+    ("folder_named_snapshots", "/data/snapshots/" + "b" * 40, "b" * 40),
     # degenerate rows: must never yield "" (a hidden .Q4_K_M.gguf)
     ("drive_root", "D:\\", "model"),
     ("bare_drive", "D:", "model"),
@@ -210,6 +227,7 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
 
     # Names bound only in a branch that always returns (save_method="lora") never reach `arguments`.
     bound: set[str] = set()
+    unbound: set[str] = set()
     saw_snapshot = False
     for stmt in fn.body:
         if _is_locals_snapshot(stmt):
@@ -220,6 +238,9 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
         for sub in ast.walk(stmt):
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                 bound.add(sub.id)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Del):
+                # `del name` before the snapshot keeps it out of `arguments` too.
+                unbound.add(sub.id)
     assert saw_snapshot, (
         "expected `arguments = dict(locals())` in unsloth_save_pretrained_gguf; "
         "if that changed, this guard needs updating"
@@ -228,7 +249,7 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
     deleted = set(re.findall(r'del\s+arguments\[[\'"](\w+)[\'"]\]', body))
 
     params = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
-    leaked = bound - deleted - params
+    leaked = bound - deleted - unbound - params
     assert not leaked, (
         f"these locals reach unsloth_generic_save(**arguments) as unexpected "
         f"kwargs and will break every GGUF export: {sorted(leaked)}"

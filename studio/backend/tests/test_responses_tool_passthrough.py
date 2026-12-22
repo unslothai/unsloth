@@ -1,30 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""
-Tests for the OpenAI /v1/responses client-side function-calling pass-through.
-
-Covers:
-- ResponsesRequest accepts Responses-shape `tools`, `tool_choice`,
-  `parallel_tool_calls`, and `function_call` / `function_call_output`
-  input items for multi-turn tool loops.
-- _translate_responses_tools_to_chat(): flat Responses tool shape ->
-  nested Chat Completions shape, drops non-function built-in tools,
-  returns None for empty lists.
-- _translate_responses_tool_choice_to_chat(): passes string choices
-  through, converts {type:function,name:X} to the nested shape.
-- _normalise_responses_input(): maps function_call_output items to
-  role="tool" ChatMessages with tool_call_id, and function_call items to
-  assistant messages with tool_calls.
-- _chat_tool_calls_to_responses_output(): keeps call_id, drops
-  non-function tool calls.
-- ResponsesOutputFunctionCall / ResponsesResponse round-trip tool-call
-  outputs without losing fields.
-
-No running server or GPU required.
-"""
+"""Client-side function-calling pass-through for /v1/responses; no running server or GPU is needed."""
 
 import os
+import re
 import sys
 import asyncio
 from types import SimpleNamespace
@@ -246,9 +226,7 @@ class TestResponsesRequestTools:
         assert req.parallel_tool_calls is True
 
     def test_builtin_tool_type_passes_validation(self):
-        """Non-function built-in tools (web_search, file_search, mcp, ...)
-        must not raise at validation so SDKs that default to them don't
-        fail on Unsloth; they're filtered out during translation."""
+        """Built-in tools like web_search must not fail validation; translation filters them out."""
         req = ResponsesRequest(
             input = "hi",
             tools = [{"type": "web_search_preview"}],
@@ -267,11 +245,6 @@ class TestResponsesRequestTools:
     def test_function_tool_rejects_other_type(self):
         with pytest.raises(ValidationError):
             ResponsesFunctionTool(type = "web_search", name = "x")
-
-
-# =====================================================================
-# Request model — function_call / function_call_output input items
-# =====================================================================
 
 
 class TestResponsesMultiTurnInput:
@@ -300,9 +273,9 @@ class TestResponsesMultiTurnInput:
         assert req.input[2].call_id == "call_abc"
         assert req.input[2].output == '{"temp": 12}'
 
-    def test_function_call_output_missing_call_id_rejected(self):
-        with pytest.raises(ValidationError):
-            ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+    def test_function_call_output_missing_call_id_accepted(self):
+        item = ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+        assert item.call_id is None
 
     def test_function_call_output_accepts_content_array(self):
         item = ResponsesFunctionCallOutputInputItem(
@@ -331,11 +304,6 @@ class TestResponsesMultiTurnInput:
 
         assert isinstance(req.input[0], ResponsesCustomToolCallInputItem)
         assert isinstance(req.input[1], ResponsesCustomToolCallOutputInputItem)
-
-
-# =====================================================================
-# Translators — tools, tool_choice
-# =====================================================================
 
 
 class TestToolsTranslation:
@@ -414,20 +382,14 @@ class TestToolsTranslation:
             ]
         )
 
+        description = out[0]["function"].pop("description")
+        assert description.startswith("Edit files by passing one complete patch")
+        assert description.endswith("\n\nThe input must match this Lark grammar:\n" + grammar)
         assert out == [
             {
                 "type": "function",
                 "function": {
                     "name": "apply_patch",
-                    "description": (
-                        "Edit files by passing one complete patch in the input field. "
-                        "Every added content line must start with +. Example:\n"
-                        "*** Begin Patch\n"
-                        "*** Add File: path/to/file.txt\n"
-                        "+first line\n"
-                        "*** End Patch\n\n"
-                        "The input must match this Lark grammar:\n" + grammar
-                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -443,6 +405,27 @@ class TestToolsTranslation:
                 },
             }
         ]
+
+    def test_codex_apply_patch_description_teaches_update_file_hunks(self):
+        out = _translate_responses_tools_to_chat(
+            [
+                {
+                    "type": "custom",
+                    "name": "apply_patch",
+                    "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"},
+                }
+            ]
+        )
+        lines = out[0]["function"]["description"].splitlines()
+        hunk = lines[lines.index("*** Update File: path/to/app.py") + 1]
+        assert hunk.startswith("@@ ") and not re.match(r"@@ -\d", hunk)
+        assert any(line.startswith(" ") for line in lines)
+        assert any(line.startswith("-") for line in lines)
+        assert "Never put line numbers" in out[0]["function"]["description"]
+        assert (
+            "starts with *** Begin Patch and ends with *** End Patch"
+            in out[0]["function"]["description"]
+        )
 
     def test_unrelated_custom_tools_stay_unsupported(self):
         assert (
@@ -504,8 +487,7 @@ class TestToolChoiceTranslation:
         assert _translate_responses_tool_choice_to_chat(choice) is choice
 
     def test_already_chat_nested_shape_passes_through(self):
-        """A client sending the Chat Completions nested shape isn't
-        double-wrapped."""
+        """A client sending the Chat Completions nested shape must not be double-wrapped."""
         already_nested = {"type": "function", "function": {"name": "get_weather"}}
         assert _translate_responses_tool_choice_to_chat(already_nested) == already_nested
 
@@ -602,8 +584,7 @@ class TestBuildChatRequest:
         assert _extract_response_format(chat_req) == {"type": "json_object"}
 
     def test_text_format_text_carries_no_response_format(self):
-        # Codex and the Agents SDK send this on ordinary requests; constraining
-        # them would route every call onto the schema path.
+        # Codex and Agents SDK send this on ordinary calls; it must not force the schema path.
         payload = ResponsesRequest(input = "hi", text = {"format": {"type": "text"}})
         _shared_setup_5(payload)
 
@@ -680,11 +661,6 @@ class TestBuildChatRequest:
         assert chat_req.enable_thinking is False
 
 
-# =====================================================================
-# _normalise_responses_input — multi-turn tool mapping
-# =====================================================================
-
-
 class TestNormaliseResponsesInputWithTools:
     def test_function_call_output_maps_to_tool_role(self):
         payload = ResponsesRequest(
@@ -736,6 +712,93 @@ class TestNormaliseResponsesInputWithTools:
 
         assert msgs[1].tool_calls[0]["function"]["name"] == "mcp__weather__get_forecast"
         assert msgs[2].tool_call_id == "call_wx"
+
+    def test_codex_goal_context_output_without_call_id_becomes_user_context(self):
+        from .test_chat_template_tool_arguments import _MinistralImageTokenizer
+        for stream in (False, True):
+            payload = ResponsesRequest.model_validate(
+                {
+                    "stream": stream,
+                    "input": [
+                        {"role": "user", "content": "Set a goal."},
+                        {
+                            "type": "function_call",
+                            "call_id": "call_goal",
+                            "namespace": "goals",
+                            "name": "create_goal",
+                            "arguments": '{"objective":"Make the tests pass."}',
+                        },
+                        {"type": "function_call_output", "call_id": "call_goal", "output": "ok"},
+                        {
+                            "type": "function_call_output",
+                            "id": "fco_1",
+                            "name": "goal_objective",
+                            "namespace": "agent",
+                            "output": "Make the tests pass.",
+                        },
+                    ],
+                }
+            )
+
+            msgs = _normalise_responses_input(payload)
+
+            chat_req = _build_chat_request(payload, msgs, stream = stream)
+            messages = _build_openai_passthrough_body(chat_req)["messages"]
+            _MinistralImageTokenizer().apply_chat_template(messages)
+            assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+            assert messages[0]["content"] == (
+                "Set a goal.\n\n<external_goal_objective>Make the tests pass.</external_goal_objective>"
+            )
+            assert messages[2]["tool_call_id"] == "call_goal"
+            assert messages[2]["content"] == "ok"
+
+    def test_context_after_an_assistant_reply_joins_the_next_user_turn(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"type": "function_call_output", "output": "first"},
+                {"type": "function_call_output", "output": "second"},
+                {"role": "user", "content": "Continue."},
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user", "assistant", "user"]
+        assert msgs[0].content == "Hi"
+        assert msgs[2].content == (
+            "<external_context>first</external_context>\n\n"
+            "<external_context>second</external_context>\n\nContinue."
+        )
+
+    def test_context_output_without_call_id_keeps_content_parts(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "hi"},
+                {
+                    "type": "function_call_output",
+                    "output": [
+                        {"type": "input_text", "text": "note"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+                    ],
+                },
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user"]
+        assert msgs[0].model_dump(exclude_none = True)["content"] == [
+            {"type": "text", "text": "hi"},
+            {"type": "text", "text": "<external_context>"},
+            {"type": "text", "text": "note"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAA", "detail": "auto"},
+            },
+            {"type": "text", "text": "</external_context>"},
+        ]
 
     def test_custom_tool_call_round_trip_maps_to_local_function(self):
         patch = "*** Begin Patch\n*** Add File: café.txt\n+héllo\n*** End Patch"
@@ -799,12 +862,7 @@ class TestNormaliseResponsesInputWithTools:
         assert _normalise_responses_input(payload) == []
 
     def test_instructions_plus_developer_message_are_merged(self):
-        """Codex CLI sends `instructions` (system prompt) AND a developer
-        message in `input`. Strict chat templates (harmony / gpt-oss,
-        Qwen3, ...) raise "System message must be at the beginning" on two
-        separate system-role messages, so we emit exactly one merged
-        system message at the top.
-        """
+        """Strict templates reject a second system message; instructions and developer merge."""
         payload = ResponsesRequest(
             instructions = "Base instructions.",
             input = [
@@ -822,9 +880,8 @@ class TestNormaliseResponsesInputWithTools:
         assert msgs[1].role == "user"
 
     def test_developer_message_after_user_is_still_hoisted(self):
-        """A developer message appearing after user turns must still
-        produce a single leading system message, not a mid-conversation
-        system that strict templates reject."""
+        """Late developer messages are hoisted into one leading system message; strict templates
+        reject two."""
         payload = ResponsesRequest(
             input = [
                 {"role": "user", "content": "Hello"},
@@ -996,7 +1053,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "image_url" in str(exc.value.detail)
 
     def test_input_file_message_part_rejected_clearly(self):
-        # Same shape function_call_output already refuses; dropped here, it answered 200.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1035,7 +1091,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "file_id" in str(exc.value.detail)
 
     def test_unmodelled_message_part_is_named_not_dropped(self):
-        # Matches _reject_unsupported_content_parts on /chat/completions.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1053,7 +1108,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "input_something_new" in str(exc.value.detail)
 
     def test_image_message_part_without_any_source_rejected_clearly(self):
-        # Nothing to serve, and the tool-result path already says so in these words.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1071,7 +1125,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "require an image_url string" in str(exc.value.detail)
 
     def test_image_message_part_with_unknown_detail_rejected_clearly(self):
-        # Fails the Literal, degrades to the catch-all, and loses a servable url with it.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1093,7 +1146,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "auto, low, high, or original" in str(exc.value.detail)
 
     def test_image_message_part_with_url_and_file_id_is_served_from_the_url(self):
-        # file_id means instead of a url, not as well as: with a url, serve it.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1115,7 +1167,6 @@ class TestNormaliseResponsesInputWithTools:
 
     @pytest.mark.parametrize("role", ["system", "developer", "assistant"])
     def test_attachment_refused_on_the_roles_that_exit_early(self, role):
-        # Both return via `continue`, so a refusal in the user parts loop never sees them.
         text_part = (
             {"type": "output_text", "text": "hi"}
             if role == "assistant"
@@ -1136,8 +1187,6 @@ class TestNormaliseResponsesInputWithTools:
         assert "input_file" in str(exc.value.detail)
 
     def test_assistant_replay_keeps_its_lenient_text_flatten(self):
-        # Clients round-trip prior assistant output verbatim, so only attachments are
-        # refused on a replay turn.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1172,7 +1221,6 @@ class TestNormaliseResponsesInputWithTools:
         ]
 
     def test_refusal_body_is_the_openai_unsupported_parameter_shape(self):
-        # Clients branch on error.code / error.param.
         payload = ResponsesRequest(
             input = [{"role": "user", "content": [{"type": "input_file", "filename": "r.pdf"}]}],
         )
@@ -1184,10 +1232,8 @@ class TestNormaliseResponsesInputWithTools:
         assert error["type"] == "invalid_request_error"
 
 
-# Every part shape and the answer it is owed; the failures live in the combinations.
 _IMG = "https://example.com/a.png"
 _RESPONSES_PART_MATRIX = [
-    # (part, refused, needle in the message)
     ({"type": "input_text", "text": "hi"}, False, ""),
     ({"type": "output_text", "text": "hi"}, False, ""),
     ({"type": "input_image", "image_url": _IMG}, False, ""),
@@ -1242,8 +1288,6 @@ class TestResponsesMessagePartMatrix:
     @pytest.mark.parametrize("case", _RESPONSES_PART_MATRIX, ids = _matrix_id)
     @pytest.mark.parametrize("role", ["system", "developer", "assistant"])
     def test_attachments_refused_on_every_role(self, case, role):
-        # These roles flatten to text, so only a text-ish part survives; everything else,
-        # servable image included, is caller content the flatten would drop.
         part, refused, needle = case
         payload = ResponsesRequest(
             input = [
@@ -1270,8 +1314,6 @@ class TestResponsesMessagePartMatrix:
 
     @pytest.mark.parametrize("role", ["system", "developer", "assistant"])
     def test_a_servable_image_is_refused_on_a_role_that_flattens(self, role):
-        # Passed every shape check and vanished in the flatten anyway. Nowhere to forward
-        # it to: Chat Completions wants a plain string on system and assistant.
         text_part = (
             {"type": "output_text", "text": "hi"}
             if role == "assistant"
@@ -1306,7 +1348,6 @@ class TestResponsesMessagePartMatrix:
         ids = ["input_audio", "computer_screenshot", "future"],
     )
     def test_a_non_text_part_is_refused_on_a_role_that_flattens(self, role, part):
-        # Anything the flatten does not keep is caller content that vanishes.
         text_part = (
             {"type": "output_text", "text": "hi"}
             if role == "assistant"
@@ -1336,7 +1377,6 @@ class TestResponsesMessagePartMatrix:
         ids = ["no_text", "null_text", "int_text", "output_no_text"],
     )
     def test_a_text_part_without_text_is_named_for_what_is_wrong(self, role, part):
-        # A known type name on an untyped part: waved through, then dropped by the flatten.
         payload = ResponsesRequest(
             input = [
                 {"role": role, "content": [part]},
@@ -1350,7 +1390,6 @@ class TestResponsesMessagePartMatrix:
         assert part["type"] in str(exc.value.detail)
 
     def test_a_malformed_text_part_does_not_hide_behind_a_good_one(self):
-        # Servable text beside it, so the request succeeded and only the broken part went.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1367,7 +1406,6 @@ class TestResponsesMessagePartMatrix:
     @pytest.mark.parametrize("part_type", ["refusal", "summary_text"])
     @pytest.mark.parametrize("role", ["system", "developer"])
     def test_output_metadata_is_caller_content_on_a_non_assistant_turn(self, role, part_type):
-        # Only the model's own output on a replay turn; elsewhere someone wrote it.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1387,7 +1425,6 @@ class TestResponsesMessagePartMatrix:
 
     @pytest.mark.parametrize("part_type", ["refusal", "summary_text"])
     def test_assistant_output_metadata_survives_the_flatten(self, part_type):
-        # Clients round-trip these, and the prompt needs nothing from them.
         payload = ResponsesRequest(
             input = [
                 {
@@ -1436,7 +1473,6 @@ class TestResponsesMessagePartMatrix:
         ]
 
     def test_top_level_item_types_are_untouched_by_the_refusal(self):
-        # The refusal walks message items only.
         payload = ResponsesRequest(
             input = [
                 {"type": "reasoning", "summary": [], "id": "rs_1"},
@@ -1548,11 +1584,6 @@ class TestResponsesMessagePartMatrix:
         assert _responses_tool_output_content("  done  ") == "  done  "
 
 
-# =====================================================================
-# Response mapping — tool_calls → function_call output items
-# =====================================================================
-
-
 class TestChatToolCallsToResponsesOutput:
     def test_basic_mapping(self):
         items = _chat_tool_calls_to_responses_output(
@@ -1646,11 +1677,6 @@ class TestChatToolCallsToResponsesOutput:
     )
     def test_malformed_custom_arguments_are_not_hidden(self, arguments, expected):
         assert _responses_custom_tool_input(arguments) == expected
-
-
-# =====================================================================
-# Non-streaming Responses adapter
-# =====================================================================
 
 
 class TestResponsesNonStreamingAdapter:
@@ -1916,7 +1942,6 @@ class TestResponsesNonStreamingAdapter:
             current_subject = None,
         ):
             assert request.state.skip_api_monitor is True
-            # monitor_id is None here: this call's own row is the suppressed one.
             if observations is not None:
                 observations["perf_callback"] = inf_mod._monitor_perf_callback(None, 4096)
             inf_mod._monitor_usage(None, usage, 4096, timings = timings)
@@ -1975,7 +2000,6 @@ class TestResponsesNonStreamingAdapter:
         [entry] = monitor.snapshot()
         assert entry["completion_tokens"] == 50
         assert entry["decode_ms"] == 1000
-        # 9s of that request was queue wait and prefill; the model generated at 50 tok/s.
         assert entry["completion_tokens"] / (entry["decode_ms"] / 1000) == 50.0
 
     def test_in_process_engine_timings_update_outer_monitor_live(self, monkeypatch):
@@ -2149,6 +2173,22 @@ class TestResponsesNonStreamingAdapter:
         assert body["output"][0]["content"] == [{"type": "reasoning_text", "text": "plan"}]
         assert body["output"][1]["content"][0]["text"] == "answer"
 
+    def test_literal_think_tags_in_a_split_answer_stay_answer_text(self, monkeypatch):
+        answer = 'Use re.sub(r"<think>.*?</think>", "", s) to drop the block.'
+        body = self._run_with_message(
+            monkeypatch,
+            {"content": answer, "reasoning_content": "plan"},
+            llama_backend = SimpleNamespace(
+                is_loaded = True,
+                reasoning_always_on = True,
+                supports_reasoning = True,
+            ),
+        )
+
+        assert [item["type"] for item in body["output"]] == ["reasoning", "message"]
+        assert body["output"][0]["content"] == [{"type": "reasoning_text", "text": "plan"}]
+        assert body["output"][1]["content"][0]["text"] == answer
+
     def test_reasoning_capable_gguf_keeps_think_tags_visible_when_disabled(self, monkeypatch):
         payload = ResponsesRequest(input = "hi", reasoning = {"effort": "none"})
         body = self._run_with_message(
@@ -2175,7 +2215,6 @@ class TestResponsesNonStreamingAdapter:
                 is_loaded = True,
                 reasoning_always_on = False,
                 supports_reasoning = True,
-                # gpt-oss offers no "none" level, so it stays on low effort and the markup is real.
                 _request_reasoning_kwargs = (
                     lambda enable_thinking, reasoning_effort = None, preserve_thinking = None: (
                         {"reasoning_effort": "low"}
@@ -2189,8 +2228,7 @@ class TestResponsesNonStreamingAdapter:
         assert body["output"][1]["content"][0]["text"] == "answer"
 
     def test_inkling_numeric_zero_effort_keeps_think_tags_visible(self, monkeypatch):
-        # Real resolver, not a stand-in: for Inkling, _coerce_reasoning_effort rewrites
-        # the "none" sentinel to numeric 0, which a string-only check misreads as still on.
+        # Real resolver: for Inkling, 'none' becomes numeric 0, which a string check misreads.
         from core.inference.llama_cpp import LlamaCppBackend
 
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -2219,8 +2257,6 @@ class TestResponsesNonStreamingAdapter:
         assert body["output"][0]["content"][0]["text"] == "Use <think>hi</think> in your prompt."
 
     def test_launch_default_thinking_off_keeps_think_tags_visible(self, monkeypatch):
-        # No reasoning field means no override, so the model runs on the default it was
-        # launched with. The Qwen3.5 Small tier launches thinking off.
         body = self._run_with_message(
             monkeypatch,
             {"content": "Use <think>hi</think> in your prompt."},
@@ -2236,7 +2272,6 @@ class TestResponsesNonStreamingAdapter:
         assert body["output"][0]["content"][0]["text"] == "Use <think>hi</think> in your prompt."
 
     def test_launch_default_thinking_on_still_parses_think_tags(self, monkeypatch):
-        # Mirror: a thinking-on launch default still splits, so the fix is not "never parse".
         body = self._run_with_message(
             monkeypatch,
             {"content": "<think>plan</think>answer"},
@@ -2284,11 +2319,6 @@ class TestResponsesNonStreamingAdapter:
 
         assert [item["type"] for item in body["output"]] == ["reasoning"]
         assert body["output"][0]["content"][0]["text"] == "plan"
-
-
-# =====================================================================
-# Streaming Responses adapter
-# =====================================================================
 
 
 class TestResponsesStreamAdapter:
@@ -2379,6 +2409,7 @@ class TestResponsesStreamAdapter:
                 _request_reasoning_kwargs = (
                     lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
                 ),
+                _window_thinking_budget = lambda *_args, **_kwargs: None,
             ),
         )
 
@@ -2675,6 +2706,24 @@ class TestResponsesStreamAdapter:
         assert completed["response"]["output"][0]["content"][0]["text"] == "plan"
         assert completed["response"]["output"][1]["content"][0]["text"] == "answer"
 
+    def test_literal_think_tags_after_split_reasoning_stream_as_answer_text(self, monkeypatch):
+        answer = 'Use re.sub(r"<think>.*?</think>", "", s) to drop the block.'
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "plan"}}]},
+            {"choices": [{"delta": {"content": answer[:14]}}]},
+            {"choices": [{"delta": {"content": answer[14:]}}]},
+            {"choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 3}},
+        ]
+        self._install_stream_mock(monkeypatch, chunks)
+        payload = ResponsesRequest(input = "hi", stream = True)
+        messages = [ChatMessage(role = "user", content = "hi")]
+
+        lines, reasoning_deltas, text_deltas = self._stream_deltas(payload, messages)
+        assert "".join(event["delta"] for event in reasoning_deltas) == "plan"
+        assert "".join(event["delta"] for event in text_deltas) == answer
+        completed = self._payloads(lines, "response.completed")[0]
+        assert completed["response"]["output"][1]["content"][0]["text"] == answer
+
     def test_non_reasoning_gguf_stream_keeps_literal_think_tags_visible(self, monkeypatch):
         chunks = [
             {"choices": [{"delta": {"content": "show <thi"}}]},
@@ -2944,10 +2993,7 @@ class TestResponsesStreamAdapter:
         assert self._payloads(lines, "response.function_call_arguments.done")
 
     def test_studio_ownership_marker_reaches_the_chat_request(self):
-        """ResponsesRequest takes the marker as an extra field, and every fold downstream reads
-        it off the ChatCompletionRequest. Dropped in translation, only the legacy
-        search_conversation arm can claim a Studio thread, so one that ran terminal or
-        search_knowledge_base is refused non-streaming and forwarded raw when streamed."""
+        """The Studio marker must reach the chat request, or a Studio thread is refused or forwarded raw."""
         from routes.inference import _build_chat_request
 
         payload = ResponsesRequest.model_validate(
@@ -2958,7 +3004,6 @@ class TestResponsesStreamAdapter:
         )
         assert chat_req.studio_tool_history is True
 
-        # Absent stays absent: a plain client must not be read as Studio's.
         plain = _build_chat_request(
             ResponsesRequest.model_validate({"input": "hi", "model": "org/M-GGUF"}),
             [ChatMessage(role = "user", content = "hi")],
@@ -3043,6 +3088,150 @@ class TestResponsesStreamAdapter:
         assert not any(a == "user" and b == "user" for a, b in zip(roles, roles[1:])), roles
         assert "we said 3407" in json.dumps(captured["body"]["messages"])
 
+    def _streamed_messages(
+        self,
+        monkeypatch,
+        request,
+        *,
+        supports_tools = False,
+    ):
+        import routes.inference as inf_mod
+
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode())
+            content = 'data: {"choices": [{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(
+                200, content = content.encode(), headers = {"content-type": "text/event-stream"}
+            )
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            inf_mod.httpx,
+            "AsyncClient",
+            lambda *a, **kw: real_async_client(transport = httpx.MockTransport(handler)),
+        )
+        monkeypatch.setattr(
+            inf_mod,
+            "get_llama_cpp_backend",
+            lambda: SimpleNamespace(
+                is_loaded = True,
+                is_vision = False,
+                context_length = 4096,
+                base_url = "http://llama.test",
+                supports_tools = supports_tools,
+                supports_tool_passthrough = supports_tools,
+                _request_reasoning_kwargs = (
+                    lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
+                ),
+            ),
+        )
+        payload = ResponsesRequest.model_validate(
+            {"stream": True, "model": "org/M-GGUF", **request}
+        )
+
+        async def run():
+            response = await _responses_stream(
+                payload, _normalise_responses_input(payload), self._Request()
+            )
+            return await self._collect(response)
+
+        asyncio.run(run())
+        return [m for m in captured["body"]["messages"] if m["role"] != "system"]
+
+    @pytest.mark.parametrize("multipart", [False, True])
+    def test_adjacent_user_inputs_reach_the_template_as_one_turn(self, monkeypatch, multipart):
+        texts = ["The code is CLEMENTINE.", "The room is 42.", "What are the code and room?"]
+        items = [
+            {"role": "user", "content": [{"type": "input_text", "text": t}] if multipart else t}
+            for t in texts
+        ]
+        messages = self._streamed_messages(monkeypatch, {"input": items})
+
+        assert [m["role"] for m in messages] == ["user"]
+        sent = json.dumps(messages[0]["content"])
+        assert sent.index("CLEMENTINE") < sent.index("42") < sent.index("code and room")
+
+    def test_assistant_and_tool_turns_still_separate_user_inputs(self, monkeypatch):
+        items = [
+            {"role": "user", "content": "The code is CLEMENTINE."},
+            {"role": "assistant", "content": "Noted."},
+            {"role": "user", "content": "Look it up."},
+            {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "CLEMENTINE"},
+            {"role": "user", "content": "What is the code?"},
+        ]
+        tools = [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
+        messages = self._streamed_messages(
+            monkeypatch, {"input": items, "tools": tools}, supports_tools = True
+        )
+
+        assert [m["role"] for m in messages] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "tool",
+            "user",
+        ]
+
+    def test_saved_memory_reaches_the_direct_stream(self, monkeypatch):
+        import routes.inference as inf_mod
+        from core import chat_memory
+
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode())
+            content = 'data: {"choices": [{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(
+                200, content = content.encode(), headers = {"content-type": "text/event-stream"}
+            )
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            inf_mod.httpx,
+            "AsyncClient",
+            lambda *a, **kw: real_async_client(transport = httpx.MockTransport(handler)),
+        )
+        monkeypatch.setattr(
+            inf_mod,
+            "get_llama_cpp_backend",
+            lambda: SimpleNamespace(
+                is_loaded = True,
+                is_vision = False,
+                context_length = 4096,
+                base_url = "http://llama.test",
+                supports_tools = False,
+                supports_tool_passthrough = False,
+                _request_reasoning_kwargs = (
+                    lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            chat_memory,
+            "context",
+            lambda thread_id, limit, thread = None: {
+                "text": "remembered: tabs" if thread_id else "",
+                "omitted": 0,
+            },
+        )
+        payload = ResponsesRequest.model_validate(
+            {"input": "hi", "stream": True, "model": "org/M-GGUF", "thread_id": "saved"}
+        )
+
+        async def run():
+            response = await _responses_stream(
+                payload, [ChatMessage(role = "user", content = "hi")], self._Request()
+            )
+            return await self._collect(response)
+
+        asyncio.run(run())
+
+        assert "remembered: tabs" in json.dumps(captured["body"]["messages"])
+
     def test_requests_usage_and_caps_parallel_tool_calls(self, monkeypatch):
         import routes.inference as inf_mod
 
@@ -3101,7 +3290,6 @@ class TestResponsesStreamAdapter:
                 is_vision = False,
                 context_length = 4096,
                 base_url = "http://llama.test",
-                # Non-reasoning template: the real backend returns None here.
                 _request_reasoning_kwargs = (
                     lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
                 ),
@@ -3138,12 +3326,8 @@ class TestResponsesStreamAdapter:
             "input_tokens": 2,
             "output_tokens": 3,
             "total_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
         }
-
-
-# =====================================================================
-# Response model — ResponsesOutputFunctionCall / mixed output
-# =====================================================================
 
 
 class TestResponsesOutputFunctionCall:
@@ -3214,17 +3398,11 @@ class TestResponsesOutputFunctionCall:
         assert d["output"][1]["type"] == "function_call"
 
 
-# =====================================================================
-# Regression: ChatMessage validator still accepts mapped tool messages
-# =====================================================================
-
-
 class TestCodexStyleRequestShapes:
     """Regression tests for the request shapes OpenAI Codex CLI sends."""
 
     def test_assistant_replay_output_text_accepted(self):
-        """Codex replays prior assistant turns with `output_text` content;
-        this used to 422 on every turn after the first."""
+        """Codex replays assistant turns with `output_text` content, which must validate."""
         req = ResponsesRequest(
             input = [
                 {"role": "user", "content": "Hi"},
@@ -3250,8 +3428,7 @@ class TestCodexStyleRequestShapes:
         assert parts[0].text == "Hello!"
 
     def test_reasoning_item_accepted_as_unknown(self):
-        """`reasoning` items replayed from prior o-series turns must not
-        fail validation — Codex keeps them in multi-turn."""
+        """Replayed `reasoning` items must not fail validation; Codex keeps them across turns."""
         req = ResponsesRequest(
             input = [
                 {"role": "user", "content": "Hi"},
@@ -3436,15 +3613,12 @@ class TestCodexStyleRequestShapes:
             ],
         )
         msgs = _normalise_responses_input(payload)
-        # One leading merged system; no mid-conversation system.
         assert msgs[0].role == "system"
         assert sum(1 for m in msgs if m.role == "system") == 1
         assert "Base instructions." in msgs[0].content
         assert "Dev override." in msgs[0].content
 
         roles = [m.role for m in msgs[1:]]
-        # Reasoning dropped. Order: user, assistant(tool_calls), tool,
-        # assistant(text), user.
         assert roles == ["user", "assistant", "tool", "assistant", "user"]
         assert msgs[2].tool_calls is not None
         assert msgs[3].role == "tool"
@@ -3452,9 +3626,8 @@ class TestCodexStyleRequestShapes:
         assert msgs[4].content == "It's 20°C."
 
     def test_single_output_text_part_flattens_to_string(self):
-        """ChatMessage assistant role prefers plain string content — we
-        don't forward a single-part array that would force legacy chat
-        templates into multimodal handling."""
+        """A single output_text part flattens to a string so legacy chat templates avoid multimodal
+        paths."""
         payload = ResponsesRequest(
             input = [
                 {
@@ -3494,8 +3667,6 @@ class TestTranslatedMessagesValidate:
         )
         msgs = _normalise_responses_input(payload)
         for m in msgs:
-            # Building a fresh ChatMessage from the dump round-trips the
-            # role-shape validator — the passthrough's key invariant.
             ChatMessage(**m.model_dump(exclude_none = True))
 
     def test_empty_tool_output_round_trips_through_chat_message_validator(self):
@@ -3513,13 +3684,11 @@ class TestTranslatedMessagesValidate:
             ChatMessage(**m.model_dump(exclude_none = True))
 
 
-# reasoning_prefilled: enable_thinking templates prefill an unclosed <think>, so
-# generation begins inside the block; the extractor must start in reasoning.
+# enable_thinking templates prefill an unclosed <think>, so generation starts in reasoning.
 class TestReasoningPrefilledExtractor:
     @pytest.mark.parametrize(
         "text, parse_think_markers, reasoning_prefilled, expected, expected_visible",
         [
-            # T1: reasoning...</think>answer with a prefilled (unseen) open tag.
             pytest.param(
                 "plan</think>answer",
                 True,
@@ -3528,7 +3697,6 @@ class TestReasoningPrefilledExtractor:
                 "answer",
                 id = "prefilled_single_feed_splits_lone_close",
             ),
-            # T2: truncated mid-thought (no </think>) -> all reasoning (GGUF parity).
             pytest.param(
                 "still thinking with no close",
                 True,
@@ -3537,9 +3705,7 @@ class TestReasoningPrefilledExtractor:
                 "",
                 id = "prefilled_never_closed_is_all_reasoning",
             ),
-            # T5: nothing generated.
             pytest.param("", True, True, "", "", id = "prefilled_empty_generation"),
-            # T6: Qwen commonly emits </think>\n\n before the answer.
             pytest.param(
                 "plan</think>\n\nanswer",
                 True,
@@ -3548,11 +3714,9 @@ class TestReasoningPrefilledExtractor:
                 "\n\nanswer",
                 id = "prefilled_whitespace_after_close_is_visible",
             ),
-            # T8: model closed immediately (empty reasoning) then answered.
             pytest.param(
                 "</think>hi", True, True, "", "hi", id = "prefilled_close_at_start_empty_reasoning"
             ),
-            # T9: without prefilled, a lone close tag keeps the pre-fix behavior (parity guard).
             pytest.param(
                 "reasoning</think>ans",
                 True,
@@ -3561,7 +3725,6 @@ class TestReasoningPrefilledExtractor:
                 "reasoningans",
                 id = "not_prefilled_lone_close_preserves_current_behavior",
             ),
-            # T10: normal explicit <think>..</think> (GGUF / Harmony) unchanged.
             pytest.param(
                 "<think>r</think>v",
                 True,
@@ -3570,7 +3733,6 @@ class TestReasoningPrefilledExtractor:
                 "v",
                 id = "not_prefilled_full_pair_still_splits",
             ),
-            # T11: a non-reasoning model passes text through even with reasoning_prefilled False.
             pytest.param(
                 "just an answer",
                 False,
@@ -3591,7 +3753,6 @@ class TestReasoningPrefilledExtractor:
         assert visible == expected_visible
 
     def test_prefilled_close_split_across_feeds(self):
-        # T3: </think> straddles two feed() calls; holdback resolves it.
         ex = _ResponsesReasoningExtractor(parse_think_markers = True, reasoning_prefilled = True)
         r1, v1 = ex.feed("plan</th")
         r2, v2 = ex.feed("ink>ans")
@@ -3600,7 +3761,6 @@ class TestReasoningPrefilledExtractor:
         assert (v1 + v2 + fv) == "ans"
 
     def test_prefilled_close_split_one_char_per_feed(self):
-        # T4: every char in its own feed still splits correctly.
         ex = _ResponsesReasoningExtractor(parse_think_markers = True, reasoning_prefilled = True)
         reasoning, visible = "", ""
         for ch in "plan</think>x":
@@ -3612,8 +3772,6 @@ class TestReasoningPrefilledExtractor:
         assert (visible + fv) == "x"
 
     def test_prefilled_stray_open_tag_is_suppressed(self):
-        # T7: a re-emitted literal <think> inside prefilled reasoning is dropped,
-        # not leaked into the drawer (covers enable_thinking_effort full-tag output).
         reasoning, visible = _extract_responses_reasoning(
             "a<think>b</think>c",
             parse_think_markers = True,
@@ -3624,16 +3782,8 @@ class TestReasoningPrefilledExtractor:
         assert "<think>" not in reasoning
 
 
-# =====================================================================
-# Streaming passthrough healing — text-form calls promoted in order
-# =====================================================================
-
-
 class TestResponsesStreamHealing:
-    """Route-level healing on the /v1/responses stream: text-form tool calls
-    are promoted through the same per-call item state machinery as structured
-    deltas, and healer events keep their order (text around a healed call must
-    not move relative to the function_call item)."""
+    """Healed text-form tool calls go through structured items and must keep their order."""
 
     _XML = '<tool_call>{"name":"lookup","arguments":{"q":"x"}}</tool_call>'
     _TOOL = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
@@ -3688,9 +3838,6 @@ class TestResponsesStreamHealing:
         item_added = [
             (name, payload) for name, payload in events if name == "response.output_item.added"
         ]
-        # The call came first in the model output, so its item is added first
-        # and claims the lower output_index; the trailing text's message item
-        # follows.
         assert [payload["item"]["type"] for _, payload in item_added] == [
             "function_call",
             "message",
@@ -3698,6 +3845,7 @@ class TestResponsesStreamHealing:
         call_idx = item_added[0][1]["output_index"]
         msg_idx = item_added[1][1]["output_index"]
         assert call_idx < msg_idx
+        assert item_added[0][1]["item"]["call_id"] != "call_0"
         text = "".join(
             payload["delta"] for name, payload in events if name == "response.output_text.delta"
         )
@@ -3717,9 +3865,6 @@ class TestResponsesStreamHealing:
         assert text == self._XML
 
     def test_healed_call_splits_message_items(self, monkeypatch):
-        # Text on both sides of a healed call becomes TWO message items: the
-        # healed function_call closes the first, trailing text opens a fresh
-        # one with a later output index (native Responses stream shape).
         events = self._run_stream(monkeypatch, f"before {self._XML} after.")
         added = [
             (payload["output_index"], payload["item"]["type"], payload["item"].get("id"))
@@ -3732,8 +3877,7 @@ class TestResponsesStreamHealing:
             "message",
         ]
         assert [idx for idx, _, _ in added] == sorted(idx for idx, _, _ in added)
-        assert added[0][2] != added[2][2]  # distinct message item ids
-        # Text deltas attribute to their OWN message item.
+        assert added[0][2] != added[2][2]
         deltas = [
             (payload["item_id"], payload["delta"])
             for name, payload in events
@@ -3741,7 +3885,6 @@ class TestResponsesStreamHealing:
         ]
         assert [d for i, d in deltas if i == added[0][2]] == ["before "]
         assert [d for i, d in deltas if i == added[2][2]] == [" after."]
-        # The completed snapshot lists all three items with per-item text.
         completed = [payload for name, payload in events if name == "response.completed"]
         output = completed[0]["response"]["output"]
         assert [item["type"] for item in output] == ["message", "function_call", "message"]
@@ -3749,10 +3892,8 @@ class TestResponsesStreamHealing:
         assert output[2]["content"][0]["text"] == " after."
 
     def test_parallel_cap_drops_native_after_healed(self, monkeypatch):
-        # parallel_tool_calls=false: a healed call consumed the single allowed
-        # slot; a later native structured call (index 0, so it survives
-        # _drop_parallel_tool_call_deltas) must not open a second
-        # function_call item.
+        # parallel_tool_calls=false: the healed call takes the one slot, so a later native call
+        # (index 0 survives _drop_parallel_tool_call_deltas) must not open a second item.
         TestResponsesStreamAdapter._install_stream_mock(
             monkeypatch,
             [
@@ -3799,8 +3940,7 @@ class TestResponsesStreamHealing:
 
 
 def test_healed_responses_tool_call_stamps_first_token(monkeypatch):
-    # Healed output bypasses append_reply, so a text-form tool call would go untimed
-    # until the item closes near end-of-stream.
+    # Healed output bypasses append_reply, so the call went untimed until its item closed.
     api_monitor, tool, xml = _shared_setup_6()
     TestResponsesStreamAdapter._install_stream_mock(
         monkeypatch, [{"choices": [{"delta": {"content": xml}}]}]
@@ -3826,8 +3966,6 @@ def test_healed_responses_tool_call_stamps_first_token(monkeypatch):
 
 
 def test_finalized_healed_tool_call_stamps_first_token(monkeypatch):
-    # A response that is only an unclosed tool block heals in finalize() after the
-    # chunk loop, so nothing before it stamped; the item closes several yields later.
     from core.inference.api_monitor import api_monitor
 
     unclosed = '<tool_call>{"name":"lookup","arguments":{"q":"x"}}'
@@ -3852,14 +3990,12 @@ def test_finalized_healed_tool_call_stamps_first_token(monkeypatch):
 
     lines = asyncio.run(run())
 
-    # The call really was promoted, so the stamp covers a function_call the client saw.
     assert any("response.function_call_arguments.delta" in line for line in lines)
     assert stamped, "a finalized healed call is output the client already received"
 
 
 def test_healed_responses_tool_call_reports_a_tool_call_stop(monkeypatch):
-    # The upstream chunk still says "stop" while this adapter emitted a function_call,
-    # so the monitor would disagree with the chat stream's synthetic finish line.
+    # Upstream still says 'stop' while a function_call was emitted.
     api_monitor, tool, xml = _shared_setup_6()
     TestResponsesStreamAdapter._install_stream_mock(
         monkeypatch,
@@ -3880,7 +4016,6 @@ def test_healed_responses_tool_call_reports_a_tool_call_stop(monkeypatch):
 
 
 def test_unhealed_responses_stream_keeps_the_upstream_stop(monkeypatch):
-    # Nothing was promoted, so the upstream reason still describes the response.
     from core.inference.api_monitor import api_monitor
 
     tool = TestResponsesStreamHealing._TOOL
@@ -3964,6 +4099,29 @@ def test_a_healed_truncated_tool_call_remains_incomplete(
     assert item_done["item"]["status"] == "incomplete"
 
 
+def test_a_call_cut_at_length_stays_text_in_a_responses_stream(monkeypatch):
+    api_monitor, tool, _xml = _shared_setup_6()
+    name = tool["name"]
+    cut = f"<tool_call><function={name}><parameter=q>line1\nli"
+    TestResponsesStreamAdapter._install_stream_mock(
+        monkeypatch,
+        [{"choices": [{"delta": {"content": cut}, "finish_reason": "length"}]}],
+    )
+    messages, monitor_id, payload = _shared_setup_3(api_monitor, tool)
+
+    async def run():
+        response = await _responses_stream(
+            payload, messages, TestResponsesStreamAdapter._Request(), monitor_id
+        )
+        return await TestResponsesStreamAdapter._collect(response)
+
+    lines = asyncio.run(run())
+
+    incomplete = TestResponsesStreamAdapter._payloads(lines, "response.incomplete")[0]
+    assert [item["type"] for item in incomplete["response"]["output"]] == ["message"]
+    assert incomplete["response"]["output"][0]["content"][0]["text"] == cut
+
+
 def test_a_complete_responses_stream_still_ends_on_response_completed(monkeypatch):
     TestResponsesStreamAdapter._install_stream_mock(
         monkeypatch,
@@ -4036,6 +4194,7 @@ def test_upstream_rejection_fails_the_stream_with_a_string_code(monkeypatch, sta
         monkeypatch, handler = lambda request: httpx.Response(status, content = body.encode())
     )
     assert error["code"] == code
+    assert error["message"] == "llama-server error: " + json.loads(body)["error"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -4097,6 +4256,52 @@ def test_admission_timeout_fails_the_stream_with_server_is_overloaded(monkeypatc
 
     [failed] = TestResponsesStreamAdapter._payloads(asyncio.run(run()), "response.failed")
     assert failed["response"]["error"]["code"] == "server_is_overloaded"
+    assert failed["sequence_number"] == 0
+
+
+def _sequence_numbers(lines):
+    return [
+        json.loads(line.split("data: ", 1)[1].strip())["sequence_number"]
+        for line in lines
+        if line.startswith("event: ")
+    ]
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [{"choices": [{"delta": {"content": "a whole answer"}, "finish_reason": "stop"}]}],
+        [{"error": {"code": 500, "message": "Context size has been exceeded."}}],
+    ],
+)
+def test_every_responses_stream_event_carries_its_sequence_number(monkeypatch, chunks):
+    TestResponsesStreamAdapter._install_stream_mock(monkeypatch, chunks)
+    lines = TestResponsesStreamAdapter()._stream_lines(
+        ResponsesRequest(input = "hi", stream = True), [ChatMessage(role = "user", content = "hi")]
+    )
+    numbers = _sequence_numbers(lines)
+    assert len(numbers) > 1
+    assert numbers == list(range(len(numbers)))
+
+
+def test_upstream_rejection_event_carries_its_sequence_number(monkeypatch):
+    import routes.inference as inf_mod
+
+    real_async_client = httpx.AsyncClient
+    TestResponsesStreamAdapter._install_stream_mock(monkeypatch, [])
+    monkeypatch.setattr(
+        inf_mod.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: real_async_client(
+            transport = httpx.MockTransport(
+                lambda request: httpx.Response(400, content = _OVERFLOW_BODY.encode())
+            )
+        ),
+    )
+    lines = TestResponsesStreamAdapter()._stream_lines(
+        ResponsesRequest(input = "hi", stream = True), [ChatMessage(role = "user", content = "hi")]
+    )
+    assert _sequence_numbers(lines) == [0, 1]
 
 
 class TestResponsesInProcessStream:
@@ -4119,8 +4324,7 @@ class TestResponsesInProcessStream:
         headers = (),
         raise_on_stop = False,
     ):
-        # Streams an in-process run of `chunks`; taken >= 0 cancels after that many events,
-        # None disconnects before the body starts.
+        # taken >= 0 cancels after that many events; None disconnects before the body.
         import routes.inference as inf_mod
         from starlette.requests import Request
 
@@ -4253,3 +4457,41 @@ class TestResponsesInProcessStream:
         with pytest.raises(HTTPException) as err:
             self._run(monkeypatch, self._CHUNKS, entry = entry)
         assert err.value.status_code == 400
+
+
+def test_parallel_function_call_outputs_reach_the_model_in_call_order():
+    def request(*output_ids):
+        outputs = {"call_paris": "12 C and rainy", "call_london": "1 C and snowy"}
+        return ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Weather in Paris and London?"},
+                {
+                    "type": "function_call",
+                    "call_id": "call_paris",
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_london",
+                    "name": "get_weather",
+                    "arguments": '{"city": "London"}',
+                },
+                *[
+                    {"type": "function_call_output", "call_id": call_id, "output": outputs[call_id]}
+                    for call_id in output_ids
+                ],
+            ],
+            tools = [{"type": "function", "name": "get_weather", "parameters": {"type": "object"}}],
+        )
+
+    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
+        payload = request(*arrival)
+        chat_req = _build_chat_request(payload, _normalise_responses_input(payload), stream = False)
+        body = _build_openai_passthrough_body(chat_req, backend_ctx = 4096)
+
+        assert [
+            (message["tool_call_id"], message["content"])
+            for message in body["messages"]
+            if message["role"] == "tool"
+        ] == [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]

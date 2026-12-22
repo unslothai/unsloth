@@ -1,20 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pure command builder for the ``sd-cli`` (stable-diffusion.cpp) native engine.
-
-No torch / diffusers / subprocess: a pure function of its arguments, so argv construction
-unit-tests without a GPU, binary, or model files. sd.cpp consumes the SAME split GGUF assets as
-the diffusers path -- a transformer (``--diffusion-model``), a VAE (``--vae``), and text encoders
-wired to the family flag (Z-Image Qwen3 -> ``--llm``, Qwen-Image Qwen2-VL -> ``--qwen2vl``, FLUX.1
--> ``--clip_l`` / ``--t5xxl``). The diffusers memory policy maps to sd.cpp's offload flags here, so
-one knob drives both engines. Ref: sd.cpp ``examples/cli`` and ``docs/z_image.md``.
-"""
+"""Pure sd-cli argv builder for stable-diffusion.cpp; no torch, diffusers or subprocess imports, so
+tests need no GPU, binary, or model files"""
 
 from __future__ import annotations
 
 import functools
-from collections.abc import Sequence
+import os
+import re
+import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -25,8 +21,7 @@ from core.inference.diffusion_memory import (
     OFFLOAD_SEQUENTIAL,
 )
 
-# Per-family text-encoder flags, in supply order. Keyed by ``DiffusionFamily.name`` so the family registry need not
-# import sd.cpp specifics.
+# Text-encoder flags per family, in supply order; keyed by DiffusionFamily.name, not sd.cpp.
 _TE_FLAGS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "z-image": ("--llm",),
     "flux.2-klein": ("--llm",),
@@ -34,10 +29,13 @@ _TE_FLAGS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "qwen-image": ("--qwen2vl",),
     "qwen-image-edit": ("--qwen2vl",),
     "qwen-image-layered": ("--qwen2vl",),
-    # 2.1 conditions on Qwen3-VL, which sd-cli takes through --llm. --qwen2vl is an alias of --llm
-    # that also turns on Qwen2-VL's vision path, so it is the wrong door even though both names
-    # reach the same field.
+    # 2.1 conditions on Qwen3-VL via --llm, not --qwen2vl (which enables Qwen2-VL's vision).
     "qwen-image-2.1": ("--llm",),
+    # Qwen3-VL-4B through --llm, as qwen-image-2.1.
+    "flux.3-klein": ("--llm",),
+    "flux.3-klein-base": ("--llm",),
+    "krea-2": ("--llm",),
+    "minimax-h3-image": ("--llm",),
     "flux.1": ("--clip_l", "--t5xxl"),
     "flux.1-kontext": ("--clip_l", "--t5xxl"),
 }
@@ -48,8 +46,28 @@ def text_encoder_flags_for_family(family_name: str) -> tuple[str, ...]:
     return _TE_FLAGS_BY_FAMILY.get(family_name, ())
 
 
-# sd-cli's image-gen mode (``img_gen``; older ``txt2img``). img2img is the same mode with --init-img, so one token
-# covers both.
+# Qwen-Image-Edit refs at QwenImageEditPlusPipeline's 384 x 384 area (upstream sd.cpp#2433); the pinned
+# build clamps sides to 384..560 px (400 vs 196 vision tokens). min == max takes sd.cpp's area branch.
+QWEN_EDIT_REF_IMAGE_ARGS = "vlm_size=147456"
+QWEN_EDIT_REF_AREA_ENV = "UNSLOTH_SD_CPP_QWEN_EDIT_REF_AREA"
+_REF_IMAGE_ARGS_BY_FAMILY: dict[str, str] = {"qwen-image-edit": QWEN_EDIT_REF_IMAGE_ARGS}
+
+
+def ref_image_args_for_family(family_name: Optional[str], has_refs: bool) -> Optional[str]:
+    """sd.cpp ``ref_image_args`` for a run with refs; ``UNSLOTH_SD_CPP_QWEN_EDIT_REF_AREA=0`` disables."""
+    if not has_refs:
+        return None
+    if (os.environ.get(QWEN_EDIT_REF_AREA_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None
+    return _REF_IMAGE_ARGS_BY_FAMILY.get(family_name or "")
+
+
+# sd-cli image-gen mode (older txt2img); img2img is the same mode with --init-img.
 DEFAULT_MODE = "img_gen"
 
 
@@ -67,6 +85,7 @@ class SdCppModelFiles:
     llm: Optional[str] = None
     llm_vision: Optional[str] = None
     qwen2vl: Optional[str] = None
+    tokenizer: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -80,8 +99,7 @@ class SdCppGenParams:
 
     prompt: str
     negative_prompt: Optional[str] = None
-    # None = unset: an image-conditioned run lets sd.cpp derive the size from the input; a plain txt2img falls back to
-    # 1024x1024.
+    # None: unset, so image runs let sd.cpp derive size; plain txt2img defaults to 1024x1024.
     width: Optional[int] = None
     height: Optional[int] = None
     steps: Optional[int] = None
@@ -89,6 +107,7 @@ class SdCppGenParams:
     guidance: Optional[float] = None
     seed: Optional[int] = None
     sampling_method: Optional[str] = None
+    scheduler: Optional[str] = None
     batch_count: int = 1
     init_img: Optional[str] = None
     strength: Optional[float] = None
@@ -98,6 +117,7 @@ class SdCppGenParams:
     lora_apply_mode: Optional[str] = None
     # Qwen-Image-Layered layer count; sd.cpp returns layers + 1 images (first = input reconstruction). None = its default 3.
     qwen_image_layers: Optional[int] = None
+    rng: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -122,8 +142,16 @@ class SdCppVideoGenParams:
     ref_videos: tuple[str, ...] = ()
     ref_video_audios: tuple[str, ...] = ()
     ref_audios: tuple[str, ...] = ()
-    # sd.cpp exposes only the video schedule shift.
+    # 0-based ref_videos index of each ref_video_audios entry; () pairs them by position.
+    ref_video_audio_indices: tuple[int, ...] = ()
     flow_shift: Optional[float] = None
+    # --audio-flow-shift: builds with sd_cpp_supports_flag(binary, "--audio-flow-shift") only; None = model default.
+    audio_flow_shift: Optional[float] = None
+    # --sampling-method / --scheduler; None leaves the build's default.
+    sample_method: Optional[str] = None
+    scheduler: Optional[str] = None
+    # Uncompressed AVI (BGR24 + float PCM) so Studio's x264 / AAC export is the only lossy step.
+    lossless_output: bool = False
 
 
 @dataclass(frozen = True)
@@ -136,7 +164,57 @@ class SdCppUpscaleParams:
     tile_size: Optional[int] = None
 
 
-# Native speed profiles. default/max: --diffusion-fa + --diffusion-conv-direct (exact); Metal/Vulkan/ROCm get fa only.
+# Fork patch 0001: Q8_0-only BF16 dequant + cuBLAS for matmuls with >= N rows, not int8 MMQ
+# (k-quants are weight-error bound); Ada/Ampere/Orin keep MMQ (2x faster); env read only from
+# diffusion GGUF, process-wide, prompt rows stay below; drop once pin has fork patch 0016.
+QUANT_CUBLAS_ENV = "GGML_CUDA_QUANT_CUBLAS_MIN_BATCH"
+QUANT_CUBLAS_WEIGHT_TYPES = frozenset({"Q8_0"})
+_UNQUANTIZED_GGUF_TYPES = frozenset({"F32", "F16", "BF16", "F64", "I8", "I16", "I32", "I64"})
+
+
+def quant_cublas_min_batch(cuda_cc: tuple[int, int]) -> Optional[int]:
+    """Rows from which ``cuda_cc`` takes the BF16 cuBLAS route, or None to keep MMQ."""
+    major, minor = int(cuda_cc[0]), int(cuda_cc[1])
+    if (major, minor) == (8, 0) or major in (9, 10):
+        return 1024
+    if major == 12:
+        return 4096
+    return None
+
+
+def gguf_quantized_weight_types(path: Optional[str]) -> Optional[frozenset[str]]:
+    """Quantized tensor types in the GGUF at ``path``, or None if unreadable. Reads only the mmapped tensor table."""
+    if not path or not str(path).lower().endswith(".gguf"):
+        return None
+    try:
+        from gguf import GGUFReader
+        reader = GGUFReader(str(path), "r")
+        return frozenset(t.tensor_type.name for t in reader.tensors) - _UNQUANTIZED_GGUF_TYPES
+    except Exception:  # noqa: BLE001 -- unknown keeps the build's default (MMQ)
+        return None
+
+
+def quant_cublas_env(
+    cuda_ccs: Sequence[tuple[int, int]],
+    environ: Optional[dict] = None,
+    weight_types: Optional[frozenset[str]] = None,
+) -> dict[str, str]:
+    """Set only if every card sd.cpp may pick agrees and the diffusion GGUF is all Q8_0; a user value wins."""
+    import os
+
+    environ = os.environ if environ is None else environ
+    if QUANT_CUBLAS_ENV in environ or not cuda_ccs:
+        return {}
+    if not weight_types or not weight_types <= QUANT_CUBLAS_WEIGHT_TYPES:
+        return {}
+    rows = {quant_cublas_min_batch(cc) for cc in cuda_ccs}
+    if len(rows) != 1 or None in rows:
+        return {}
+    return {QUANT_CUBLAS_ENV: str(rows.pop())}
+
+
+# Native speed profiles. default/max: --diffusion-fa + --diffusion-conv-direct (exact); Metal/Vulkan/ROCm get fa only
+# (Metal VAE direct conv, every mode, Apple Silicon only: ``metal_vae_conv_direct_decision``).
 NATIVE_SPEED_OFF = "off"
 NATIVE_SPEED_DEFAULT = "default"
 NATIVE_SPEED_MAX = "max"
@@ -147,18 +225,299 @@ def native_speed_flags(
     speed_mode: Optional[str],
     backend_args: Optional[Sequence[str]] = None,
     accelerator: Optional[str] = None,
+    binary: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
 ) -> list[str]:
-    """sd-cli speed flags for a native speed mode (empty for off / None). Separate from offload:
-    ``--diffusion-fa`` is a win in its own right. De-duplicated against offload at the call site.
-    ``backend_args``: the other argv flags (``--backend`` picks the device); ``accelerator``: build class or None."""
+    """sd-cli speed flags for a native speed mode (empty for off / None, except the Metal VAE direct conv). Separate
+    from offload: ``--diffusion-fa`` is a win in its own right. De-duplicated against offload at the call site.
+    ``backend_args``: the other argv flags (``--backend`` picks the device); ``accelerator``: build class or None.
+    ``binary``: builds listing ``--conv-direct`` (master-963+) get rejected direct conv explicitly, since omitted = auto.
+    ``metal_vae_conv_direct``: the family's VAE takes Metal direct conv by default (``sd_cpp_metal_vae_conv_direct``)."""
     mode = (speed_mode or NATIVE_SPEED_OFF).strip().lower()
+    args = backend_args or ()
+    user_set = any(f in _CONV_DIRECT_FLAGS for f in args)
     if mode in ("", NATIVE_SPEED_OFF):
+        # sd.cpp's auto leaves the Metal VAE on im2col ("no implicit GEMM path"); only that one module changes.
+        if (
+            not user_set
+            and binary
+            and _runs_on_apple_metal(args)
+            and sd_cpp_supports_conv_direct_mode(binary)
+            and rejected_conv_direct_mode(args, accelerator, binary, metal_vae_conv_direct)
+            == METAL_VAE_CONV_DIRECT_MODE
+        ):
+            return ["--conv-direct", METAL_VAE_CONV_DIRECT_MODE]
         return []
     if mode in (NATIVE_SPEED_DEFAULT, NATIVE_SPEED_MAX):
-        if not conv_direct_wanted(backend_args or (), accelerator):
+        if not conv_direct_wanted(args, accelerator):
+            if not user_set and binary and sd_cpp_supports_conv_direct_mode(binary):
+                return [
+                    "--diffusion-fa",
+                    "--conv-direct",
+                    rejected_conv_direct_mode(args, accelerator, binary, metal_vae_conv_direct),
+                ]
             return ["--diffusion-fa"]
         return ["--diffusion-fa", "--diffusion-conv-direct"]
     raise ValueError(f"native speed_mode must be one of {NATIVE_SPEED_MODES}, got '{speed_mode}'")
+
+
+# Flags that already decide direct conv; a user-supplied one wins over the policy.
+_CONV_DIRECT_FLAGS = ("--conv-direct", "--diffusion-conv-direct", "--vae-conv-direct")
+_VALUED_SPEED_FLAGS = ("--conv-direct",)
+
+
+def speed_flags_without(speed: Sequence[str], offload: Sequence[str]) -> list[str]:
+    """``speed`` minus flags already in ``offload``, keeping a valued flag and its value together."""
+    out: list[str] = []
+    i = 0
+    while i < len(speed):
+        flag = speed[i]
+        width = 2 if flag in _VALUED_SPEED_FLAGS and i + 1 < len(speed) else 1
+        if flag not in offload:
+            out += list(speed[i : i + width])
+        i += width
+    return out
+
+
+# VAE keeps auto: Vulkan output-checks vs im2col (faster on RADV / AMD Windows), CPU is bit-identical.
+# Not HIP: its auto picks implicit GEMM, never faster on gfx1151.
+_VAE_CONV_DIRECT_AUTO_BACKENDS = ("vulkan", "cpu")
+
+
+def _vae_backend(backend_args: Sequence[str], accelerator: Optional[str]) -> Optional[str]:
+    """``--vae-on-cpu``, else ``vae=`` beats a bare ``--backend`` default, else ``accelerator``."""
+    args = list(backend_args)
+    if "--vae-on-cpu" in args:
+        return "cpu"
+    explicit = default = None
+    for spec in (args[i + 1] for i, f in enumerate(args[:-1]) if f == "--backend"):
+        for part in str(spec).split(","):
+            key, sep, value = part.strip().partition("=")
+            if not sep:
+                default = key or default
+            elif key.strip().lower() == "vae":
+                explicit = value.strip()
+    return explicit or default or accelerator
+
+
+def rejected_conv_direct_mode(
+    backend_args: Sequence[str] = (),
+    accelerator: Optional[str] = None,
+    binary: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
+) -> str:
+    """``off,vae=auto`` for a Vulkan denoiser with a Vulkan/CPU VAE, ``off,vae=on`` for a Metal VAE on Apple Silicon
+    with the implicit GEMM Metal CONV_2D (``_metal_vae_conv_direct``), else ``off`` (also the kill switch).
+    Module syntax shipped with ``--conv-direct`` itself (sd.cpp #2134)."""
+    import os
+
+    forced = (os.environ.get("UNSLOTH_SD_CPP_CONV_DIRECT") or "").strip().lower()
+    if forced in ("0", "off", "false", "no"):
+        return "off"
+    if _runs_on_apple_metal(backend_args):
+        on = _metal_vae_conv_direct(backend_args, binary, metal_vae_conv_direct)
+        return METAL_VAE_CONV_DIRECT_MODE if on else "off"
+    args = list(backend_args)
+    diffusion = _diffusion_backend(
+        [args[i + 1] for i, f in enumerate(args[:-1]) if f == "--backend"]
+    )
+    diffusion = (diffusion or accelerator or "").strip().lower().rstrip("0123456789")
+    vae = (_vae_backend(args, accelerator) or "").strip().lower().rstrip("0123456789")
+    if diffusion == "vulkan" and vae in _VAE_CONV_DIRECT_AUTO_BACKENDS:
+        return "off,vae=auto"
+    return "off"
+
+
+# Metal VAE direct conv: unslothai/stable-diffusion.cpp#103 (ggml patches 0072 / 0073) gives ggml-metal an implicit GEMM
+# CONV_2D, which sd.cpp's own auto leaves on im2col. On by default for families setting ``sd_cpp_metal_vae_conv_direct``
+# (measured on an M5 Max: klein VAE 2.33 -> 0.84 s, 71.65 dB); ``=0`` turns it off, ``=1`` opts other families in,
+# ``=force`` skips the build check. Apple Silicon only: Intel Metal CONV_2D was ~5x slower and tripped the watchdog.
+METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
+METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
+# Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
+METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
+    {
+        "master-982-0518b34-u9455ee1",
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
+        "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
+    }
+)
+METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
+
+
+def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
+    """True when ``binary`` is an Unsloth prebuilt (``-u<id>`` tag recorded by the installer) carrying the implicit GEMM
+    Metal CONV_2D: an allowlisted tag, or an sd.cpp master build past 982. Fails closed on an unrecorded binary
+    (``SD_CLI_PATH``, PATH, a source build), an upstream tag, or an older Unsloth prebuilt."""
+    import re
+
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    if not tag or not re.search(r"-u[0-9a-f]+$", tag):
+        return False
+    if tag in METAL_IMPLICIT_GEMM_CONV_TAGS:
+        return True
+    build = sd_cpp_build_number(tag)
+    return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
+
+
+# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
+# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
+VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
+    {
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
+        "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
+    }
+)
+
+
+def vulkan_pageable_offload(binary: Optional[str]) -> bool:
+    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
+    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
+
+
+def metal_vae_conv_direct_decision(
+    backend_args: Sequence[str] = (),
+    binary: Optional[str] = None,
+    family_default: bool = False,
+) -> tuple[bool, str]:
+    import os
+
+    forced = (os.environ.get("UNSLOTH_SD_CPP_CONV_DIRECT") or "").strip().lower()
+    if forced in ("0", "off", "false", "no"):
+        return False, "off: UNSLOTH_SD_CPP_CONV_DIRECT=0"
+    opt = (os.environ.get(METAL_VAE_CONV_DIRECT_ENV) or "").strip().lower()
+    if opt in ("0", "off", "false", "no"):
+        return False, f"off: {METAL_VAE_CONV_DIRECT_ENV}={opt}"
+    opted_in = opt in ("1", "on", "true", "yes", "force")
+    if not opted_in and not family_default:
+        return (
+            False,
+            f"off: not measured for this model's VAE (set {METAL_VAE_CONV_DIRECT_ENV}=1 to opt in)",
+        )
+    if not apple_silicon_machine():
+        return False, "off: not an Apple Silicon Mac"
+    # Paravirtual Metal lacks the simdgroup ops the implicit GEMM kernel needs.
+    if opt != "force" and metal_is_paravirtual():
+        return False, "off: paravirtual Metal GPU (macOS VM)"
+    if (_vae_backend(backend_args, None) or "").strip().lower() == "cpu":
+        return False, "off: VAE runs on the CPU"
+    if opt != "force" and not metal_implicit_gemm_conv(binary):
+        return False, "off: this sd.cpp build lacks the implicit GEMM Metal CONV_2D"
+    return (
+        True,
+        f"on: {'opted in' if opted_in else 'default for this VAE'}, Apple Silicon, VAE on Metal",
+    )
+
+
+_METAL_VAE_CONV_LOGGED: set = set()
+
+
+def _metal_vae_conv_direct(
+    backend_args: Sequence[str],
+    binary: Optional[str],
+    family_default: bool = False,
+) -> bool:
+    """True when the VAE runs on Metal and should take direct conv (``metal_vae_conv_direct_decision``); logs once."""
+    on, reason = metal_vae_conv_direct_decision(backend_args, binary, family_default)
+    if reason not in _METAL_VAE_CONV_LOGGED:
+        _METAL_VAE_CONV_LOGGED.add(reason)
+        import logging
+        logging.getLogger(__name__).info("sd.cpp Metal VAE direct conv: %s", reason)
+    return on
+
+
+def sd_cpp_supports_conv_direct_mode(binary: str) -> bool:
+    """True when ``binary --help`` lists ``--conv-direct``. Fails closed (older builds reject the unknown flag)."""
+    import os
+
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _conv_direct_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 16)
+def _conv_direct_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    import re
+
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and re.search(r"(?<![\w-])--conv-direct\b", text) is not None
+
+
+# Builds with per-module --flash-attn (the pinned fork) treat the legacy --diffusion-fa as "--flash-attn
+# off,diffusion=on", turning text-encoder flash attention OFF where the binary's own auto turns it on (CPU, CUDA MMA,
+# HIP MMA, Metal, Vulkan on NVIDIA RTX; elsewhere a timed probe decides). An LLM encoder then materializes the full
+# score matrix. te=auto hands the text encoder back to that per-backend auto, so no backend runs a kernel its own probe
+# rejected. The VAE keeps flash attention off, as --diffusion-fa had it. Builds without the module syntax keep
+# --diffusion-fa.
+LEGACY_DIFFUSION_FA = "--diffusion-fa"
+FLASH_ATTN_MODULES = "off,diffusion=on,te=auto"
+
+
+def sd_cpp_supports_flash_attn_modules(binary: Optional[str]) -> bool:
+    """True when ``binary --help`` documents per-module ``--flash-attn`` assignments. Fails closed."""
+    import os
+
+    if not binary:
+        return False
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _flash_attn_modules_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 16)
+def _flash_attn_modules_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    import re
+
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+
+    text = _sd_cpp_probe_output(binary, "--help")
+    return (
+        text is not None
+        and re.search(r"(?<![\w-])--flash-attn\b", text) is not None
+        and re.search(r"\bte=(?:on|off)\b", text) is not None
+    )
+
+
+def with_module_flash_attn(flags: Sequence[str], binary: Optional[str]) -> list[str]:
+    """``flags`` with ``--diffusion-fa`` replaced by ``--flash-attn off,diffusion=on,te=auto`` on builds that take
+    module assignments (one occurrence kept); unchanged otherwise."""
+    flags = list(flags)
+    if LEGACY_DIFFUSION_FA not in flags or not sd_cpp_supports_flash_attn_modules(binary):
+        return flags
+    out: list[str] = []
+    for f in flags:
+        if f == LEGACY_DIFFUSION_FA:
+            if "--flash-attn" not in out:
+                out += ["--flash-attn", FLASH_ATTN_MODULES]
+        else:
+            out.append(f)
+    return out
 
 
 # Direct conv loses to im2col here: Vulkan (sd.cpp #2137, 10.9 -> 73.4 s) and HIP (#2085; gfx1151 never faster).
@@ -197,10 +556,8 @@ def _diffusion_backend(specs: Sequence[str]) -> Optional[str]:
 
 
 def _runs_on_apple_metal(backend_args: Sequence[str] = ()) -> bool:
-    """True when sd.cpp runs the diffusion model on Apple Metal (macOS; an explicit ``--backend`` for it decides,
-    else an Apple Silicon machine whose GPU is not paravirtual).
-
-    Direct conv is not used there: ggml-metal's CONV_2D trips the GPU watchdog on an SD1.5 UNet."""
+    """True when sd.cpp runs diffusion on Apple Metal (an explicit --backend decides, else Apple
+    Silicon not paravirtual); the denoiser keeps im2col, since the scalar CONV_2D tripped the GPU watchdog."""
     import sys
 
     if sys.platform != "darwin":
@@ -246,8 +603,49 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Kill switch for the Metal text-encoder placement below (1/true keeps the encoder on Metal).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
+_FALSE_TOKENS = ("0", "false", "no", "off")
+_TRUE_TOKENS = ("1", "true", "yes", "on")
+_metal_te_cpu_latched = False
+
+
+def metal_te_on_gpu() -> bool:
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
+    if sys.platform != "darwin" or not apple_silicon_machine() or metal_is_paravirtual():
+        return False
+    raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
+    if raw in _FALSE_TOKENS:
+        return False
+    if raw in _TRUE_TOKENS:
+        return True
+    return not _metal_te_cpu_latched
+
+
+def latch_metal_te_on_cpu() -> bool:
+    """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
+    global _metal_te_cpu_latched
+    # Only an explicit =1 pins the encoder on Metal; an unrecognised value leaves the default, rung included.
+    if (
+        not metal_te_on_gpu()
+        or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in _TRUE_TOKENS
+    ):
+        return False
+    _metal_te_cpu_latched = True
+    return True
+
+
+def metal_te_cpu_rung(flags: Sequence[str], error_text: str) -> bool:
+    """For callers without the image backend's restart ladder: True when a run with the text encoder on Metal died on
+    an op ggml-metal cannot run and the encoder is now latched to the CPU, so a retry's argv carries --clip-on-cpu."""
+    flags = list(flags or ())
+    return (
+        is_ggml_unsupported_op_abort(error_text)
+        and "--clip-on-cpu" not in flags
+        and _runs_on_apple_metal(flags)
+        and latch_metal_te_on_cpu()
+    )
 
 
 @functools.lru_cache(maxsize = 1)
@@ -271,18 +669,12 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder stays on the CPU (``--clip-on-cpu``) since ggml-metal can abort an LLM encoder;
-    ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=1`` keeps it on Metal."""
-    import os
-    import sys
-
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():
         return list(CPU_BACKEND_FLAGS)
-    if os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
-        return []
-    return ["--clip-on-cpu"]
+    return [] if metal_te_on_gpu() else ["--clip-on-cpu"]
 
 
 def metal_placement_flags(offload: Sequence[str]) -> list[str]:
@@ -295,12 +687,44 @@ def metal_placement_flags(offload: Sequence[str]) -> list[str]:
     return [f for f in flags if f not in offload]
 
 
-# 1 / 0 forces sd.cpp's --mmap on / off on macOS; unset decides from the installed build (``mac_mmap_flags``).
+# 1 / 0 forces sd.cpp's --mmap on / off; unset decides from the installed build (``mmap_flags``).
 SD_CPP_MMAP_ENV = "UNSLOTH_DIFFUSION_SD_CPP_MMAP"
+# Help text of builds whose --mmap still repacks CPU weights (older ones run them unrepacked: slower, other pixels).
+CPU_MMAP_REPACK_HELP = "weights the CPU repacks are still loaded"
 # leejet/stable-diffusion.cpp#2037 (master-907) maps mmapped weights through Metal device buffers. Older builds accept
 # --mmap but hand Metal a CPU buffer it cannot address, so the flag is only safe from this build on.
 METAL_MMAP_MIN_BUILD = 907
 _INSTALL_RECORD = ".unsloth-sd-cpp-install.json"
+
+
+# MOSS-Image negative-branch skip, matching diffusion_moss_image.reference_uncond_skip: SFT skips nothing; Base skips
+# block 22 while sigma-percent is in 0 .. 0.5 (shift 5: steps 0-12 of 25). Builds without these --extra-sample-args keys
+# ignore them and keep sd.cpp's default (block 22 every step); UNSLOTH_MOSS_REFERENCE_SKIP=0 sends nothing.
+MOSS_REFERENCE_SKIP_ENV = "UNSLOTH_MOSS_REFERENCE_SKIP"
+MOSS_BASE_UNCOND_SKIP_END = 0.5
+
+
+def moss_is_base_checkpoint(*identities: Optional[str]) -> bool:
+    """True when any repo id / folder / filename spells MOSS-Image-Base (separators folded); else the SFT default."""
+    for identity in identities:
+        folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+        if "mossimagebase" in folded:
+            return True
+    return False
+
+
+def moss_uncond_skip_sample_args(*identities: Optional[str]) -> Optional[str]:
+    """sd.cpp ``extra_sample_args`` for a MOSS-Image checkpoint, or None for the binary's every-step default."""
+    if (os.environ.get(MOSS_REFERENCE_SKIP_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None
+    if moss_is_base_checkpoint(*identities):
+        return f"moss_uncond_skip_start=0,moss_uncond_skip_end={MOSS_BASE_UNCOND_SKIP_END:g}"
+    return "moss_uncond_skip=false"
 
 
 def sd_cpp_build_number(tag: Optional[str]) -> Optional[int]:
@@ -313,8 +737,7 @@ def sd_cpp_build_number(tag: Optional[str]) -> Optional[int]:
 
 @functools.lru_cache(maxsize = 8)
 def _installed_sd_cpp_tag(binary: str) -> Optional[str]:
-    """The release tag Studio's installer recorded next to ``binary`` (the binary sits at or a few levels under the
-    install root). None for a binary the installer did not place (``SD_CLI_PATH``, PATH, a source build)."""
+    """Installer's release tag beside binary; None for SD_CLI_PATH, PATH or source builds."""
     import json
     from pathlib import Path
 
@@ -354,85 +777,555 @@ def mac_mmap_flags(binary: Optional[str], extra_args: Optional[Sequence[str]] = 
     return ["--mmap"] if build is not None and build >= METAL_MMAP_MIN_BUILD else []
 
 
+@functools.lru_cache(maxsize = 8)
+def _installed_sd_cpp_accelerator(binary: str) -> Optional[str]:
+    """The accelerator class (``cpu`` / ``cuda`` / ``vulkan`` / ...) Studio's installer recorded next to ``binary``."""
+    import json
+    from pathlib import Path
+
+    try:
+        path = Path(binary).resolve()
+    except Exception:  # noqa: BLE001
+        return None
+    for parent in list(path.parents)[:3]:
+        try:
+            with open(parent / _INSTALL_RECORD, "r", encoding = "utf-8") as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        accel = rec.get("accelerator") if isinstance(rec, dict) else None
+        return accel if isinstance(accel, str) and accel else None
+    return None
+
+
+def sd_cpp_mmap_keeps_cpu_repack(binary: str) -> bool:
+    """True when ``binary --help`` says its --mmap still repacks CPU weights. Fails closed."""
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _cpu_mmap_repack_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 16)
+def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and CPU_MMAP_REPACK_HELP in text
+
+
+def mmap_flags(
+    binary: Optional[str],
+    extra_args: Optional[Sequence[str]] = None,
+    backend_args: Optional[Sequence[str]] = None,
+) -> list[str]:
+    """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone."""
+    import sys
+
+    if sys.platform == "darwin":
+        return mac_mmap_flags(binary, extra_args)
+    if "--mmap" in (extra_args or ()):
+        return []
+    forced = os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower()
+    if forced in ("0", "false", "no", "off"):
+        return []
+    if forced in ("1", "true", "yes", "on"):
+        return ["--mmap"]
+    if not binary:
+        return []
+    args = [*(backend_args or ()), *(extra_args or ())]
+    target = _diffusion_backend([args[i + 1] for i, f in enumerate(args[:-1]) if f == "--backend"])
+    on_cpu = (
+        target.lower() == "cpu"
+        if target is not None
+        else _installed_sd_cpp_accelerator(str(binary)) == "cpu"
+    )
+    return ["--mmap"] if on_cpu and sd_cpp_mmap_keeps_cpu_repack(str(binary)) else []
+
+
 # Everything on the CPU backend. sd.cpp prefers GPU -> integrated GPU -> CPU and only `--backend` changes which
 # backend EXECUTES the graph (`--offload-to-cpu` moves parameters, not compute), so this is the one flag that removes
 # ggml-metal entirely.
 CPU_BACKEND_FLAGS: tuple[str, ...] = ("--backend", "cpu")
 
-# Graph-cut segmented execution; a negative --max-vram auto-detects free VRAM per device, sparing that many GiB. It
-# segments on its own, so it stands alone.
+# Negative --max-vram auto-detects free VRAM per device; segments on its own.
 GRAPH_CUT_VRAM_FLAGS: tuple[str, ...] = ("--max-vram", "-1")
-# Upstream only honours --stream-layers when the diffusion params backend is CPU, i.e. under --offload-to-cpu; otherwise
-# it warns and ignores the flag.
+# Upstream honours --stream-layers only under --offload-to-cpu (diffusion params on CPU); otherwise it warns and ignores the flag.
 GRAPH_CUT_STREAM_FLAGS: tuple[str, ...] = ("--stream-layers",)
 # The full set, for callers that already offload to CPU.
 GRAPH_CUT_AUTO_FLAGS: tuple[str, ...] = GRAPH_CUT_VRAM_FLAGS + GRAPH_CUT_STREAM_FLAGS
 
+# Committed -1 is a placeholder (server signatures compare on it), swapped for a GiB budget at
+# launch; 2 GiB reserve covers the child's CUDA context and cuBLAS; other negatives pass through.
+GRAPH_CUT_BUDGET_RESERVE_BYTES = 2 << 30
+GRAPH_CUT_MIN_BUDGET_BYTES = 1 << 30
+GRAPH_CUT_RETRY_SCALE = 0.75
+GRAPH_CUT_EXPLICIT_BUDGET_ENV = "UNSLOTH_SD_CPP_EXPLICIT_VRAM_BUDGET"
+
+
+def explicit_vram_budget_enabled(env: Optional[dict] = None) -> bool:
+    """Kill switch: ``UNSLOTH_SD_CPP_EXPLICIT_VRAM_BUDGET=0`` keeps sd.cpp's own "-1" free-VRAM reading."""
+    import os
+
+    environ = os.environ if env is None else env
+    return str(environ.get(GRAPH_CUT_EXPLICIT_BUDGET_ENV, "")).strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def graph_cut_budget_gib(
+    free_bytes: Optional[int],
+    *,
+    reserve_bytes: int = GRAPH_CUT_BUDGET_RESERVE_BYTES,
+    scale: float = 1.0,
+) -> Optional[float]:
+    """``--max-vram`` GiB for ``free_bytes`` free, or None (keep "-1"). Rounded DOWN so it never exceeds the plan."""
+    if free_bytes is None:
+        return None
+    budget = (int(free_bytes) - int(reserve_bytes)) * float(scale)
+    if budget < GRAPH_CUT_MIN_BUDGET_BYTES:
+        return None
+    return int(budget / float(1 << 30) * 100) / 100.0
+
+
+def _format_gib(value: float) -> str:
+    return f"{value:.2f}"
+
+
+def max_vram_value(flags: Sequence[str]) -> Optional[str]:
+    items = list(flags)
+    for i, flag in enumerate(items):
+        if flag == "--max-vram":
+            return items[i + 1] if i + 1 < len(items) else None
+    return None
+
+
+def max_vram_is_auto(value: Optional[str]) -> bool:
+    if value is None or "=" in value or "," in value:
+        return False
+    try:
+        return float(value) < 0
+    except ValueError:
+        return False
+
+
+def max_vram_is_placeholder(value: Optional[str]) -> bool:
+    """Only the committed ``-1``; a computed UMA reserve (``-17.05``) is sd.cpp's to apply, not a placeholder."""
+    if not max_vram_is_auto(value):
+        return False
+    return float(value) == float(GRAPH_CUT_VRAM_FLAGS[1])  # type: ignore[arg-type]
+
+
+def with_max_vram_budget(
+    flags: Sequence[str], budget: "Optional[float | dict[str, float]]"
+) -> list[str]:
+    """Replace only the ``-1`` placeholder (dict -> ``cuda0=6.25,cuda1=12.50``), never a user or UMA-fit value."""
+    out = list(flags)
+    if not budget:
+        return out
+    for i, flag in enumerate(out):
+        if flag != "--max-vram" or i + 1 >= len(out) or not max_vram_is_placeholder(out[i + 1]):
+            continue
+        if isinstance(budget, dict):
+            out[i + 1] = ",".join(f"{name}={_format_gib(gib)}" for name, gib in budget.items())
+        else:
+            out[i + 1] = _format_gib(float(budget))
+    return out
+
+
+def explicit_max_vram_gib(flags: Sequence[str]) -> "Optional[float | dict[str, float]]":
+    value = max_vram_value(flags)
+    if value is None or max_vram_is_auto(value):
+        return None
+    try:
+        if "=" in value:
+            out: dict[str, float] = {}
+            for part in value.split(","):
+                name, _, gib = part.partition("=")
+                out[name.strip()] = float(gib)
+            return out
+        gib = float(value)
+    except ValueError:
+        return None
+    return gib if gib > 0 else None
+
+
+def scaled_vram_budget(
+    budget: "float | dict[str, float]", scale: float
+) -> "Optional[float | dict[str, float]]":
+    """``budget * scale`` per device, or None once any device falls below ``GRAPH_CUT_MIN_BUDGET_BYTES``."""
+    floor_gib = GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
+
+    def one(gib: float) -> Optional[float]:
+        value = int(float(gib) * float(scale) * 100) / 100.0
+        return value if value >= floor_gib else None
+
+    if isinstance(budget, dict):
+        out = {name: one(gib) for name, gib in budget.items()}
+        if not out or any(v is None for v in out.values()):
+            return None
+        return out  # type: ignore[return-value]
+    return one(float(budget))
+
+
+# Not the model manager's "cannot make enough memory available": completed renders print it too.
+_DEVICE_OOM_MARKERS: tuple[str, ...] = (
+    "erroroutofdevicememory",
+    "out_of_device_memory",
+    "cudaerrormemoryallocation",
+    "hiperroroutofmemory",
+    "failed to allocate cuda",
+    "failed to allocate rocm",
+    "failed to allocate vulkan",
+    "failed to allocate metal",
+    "failed during workspace capacity check",
+    "failed during workspace allocation",
+    "failed during allocated capacity check",
+)
+# Bare "out of memory" counts only beside a device API name; host OOM is not cured by a smaller VRAM budget.
+_DEVICE_OOM_CONTEXT: tuple[str, ...] = ("cuda", "hip", "rocm", "vulkan", "metal", "ggml_backend")
+_HOST_OOM_MARKERS: tuple[str, ...] = (
+    "host malloc",
+    "host memory",
+    "out_of_host_memory",
+    "bad_alloc",
+    "cannot allocate memory",
+)
+
+
+def is_device_oom_text(text: Optional[str]) -> bool:
+    if not text:
+        return False
+    for line in str(text).lower().splitlines():
+        if any(marker in line for marker in _HOST_OOM_MARKERS):
+            continue
+        if any(marker in line for marker in _DEVICE_OOM_MARKERS):
+            return True
+        if "out of memory" in line and any(word in line for word in _DEVICE_OOM_CONTEXT):
+            return True
+    return False
+
+
+# sd.cpp ``fail_segment`` capacity-check stages (ggml_runner.cpp); "workspace allocation" is an allocator failure.
+_SEGMENT_REFUSAL_MARKERS: tuple[str, ...] = (
+    "failed during weight preparation",
+    "failed during workspace capacity check",
+    "failed during allocated capacity check",
+)
+# Allocator failures on the host RAM that weight preparation stages into, as well as on the device.
+_ALLOCATION_FAILURE_MARKERS: tuple[str, ...] = (
+    *_HOST_OOM_MARKERS,
+    "erroroutofhostmemory",
+    "failed to allocate",
+    "backend buffer failed",
+)
+# sd.cpp fills free-512 MiB with cached weights; half leaves room when Windows defers releases.
+IMAGE_VRAM_RETRY_SCALE = 0.5
+
+
+def is_vram_refusal_text(text: Optional[str]) -> bool:
+    """sd.cpp's model manager declined a segment for VRAM, and no allocation failed outright (that keeps its error)."""
+    lines = str(text or "").lower().splitlines()
+    if not any(marker in line for line in lines for marker in _SEGMENT_REFUSAL_MARKERS):
+        return False
+    return not any(
+        "failed during" not in line
+        and (
+            is_device_oom_text(line)
+            or any(marker in line for marker in _ALLOCATION_FAILURE_MARKERS)
+        )
+        for line in lines
+    )
+
+
+def image_vram_retry_budget(
+    planned_free_mib: Optional[Mapping[str, int]], render_devices: Iterable[str] = ()
+) -> Optional[str]:
+    """``--max-vram`` for the image retry: half of each planned card's free VRAM (``CUDA0=..,CUDA1=..`` for several),
+    skipping cards under the floor. None if none qualifies or a ``render_devices`` card does not."""
+    planned = dict(planned_free_mib or {})
+    budgets: dict[str, float] = {}
+    for name, mib in planned.items():
+        gib = graph_cut_budget_gib(int(mib) << 20, reserve_bytes = 0, scale = IMAGE_VRAM_RETRY_SCALE)
+        if gib is not None:
+            budgets[name] = gib
+    if not budgets:
+        return None
+    known = {name.lower() for name in budgets}
+    if any(str(device).lower() not in known for device in render_devices):
+        return None
+    if len(planned) == 1:
+        return _format_gib(next(iter(budgets.values())))
+    return ",".join(f"{name}={_format_gib(gib)}" for name, gib in budgets.items())
+
 
 def device_backend_flags(
-    device_name: Optional[str], offload: Optional[list[str]] = None
+    device_name: Optional[str],
+    offload: Optional[list[str]] = None,
+    *,
+    te_device: Optional[str] = None,
+    vae_device: Optional[str] = None,
 ) -> list[str]:
-    """Pin the diffusion, text-encoder and VAE graphs to one ggml device (e.g. ``CUDA1``).
-
-    Without this sd.cpp uses its own default device, ordinal 0 whatever the user chose, so on a
-    mixed box the checkpoint lands on the first card rather than the one that can hold it. Empty
-    for an automatic pick, which keeps sd.cpp's choice.
-
-    ``--clip-on-cpu`` / ``--vae-on-cpu`` are the deprecated spellings of ``te=cpu`` / ``vae=cpu``,
-    so pinning a device over them would win last and undo the low_vram policy. Only the modules
-    that policy left on the GPU are pinned.
-    """
+    """Pins only modules the offload policy left on GPU, else sd.cpp uses ordinal 0 on mixed boxes; a later device flag would undo --clip-on-cpu."""
     if not device_name:
         return []
     flags = offload or []
-    te = "cpu" if "--clip-on-cpu" in flags else device_name
-    vae = "cpu" if "--vae-on-cpu" in flags else device_name
+    te = "cpu" if "--clip-on-cpu" in flags else (te_device or device_name)
+    vae = "cpu" if "--vae-on-cpu" in flags else (vae_device or device_name)
     return ["--backend", f"diffusion={device_name},te={te},vae={vae}"]
 
 
 def without_device_backend_flags(flags: Sequence[str]) -> list[str]:
-    """``flags`` with every ``--backend <spec>`` pair removed.
-
-    Two callers, both wrong if they read the pin.
-
-    The status and the saved recipe derive "was anything offloaded?" from these flags being
-    empty, so a pin on a `fast` load (whose policy is deliberately no flags) would report an
-    offload that never happened, purely because a card was selected.
-
-    And sd.cpp CONCATENATES repeated ``--backend`` values rather than replacing
-    (``examples/common/common.cpp``, ``concat = ','``), with an explicit per-module entry beating
-    the bare default (``ggml_extend_backend.cpp``). Appending ``--backend cpu`` to a spec that
-    says ``diffusion=CUDA0`` therefore leaves the denoiser on CUDA, making the CPU-backend restart
-    -- the recovery from a ggml op the device cannot run -- a silent no-op.
-    """
+    """Strips every --backend pair: sd.cpp concatenates repeats, so a CPU restart needs the pin gone; status and recipe read empty flags as no offload.
+    A two-card block split's ``--auto-fit`` / ``--max-vram`` belong to its pin and go with it."""
+    items = list(flags)
+    split = any(
+        f == "--backend" and i + 1 < len(items) and "&" in str(items[i + 1])
+        for i, f in enumerate(items)
+    )
+    # ``--params-backend`` also names a device, so it is stripped with the pin
+    paired = (
+        ("--backend", "--params-backend", "--auto-fit", "--max-vram")
+        if split
+        else ("--backend", "--params-backend")
+    )
     out: list[str] = []
     skip = False
-    for flag in flags:
+    for flag in items:
         if skip:
             skip = False
             continue
-        if flag == "--backend":
+        if flag in paired:
             skip = True
             continue
         out.append(flag)
     return out
 
 
-# The ggml signature for "this graph cannot run on this backend at all": ggml-metal calls GGML_ABORT when
-# ggml_metal_device_supports_op() returns false, since a single-backend graph has nowhere else to put the node. The
-# SIGABRT takes sd-server down mid-generation.
+# ggml-metal GGML_ABORTs on an unsupported op, killing sd-server mid-generation.
 _GGML_UNSUPPORTED_OP_MARKERS = ("unsupported op", "ggml_abort")
 
 
 def is_ggml_unsupported_op_abort(message: str) -> bool:
-    """True if ``message`` is a captured sd.cpp log tail carrying a ggml unsupported-op abort.
-
-    Used to decide whether a dead sd-server is worth restarting on the CPU backend: an abort with
-    this signature is deterministic for the graph in question, so a plain retry on the same backend
-    would fail identically, while a CPU restart runs it. Any other death (OOM kill, a real bug,
-    a corrupt checkpoint) must NOT be silently retried."""
+    """Only this abort is retried on CPU; OOM kills, real bugs and corrupt checkpoints are not."""
     text = (message or "").lower()
     return all(marker in text for marker in _GGML_UNSUPPORTED_OP_MARKERS)
+
+
+# Bare --vae-tiling on CPU = 256 px tiles (slower, colour shift); largest tile host RAM allows.
+CPU_VAE_TILE_ENV = "UNSLOTH_SD_CPP_VAE_TILE"
+CPU_VAE_TILE_SIZES = (1024, 768, 512)
+# Qwen-Image 2.1 measured 3889 MiB per 1024 px tile (worst family) + 30%.
+CPU_VAE_DECODE_MIB_PER_MPX = 5120
+# Older builds count latent cells (1024 = untiled).
+VAE_TILE_PIXELS_HELP = "tile size for vae encode and decode in image pixels"
+
+
+# A tile covering the image decodes it whole: untiled pixels, faster. Smaller tiles run GroupNorm per tile and shift
+# tone on FLUX.2 (klein 4B: 31.3 dB at 1536 px, 25.9 dB at 2048 px vs untiled). sd-server fixes the tile at launch, so a
+# measured family gets the largest whole tile the budget holds, then the ladder below. Values: ggml VAE buffer (MiB)
+# of one whole decode on an L4; FLUX VAEs grow faster than area past 1536 px, so nothing past 2048 is extrapolated.
+_FLUX2_VAE_WHOLE_MIB = ((2048, 17040), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB = ((2048, 17028), (1536, 6336))
+_QWEN21_VAE_WHOLE_MIB = ((2048, 15552), (1536, 8748))
+WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB,
+    "z-image": _FLUX1_VAE_WHOLE_MIB,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB,
+    "chroma": _FLUX1_VAE_WHOLE_MIB,
+    "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
+}
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
+VAE_ATTN_CHUNKED_TAGS = frozenset(
+    {
+        "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
+        "master-982-0518b34-u22b601f",
+        "master-982-0518b34-ub8ee94c",
+    }
+)
+_FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
+    **WHOLE_VAE_DECODE_MIB,
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "chroma": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+}
+_VULKAN_FLUX2_VAE_WHOLE_MIB = {
+    "linux": ((2048, 18440), (1536, 8181)),
+    "win32": ((2048, 18440), (1536, 11061)),
+}
+VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
+# Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
+GPU_WHOLE_VAE_MARGIN = 1.15
+CPU_WHOLE_VAE_MARGIN = 1.3
+
+
+def vae_attn_chunked(binary: Optional[str]) -> bool:
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+
+
+def whole_vae_tiles(
+    family: Optional[str],
+    backend: Optional[str] = None,
+    binary: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> tuple[tuple[int, int], ...]:
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    import sys
+
+    name = (family or "").strip().lower()
+    chunked = vae_attn_chunked(binary)
+    if (backend or "").strip().lower() == "vulkan":
+        if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
+            return ()
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
+
+
+def cpu_vae_tile_size(
+    spare_mib: Optional[int],
+    env: Optional[dict] = None,
+    whole_tiles: Sequence[tuple[int, int]] = (),
+) -> Optional[int]:
+    """Tile edge (px) for the CPU VAE, None = 256 px. Env 0/off keeps 256, a number pins it. ``whole_tiles``
+    (``whole_vae_tiles``) are tried first."""
+    import os
+
+    forced = ((env if env is not None else os.environ).get(CPU_VAE_TILE_ENV) or "").strip().lower()
+    if forced in ("0", "off", "false", "no"):
+        return None
+    if forced.isdigit() and int(forced) >= 64:
+        return int(forced)
+    if spare_mib is None:
+        return None
+    for side, mib in whole_tiles:
+        if int(mib * CPU_WHOLE_VAE_MARGIN) <= spare_mib:
+            return int(side)
+    for size in CPU_VAE_TILE_SIZES:
+        if CPU_VAE_DECODE_MIB_PER_MPX * (size / 1024) ** 2 <= spare_mib:
+            return size
+    return None
+
+
+# The offload path can decode on the card instead when it has the room. --offload-to-cpu keeps every weight in host
+# RAM and copies a model's weights to the card only while it runs; the denoiser's copies are evicted (least recently
+# used first) when the decode asks for more than is free, and the copies are dropped when the request ends, so the
+# decode has the card's free VRAM. Measured on an L4 (12 vCPU), 1024 px: the whole CUDA decode takes 1.2 s (FLUX.2
+# klein 4B) / 2.5 s (Qwen-Image 2.1) against 66 / 109 s for the whole CPU decode, the render's peak VRAM is unchanged
+# (the denoiser's peak is higher), and the idle server keeps about 0.5 GB more in its CUDA buffer cache.
+GPU_VAE_ENV = "UNSLOTH_SD_CPP_VAE_GPU"
+GPU_VAE_TILE_SIZES = (1024, 768, 512, 256)
+# MiB of CUDA decode buffer per 1024x1024 tile (direct conv), from whole-decode minus 512 px-tile peaks: Qwen-Image 2.1
+# 4459, FLUX.2 3315; + 25%.
+GPU_VAE_DECODE_MIB_PER_MPX = 5632
+
+
+def gpu_vae_tile_size(
+    free_mib: Optional[int],
+    vae_mib: Optional[int],
+    env: Optional[dict] = None,
+    whole_tiles: Sequence[tuple[int, int]] = (),
+) -> Optional[int]:
+    """Tile edge (px) for decoding the offload path's VAE on the card, or None to keep it on the CPU.
+
+    ``free_mib``: card VRAM free after the card reserve (None = unread, keeps the CPU). ``vae_mib``: the VAE file,
+    counted twice (its weights may be widened to f32 on the card). Takes the largest tile whose decode buffer fits
+    beside them, ``whole_tiles`` (``whole_vae_tiles``) first; sd.cpp still halves the tile if an allocation
+    fails. ``UNSLOTH_SD_CPP_VAE_GPU``: 0 / off keeps the VAE on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_VAE_ENV) or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or free_mib is None:
+        return None
+    room = int(free_mib) - 2 * max(int(vae_mib or 0), 0)
+    for side, mib in whole_tiles:
+        if int(mib * GPU_WHOLE_VAE_MARGIN) <= room:
+            return int(side)
+    for size in GPU_VAE_TILE_SIZES:
+        if GPU_VAE_DECODE_MIB_PER_MPX * (size / 1024) ** 2 <= room:
+            return size
+    return None
+
+
+# The text encoder follows the VAE onto the card when there is room, its weights staying in host
+# RAM; sd.cpp segments it to live free VRAM, prefetching the next segment, then evicts it for the
+# denoiser; below GPU_TE_MIN_FREE_MIB free VRAM (after the card reserve) it stays on CPU.
+GPU_TE_ENV = "UNSLOTH_SD_CPP_TE_GPU"
+GPU_TE_MIN_FREE_MIB = 6000
+
+
+def gpu_te_fits(free_mib: Optional[int], env: Optional[dict] = None) -> bool:
+    """True when the offload path's text encoder may run on the card: ``free_mib`` (card free after the reserve, None =
+    unread) is at least ``GPU_TE_MIN_FREE_MIB``. ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or free_mib is None:
+        return False
+    return int(free_mib) >= GPU_TE_MIN_FREE_MIB
+
+
+# Families whose offload-load encode measured faster on Metal (weights stay in host RAM); Z-Image did not.
+METAL_OFFLOAD_TE_FAMILIES = frozenset({"flux.2-klein", "qwen-image-2.1"})
+# About 2.8x the measured klein footprint rise.
+METAL_TE_SPARE_MIB = 2048
+
+
+def metal_te_fits(
+    family: Optional[str],
+    spare_mib: Optional[int],
+    vae_mib: Optional[int],
+    tile: Optional[int],
+    whole_tiles: Sequence[tuple[int, int]] = (),
+    env: Optional[dict] = None,
+) -> bool:
+    """True when a Metal offload load may encode on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES`` family whose VAE decodes
+    on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``) left beside the VAE and its decode
+    buffer. ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
+    name = (family or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or spare_mib is None or not tile:
+        return False
+    if name not in METAL_OFFLOAD_TE_FAMILIES:
+        return False
+    whole = dict(whole_tiles)
+    if int(tile) in whole:
+        decode = int(whole[int(tile)] * GPU_WHOLE_VAE_MARGIN)
+    else:
+        decode = int(GPU_VAE_DECODE_MIB_PER_MPX * (int(tile) / 1024) ** 2)
+    left = int(spare_mib) - 2 * max(int(vae_mib or 0), 0) - decode
+    return left >= METAL_TE_SPARE_MIB
+
+
+def sd_cpp_vae_tile_size_in_pixels(binary: Optional[str]) -> bool:
+    """Fails closed."""
+    import os
+
+    if not binary:
+        return False
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _vae_tile_pixels_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 16)
+def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and VAE_TILE_PIXELS_HELP in " ".join(text.split())
 
 
 def offload_flags(
@@ -441,17 +1334,11 @@ def offload_flags(
     vae_tiling: bool = False,
     diffusion_fa: bool = False,
     vae_on_cpu: bool = True,
+    vae_tile_size: Optional[int] = None,
+    te_on_cpu: bool = True,
 ) -> list[str]:
-    """Translate a diffusers memory policy into sd-cli offload flags.
-
-    ``none``: resident, no flags. ``group``: stream the model (``--offload-to-cpu``) + flash
-    attention. ``model`` / ``sequential``: offload everything, also CLIP/VAE to CPU + VAE tiling.
-    ``vae_tiling`` / ``diffusion_fa`` force those flags on regardless of policy.
-
-    ``vae_on_cpu = False`` drops only ``--vae-on-cpu`` from the offload policies. A family whose
-    VAE cannot run on the CPU path still wants everything else the policy asks for, and that flag
-    is the smallest of the three savings: the denoiser is what dominates.
-    """
+    """vae_on_cpu=False drops only --vae-on-cpu: families whose VAE cannot run on the CPU path, and an offload load
+    whose card holds the decode (``gpu_vae_tile_size``). te_on_cpu=False drops --clip-on-cpu (``gpu_te_fits``)."""
     flags: list[str] = []
     fa = diffusion_fa
     tile = vae_tiling
@@ -459,7 +1346,8 @@ def offload_flags(
         flags.append("--offload-to-cpu")
         fa = True
     if policy in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
-        flags.append("--clip-on-cpu")
+        if te_on_cpu:
+            flags.append("--clip-on-cpu")
         if vae_on_cpu:
             flags.append("--vae-on-cpu")
         tile = True
@@ -474,7 +1362,37 @@ def offload_flags(
         if f not in seen:
             seen.add(f)
             out.append(f)
+    # A GPU VAE keeps sd.cpp's halving retry on OOM whatever the starting tile.
+    if tile and vae_tile_size:
+        out += ["--vae-tile-size", str(int(vae_tile_size))]
     return out
+
+
+# H3 VAE tiler: --vae-tile-overlap is a minimum overlap fraction (0.5 unset); 0.25 = the reference 64 px layout.
+H3_VAE_TILE_OVERLAP = "0.25"
+
+
+def with_h3_vae_tile_overlap(flags: "tuple[str, ...] | list[str]") -> tuple[str, ...]:
+    """``flags`` plus ``--vae-tile-overlap 0.25`` when they tile the VAE and set no overlap, else unchanged."""
+    flags = tuple(flags)
+    if "--vae-tiling" not in flags or "--vae-tile-overlap" in flags:
+        return flags
+    return flags + ("--vae-tile-overlap", H3_VAE_TILE_OVERLAP)
+
+
+# sd-cli's own <lora:NAME:W> pattern; it loads an absolute NAME from anywhere, whatever --lora-model-dir says.
+_LORA_TAG_RE = re.compile(r"<lora:([^:>]+):([^>]+)>")
+
+
+def strip_lora_tags(prompt: str) -> str:
+    """Strips LoRA tags to a fixed point so split ones cannot rejoin, plus any dangling <lora:."""
+    out, prev = prompt, None
+    while prev != out:
+        prev = out
+        out = _LORA_TAG_RE.sub("", out).replace("<lora:", "")
+    if out == prompt:
+        return prompt
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def build_sd_cpp_command(
@@ -488,17 +1406,11 @@ def build_sd_cpp_command(
     verbose: bool = False,
     extra_args: Optional[list[str]] = None,
 ) -> list[str]:
-    """Build the full ``sd-cli`` argv for one text-to-image generation.
-
-    Required model/IO flags first, then set sampling params, then offload flags, then caller
-    ``extra_args`` last (sd.cpp's parser is last-wins, so a power user can override anything).
-    """
+    """``extra_args`` go last because sd.cpp's parser is last-wins, so a user can override any flag."""
     if not files.diffusion_model:
         raise ValueError("diffusion_model path is required")
     if not (params.prompt or "").strip():
         raise ValueError("prompt is required")
-    # sd-cli inpaint needs the source image: a --mask with no --init-img is invalid, so reject it rather than fail deep
-    # in sd-cli.
     if params.mask and not params.init_img:
         raise ValueError("init_img is required when mask is set (inpaint needs a source image)")
 
@@ -511,11 +1423,14 @@ def build_sd_cpp_command(
         ("--llm", files.llm),
         ("--llm_vision", files.llm_vision),
         ("--qwen2vl", files.qwen2vl),
+        ("--tokenizer", files.tokenizer),
     ):
         if value:
             cmd += [flag, value]
 
-    cmd += ["--prompt", params.prompt]
+    # Tags are only honoured against a lora_dir the caller filled with validated adapters.
+    prompt = params.prompt if params.lora_dir else strip_lora_tags(params.prompt)
+    cmd += ["--prompt", prompt]
     if params.negative_prompt:
         cmd += ["--negative-prompt", params.negative_prompt]
     if params.init_img:
@@ -533,8 +1448,7 @@ def build_sd_cpp_command(
         cmd += ["--lora-model-dir", params.lora_dir]
     if params.lora_apply_mode:
         cmd += ["--lora-apply-mode", params.lora_apply_mode]
-    # Emit explicit dims when given. An image-conditioned run leaving them unset omits the flags so sd.cpp derives the
-    # size from the input; a plain txt2img keeps the 1024 default.
+    # Unset dims are omitted for image-conditioned runs so sd.cpp derives size; txt2img defaults to 1024.
     if params.width is not None or params.height is not None:
         w = int(params.width) if params.width is not None else 1024
         h = int(params.height) if params.height is not None else 1024
@@ -549,11 +1463,14 @@ def build_sd_cpp_command(
         cmd += ["--guidance", _fmt_float(params.guidance)]
     if params.sampling_method:
         cmd += ["--sampling-method", str(params.sampling_method)]
+    if params.scheduler:
+        cmd += ["--scheduler", str(params.scheduler)]
     if params.seed is not None:
         cmd += ["--seed", str(int(params.seed))]
+    if params.rng:
+        cmd += ["--rng", str(params.rng)]
     if params.batch_count and params.batch_count != 1:
-        # sd-cli names extra batch images itself (output_2.png, ...) but the runner collects only --output, so a CLI
-        # batch drops all but the first. Batches use the sdcpp server API.
+        # The runner collects only --output, so a CLI batch drops images; use the server API.
         raise ValueError(
             "sd-cli runs are single-image; use the sdcpp server API for batch generation."
         )
@@ -563,14 +1480,18 @@ def build_sd_cpp_command(
         cmd += ["--threads", str(int(threads))]
     offload = list(offload or [])
     if offload:
-        cmd += offload
+        cmd += with_module_flash_attn(offload, binary)
     cmd += metal_placement_flags(offload)
-    cmd += mac_mmap_flags(binary, extra_args)
+    cmd += mmap_flags(binary, extra_args, offload)
     if verbose:
         cmd += ["-v"]
     if extra_args:
         cmd += list(extra_args)
     return cmd
+
+
+# Refs are pre-sized; use max (match is not idempotent after the snap); pre-#2177 ignores it.
+H3_SIZED_REF_IMAGE_ARGS = "ref_image_size=max"
 
 
 def build_sd_cpp_video_command(
@@ -580,6 +1501,7 @@ def build_sd_cpp_video_command(
     *,
     output_path: str,
     offload: Optional[list[str]] = None,
+    threads: Optional[int] = None,
     verbose: bool = False,
     extra_args: Optional[list[str]] = None,
 ) -> list[str]:
@@ -609,6 +1531,8 @@ def build_sd_cpp_video_command(
     cmd += ["--llm", files.llm]
     if files.llm_vision:
         cmd += ["--llm_vision", files.llm_vision]
+    if files.tokenizer:
+        cmd += ["--tokenizer", files.tokenizer]
     # Reject incompatible partitions before loading the model.
     if (params.init_img or params.end_img) and (
         params.ref_images or params.ref_videos or params.ref_audios
@@ -617,23 +1541,27 @@ def build_sd_cpp_video_command(
             "MiniMax-H3 keyframes and references cannot be combined: they run against "
             "different denoiser partitions."
         )
-    if len(params.ref_video_audios) > len(params.ref_videos):
-        raise ValueError("each reference video soundtrack needs a reference video to pair with")
+    _check_ref_video_audio_indices(params)
     if params.init_img:
         cmd += ["--init-img", params.init_img]
     if params.end_img:
         cmd += ["--end-img", params.end_img]
     for ref in params.ref_images:
         cmd += ["--ref-image", ref]
+    if params.ref_images:
+        cmd += ["--ref-image-args", H3_SIZED_REF_IMAGE_ARGS]
     for ref in params.ref_videos:
         cmd += ["--ref-video", ref]
     for ref in params.ref_video_audios:
         cmd += ["--ref-video-audio", ref]
+    for index in params.ref_video_audio_indices:
+        cmd += ["--ref-video-audio-index", str(int(index))]
     for ref in params.ref_audios:
         cmd += ["--ref-audio", ref]
     cmd += [
         "--prompt",
-        params.prompt,
+        # Video has no LoRA selection, so no prompt tag is legitimate.
+        strip_lora_tags(params.prompt),
         "--cfg-scale",
         _fmt_float(params.cfg_scale),
         "--width",
@@ -649,16 +1577,26 @@ def build_sd_cpp_video_command(
     ]
     if params.steps is not None:
         cmd += ["--steps", str(int(params.steps))]
+    if params.sample_method:
+        cmd += ["--sampling-method", str(params.sample_method)]
+    if params.scheduler:
+        cmd += ["--scheduler", str(params.scheduler)]
     if params.flow_shift is not None:
         cmd += ["--flow-shift", _fmt_float(params.flow_shift)]
+    if params.audio_flow_shift is not None:
+        cmd += ["--audio-flow-shift", _fmt_float(params.audio_flow_shift)]
     if params.seed is not None:
         cmd += ["--seed", str(int(params.seed))]
+    if params.lossless_output:
+        cmd.append("--lossless-video")
     cmd += ["--output", output_path]
+    if threads is not None:
+        cmd += ["--threads", str(int(threads))]
     offload = list(offload or [])
     if offload:
-        cmd += offload
+        cmd += with_module_flash_attn(offload, binary)
     cmd += metal_placement_flags(offload)
-    cmd += mac_mmap_flags(binary, extra_args)
+    cmd += mmap_flags(binary, extra_args, offload)
     if verbose:
         cmd.append("-v")
     if extra_args:
@@ -721,16 +1659,10 @@ def build_sd_cpp_server_command(
     verbose: bool = False,
     extra_args: Optional[list[str]] = None,
     accelerator: Optional[str] = None,
+    rng: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
 ) -> list[str]:
-    """Build the ``sd-server`` argv: model + hardware/server flags only.
-
-    sd-server loads the model once at spawn from the SAME flags as sd-cli, plus ``--listen-ip`` /
-    ``--listen-port``. Per-generation params go in each ``/sdcpp/v1/img_gen`` request, so one
-    resident process serves many generations without reloading. ``offload`` / ``native_speed`` map
-    to the same sd.cpp flags. ``scratch_dir`` is pointed at by the LoRA / upscaler / embeddings dir
-    flags (sd-server iterates those and fails on a missing dir, so give it a real empty one).
-    ``extra_args`` last (last-wins).
-    """
+    """Those dir flags all point at ``scratch_dir``, which must exist: sd-server fails on a missing dir."""
     if not files.diffusion_model:
         raise ValueError("diffusion_model path is required")
 
@@ -745,11 +1677,15 @@ def build_sd_cpp_server_command(
         ("--llm", files.llm),
         ("--llm_vision", files.llm_vision),
         ("--qwen2vl", files.qwen2vl),
+        ("--tokenizer", files.tokenizer),
     ):
         if value:
             cmd += [flag, value]
     if vae_format:
         cmd += ["--vae-format", vae_format]
+    # A server-wide flag: the request body has no rng field.
+    if rng:
+        cmd += ["--rng", str(rng)]
     cmd += ["--listen-ip", str(host), "--listen-port", str(int(port))]
     if scratch_dir:
         cmd += [
@@ -764,16 +1700,16 @@ def build_sd_cpp_server_command(
         cmd += ["--threads", str(int(threads))]
 
     offload = list(offload or [])
-    if offload:
-        cmd += offload
-    # De-dup speed flags against offload (may already include --diffusion-fa).
+    # De-dup speed flags against offload (may already include --diffusion-fa); then the module form of it.
     placement = metal_placement_flags(offload)
     backend_args = [*offload, *placement, *(extra_args or ())]
-    cmd += [
-        f for f in native_speed_flags(native_speed, backend_args, accelerator) if f not in offload
-    ]
+    speed = speed_flags_without(
+        native_speed_flags(native_speed, backend_args, accelerator, binary, metal_vae_conv_direct),
+        offload,
+    )
+    cmd += with_module_flash_attn([*offload, *speed], binary)
     cmd += placement
-    cmd += mac_mmap_flags(binary, extra_args)
+    cmd += mmap_flags(binary, extra_args, offload)
     if verbose:
         cmd += ["-v"]
     if extra_args:
@@ -791,6 +1727,7 @@ def build_img_gen_request(
     seed: Optional[int] = None,
     batch_count: int = 1,
     sample_method: Optional[str] = None,
+    scheduler: Optional[str] = None,
     flow_shift: Optional[float] = None,
     cfg_scale: Optional[float] = None,
     distilled_guidance: Optional[float] = None,
@@ -799,13 +1736,11 @@ def build_img_gen_request(
     ref_images: Optional[list[str]] = None,
     qwen_image_layers: Optional[int] = None,
     custom_sigmas: Optional[list[float]] = None,
+    hires: Optional[dict] = None,
+    extra_sample_args: Optional[str] = None,
+    ref_image_args: Optional[str] = None,
 ) -> dict:
-    """Build the ``POST /sdcpp/v1/img_gen`` JSON body for one text-to-image request.
-
-    The API takes the whole batch in one request, reusing the resident model. Sampling lives under
-    ``sample_params``; guidance is split like the one-shot engine (a FLUX distilled value ->
-    ``guidance.distilled_guidance``, a real CFG scale -> ``guidance.txt_cfg``). Only set keys are emitted.
-    """
+    """Guidance is split: FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
     if not str(prompt).strip():
         raise ValueError("prompt is required")
 
@@ -820,6 +1755,8 @@ def build_img_gen_request(
         sample_params["sample_steps"] = int(steps)
     if sample_method:
         sample_params["sample_method"] = str(sample_method)
+    if scheduler:
+        sample_params["scheduler"] = str(scheduler)
     if flow_shift is not None:
         sample_params["flow_shift"] = float(flow_shift)
     if custom_sigmas:
@@ -827,6 +1764,8 @@ def build_img_gen_request(
         sample_params["custom_sigmas"] = [float(s) for s in custom_sigmas]
     if guidance:
         sample_params["guidance"] = guidance
+    if extra_sample_args:
+        sample_params["extra_sample_args"] = str(extra_sample_args)
 
     req: dict = {
         "prompt": prompt,
@@ -840,15 +1779,18 @@ def build_img_gen_request(
         req["seed"] = int(seed)
     if sample_params:
         req["sample_params"] = sample_params
-    # Structured LoRA list: the API resolves each ``path`` against the server's ``--lora-model-dir`` (prompt-embedded
-    # ``<lora:>`` tags are unsupported server-side), so LoRAs are staged here.
+    # The server resolves lora paths against --lora-model-dir; prompt tags unsupported there.
     if lora:
         req["lora"] = lora
     # Base64 PNGs in model order; no init_image/strength/mask: this is reference conditioning, not img2img.
     if ref_images:
         req["ref_images"] = list(ref_images)
+        if ref_image_args:
+            req["ref_image_args"] = str(ref_image_args)
     if qwen_image_layers is not None:
         req["qwen_image_layers"] = int(qwen_image_layers)
+    if hires:
+        req["hires"] = dict(hires)
     return req
 
 
@@ -864,9 +1806,126 @@ def sd_cli_output_paths(output_path: str, num_results: int) -> list[str]:
     return [f"{stem}_{i}.{ext}" for i in range(num_results)]
 
 
-def h3_server_eligible(params: "SdCppVideoGenParams") -> bool:
-    """False for reference videos / audio: path-only sd-cli flags with no ``vid_gen`` JSON field."""
-    return not (params.ref_videos or params.ref_video_audios or params.ref_audios)
+H3_SERVER_REFS_ENV = "UNSLOTH_H3_SERVER_REFS"
+# sd-cli's --ref-video reader (examples/cli/main.cpp load_images_from_dir): these extensions, byte-ordered names.
+_SD_CLI_FRAME_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
+
+
+# "0" = no family --scheduler / flow-shift variants (sd.cpp default schedule).
+FAMILY_SCHEDULER_ENV = "UNSLOTH_SD_CPP_FAMILY_SCHEDULER"
+
+# MiniMax-H3's reference recipe: res_multistep (eta 0, one evaluation per step) on the simple schedule. Distilled /
+# PDD checkpoints keep Euler on the same schedule (their recipe). "legacy" restores Euler on sd.cpp's discrete grid.
+H3_SAMPLER_ENV = "UNSLOTH_H3_SD_CPP_SAMPLER"
+H3_SAMPLE_METHOD = "res_multistep"
+H3_DISTILLED_SAMPLE_METHOD = "euler"
+H3_SCHEDULER = "simple"
+# "0" keeps sd.cpp's MJPG AVI (lossy) even on builds with the uncompressed AVI.
+H3_LOSSLESS_ENV = "UNSLOTH_H3_SD_CPP_LOSSLESS"
+H3_LOSSLESS_SERVER_FORMAT = "avi_raw"
+
+
+def h3_sd_cpp_sampler(distilled: bool) -> tuple[str, str]:
+    """``(sample_method, scheduler)`` for one MiniMax-H3 render on sd.cpp."""
+    if os.environ.get(H3_SAMPLER_ENV, "").strip().lower() == "legacy":
+        return "euler", "discrete"
+    return (H3_DISTILLED_SAMPLE_METHOD if distilled else H3_SAMPLE_METHOD), H3_SCHEDULER
+
+
+def h3_server_output_format(server_formats: Iterable[str]) -> str:
+    """vid_gen ``output_format`` for an sd-server listing ``server_formats``: uncompressed AVI when offered."""
+    if h3_lossless_enabled() and H3_LOSSLESS_SERVER_FORMAT in tuple(server_formats or ()):
+        return H3_LOSSLESS_SERVER_FORMAT
+    return "avi"
+
+
+def sd_cpp_supports_flag(binary: Optional[str], flag: str) -> bool:
+    """True when ``binary --help`` lists ``flag``. Fails closed (older builds reject an unknown flag)."""
+    if not binary:
+        return False
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _flag_in_help(str(binary), st.st_size, st.st_mtime_ns, flag)
+
+
+def sd_cpp_supports_ref_video_audio_index(binary: Optional[str]) -> bool:
+    """Explicit soundtrack pairing (``--ref-video-audio-index``)."""
+    return sd_cpp_supports_flag(binary, "--ref-video-audio-index")
+
+
+@functools.lru_cache(maxsize = 32)
+def _flag_in_help(binary: str, size: int, mtime_ns: int, flag: str) -> bool:
+    import re
+
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and re.search(r"(?<![\w-])" + re.escape(flag) + r"\b", text) is not None
+
+
+def h3_lossless_enabled() -> bool:
+    value = os.environ.get(H3_LOSSLESS_ENV, "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def sd_cpp_supports_lossless_video(binary: Optional[str]) -> bool:
+    """True when ``binary --help`` lists ``--lossless-video``. Fails closed (older builds reject the unknown flag)."""
+    if not binary:
+        return False
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _lossless_video_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 16)
+def _lossless_video_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    import re
+
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and re.search(r"(?<![\w-])--lossless-video\b", text) is not None
+
+
+def family_scheduler_enabled() -> bool:
+    value = os.environ.get(FAMILY_SCHEDULER_ENV, "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def h3_server_refs_enabled() -> bool:
+    value = os.environ.get(H3_SERVER_REFS_ENV, "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def h3_reference_media_keys(params: "SdCppVideoGenParams") -> tuple[str, ...]:
+    keys = []
+    if params.ref_videos:
+        keys.append("ref_videos")
+    if params.ref_video_audios:
+        keys.append("ref_video_audios")
+    if params.ref_audios:
+        keys.append("ref_audios")
+    if params.ref_video_audio_indices:
+        keys.append("ref_video_audio_indices")
+    return tuple(keys)
+
+
+def h3_server_eligible(params: "SdCppVideoGenParams", *, server_refs: bool = False) -> bool:
+    return server_refs or not h3_reference_media_keys(params)
+
+
+def sd_cli_frame_files(directory: str) -> list[str]:
+    entries = [
+        entry
+        for entry in os.scandir(directory)
+        if entry.is_file() and os.path.splitext(entry.name)[1].lower() in _SD_CLI_FRAME_EXTS
+    ]
+    entries.sort(key = lambda entry: entry.name.encode("utf-8", "surrogateescape"))
+    return [entry.path for entry in entries]
 
 
 def build_vid_gen_request(
@@ -875,19 +1934,28 @@ def build_vid_gen_request(
     images_b64: Optional[dict[str, str]] = None,
     ref_images_b64: Optional[list[str]] = None,
     output_compression: int = 90,
+    ref_videos_b64: Optional[list[list[str]]] = None,
+    ref_video_audios_b64: Optional[list[str]] = None,
+    ref_audios_b64: Optional[list[str]] = None,
 ) -> dict:
-    """``POST /sdcpp/v1/vid_gen`` body equivalent to ``build_sd_cpp_video_command`` (same pixels for the same seed).
-
-    AVI: needs no WebM build, as the CUDA prebuilt's sd-cli writes. ``--rng cpu`` is a server context flag, passed at
-    spawn."""
+    """POST body equal to build_sd_cpp_video_command (same pixels per seed); writes AVI, which needs no WebM build; --rng cpu is a server flag passed at spawn."""
     if not (params.prompt or "").strip():
         raise ValueError("prompt is required")
     if params.width <= 0 or params.height <= 0 or params.num_frames <= 0:
         raise ValueError("width, height, and num_frames must be positive")
-    if not h3_server_eligible(params):
-        raise ValueError("reference videos and audio are not accepted by the sd-server vid_gen API")
+    inline_refs = {
+        "ref_videos": ref_videos_b64,
+        "ref_video_audios": ref_video_audios_b64,
+        "ref_audios": ref_audios_b64,
+    }
+    for key in h3_reference_media_keys(params):
+        if key in inline_refs and len(inline_refs[key] or ()) != len(getattr(params, key)):
+            raise ValueError(f"{key} must be sent inline to the sd-server vid_gen API")
+    _check_ref_video_audio_indices(params)
     images = dict(images_b64 or {})
-    if (images.get("init_image") or images.get("end_image")) and ref_images_b64:
+    if (images.get("init_image") or images.get("end_image")) and (
+        ref_images_b64 or h3_reference_media_keys(params)
+    ):
         raise ValueError(
             "MiniMax-H3 keyframes and references cannot be combined: they run against "
             "different denoiser partitions."
@@ -897,6 +1965,12 @@ def build_vid_gen_request(
         sample_params["sample_steps"] = int(params.steps)
     if params.flow_shift is not None:
         sample_params["flow_shift"] = float(params.flow_shift)
+    if params.sample_method:
+        sample_params["sample_method"] = str(params.sample_method)
+    if params.scheduler:
+        sample_params["scheduler"] = str(params.scheduler)
+    if params.audio_flow_shift is not None:
+        sample_params["audio_flow_shift"] = float(params.audio_flow_shift)
     req: dict = {
         "prompt": params.prompt,
         "width": int(params.width),
@@ -904,7 +1978,7 @@ def build_vid_gen_request(
         "video_frames": int(params.num_frames),
         "fps": int(params.fps),
         "sample_params": sample_params,
-        "output_format": "avi",
+        "output_format": H3_LOSSLESS_SERVER_FORMAT if params.lossless_output else "avi",
         "output_compression": int(output_compression),
     }
     if params.seed is not None:
@@ -914,7 +1988,25 @@ def build_vid_gen_request(
             req[key] = images[key]
     if ref_images_b64:
         req["ref_images"] = list(ref_images_b64)
+        req["ref_image_args"] = H3_SIZED_REF_IMAGE_ARGS
+    for key in h3_reference_media_keys(params):
+        if key == "ref_video_audio_indices":
+            req[key] = [int(index) for index in params.ref_video_audio_indices]
+        else:
+            req[key] = [list(item) if key == "ref_videos" else item for item in inline_refs[key]]
     return req
+
+
+def _check_ref_video_audio_indices(params: "SdCppVideoGenParams") -> None:
+    if len(params.ref_video_audios) > len(params.ref_videos):
+        raise ValueError("each reference video soundtrack needs a reference video to pair with")
+    indices = params.ref_video_audio_indices
+    if indices and (
+        len(indices) != len(params.ref_video_audios)
+        or len(set(indices)) != len(indices)
+        or any(not 0 <= int(i) < len(params.ref_videos) for i in indices)
+    ):
+        raise ValueError("each reference video soundtrack needs its own reference video index")
 
 
 def _fmt_float(value: float) -> str:

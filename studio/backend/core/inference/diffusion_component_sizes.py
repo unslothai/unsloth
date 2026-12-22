@@ -13,7 +13,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +240,10 @@ def select_weight_files(
             return [f"{stem}.safetensors"]
         if any(_SHARD_RE.match(n) and n.startswith(stem + "-") for n in names):
             return []
-    # Only these stems load (Studio passes no variant, so .fp16 twins are not read either).
+    # No default: an fp16 load reads the single-file .fp16 twin (sharded twins never read).
+    for stem in _stem_order(folder):
+        if f"{stem}.fp16.safetensors" in names:
+            return [f"{stem}.fp16.safetensors"]
     return []
 
 
@@ -283,8 +286,7 @@ def _pick_files(
     read_text: Callable[[str], str],
     folder: str = "",
 ) -> list[str]:
-    """Only the loader's PREFERRED index counts (it never falls back to a stale second one); unreadable or
-    naming a missing shard makes the component unknown, never a smaller subset."""
+    """Only the PREFERRED index counts; an unreadable or missing shard makes the size unknown."""
     names = list(names)
     # Loader order: transformers takes unsharded model.safetensors before the index; diffusers the index first.
     unsharded_first = bool(_TRANSFORMERS_FOLDER_RE.match(folder or ""))
@@ -355,14 +357,13 @@ def local_component_sizes(
 
 def manifest_entry_loaded(name: Any, spec: Any) -> bool:
     """Whether a ``model_index.json`` entry is a component the pipeline loads: a public name whose spec is a
-    ``[library, class]`` list with both set. The ONE predicate, shared with the loader's staging selection
-    (DiffusionBackend download plan), so sizing and loading cannot disagree about what is loaded."""
+    ``[library, class]`` or modular ``[library, class, {spec}]`` with string names; shared by sizing and loading."""
     return (
         not str(name).startswith("_")
         and isinstance(spec, (list, tuple))
         and len(spec) >= 2
-        and spec[0] is not None
-        and spec[1] is not None
+        and isinstance(spec[0], str)
+        and isinstance(spec[1], str)
     )
 
 
@@ -441,7 +442,9 @@ def hub_disabled() -> bool:
         "no",
     ):
         return True
-    return (os.environ.get("HF_HUB_OFFLINE") or "").strip().lower() in ("1", "on", "true", "yes")
+    from utils.utils import hf_env_offline
+
+    return hf_env_offline()
 
 
 def _hub_header(
@@ -472,6 +475,71 @@ def _hub_header(
         return header if isinstance(header, dict) else None
     except Exception:  # noqa: BLE001
         return None
+
+
+HUB_HEADER_WORKERS = 4
+
+
+def _iter_headers(
+    repo_id: str, wanted: list, revision: Optional[str], token: Any, deadline: float
+) -> Iterator[Optional[dict]]:
+    """``_hub_header`` per ``(filename, size)``, yielded in order, at most ``HUB_HEADER_WORKERS`` reads in flight and a
+    2x window parsed ahead (bounded host memory). Yields None and stops on any failure or the shared ``deadline``:
+    all-or-nothing."""
+    import time
+
+    workers = max(1, min(int(HUB_HEADER_WORKERS), len(wanted)))
+    if workers <= 1:
+        for filename, size in wanted:
+            header = _hub_header(repo_id, filename, revision, token, size, deadline)
+            yield header
+            if header is None:
+                return
+        return
+    from collections import deque
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    window = 2 * workers
+    todo = iter(wanted)
+    pending: deque = deque()
+    pool = ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "component-sizes-header")
+
+    def failed(future: Any) -> bool:
+        return future.exception() is not None or future.result() is None
+
+    try:
+        while True:
+            while len(pending) < window:
+                item = next(todo, None)
+                if item is None:
+                    break
+                pending.append(
+                    pool.submit(_hub_header, repo_id, item[0], revision, token, item[1], deadline)
+                )
+            if not pending:
+                return
+            head = pending[0]
+            while True:
+                # a later shard's failure ends the read now, not after every earlier shard answers
+                if any(f.done() and failed(f) for f in pending):
+                    yield None
+                    return
+                if head.done():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    yield None
+                    return
+                wait(
+                    [f for f in pending if not f.done()],
+                    timeout = remaining,
+                    return_when = FIRST_COMPLETED,
+                )
+            pending.popleft()
+            yield head.result()
+    finally:
+        # every read is itself bounded by ``deadline``; never block the caller on stragglers
+        pool.shutdown(wait = False, cancel_futures = True)
 
 
 MAX_INDEX_BYTES = 64 * 1024 * 1024
@@ -697,6 +765,7 @@ def _read_hub_sizes(
     out: dict[str, ComponentSize] = {}
     unknown: set = set()
     unknown_bytes: dict = {}
+    planned: list[tuple[str, list, dict]] = []
     try:
         for folder, files in sorted(by_folder.items()):
             if (
@@ -728,22 +797,29 @@ def _read_hub_sizes(
                     )  # a loaded .bin component: its term is unknown, never smaller
                     unknown_bytes[folder] = sum(b for n, b in files.items() if _is_weight_file(n))
                 continue
-            size = _accumulate(
-                folder,
-                (
-                    (
-                        f,
-                        _hub_header(
-                            repo_id, f"{folder}/{f}", commit, token, files.get(f, 0), deadline
-                        ),
-                    )
-                    for f in picked
-                ),
-            )
-            if size is None:
-                # any failed header of a loaded folder voids the answer: a partial one would be cached smaller
-                return None
-            out[folder] = size
+            planned.append((folder, list(picked), files))
+        from itertools import islice
+
+        headers = _iter_headers(
+            repo_id,
+            [
+                (f"{folder}/{f}", files.get(f, 0))
+                for folder, picked, files in planned
+                for f in picked
+            ],
+            commit,
+            token,
+            deadline,
+        )
+        try:
+            for folder, picked, _files in planned:
+                size = _accumulate(folder, zip(picked, islice(headers, len(picked))))
+                if size is None:
+                    # any failed header of a loaded folder voids the answer: a partial one would be cached smaller
+                    return None
+                out[folder] = size
+        finally:
+            headers.close()
     except Exception:  # noqa: BLE001
         return None
     if not out:
@@ -767,9 +843,8 @@ def component_sizes(
     required: Any = None,
     token: Any = None,
 ) -> Optional[ComponentSizes]:
-    """Local headers, then Hub. ``required``: the folders a complete local answer must hold, or a callable of the
-    local sizes returning them (so the snapshot's own manifest can add loaded roles); others never send a cached
-    model to the Hub."""
+    """Local headers, then Hub; required is the folders a complete local answer must hold (or a
+    callable of local sizes returning them), and others never send a cached model to the Hub."""
     if repo_or_dir is None:
         return None
     path = Path(str(repo_or_dir)).expanduser()
@@ -872,8 +947,7 @@ def video_loaded_roles(
     sizes: Optional[ComponentSizes] = None,
     dev: bool = False,
 ) -> tuple[str, ...]:
-    """Every folder this load reads: the required roles plus each optional one the family, Studio (when attached) or
-    the snapshot's manifest loads. A cached snapshot missing any of them is incomplete."""
+    """Every folder this load reads; a cached snapshot missing any of them is incomplete."""
     manifest = sizes.manifest if sizes is not None else None
     roles = list(video_required_roles(fam))
     if _second_expert_loaded(fam, sizes):
@@ -883,11 +957,20 @@ def video_loaded_roles(
     return tuple(dict.fromkeys(roles))
 
 
+def video_family_has_no_text_encoder(fam: Any) -> bool:
+    """A bf16 table pricing the text encoder at 0.0 means its denoiser is its own text model."""
+    table = getattr(fam, "bf16_components_gb", None)
+    try:
+        return table is not None and float(table[1]) == 0.0
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
 def video_required_roles(fam: Any) -> tuple[str, ...]:
     """Connectors, vocoder, upsampler, a second text encoder are optional: never a reason to go to the Hub."""
     denoiser = getattr(fam, "denoiser_attr", None) or "transformer"
     roles = [denoiser]
-    roles += ["text_encoder", "vae"]
+    roles += ["vae"] if video_family_has_no_text_encoder(fam) else ["text_encoder", "vae"]
     if bool(getattr(fam, "has_audio", False)):
         roles.append("audio_vae")
     return tuple(dict.fromkeys(roles))
@@ -929,7 +1012,9 @@ def video_header_parts(
     vae_itemsize = 4 if bool(getattr(fam, "vae_force_fp32", False)) else 2
     return (
         _part((primary, "transformer_2"), lambda n: 2),
-        _part(VIDEO_ROLE_TEXT, lambda n: 2),
+        (0.0, True)
+        if video_family_has_no_text_encoder(fam)
+        else _part(VIDEO_ROLE_TEXT, lambda n: 2),
         _part(
             VIDEO_ROLE_VAE + attached_extras(fam, dev), lambda n: vae_itemsize if n == "vae" else 2
         ),

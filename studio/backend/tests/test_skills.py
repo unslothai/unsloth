@@ -3,7 +3,11 @@
 
 import codecs
 import json
+import contextlib
 import os
+import re
+import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -13,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import skills
+from core.inference import skills, tools
 from routes.skills import router
 
 
@@ -38,7 +42,6 @@ def _write_skill(
 
 @pytest.fixture(autouse = True)
 def _reset_tool_request_budget():
-    # execute_tool never resets these, so the pagination test's tight budget must not leak.
     from core.inference import tools
 
     context_token = tools._REQUEST_CONTEXT_TOKENS.set(tools._UNSET_CONTEXT_TOKENS)
@@ -107,12 +110,10 @@ def test_bundled_skill_creator_is_enabled_and_user_override_wins(isolated_skills
 
     creator = next(record for record in skills.list_skills() if record["name"] == "skill-creator")
     assert creator["source"] == "bundled"
-    # Bundled skills ship disabled: a fresh install must not carry skill tools into every chat.
     assert creator["enabled"] is False
     assert skills.enabled_skills() == []
     with pytest.raises(skills.SkillError, match = "disabled"):
         skills.read_skill_resource("skill-creator")
-    # Enabling one is an explicit override that survives a re-list; disabling clears it again.
     assert skills.set_skill_enabled("skill-creator", True)["enabled"] is True
     assert skills._load_overrides() == {"skill-creator": True}
     assert "create_skill" in skills.read_skill_resource("skill-creator")
@@ -127,6 +128,24 @@ def test_bundled_skill_creator_is_enabled_and_user_override_wins(isolated_skills
     ]
 
 
+def test_bundled_image_prompting_skill_parses_and_ships_disabled(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    roots = (
+        ("agents", home / ".agents" / "skills"),
+        ("claude", home / ".claude" / "skills"),
+        ("bundled", Path(skills.__file__).with_name("bundled_skills")),
+    )
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+
+    record = next(r for r in skills.list_skills() if r["name"] == "image-prompting")
+    assert record["source"] == "bundled"
+    assert record["enabled"] is False
+    assert record["allowed_tools"] == "generate_image generate_video"
+    assert "image-prompting" not in [r["name"] for r in skills.enabled_skills()]
+    with pytest.raises(skills.SkillError, match = "disabled"):
+        skills.read_skill_resource("image-prompting")
+
+
 @pytest.mark.parametrize(
     "directory,manifest",
     [
@@ -137,6 +156,28 @@ def test_bundled_skill_creator_is_enabled_and_user_override_wins(isolated_skills
             "---\nname: bad-metadata\ndescription: valid\nmetadata:\n  version: 1\n---\n",
         ),
         ("no-description", "---\nname: no-description\n---\n"),
+        ("bad-literal", "---\nname: bad-literal\ndescription: |\n  Use when: a\n b\n---\n"),
+        ("bad-folded", "---\nname: bad-folded\ndescription: > Use when: a\n---\n"),
+        ("bad-anchor", "---\nname: bad-anchor\ndescription: &d |\n  a\n b\n---\n"),
+        ("bad-tag", '---\nname: bad-tag\ndescription: !!str "Use "a": b"\n---\n'),
+        ("wrapped", "---\nname: wrapped\ndescription: Use when: a\n  author: b\n---\n"),
+        ("bad-flow", '---\nname: bad-flow\ndescription: ["a: b",, "c"]\n---\n'),
+        (
+            "bad-flow-map",
+            '---\nname: bad-flow-map\ndescription: d\nmetadata: {\nauthor: *a* b: c, v: "1"\n}\n---\n',
+        ),
+        (
+            "bad-flow-key",
+            "---\nname: bad-flow-key\nmetadata: {\ndescription: *a* b: c, v: d\n}\n"
+            "description: Use when: e\n---\n",
+        ),
+        (
+            "bad-merge",
+            "---\nname: bad-merge\n<<: &d {\ndescription: Use when: a, license: MIT\n}\n"
+            "metadata: *d\n---\n",
+        ),
+        ("bad-entry", "---\nname: bad-entry\ndescription: - Use when: a\n---\n"),
+        ("bad-alias", "---\nname: bad-alias\ndescription: valid\nlicense: *missing\n---\n"),
     ],
 )
 def test_invalid_skill_is_reported_without_hiding_valid_skills(
@@ -206,6 +247,332 @@ def test_read_resource_is_contained_utf8_and_paginated(isolated_skills):
         skills.read_skill_resource("reader", home = home)
 
 
+@pytest.mark.parametrize(
+    "resource",
+    [" fixture.json", "\u00a0fixture.json", "fixture.json\u00a0", " references/fixture.json"],
+)
+def test_read_skill_preserves_resource_filename(isolated_skills, monkeypatch, resource):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "reader")
+    expected = {
+        resource: {"marker": "SPACED_RESOURCE", "answer": 42},
+        resource.strip(): {"marker": "UNSPACED_RESOURCE", "answer": 7},
+    }
+    for name, content in expected.items():
+        path = root / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(content), encoding = "utf-8")
+
+    results = {
+        name: tools.execute_tool("read_skill", {"name": "reader", "resource": name})
+        for name in expected
+    }
+
+    for name, content in expected.items():
+        assert f"Resource: {name}\n" in results[name]
+        assert json.dumps(content) in results[name]
+
+
+def test_missing_spaced_resource_does_not_read_the_unspaced_file(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "not found"):
+        skills.read_skill_resource("reader", " fixture.json", home = home)
+
+
+@pytest.mark.parametrize("resource", ["fixture.json ", "\tfixture.json", "fixture.json\n", " \t"])
+def test_read_resource_rejects_invalid_whitespace_instead_of_trimming(isolated_skills, resource):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "fixture.json").write_text("UNSPACED_RESOURCE", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "inside the skill directory"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_empty_resource_still_reads_the_manifest(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    assert skills.read_skill_resource("reader", "", home = home) == skills.read_skill_resource(
+        "reader", home = home
+    )
+
+
+@pytest.mark.parametrize(
+    "resource", ["data.jsonl", f"{tools._ATTACHMENTS_DIR}/85563b7dcbb0/data.jsonl"]
+)
+def test_missing_resource_says_attachments_are_not_skill_resources(isolated_skills, resource):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "reader")
+
+    with pytest.raises(skills.SkillError, match = "Chat attachments are not skill resources"):
+        skills.read_skill_resource("reader", resource, home = home)
+
+
+def test_missing_resource_lists_the_skill_files(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "lint")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").write_text("print(1)", encoding = "utf-8")
+    (root / ".cache").mkdir()
+    (root / ".cache" / "x.json").write_text("{}", encoding = "utf-8")
+    (root / ".hidden").write_text("", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("lint", "dataset-lint.py", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_preserves_spaced_filenames(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / " fixture.json").touch()
+    (root / "fixture.json").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill:  fixture.json, SKILL.md, fixture.json.")
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows hidden file attribute")
+def test_missing_resource_listing_skips_windows_hidden_entries(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    hidden_file = root / "desktop.ini"
+    hidden_file.touch()
+    hidden_dir = root / "cache"
+    hidden_dir.mkdir()
+    (hidden_dir / "notes.txt").touch()
+    for path in (hidden_file, hidden_dir):
+        subprocess.run(["attrib", "+H", str(path)], check = True)
+        if not path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN:
+            pytest.skip("filesystem does not persist the Windows hidden attribute")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_applies_reader_path_limit(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "docs").mkdir()
+    (root / "docs" / "yes.txt").touch()
+    (root / "docs" / "long.txt").touch()
+    monkeypatch.setattr(skills, "MAX_SKILL_RESOURCE_PATH_BYTES", len("docs/yes.txt"))
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, docs/yes.txt.")
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX names rejected by the portable reader")
+def test_missing_resource_listing_skips_unusable_names(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "aux.txt").touch()
+    (root / "old\\notes.txt").touch()
+    (root / "con").mkdir()
+    (root / "con" / "notes.txt").touch()
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("reader", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_marks_exhausted_entry_budget(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "reader")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").touch()
+
+    assert skills._list_skill_files(root, root.stat(), max_entries = 2) == ["SKILL.md", "..."]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX byte filenames")
+def test_missing_resource_listing_skips_undecodable_names(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "bytes")
+    try:
+        open(os.fsencode(root) + b"/bad-\xff.txt", "w").close()
+    except OSError:
+        pytest.skip("filesystem refuses non-UTF-8 names")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("bytes", "missing.txt", home = home)
+
+    str(error.value).encode("utf-8")
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason = "symlinks unavailable")
+def test_missing_resource_listing_refuses_a_swapped_directory(isolated_skills, tmp_path):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "swap")
+    identity = os.stat(root, follow_symlinks = False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("", encoding = "utf-8")
+    root.rename(root.with_name("swap-old"))
+    try:
+        os.symlink(outside, root, target_is_directory = True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+
+    assert skills._list_skill_files(root, identity) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason = "symlinks unavailable")
+def test_missing_resource_listing_refuses_a_subfolder_swapped_after_queueing(
+    isolated_skills, tmp_path, monkeypatch
+):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "queued")
+    (root / "scripts").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private-filename.txt").write_text("", encoding = "utf-8")
+    replacement = tmp_path / "replacement"
+    try:
+        replacement.symlink_to(outside, target_is_directory = True)
+    except OSError as exc:
+        if os.name != "nt" or exc.winerror != 1314:
+            pytest.skip(f"cannot create a directory symlink on this filesystem: {exc}")
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(replacement))
+    real_scandir = os.scandir
+    queued = []
+    swapped = []
+
+    def swapping_scandir(target):
+        # Swap between queueing scripts/ as a real directory and scanning it.
+        if queued and not swapped:
+            (root / "scripts").rename(root / "scripts-old")
+            replacement.rename(root / "scripts")
+            swapped.append(True)
+        with real_scandir(target) as scan:
+            entries = list(scan)
+        if any(entry.name == "scripts" for entry in entries):
+            queued.append(True)
+        return contextlib.nullcontext(entries)
+
+    monkeypatch.setattr(skills.os, "scandir", swapping_scandir)
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("queued", "missing.txt", home = home)
+
+    assert swapped
+    assert "private-filename" not in str(error.value)
+
+
+@pytest.mark.skipif(not skills._SCANDIR_FD, reason = "descriptor scans only")
+def test_missing_resource_listing_types_entries_while_the_folder_is_open(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "lazy")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lint.py").write_text("", encoding = "utf-8")
+    real_scandir = os.scandir
+
+    class LazyEntry:
+        # DT_UNKNOWN: the type comes from an fstatat on the scanned descriptor.
+        def __init__(self, entry, descriptor):
+            self._entry, self._descriptor, self.name = entry, descriptor, entry.name
+
+        def _typed(self, method, *args, **kwargs):
+            os.fstat(self._descriptor)
+            return getattr(self._entry, method)(*args, **kwargs)
+
+        def is_symlink(self):
+            return self._typed("is_symlink")
+
+        def is_dir(self, **kwargs):
+            return self._typed("is_dir", **kwargs)
+
+        def is_file(self, **kwargs):
+            return self._typed("is_file", **kwargs)
+
+    def lazy_scandir(target):
+        if not isinstance(target, int):
+            return real_scandir(target)
+        with real_scandir(target) as scan:
+            return contextlib.nullcontext([LazyEntry(entry, target) for entry in scan])
+
+    monkeypatch.setattr(skills.os, "scandir", lazy_scandir)
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("lazy", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md, scripts/lint.py.")
+
+
+def test_missing_resource_listing_stops_reading_a_large_folder(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "flat")
+    for index in range(300):
+        (root / f"{index:03d}.txt").write_text("", encoding = "utf-8")
+    real_scandir = os.scandir
+    read = []
+
+    class Counted:
+        def __init__(self, scan):
+            self._scan = scan
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+        def __iter__(self):
+            for entry in self._scan:
+                read.append(entry.name)
+                yield entry
+
+    monkeypatch.setattr(skills.os, "scandir", lambda target: Counted(real_scandir(target)))
+    listed = skills._list_skill_files(root, os.stat(root, follow_symlinks = False), max_entries = 50)
+
+    assert len(read) == 50 and len(listed) == 21 and listed[-1] == "..."
+
+
+def test_missing_resource_listing_survives_deep_empty_trees(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "deep")
+    try:
+        current = root
+        for _ in range(1100):
+            current = current / "d"
+            current.mkdir()
+    except OSError:
+        pytest.skip("filesystem refuses deep paths")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("deep", "missing.txt", home = home)
+
+    assert str(error.value).endswith("Files in this skill: SKILL.md.")
+
+
+def test_missing_resource_listing_is_capped(isolated_skills):
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "many")
+    for index in range(30):
+        (root / f"f{index:02d}.txt").write_text("", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError) as error:
+        skills.read_skill_resource("many", "missing.txt", home = home)
+
+    listed = str(error.value).split("Files in this skill: ", 1)[1].removesuffix(".").split(", ")
+    assert len(listed) == 21 and listed[-1] == "..."
+
+
 @pytest.mark.skipif(
     not hasattr(os, "mkfifo"), reason = "POSIX FIFOs are unavailable on this platform"
 )
@@ -246,7 +613,6 @@ def test_read_resource_rejects_escaping_symlink(isolated_skills):
     try:
         (root / "link.txt").symlink_to(outside)
     except (OSError, NotImplementedError):
-        # Reason: Windows may deny symlink creation without Developer Mode.
         pytest.skip("symlinks are unavailable on this platform")
 
     with pytest.raises(skills.SkillError, match = "symbolic links"):
@@ -267,14 +633,12 @@ def test_read_resource_rejects_link_swapped_during_open(isolated_skills, monkeyp
 
     def replacing_open(path, *args, **kwargs):
         nonlocal swapped
-        # The descriptor-relative walk opens the bare component name against a dir_fd.
         if path in (resource, resource.name) and not swapped:
             swapped = True
             resource.unlink()
             try:
                 resource.symlink_to(outside)
             except (OSError, NotImplementedError):
-                # Reason: Windows may deny symlink creation without Developer Mode.
                 pytest.skip("symlinks are unavailable on this platform")
         return original_open(path, *args, **kwargs)
 
@@ -299,7 +663,6 @@ def test_read_resource_rejects_skill_root_swapped_after_selection(isolated_skill
         try:
             root.symlink_to(outside, target_is_directory = True)
         except (OSError, NotImplementedError):
-            # Reason: Windows may deny symlink creation without Developer Mode.
             pytest.skip("symlinks are unavailable on this platform")
         return record, path, identity
 
@@ -406,21 +769,129 @@ def test_create_skill_tool_does_not_commit_when_override_clear_fails(isolated_sk
     assert not (home / ".agents" / "skills" / "blocked").exists()
 
 
-def test_catalog_is_bounded_at_complete_entries():
+def test_catalog_is_bounded_and_names_every_skill_that_fits():
     candidates = [{"name": f"skill-{index}", "description": "x" * 300} for index in range(20)]
 
     catalog = skills.format_skill_catalog(candidates)
 
-    *listed, marker = catalog.splitlines()
-    assert len("\n".join(listed).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
-    assert all(line.startswith("- skill-") for line in listed)
-    assert (
-        marker
-        == f"- {20 - len(listed)} more enabled skills not listed; mention one as @skill-name."
-    )
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    *described, names = catalog.splitlines()
+    assert described and all(line.startswith("- skill-") for line in described)
+    assert names.startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    tokens = re.split(r"[\s,:]+", catalog)
+    assert all(f"skill-{index}" in tokens for index in range(20))
+    assert "more enabled skills" not in catalog
     large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
-    assert len(large.splitlines()) > len(listed)
-    assert "more enabled skills" not in skills.format_skill_catalog(candidates[:2])
+    prefix = skills.SKILL_CATALOG_NAMES_PREFIX
+    assert sum(not line.startswith(prefix) for line in large.splitlines()) > len(described)
+    assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
+
+
+# The printed count is narrower than the total; the second shape overflows if the
+# marker were reserved one digit narrower than the count it prints.
+@pytest.mark.parametrize("long_names", [0, 12])
+def test_catalog_counts_only_names_that_cannot_fit(long_names):
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+    total = 188 + 2 * (long_names > 0)
+    candidates = [
+        {"name": f"sk{index:04d}" + "a" * (index >= total - long_names), "description": "Use this."}
+        for index in range(total)
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+    *described, names, count = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    shown = len(described) + names.count(", ") + 1
+    assert count == marker.format(total - shown)
+    following = candidates[shown]["name"]
+    grown = "\n".join([*described, f"{names}, {following}", marker.format(total - shown - 1)])
+    assert len(grown.encode("utf-8")) > skills.MAX_SKILL_CATALOG_BYTES
+
+
+def test_catalog_reserves_the_marker_at_the_width_that_names_the_most_skills():
+    # The tighter two-digit limit skips both 60-byte names and so fits more names.
+    lengths = [1, 30, 1, 1, 1, 60, 60, 30, 1, 1]
+    candidates = [
+        {"name": chr(ord("a") + index) + "x" * (length - 1), "description": "d" * 300}
+        for index, length in enumerate(lengths)
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 209).splitlines() == [
+        skills.SKILL_CATALOG_NAMES_PREFIX + f"a, b{'x' * 29}, c, d, e, h{'x' * 29}, i, j",
+        "- 2 more enabled skills not listed; mention one as @skill-name.",
+    ]
+
+
+def test_catalog_spends_room_left_after_overflow_on_descriptions():
+    candidates = [
+        {"name": f"s{index:02d}", "description": "Do the helper step."} for index in range(130)
+    ]
+    candidates += [{"name": f"z{index:02d}" + "a" * 61, "description": "x"} for index in range(15)]
+
+    catalog = skills.format_skill_catalog(candidates)
+    lines = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert lines[0].startswith("- ") and not lines[0].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-2].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-1].endswith("more enabled skills not listed; mention one as @skill-name.")
+
+
+def test_catalog_describes_every_skill_the_budget_still_has_room_for():
+    candidates = [
+        {"name": "long", "description": "x" * 900},
+        {"name": "medium", "description": "z" * 600},
+    ]
+    candidates += [{"name": f"short-{i}", "description": "y" * 100} for i in range(5)]
+
+    lines = skills.format_skill_catalog(candidates).splitlines()
+
+    assert len("\n".join(lines).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert [line.split(":")[0] for line in lines[:-1]] == [
+        "- medium",
+        *(f"- short-{i}" for i in range(5)),
+    ]
+    assert lines[-1] == skills.SKILL_CATALOG_NAMES_PREFIX + "long"
+
+
+def test_catalog_keeps_every_description_when_all_of_them_fit():
+    candidates = [{"name": f"s{index:03d}", "description": "short"} for index in range(109)]
+    full = "\n".join(f"- s{index:03d}: short" for index in range(109))
+
+    assert len(full.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert skills.format_skill_catalog(candidates) == full
+
+
+def test_catalog_spends_descriptions_by_their_own_cost_not_the_name_length():
+    candidates = [
+        {"name": "b", "description": "Run checks again."},
+        {"name": "export-dataset-files", "description": "Export"},
+        {"name": "import-dataset-files", "description": "Import"},
+        {"name": "pad", "description": "p" * 2000},
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 112).splitlines() == [
+        "- export-dataset-files: Export",
+        "- import-dataset-files: Import",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "b, pad",
+    ]
+
+
+def test_catalog_keeps_an_orchestrator_visible_behind_many_helpers():
+    # bs-* sorts before bs2, so the helpers' descriptions used to crowd bs2 out entirely.
+    helpers = [f"bs-sa{i}" for i in range(1, 9)] + ["bs-fixes", "bs-stub2", "bs-stub3"]
+    candidates = [{"name": name, "description": "Helper step. " * 20} for name in helpers]
+    candidates += [
+        {"name": "bs2", "description": "Orchestrator that runs every bs step. " * 10},
+        {"name": "bs2-selftest", "description": "Self test for bs2."},
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    for skill in candidates:
+        assert skill["name"] in re.split(r"[\s,:]+", catalog)
 
 
 def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp_path):
@@ -438,7 +909,6 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         (root / "to-file").symlink_to(real / "SKILL.md")
         (real / "escape.md").symlink_to(tmp_path / "dotfiles")
     except (OSError, NotImplementedError):
-        # Reason: Windows may deny symlink creation without Developer Mode.
         pytest.skip("symlinks are unavailable on this platform")
 
     records = {record["name"]: record for record in skills.list_skills(home = home)}
@@ -450,7 +920,7 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         skills.read_skill_resource("linked", "escape.md", home = home)
 
 
-def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
+def test_catalog_names_an_oversized_entry_without_hiding_later_skills():
     candidates = [
         {"name": "oversized", "description": "界" * 600},
         {"name": "usable", "description": "Use this skill."},
@@ -458,10 +928,9 @@ def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
 
     catalog = skills.format_skill_catalog(candidates)
 
-    assert "oversized" not in catalog
     assert catalog.splitlines() == [
         "- usable: Use this skill.",
-        "- 1 more enabled skills not listed; mention one as @skill-name.",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "oversized",
     ]
 
 
@@ -574,7 +1043,6 @@ def test_skill_tools_registration_selection_and_prompt(isolated_skills, monkeypa
     assert "- guided: Guide this task" in nudge
     assert "@skill-name" in nudge
     assert "create_skill" in nudge
-    # Codex and external paths skip the general nudge but keep the catalog for @mentions.
     narrow = inference_routes._build_tool_action_nudge(
         tools = [*selected, tools_module.WEB_SEARCH_TOOL],
         model_name = "test",
@@ -627,8 +1095,6 @@ def test_read_skill_tool_keeps_pagination_consistent_with_tight_room(isolated_sk
     assert "truncated to" not in result
 
 
-# Account scoping: the owner keeps the home folders, a managed account gets its own workspace.
-
 _ALICE_ID = "a" * 32
 _BOB_ID = "b" * 32
 
@@ -659,6 +1125,30 @@ def _account_skill(studio: Path, account_id: str, name: str, description: str) -
     )
 
 
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.studio", "Dockerfile.studio-rocm"])
+def test_skills_created_in_the_studio_images_outlive_the_container(
+    dockerfile, tmp_path, monkeypatch
+):
+    text = (Path(__file__).resolve().parents[3] / "docker" / dockerfile).read_text(encoding = "utf-8")
+    block = text[text.index("ENV UNSLOTH_STUDIO_HOME=") :]
+    image_env = dict(re.findall(r"(\w+)=(\S+)", block[: block.index("\n\n")]))
+    volume = tmp_path / "volume"
+    for name, value in image_env.items():
+        monkeypatch.setenv(name, value.replace(image_env["UNSLOTH_STUDIO_HOME"], str(volume)))
+    monkeypatch.setattr(skills, "studio_root", lambda: volume)
+    monkeypatch.setattr(skills, "_owner_home", lambda: tmp_path / "first-container")
+
+    record = skills.create_skill("release-notes", "Draft release notes.", "Summarize the diff.")
+    assert record["path"] == f"{volume / 'skills'}/release-notes/SKILL.md"
+
+    monkeypatch.setattr(skills, "_owner_home", lambda: tmp_path / "second-container")
+    assert [r["name"] for r in skills.list_skills()] == ["release-notes"]
+    skills.update_skill("release-notes", "Edited.", "Summarize the diff again.")
+    assert skills.read_skill_manifest("release-notes")["description"] == "Edited."
+    skills.delete_skill("release-notes")
+    assert skills.list_skills() == []
+
+
 def test_managed_account_never_sees_the_owners_home_skills(managed_accounts):
     from utils.account_context import run_as
 
@@ -668,14 +1158,15 @@ def test_managed_account_never_sees_the_owners_home_skills(managed_accounts):
     _account_skill(studio, _ALICE_ID, "alice-skill", "ALICE_PRIVATE")
 
     owner_names = [record["name"] for record in skills.list_skills()]
-    assert owner_names == ["owner-only", "owner-claude", "skill-creator"]
+    assert owner_names == ["owner-only", "owner-claude", "image-prompting", "skill-creator"]
 
     alice_records = run_as(alice, skills.list_skills)
     assert [(r["name"], r["source"]) for r in alice_records] == [
         ("alice-skill", "agents"),
+        ("image-prompting", "bundled"),
         ("skill-creator", "bundled"),
     ]
-    assert run_as(bob, skills.list_skills)[0]["name"] == "skill-creator"
+    assert run_as(bob, skills.list_skills)[0]["name"] == "image-prompting"
     assert "ALICE_PRIVATE" not in str(run_as(bob, skills.list_skills))
 
     with pytest.raises(skills.SkillNotFoundError):
@@ -692,19 +1183,16 @@ def test_managed_account_overrides_and_creation_stay_in_its_workspace(managed_ac
     _write_skill(home, "agents", "shared-name", description = "owner copy")
     _account_skill(studio, _ALICE_ID, "shared-name", "alice copy")
 
-    # Alice disabling her copy leaves the owner's enabled and writes only her overrides file.
     assert run_as(alice, skills.set_skill_enabled, "shared-name", False)["enabled"] is False
     assert (studio / "accounts" / _ALICE_ID / "skill-overrides.json").is_file()
     assert not (studio / "skill-overrides.json").exists()
     assert next(r for r in skills.list_skills() if r["name"] == "shared-name")["enabled"] is True
     assert run_as(bob, skills.enabled_skills) == []
 
-    # Bob toggling a skill he cannot see is a not-found, not a write into Alice's file.
     with pytest.raises(skills.SkillNotFoundError):
         run_as(bob, skills.set_skill_enabled, "shared-name", False)
     assert not (studio / "accounts" / _BOB_ID / "skill-overrides.json").exists()
 
-    # create_skill lands in the caller's own workspace, never in the owner's home.
     record = run_as(bob, skills.create_skill, "bob-made", "Bob's skill", "Instructions")
     assert record["path"] == "skills/bob-made/SKILL.md"
     assert (studio / "accounts" / _BOB_ID / "skills" / "bob-made" / "SKILL.md").is_file()
@@ -735,7 +1223,6 @@ def test_inference_catalog_cache_is_per_account(managed_accounts, monkeypatch):
     assert run_as(bob, inference_routes._enabled_agent_skills) == []
     assert set(inference_routes._AGENT_SKILLS_CACHE) == {None, _ALICE_ID, _BOB_ID}
 
-    # The catalog a request is built from follows the acting account.
     from models.inference import ChatCompletionRequest
 
     payload = ChatCompletionRequest(
@@ -769,10 +1256,31 @@ def test_read_skill_page_floor_reports_no_room_instead_of_slivers(isolated_skill
     home, _ = isolated_skills
     monkeypatch.setattr(skills, "_owner_home", lambda: home)
     _write_skill(home, "agents", "long", body = "x" * 12_000)
-    # Whatever the room, a page smaller than the floor is not worth a round trip.
     monkeypatch.setattr(tools_module, "_fit_result_to_room", lambda result, name: result[:40])
     result = tools_module.execute_tool("read_skill", {"name": "long"})
     assert result.startswith("Error: Not enough context room")
+
+
+def test_read_skill_not_found_hint_fits_the_priced_room(isolated_skills, monkeypatch):
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    root = _write_skill(home, "agents", "wide")
+    for index in range(20):
+        (root / f"{index:02d}-{'n' * 200}.txt").write_text("", encoding = "utf-8")
+    unpriced = tools_module.execute_tool("read_skill", {"name": "wide", "resource": "x.py"})
+    priced = tools_module.execute_tool(
+        "read_skill", {"name": "wide", "resource": "x.py"}, result_budget_tokens = 150
+    )
+
+    assert "Files in this skill: " in unpriced and len(unpriced) < 1400
+    assert priced == unpriced.split(" Files in this skill: ", 1)[0]
+    assert priced.endswith("Chat attachments are not skill resources.")
+    exhausted = tools_module.execute_tool(
+        "read_skill", {"name": "wide", "resource": "x.py"}, result_budget_tokens = 0
+    )
+    assert exhausted == priced
 
 
 def test_read_resource_rejects_ancestor_swapped_after_selection(isolated_skills, monkeypatch):
@@ -787,12 +1295,10 @@ def test_read_resource_rejects_ancestor_swapped_after_selection(isolated_skills,
 
     def replacing_selected_skill(name, *, home = None):
         selection = original_selected_skill(name, home = home)
-        # The skill directory itself stays a real directory; only its parent is swapped.
         skills_root.rename(home / "original-skills")
         try:
             skills_root.symlink_to(outside / ".agents" / "skills", target_is_directory = True)
         except (OSError, NotImplementedError):
-            # Reason: Windows may deny symlink creation without Developer Mode.
             pytest.skip("symlinks are unavailable on this platform")
         return selection
 
@@ -906,6 +1412,52 @@ def test_skill_manifest_saved_with_a_utf8_byte_order_mark_is_valid(isolated_skil
     assert skills.read_skill_manifest("marked", home = home)["instructions"] == "Follow the steps."
 
 
+@pytest.mark.parametrize(
+    ("written", "description"),
+    [
+        (
+            'Fill PDF forms. Use when: the user attaches a "PDF" form',
+            'Fill PDF forms. Use when: the user attaches a "PDF" form',
+        ),
+        (
+            "Fill PDF forms. Use when: the user attaches a PDF form # draft",
+            "Fill PDF forms. Use when: the user attaches a PDF form",
+        ),
+        (
+            "*Fast PDF filler*. Use when: a form arrives",
+            "*Fast PDF filler*. Use when: a form arrives",
+        ),
+    ],
+)
+def test_unquoted_description_with_a_colon_is_valid(isolated_skills, written, description):
+    home, _ = isolated_skills
+    _write_skill(home, "claude", "pdf-forms", description = written)
+
+    record = next(item for item in skills.list_skills(home = home) if item["name"] == "pdf-forms")
+
+    assert record["valid"] is True
+    assert record["description"] == description
+
+
+def test_colon_fallback_keeps_the_other_fields_as_written(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(
+        home,
+        "claude",
+        "pdf-forms",
+        description = "Fill PDF forms. Use when: the user attaches a PDF form",
+        frontmatter = (
+            "license: &license MIT\nmetadata: {author: *license}\ncompatibility: |\n  Needs Python 3."
+        ),
+    )
+
+    record = next(item for item in skills.list_skills(home = home) if item["name"] == "pdf-forms")
+
+    assert record["valid"] is True
+    assert record["metadata"] == {"author": "MIT"}
+    assert record["compatibility"] == "Needs Python 3.\n"
+
+
 def test_read_skill_tool_applies_defaults_for_null_arguments(isolated_skills, monkeypatch):
     from core.inference import tools as tools_module
 
@@ -956,6 +1508,69 @@ def test_oversized_scalar_fields_are_rejected(isolated_skills, field):
     record = next(r for r in skills.list_skills(home = home) if r["name"] == "wide")
 
     assert record["valid"] is False and "1024" in record["error"]
+
+
+def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = "user-invocable: false")
+    _write_skill(home, "agents", "plain")
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    response = client.get("/api/skills")
+    assert response.status_code == 200
+    records = {r["name"]: r for r in response.json()}
+    assert records["helper"]["valid"] is True and records["helper"]["user_invocable"] is False
+    assert records["plain"]["user_invocable"] is None
+    assert client.get("/api/skills/helper").json()["user_invocable"] is False
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills())
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [('"false"', False), ("' True '", True), ("0", None), ("[]", None), ('"maybe"', None)],
+)
+def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"user-invocable: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+
+    assert record["valid"] is True and record.get("user_invocable") is expected
+
+
+@pytest.mark.parametrize("value", ["true", '"True"'])
+def test_disable_model_invocation_hides_a_skill_from_the_catalog_only(isolated_skills, value):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+    _write_skill(home, "agents", "plain")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    catalog = skills.format_skill_catalog(skills.enabled_skills(home = home))
+
+    assert record["valid"] is True and record["disable_model_invocation"] is True
+    assert "helper" not in catalog and "- plain: " in catalog
+    assert skills.read_skill_resource("helper", home = home).endswith("Instructions")
+
+
+@pytest.mark.parametrize("value, expected", [("false", False), ("0", None), ("[]", None)])
+def test_disable_model_invocation_other_values_keep_the_skill_listed(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    assert record["valid"] is True and record.get("disable_model_invocation") is expected
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills(home = home))
 
 
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
@@ -1054,7 +1669,6 @@ def test_linked_agents_skill_stays_read_only_in_the_dialog(isolated_skills, tmp_
     try:
         (root / "linked").symlink_to(real, target_is_directory = True)
     except (OSError, NotImplementedError):
-        # Reason: Windows may deny symlink creation without Developer Mode.
         pytest.skip("symlinks are unavailable on this platform")
     listed = skills.list_skills(home = home)[0]
     assert (listed["valid"], listed["linked"]) == (True, True)
@@ -1080,7 +1694,6 @@ def test_skill_under_a_linked_agents_root_stays_read_only(isolated_skills, tmp_p
             (home / ".agents").mkdir()
             (home / ".agents" / "skills").symlink_to(real / "skills", target_is_directory = True)
     except (OSError, NotImplementedError):
-        # Reason: Windows may deny symlink creation without Developer Mode.
         pytest.skip("symlinks are unavailable on this platform")
 
     assert skills.list_skills(home = home)[0]["linked"] is True
@@ -1268,3 +1881,60 @@ def test_bulk_enabled_route(isolated_skills, monkeypatch):
     assert client.put("/api/skills", json = {}).status_code == 422
     assert client.put("/api/skills", json = {"enabled": "false"}).status_code == 422
     assert client.put("/api/skills/api-skill/enabled", json = {"enabled": False}).status_code == 200
+
+
+def test_parse_memo_matches_uncached_copies_and_bounds(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_PARSE_CACHE_MAX", 2)
+    raw = b"---\nname: memo\ndescription: Memo test.\nmetadata:\n  a: b\n---\nBody\n"
+    first = skills._parse_skill_markdown_cached(raw, "memo")
+    assert first == skills._parse_skill_markdown(raw, "memo")
+    first["metadata"]["a"] = "leaked"
+    first["description"] = "leaked"
+    assert skills._parse_skill_markdown_cached(raw, "memo") == skills._parse_skill_markdown(
+        raw, "memo"
+    )
+    with pytest.raises(skills.SkillError, match = "must match its parent directory"):
+        skills._parse_skill_markdown_cached(raw, "other")
+    for index in range(3):
+        skills._parse_skill_markdown_cached(raw.replace(b"Body", b"Body %d" % index), "memo")
+    assert len(skills._PARSE_CACHE) == 2
+
+
+def test_parse_memo_never_caches_failures(monkeypatch):
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    broken = b"---\nname: memo\ndescription: [unclosed\n---\nBody\n"
+    errors = []
+    for _ in range(2):
+        with pytest.raises(skills.SkillError) as caught:
+            skills._parse_skill_markdown_cached(broken, "memo")
+        errors.append(str(caught.value))
+    assert errors[0] == errors[1]
+    assert len(skills._PARSE_CACHE) == 0
+
+
+def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_PARSE_CACHE", type(skills._PARSE_CACHE)())
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: (("agents", home_root),))
+    home_root = home / ".agents" / "skills"
+    root = _write_skill(home, "agents", "memo", description = "First.")
+    assert skills.read_skill_instructions("memo").endswith("Instructions")
+    assert skills.list_skills()[0]["description"] == "First."
+    assert len(skills._PARSE_CACHE) == 1
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.list_skills()[0]["description"] == "Second."
+    assert skills.read_skill_instructions("memo").endswith("New")
+    (root / "SKILL.md").write_text("---\nname: memo\n---\nNew", encoding = "utf-8")
+    assert skills.list_skills()[0]["valid"] is False
+    with pytest.raises(skills.SkillNotFoundError):
+        skills.read_skill_instructions("memo")
+    (root / "SKILL.md").write_text(
+        "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
+    )
+    assert skills.read_skill_instructions("memo").endswith("New")
+    skills.set_skill_enabled("memo", False)
+    with pytest.raises(skills.SkillError, match = "disabled"):
+        skills.read_skill_instructions("memo")

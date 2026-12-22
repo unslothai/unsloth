@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SegmentedPill } from "@/components/segmented-control";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
   ArrowUpRight01Icon,
-  Copy01Icon,
 } from "@hugeicons/core-free-icons";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactElement } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 const STUDIO_INSTALL_UNIX_CMD =
   "curl -fsSL https://unsloth.ai/install.sh | sh";
@@ -20,6 +21,8 @@ const STUDIO_INSTALL_WINDOWS_CMD = "irm https://unsloth.ai/install.ps1 | iex";
 const STUDIO_LOCAL_PULL_CMD = "git pull --ff-only";
 const STUDIO_LOCAL_INSTALL_UNIX_CMD = "./install.sh --local";
 const STUDIO_LOCAL_INSTALL_WINDOWS_CMD = ".\\install.ps1 --local";
+const STUDIO_DOCKER_UPDATE_CMD =
+  "docker exec <container> unsloth-studio-update";
 
 const DOCS_INSTALL_URL = "https://unsloth.ai/docs/get-started/install";
 const DOCS_UPDATING_URL =
@@ -27,6 +30,9 @@ const DOCS_UPDATING_URL =
 const DOCS_MAC_URL = "https://unsloth.ai/docs/get-started/install/mac";
 const DOCS_WINDOWS_URL =
   "https://unsloth.ai/docs/get-started/install/windows-installation";
+const DOCS_LINUX_URL = "https://unsloth.ai/docs/get-started/install/linux";
+const DOCS_DOCKER_URL = "https://unsloth.ai/docs/get-started/install/docker";
+const DOCS_AMD_URL = "https://unsloth.ai/docs/get-started/install/amd";
 
 export type UpdateShell = "windows" | "unix";
 export type UpdateInstallSource =
@@ -35,7 +41,9 @@ export type UpdateInstallSource =
   | "local_path"
   | "vcs"
   | "local_repo"
+  | "docker"
   | "unknown";
+export type DockerInstall = { image: string; updater: boolean };
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
 function isLocalInstallSource(
@@ -44,6 +52,7 @@ function isLocalInstallSource(
   return Boolean(
     installSource &&
       installSource !== "pypi" &&
+      installSource !== "docker" &&
       installSource !== "unknown" &&
       installSource !== "loading",
   );
@@ -86,7 +95,7 @@ function CopyableCommand({
   };
 
   return (
-    <div className="flex min-w-0 items-stretch overflow-hidden rounded-md border border-border bg-muted/40">
+    <div className="flex min-w-0 items-stretch overflow-hidden rounded-full border border-border bg-muted/40">
       <input
         type="text"
         readOnly={true}
@@ -168,6 +177,18 @@ function UpdateDocsLinks(): ReactElement {
         href={DOCS_WINDOWS_URL}
         label={t("settings.about.update.docsWindows")}
       />
+      <DocsLink
+        href={DOCS_LINUX_URL}
+        label={t("settings.about.update.docsLinux")}
+      />
+      <DocsLink
+        href={DOCS_DOCKER_URL}
+        label={t("settings.about.update.docsDocker")}
+      />
+      <DocsLink
+        href={DOCS_AMD_URL}
+        label={t("settings.about.update.docsAmd")}
+      />
     </p>
   );
 }
@@ -175,10 +196,12 @@ function UpdateDocsLinks(): ReactElement {
 function ShellToggleButton({
   active,
   label,
+  pillGroup,
   onClick,
 }: {
   active: boolean;
   label: string;
+  pillGroup: string;
   onClick: () => void;
 }): ReactElement {
   return (
@@ -187,12 +210,13 @@ function ShellToggleButton({
       onClick={onClick}
       aria-pressed={active}
       className={cn(
-        "inline-flex h-8 items-center justify-center rounded-full px-3.5 text-ui-12 font-medium transition-colors",
+        "relative inline-flex h-8 items-center justify-center rounded-full px-3.5 text-ui-12 font-medium transition-colors",
         active
-          ? "hub-tab-toggle-pill text-foreground"
+          ? "text-foreground"
           : "cursor-pointer text-muted-foreground hover:text-foreground",
       )}
     >
+      {active && <SegmentedPill group={pillGroup} />}
       {label}
     </button>
   );
@@ -203,20 +227,22 @@ export function UpdateStudioInstructions({
   className,
   defaultShell,
   installSource,
+  docker,
   showTitle = true,
 }: {
   className?: string;
   defaultShell: UpdateShell;
   installSource?: UpdateInstallSourceState | null;
+  docker?: DockerInstall | null;
   showTitle?: boolean;
 }): ReactElement {
   const t = useT();
+  const pillId = useId();
   const [shellOverride, setShellOverride] = useState<UpdateShell | null>(null);
   const shell = shellOverride ?? defaultShell;
   const prefersReducedMotion = useReducedMotion();
   const windows = shell === "windows";
-  // null means the desktop app: its bundled backend updates through the
-  // built-in updater, so terminal commands would target the wrong install.
+  // null means the desktop app, which updates through its built-in updater.
   const desktopManaged = installSource === null;
   const localInstallSource = isLocalInstallSource(installSource);
   const checkoutInstallSource =
@@ -236,6 +262,40 @@ export function UpdateStudioInstructions({
     ? { opacity: 1 }
     : { opacity: 0, y: -2 };
 
+  if (installSource === "docker" && docker) {
+    return (
+      <div className={cn("flex flex-col gap-3", className)}>
+        {showTitle ? (
+          <p className="shrink-0 whitespace-nowrap text-sm font-semibold font-heading">
+            {t("settings.about.update.title")}
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("settings.about.update.dockerInstallDetected")}
+        </p>
+        {docker.updater ? (
+          <>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t("settings.about.update.dockerUpdateInPlace")}
+            </p>
+            <CopyableCommand
+              command={STUDIO_DOCKER_UPDATE_CMD}
+              copyLabel={t("settings.about.update.dockerUpdateCommand")}
+            />
+          </>
+        ) : null}
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {t("settings.about.update.dockerPullThenRecreate")}
+        </p>
+        <CopyableCommand
+          command={`docker pull ${docker.image}`}
+          copyLabel={t("settings.about.update.dockerPullCommand")}
+        />
+        <UpdateDocsLinks />
+      </div>
+    );
+  }
+
   if (desktopManaged) {
     return (
       <div className={cn("flex flex-col gap-3", className)}>
@@ -244,8 +304,8 @@ export function UpdateStudioInstructions({
             {t("settings.about.update.title")}
           </p>
         ) : null}
-        {/* The check/update control and its explanation live in General, next
-            to the version rows, so there is exactly one place to update from. */}
+        {/* The check/update control lives in General, next to the version
+            rows, so there is exactly one place to update from. */}
         <UpdateDocsLinks />
       </div>
     );
@@ -268,11 +328,13 @@ export function UpdateStudioInstructions({
           <ShellToggleButton
             active={!windows}
             label="MacOS / Linux"
+            pillGroup={`${pillId}-shell`}
             onClick={() => setShellOverride("unix")}
           />
           <ShellToggleButton
             active={windows}
             label="Windows"
+            pillGroup={`${pillId}-shell`}
             onClick={() => setShellOverride("windows")}
           />
         </div>

@@ -28,6 +28,8 @@ export function localSourceLabel(source: LocalModelInfo["source"]): string {
       return "Hermes";
     case "custom":
       return "Custom folder";
+    case "unsloth":
+      return "Unsloth";
     case "models_dir":
       return "Models folder";
     case "hf_cache":
@@ -127,6 +129,7 @@ export function normalizeCapabilities(
   const fallback = defaultCapabilities(modelFormat, partial, requiresVariant);
   return {
     canTrain: value?.can_train ?? fallback.canTrain,
+    trainBlockReason: value?.train_block_reason ?? null,
     canChat: value?.can_chat ?? fallback.canChat,
     canDelete: value?.can_delete ?? fallback.canDelete,
     canDownload: value?.can_download ?? fallback.canDownload,
@@ -315,14 +318,17 @@ export function buildLocalInventoryRows(
         adapterType: model.adapter_type ?? null,
         trainingMethod: model.training_method ?? null,
         updatedAt: normalizeTimestamp(model.updated_at),
+        bytes: model.size_bytes ?? null,
         partial: model.partial ?? false,
         partialTransport: model.partial_transport ?? null,
         partialResumable: model.partial_resumable === true,
+        isStrataPle: model.is_strata_ple,
         companionPrefetch: model.companion_prefetch === true,
         activeCache: model.active_cache ?? null,
         pipelineTag: model.pipeline_tag ?? null,
         task: model.task ?? null,
         audioType: model.audio_type ?? null,
+        audioWorkflows: model.audio_workflows ?? null,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,

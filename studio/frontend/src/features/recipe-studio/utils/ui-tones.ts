@@ -8,6 +8,8 @@ export const RECIPE_STUDIO_NODE_TONES = {
     "bg-sky-50 text-sky-700 border-sky-100 dark:bg-sky-950/30 dark:text-sky-300 dark:border-sky-900/60",
   validator:
     "bg-rose-50 text-rose-700 border-rose-100 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900/60",
+  image:
+    "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-100 dark:bg-fuchsia-950/30 dark:text-fuchsia-300 dark:border-fuchsia-900/60",
   expression:
     "bg-indigo-50 text-indigo-700 border-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-300 dark:border-indigo-900/60",
   note:
@@ -34,13 +36,13 @@ export const RECIPE_STUDIO_REFERENCE_BADGE_TONES = {
 } as const;
 
 export const RECIPE_STUDIO_WARNING_BADGE_TONE =
-  "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300";
+  "bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300";
 
 export const RECIPE_STUDIO_WARNING_ICON_TONE =
   "text-amber-600 dark:text-amber-400";
 
 export const RECIPE_STUDIO_ONBOARDING_SURFACE_TONE =
-  "border-primary/20 bg-primary/[0.045]";
+  "border-wash-20 bg-wash-5";
 
 export const RECIPE_STUDIO_ONBOARDING_ICON_TONE =
   "bg-primary/10 text-primary";

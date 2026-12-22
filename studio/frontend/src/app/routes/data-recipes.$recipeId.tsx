@@ -16,12 +16,13 @@ const EditRecipePage = lazy(() =>
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/data-recipes/$recipeId",
-  staticData: { title: "Data Recipes" },
+  staticData: { titleKey: "routes.dataRecipes" },
   beforeLoad: () => requireAuth(),
   component: DataRecipeEditorRoute,
 });
 
 function DataRecipeEditorRoute(): ReactElement {
   const { recipeId } = Route.useParams();
-  return <EditRecipePage recipeId={recipeId} />;
+  // Keyed: a save still pending for the previous recipe must not lend its version to this one.
+  return <EditRecipePage key={recipeId} recipeId={recipeId} />;
 }

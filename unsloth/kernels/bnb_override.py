@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes NF4 ``Linear4bit.forward`` on Unsloth's NF4 kernels: Triton dequantize + F.linear
-(bit-exact to bitsandbytes' dequantize) and ``fast_gemv`` for one decode row; dX recomputes the
-weight as bitsandbytes does. From bitsandbytes 0.50, shapes its fused 4-bit GEMM takes stay with it.
-Default on before bitsandbytes 0.50, and from 0.50 only on sm100 / sm120 (A100 / T4 batched decode
-measured 2-3% slower). UNSLOTH_BNB_NF4_LINEAR=1/0 forces it; UNSLOTH_BNB_TRITON=0 disables it."""
+"""Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
+fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
+only on sm100/sm120; UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
 
 import os
 
@@ -13,6 +11,9 @@ import torch
 import torch.nn.functional as F
 
 from . import utils as _U
+from ..rocm_build import is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
 
 __all__ = ["install_bnb_nf4_override", "uninstall_bnb_nf4_override"]
 
@@ -34,7 +35,7 @@ except Exception:
 def _bf16_traceable():
     # bf16 user Triton cannot be re-emitted on sm75 (T4); any visible GPU may hold a layer.
     try:
-        if torch.version.hip:
+        if is_rocm_torch(torch):
             return True
         n = torch.cuda.device_count()
         return n > 0 and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(n))
@@ -43,6 +44,8 @@ def _bf16_traceable():
 
 
 _TRACE_BF16 = _TRACE and _bf16_traceable()
+_CACHEABLE = os.environ.get("UNSLOTH_BNB_NF4_CACHEABLE", "1") != "0"
+import torch.utils.checkpoint  # noqa: E402
 
 
 def _apply(function, *args):
@@ -54,18 +57,32 @@ class _NF4Linear(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, weight, quant_state, bias):
         ctx.unsloth_nf4 = (weight, quant_state)
-        return F.linear(x, _U.fast_dequantize(weight, quant_state), bias)
+        return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
     @staticmethod
     def backward(ctx, dY):
         weight, quant_state = ctx.unsloth_nf4
-        W = _U.fast_dequantize(weight, quant_state)
+        W = _U.fast_dequantize(weight, quant_state, dtype = dY.dtype)
         # bitsandbytes MatMul4Bit.backward: matmul(dY, dequantize_4bit(B).to(dY.dtype)).
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
+def _traced_linear(x, weight, quant_state, bias):
+    """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
+    dtype = x.dtype
+
+    def dequantize(weight):
+        return _U.fast_dequantize(weight, quant_state, dtype = dtype)
+
+    # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
+    W = torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
+    return F.linear(x, W, bias)
+
+
 def _linear(x, weight, quant_state, bias):
     if x.requires_grad and torch.is_grad_enabled():
+        if _CACHEABLE and torch.compiler.is_compiling():
+            return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
     if x.numel() == K and quant_state.dtype is not torch.float32:
@@ -74,7 +91,12 @@ def _linear(x, weight, quant_state, bias):
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
-    return F.linear(x, _U.fast_dequantize(weight, quant_state), bias)
+    if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
+        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
+    return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
 
 def _bnb_ops_traceable():
@@ -132,7 +154,7 @@ def _wanted():
         ]
     except Exception:
         return False
-    return _default_on(caps, _bnb_has_fused_gemm(), torch.version.hip is not None)
+    return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
 def _eligible(self, x, weight, quant_state):
@@ -141,7 +163,7 @@ def _eligible(self, x, weight, quant_state):
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or torch.version.hip is not None
+        or _ROCM
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -180,10 +202,9 @@ def _eligible(self, x, weight, quant_state):
 
 
 def _bnb_fused_takes(self, x, quant_state):
-    """bitsandbytes >= 0.50 would run its fused 4-bit GEMM here (2..1536 rows, per its own per-GPU
-    heuristic): keep that. Where it dequantizes + F.linear instead, the override does the same with
-    the faster Triton dequantize, bit for bit. Eager answers are cached per layer and element count
-    (_nf4_forward checks that cache first): this runs on every decode call."""
+    """Keeps bitsandbytes >= 0.50 fused 4-bit GEMM where it runs (2..1536 rows, per its per-GPU
+    heuristic); otherwise Triton dequantize + F.linear, bit for bit; eager answers are cached per
+    layer and element count since this runs every decode call."""
     K = x.shape[-1]
     n = x.numel()
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
@@ -205,9 +226,30 @@ def _bnb_fused_takes(self, x, quant_state):
     return take
 
 
+def _float_packed_as_uint8(weight):
+    """FSDP2 QLoRA stores the packed NF4 bytes as the compute dtype (`bnb_4bit_quant_storage`) so they
+    can be sharded; the all-gathered weight is those bytes as a contiguous (N, 1) float buffer. Return
+    the uint8 view the kernels read, else the weight unchanged (bitsandbytes then handles it)."""
+    if (
+        weight.dtype in _FLOAT_PACKED
+        and weight.dim() == 2
+        and weight.shape[-1] == 1
+        and weight.is_contiguous()
+    ):
+        return weight.view(torch.uint8)
+    return weight
+
+
+_FLOAT_PACKED = (torch.float16, torch.bfloat16, torch.float32)
+
+
 def _forward(self, x):
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
+    if weight.dtype is not torch.uint8:
+        # FSDP2 QLoRA packs NF4 bytes as floats; gated on the weight itself (a process-global flag would
+        # become a Dynamo guard). A uint8 weight, the default, never reaches the check.
+        weight = _float_packed_as_uint8(weight)
     if (
         _BNB_FUSED
         and quant_state is not None
@@ -254,8 +296,7 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def install_bnb_nf4_override():
-    """Route NF4 bitsandbytes Linear4bit forwards through Unsloth's NF4 kernels. Idempotent; the
-    forward installed before (bitsandbytes' or zoo's patched one) handles everything else."""
+    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     if not _ENABLED:
         return False
     try:
@@ -274,6 +315,8 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    if _U._SHIM_ROWS:
+        _U.shim_rows_prepare()
     return True
 
 

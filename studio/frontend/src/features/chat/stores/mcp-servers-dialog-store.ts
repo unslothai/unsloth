@@ -3,9 +3,7 @@
 
 import { create } from "zustand";
 
-/** One MCP servers dialog for the chat, opened from either side: the composer pill's menu and the
- *  keyboard shortcut. The pill only exists once MCP is on for the chat, and it ships off, so the
- *  dialog cannot live there or the shortcut would do nothing until the user found the pill. */
+/** Lives outside the composer pill so the keyboard shortcut works before MCP is enabled. */
 interface McpServersDialogState {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -17,3 +15,5 @@ export const useMcpServersDialogStore = create<McpServersDialogState>(
     setOpen: (open) => set({ open }),
   }),
 );
+
+export const useEnabledMcpServersStore = create<{ count: number }>(() => ({ count: 0 }));

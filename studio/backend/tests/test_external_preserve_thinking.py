@@ -63,14 +63,14 @@ def test_other_providers_keep_existing_reasoning_policy(provider):
     assert "reasoning_content" not in result[0]
 
 
-@pytest.mark.parametrize("provider", ["llama_cpp", "custom", "vllm"])
+@pytest.mark.parametrize("provider", ["llama_cpp", "custom", "vllm", "unsloth_studio"])
 @pytest.mark.parametrize("value", [True, False, None])
 def test_tool_transport_reasoning_policy(provider, value):
     client = ExternalProviderClient(
         provider_type = provider, base_url = "http://localhost:8080/v1", api_key = ""
     )
     transport = OAICompatTransport(client, model = "test", preserve_thinking = value)
-    assert transport.preserves_reasoning is (provider in ("llama_cpp", "vllm"))
+    assert transport.preserves_reasoning is (provider in ("llama_cpp", "vllm", "unsloth_studio"))
 
 
 def _sse(delta = None, finish = None) -> bytes:
@@ -80,7 +80,7 @@ def _sse(delta = None, finish = None) -> bytes:
     return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
 
 
-@pytest.mark.parametrize("provider", ["llama_cpp", "vllm", "custom"])
+@pytest.mark.parametrize("provider", ["llama_cpp", "vllm", "deepseek", "custom"])
 @pytest.mark.parametrize("preserve", [True, False, None])
 def test_tool_round_thinking_reaches_the_next_request(monkeypatch, provider, preserve):
     call = {

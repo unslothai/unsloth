@@ -89,7 +89,6 @@ const DOCX_ATTRIBUTES = new Set(["href", "src", "alt", "id", "colspan", "rowspan
 const MAX_DOCX_PARAGRAPHS = 20_000;
 const MAX_DOCX_ELEMENTS = 50_000;
 const MAX_DOCX_PIXELS = 128 * 1024 * 1024;
-// A card shows only the opening of a document.
 const THUMBNAIL_DOCX_PARAGRAPHS = 60;
 const THUMBNAIL_DOCX_ELEMENTS = 2_000;
 const THUMBNAIL_SHEET_LIMITS: SheetLimits = { sheets: 1, rows: 60, columns: 30, extraNames: 8 };
@@ -347,7 +346,7 @@ function SheetView({
           {tabs &&
             sheets.map((item, index) => {
               const className = cn(
-                "shrink-0 rounded-md px-3 py-1 text-ui-13 transition-colors hover:bg-muted",
+                "shrink-0 rounded-full px-3 py-1 text-ui-13 transition-colors hover:bg-muted",
                 index === active ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
               );
               return thumbnail ? (
@@ -411,13 +410,23 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   );
 }
 
-function SlideTable({ rows, caption, widthPt }: { rows: string[][]; caption?: string; widthPt: number }) {
+function SlideTable({
+  rows,
+  headerRows = [0],
+  caption,
+  widthPt,
+}: {
+  rows: string[][];
+  headerRows?: number[];
+  caption?: string;
+  widthPt: number;
+}) {
   return (
     <table className="size-full table-fixed border-collapse" style={{ fontSize: `${(14 / widthPt) * 100}cqw` }}>
       {caption && <caption className="pb-[0.4em] text-left font-semibold">{caption}</caption>}
       <tbody>
         {rows.map((row, r) => (
-          <tr key={r} className={cn(r === 0 && "font-semibold")}>
+          <tr key={r} className={cn(headerRows.includes(r) && "font-semibold")}>
             {row.map((cell, c) => (
               <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap">
                 {cell}
@@ -475,7 +484,7 @@ const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide
               {box.image ? (
                 <SlideImage image={box.image} crop={box.crop} />
               ) : box.table ? (
-                <SlideTable rows={box.table} caption={box.caption} widthPt={deck.widthPt} />
+                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} widthPt={deck.widthPt} />
               ) : (
                 <SlideText box={box} widthPt={deck.widthPt} />
               )}

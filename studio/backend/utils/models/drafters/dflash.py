@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+from utils.gguf_names import DFLASH_SIDECAR_DIR
 from utils.models.gguf_metadata import read_gguf_architecture
 from utils.models.drafters.common import (
+    is_qwen4_dflash_target,
     _drafter_launch_path,
     _drafter_matches_weight,
     _drafter_names_other_weight,
@@ -27,12 +29,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_dflash_architecture(path: str) -> bool:
-    """Whether a GGUF really is a DFlash sidecar, decided by its header.
-
-    ``dflash-`` is a filename convention an ordinary weight can satisfy, by accident or otherwise, and llama-server only discovers that at startup: it refuses the file as ``--model-draft`` and the load falls back to no speculation, after the bytes were already fetched. A DFlash sidecar declares ``general.architecture = dflash``, which no real weight does, so that is what settles it.
-
-    Kept here, beside the naming rules, because the local scan (detect_dflash_file) and the download / cache reuse in llama_cpp all have to apply it: a remote path that trusted the prefix alone would download gigabytes the launch then cannot use.
-    """
+    """Decided by header general.architecture = dflash, which no real weight declares; a dflash- filename can name a real weight, so downloads trust only the header."""
     return (read_gguf_architecture(str(path)) or "").lower() == "dflash"
 
 
@@ -40,23 +37,16 @@ def detect_dflash_file(
     path: str,
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    qwen4: Optional[bool] = None,
 ) -> Optional[str]:
-    """Find a DFlash sidecar for a local GGUF model.
-
-    Two things differ from detect_dspark_file, both forced by how DFlash is published. Root level only: ``dspark/`` is always a publisher's companion folder so that scan is safe, while ``dflash/`` is a family name a user picks for real weights (the reason llama_cpp._DRAFTER_DIR_KINDS leaves it out), so reaching into it would launch a weight copy as --model-draft. And no filename pairing: the published sidecar is ``dflash-kquant.gguf``, which names no model family at all, so _drafter_matches_weight would reject the one file this exists to find. The header is checked instead, since a DFlash sidecar declares ``general.architecture = dflash`` which no real weight does, and that also settles the adversarial case, a model merely CALLED DFlash (``Qwen3.6-35B-A3B-DFlash-Q4_K_M.gguf``) reporting its own architecture.
-
-    A sidecar that does name a family (``dflash-Qwen3.6-27B-BF16.gguf``, the scheme ggml-org uses) still wins over an unnamed one for the weight it matches, so a multi-model folder attaches the specific sidecar first.
-
-    ``accept`` filters candidates in preference order, so a caller with extra rules (a native lease) keeps scanning instead of treating the first rejection as no sidecar at all.
-    """
-
-    # Imported per call: model_config imports this module.
+    """Root level, or directly under MTP/ for a Qwen4 target (root first; qwen4=None decides by path / search_root name), not dflash/ (a family name for real weights); header checked, since dflash-kquant.gguf names no family; a family-named sidecar ranks first."""
     from utils.models.model_config import _local_gguf_load_path
 
-    def _rank(candidate: Path) -> tuple[int, int, int, int, str]:
-        # A sidecar naming THIS weight's family first, then any unpaired one, then precision, then total size so a split copy cannot outrank a smaller single file, then name for a stable order.
+    def _rank(candidate: Path) -> tuple[int, int, int, int, int, str]:
+        # Root before MTP/, then a sidecar naming THIS weight's family, then any unpaired one, then precision, then total size so a split copy cannot outrank a smaller single file, then name for a stable order.
         paired = _drafter_matches_weight(candidate.name, weight_name, kind = "dflash")
         return (
+            1 if candidate in in_mtp_dir else 0,
             0 if paired else 1,
             _drafter_stem_rank(candidate.name, kind = "dflash") if paired else 0,
             dflash_precision_rank(candidate.name),
@@ -66,14 +56,16 @@ def detect_dflash_file(
 
     p = Path(path)
     weight_name = p.name if p.suffix.lower() == ".gguf" else None
+    if qwen4 is None:
+        qwen4 = is_qwen4_dflash_target(str(path), search_root)
     start_dir = p.parent if p.is_file() else p
-    # Not assets/: the published sidecar names no family, so in Hermes' shared pool it
-    # could not be told apart from another download's, and Hermes stages no DFlash.
+    # Not assets/: the sidecar names no family, so it is ambiguous in Hermes' shared pool.
     dirs = [start_dir]
     if search_root is not None:
         dirs.append(Path(search_root))
 
     candidates: list[Path] = []
+    in_mtp_dir: set[Path] = set()
     other_weights: list[str] = []
     seen: set[Path] = set()
     # dict.fromkeys: search_root is the weight's own parent for a flat layout, and scanning it twice doubles the directory reads for nothing.
@@ -82,7 +74,18 @@ def detect_dflash_file(
             entries = list(root.iterdir())
         except OSError:
             continue
-        for candidate in entries:
+        # One level of MTP/ too, Qwen4 only for now: Qwen4 repos ship MTP/dflash-<model>-Q8_0.gguf beside the MTP drafters.
+        nested: list[Path] = []
+        for entry in entries if qwen4 else ():
+            if entry.name.lower() == DFLASH_SIDECAR_DIR:
+                try:
+                    if entry.is_dir():
+                        nested.extend(
+                            p for p in entry.iterdir() if p.name.lower().startswith("dflash-")
+                        )
+                except OSError:
+                    continue
+        for candidate in [*entries, *nested]:
             lower = candidate.name.lower()
             if not lower.endswith(".gguf"):
                 continue
@@ -104,6 +107,8 @@ def detect_dflash_file(
                 continue
             seen.add(resolved)
             candidates.append(launch)
+            if candidate in nested:
+                in_mtp_dir.add(launch)
 
     # A sidecar naming a NEIGHBOUR weight's family is that neighbour's drafter: ranking alone floated the foreign one to the top, so loading model B beside dflash-model-A-Q8_0.gguf and dflash-kquant.gguf launched model A's drafter for model B, and both carry a real dflash header so the architecture check cannot catch it. _drafter_names_other_weight decides against the weights actually present and is shared with the remote paths through dflash_repo_preference_key.
     if weight_name is not None and other_weights:

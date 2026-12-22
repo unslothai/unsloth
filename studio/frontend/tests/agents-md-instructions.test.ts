@@ -93,6 +93,75 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
-  assert.match(recount, /resolveAgentsMd\(projectId\)/);
-  assert.match(recount, /composeChatInstructions\(/);
+  assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true, clock \}\)/);
+  const helper = ADAPTER.slice(ADAPTER.indexOf("async function instructionParts("));
+  assert.match(helper, /opts\?\.agentsMd \? resolveAgentsMd\(projectId\) : undefined/);
+  assert.match(
+    helper,
+    /globalSystemPrompt: opts\?\.agentsMd\s*\? resolveGlobalSystemPrompt\(opts\.clock \?\? systemPromptClock\(threadId\)\)\s*: "",\s*\};/,
+  );
+});
+
+test("a character chat in a project keeps the project's instructions and AGENTS.md, on the send and the recount", () => {
+  assert.match(
+    ADAPTER,
+    /characterRun\s*\? await withProjectInstructions\(resolvedThreadId, characterRun\.system, readThreadRecord, \{\s*agentsMd: true,\s*\}\)/,
+  );
+  assert.match(
+    ADAPTER,
+    /characterRun\s*\? await withProjectInstructions\(threadId, characterRun\.system, undefined, \{ agentsMd: true \}\)/,
+  );
+  assert.doesNotMatch(ADAPTER, /characterRun\s*\? characterRun\.system/);
+});
+
+test("the global system prompt sits between project instructions and the chat's own prompt", () => {
+  for (const globalSystemPrompt of [undefined, "", " \n\t"]) {
+    assert.equal(
+      composeChatInstructions({
+        projectInstructions: "Use pnpm.",
+        globalSystemPrompt,
+        systemPrompt: "You are helpful.",
+      }),
+      legacyCompose("Use pnpm.", "You are helpful."),
+    );
+  }
+  assert.equal(
+    composeChatInstructions({
+      agentsMd: { text: "Be brief." },
+      projectInstructions: "Use pnpm.",
+      globalSystemPrompt: "  Answer in English. ",
+      systemPrompt: "You are helpful.",
+    }),
+    [
+      "<agents_md>\nBe brief.\n</agents_md>",
+      "<project_instructions>\nUse pnpm.\n</project_instructions>",
+      "Answer in English.",
+      "You are helpful.",
+    ].join("\n\n"),
+  );
+});
+
+test("the global system prompt reaches the model and the recount, not copies or exports", () => {
+  const resolve = ADAPTER.slice(
+    ADAPTER.indexOf("export async function resolveChatInstructions"),
+    ADAPTER.indexOf("const composerProjectByPendingThread"),
+  );
+  // The global prompt resolves at the clock the chat's own prompt used.
+  assert.match(resolve, /withProjectInstructions\(threadId, safeSystemPrompt, readThreadRecord, \{ \.\.\.opts, clock \}\)/);
+  assert.match(
+    resolve,
+    /globalSystemPrompt: opts\?\.agentsMd\s*\? resolveGlobalSystemPrompt\(opts\.clock \?\? systemPromptClock\(threadId\)\)\s*: ""/,
+  );
+  const recount = ADAPTER.slice(
+    ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
+    ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
+  );
+  // The recount goes through withProjectInstructions, which adds the global prompt for agentsMd.
+  assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true, clock \}\)/);
+  const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
+  const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));
+  assert.match(save, /setGlobalSystemPrompt\(value\);/);
+  assert.match(save, /void refreshContextUsage\(\{ invalidate: true \}\);/);
+  assert.match(section, /onClick=\{\(\) => save\(\{ systemPrompt: text, systemVariables \}\)\}/);
+  assert.match(section, /onSave=\{save\}/);
 });

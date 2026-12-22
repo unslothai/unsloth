@@ -337,16 +337,15 @@ def test_no_private_api_but_rocm_clang_cl_on_disk_is_gated(tmp_path, monkeypatch
     monkeypatch.setitem(sys.modules, "triton.runtime.build", None)
     monkeypatch.setattr(_msvc_env, "_rocm_clang_cl_present", lambda: True)
     monkeypatch.setattr(_msvc_env, "_triton_is_triton_windows", lambda: True)
-    # Left real, this asks the runner's own Visual Studio and answers for the wrong machine.
+    # Left real, this queries the runner's own Visual Studio.
     monkeypatch.setattr(_msvc_env, "_triton_include_dirs", lambda: [])
     assert _msvc_env._needs_msvc_headers() is True
     assert _msvc_env.crt_headers_reachable() is False
 
 
 def test_a_split_toolchain_is_judged_over_the_union(tmp_path, monkeypatch):
-    """clang-cl reads INCLUDE as system include paths and Triton passes its dirs as /I, so the
-    compile sees both. Judging each source alone gates a machine whose halves are split across
-    them, which is the false positive that costs a user a working torch.compile."""
+    """clang-cl reads INCLUDE and Triton passes its dirs as /I, so the compile sees both; judging
+    each alone falsely gates a split toolchain, costing torch.compile."""
     monkeypatch.setattr(sys, "platform", "win32")
     vc = tmp_path / "vc"
     vc.mkdir()
@@ -374,10 +373,7 @@ def test_the_union_still_gates_when_neither_half_is_there(tmp_path, monkeypatch)
 
 
 def test_a_compiler_that_actually_works_overrules_the_header_heuristic(tmp_path, monkeypatch):
-    """The heuristic reads directories; clang-cl locates MSVC through its own search and can
-    compile from an -internal-isystem we see no trace of (measured on an R9700 with INCLUDE,
-    VCINSTALLDIR and WindowsSdkDir cleared). So a compile that succeeds has to win, or a
-    working machine loses torch.compile on the strength of a guess."""
+    """A compile that succeeds overrules the header heuristic, or a working machine loses torch.compile."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [str(tmp_path)])
@@ -404,16 +400,12 @@ def test_an_unrunnable_probe_keeps_the_header_verdict(tmp_path, monkeypatch):
 
 
 def test_marker_positive_dirs_are_still_probed(tmp_path, monkeypatch):
-    """stdlib.h and vcruntime.h are entry points, not the whole toolchain: vcruntime.h includes
-    sal.h, which lives in the SDK's `shared` directory rather than beside either marker, so a
-    mismatched SDK can carry both markers and still fail to compile. The markers must not
-    short-circuit the compiler."""
+    """Marker headers do not prove the toolchain: vcruntime.h needs sal.h from the SDK, so still compile."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     dirs = _sdk_dirs(tmp_path, with_toolset = True)
     _fake_triton(monkeypatch, dirs)
     monkeypatch.setattr(_msvc_env, "_compiles_a_trivial_translation_unit", lambda cc, d: False)
-    # The heuristic would say yes; the compiler says no, and the compiler wins.
     assert _msvc_env._headers_complete(dirs) is True
     assert _msvc_env.crt_headers_reachable() is False
 
@@ -429,10 +421,7 @@ def test_marker_positive_dirs_survive_an_unrunnable_probe(tmp_path, monkeypatch)
 
 
 def test_the_probe_really_compiles_and_really_reports_failure(tmp_path):
-    """The probe itself, against a real compiler on whatever platform runs this. cc accepts the
-    MSVC-style flags clang and clang-cl do; if none is installed the probe must say None, never
-    guess. Left as a live check because a probe that silently stopped compiling would report
-    False on every host and disable torch.compile everywhere."""
+    """Live check: a probe that stopped compiling would say False everywhere and disable torch.compile."""
     import shutil
 
     cc = shutil.which("clang-cl") or shutil.which("clang") or shutil.which("cc")
@@ -440,8 +429,6 @@ def test_the_probe_really_compiles_and_really_reports_failure(tmp_path):
         assert _msvc_env._compiles_a_trivial_translation_unit("no-such-compiler", []) is None
         return
     flag_style_ok = _msvc_env._compiles_a_trivial_translation_unit(cc, [])
-    # A cc that rejects /Zs answers False rather than crashing, which is the contract that
-    # matters here; on a real clang-cl it answers True.
     assert flag_style_ok in (True, False)
     assert _msvc_env._compiles_a_trivial_translation_unit("no-such-compiler", []) is None
 
@@ -498,10 +485,9 @@ def test_gate_survives_a_probe_that_raises(monkeypatch):
 
 def _gate(monkeypatch, *, triton_importable, headers_ok):
     monkeypatch.setattr(sys, "platform", "win32")
-    # setenv first: delenv(raising = False) records nothing when absent, so the gate's write leaks.
+    # setenv first: delenv(raising=False) records nothing when absent, so the gate's write leaks.
     monkeypatch.setenv("TORCHDYNAMO_DISABLE", "")
     monkeypatch.delenv("TORCHDYNAMO_DISABLE")
-    # A None entry in sys.modules makes `import triton` raise ImportError.
     monkeypatch.setitem(
         sys.modules, "triton", types.ModuleType("triton") if triton_importable else None
     )
@@ -579,6 +565,14 @@ def _no_headers(monkeypatch, tcc, builds):
 def test_clang_cl_without_headers_switches_to_bundled_tinycc(monkeypatch):
     # #9897: Windows ROCm without Visual Studio. TinyCC built hip_utils.c and every kernel launcher on gfx1151.
     _no_headers(monkeypatch, r"C:\py\triton\runtime\tcc\tcc.exe", builds = True)
+    assert _msvc_env.crt_headers_reachable() is True
+    assert os.environ["CC"] == r"C:\py\triton\runtime\tcc\tcc.exe"
+
+
+def test_a_tinycc_switch_before_the_header_probe_is_reported(monkeypatch):
+    _no_headers(monkeypatch, r"C:\py\triton\runtime\tcc\tcc.exe", builds = True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_msvc_env, "_triton_picks_a_compiler", lambda: False)
     assert _msvc_env.crt_headers_reachable() is True
     assert os.environ["CC"] == r"C:\py\triton\runtime\tcc\tcc.exe"
 
@@ -694,3 +688,84 @@ def test_gate_does_not_preload_torch_on_a_cuda_or_cpu_build(monkeypatch):
 
 def test_gate_survives_the_torch_preload_raising(monkeypatch):
     assert _gate_imports(monkeypatch, rocm = True, torch_raises = True) == ["torch", "triton"]
+
+
+def _fake_triton_cc(monkeypatch, tmp_path, get_cc, *, tcc_beside_build):
+    import sysconfig
+
+    runtime_dir = tmp_path / "user_site" / "triton" / "runtime"
+    (runtime_dir / "tcc").mkdir(parents = True)
+    tcc = runtime_dir / "tcc" / "tcc.exe"
+    if tcc_beside_build:
+        tcc.write_bytes(b"")
+    pkg = types.ModuleType("triton")
+    runtime = types.ModuleType("triton.runtime")
+    build = types.ModuleType("triton.runtime.build")
+    build.__file__ = str(runtime_dir / "build.py")
+    build.get_cc = get_cc
+    build.is_msvc = lambda c: os.path.basename(c).lower() in ("cl", "cl.exe")
+    build.is_clang_cl = lambda c: os.path.basename(c).lower() in ("clang-cl", "clang-cl.exe")
+    runtime.build = build
+    pkg.runtime = runtime
+    monkeypatch.setitem(sys.modules, "triton", pkg)
+    monkeypatch.setitem(sys.modules, "triton.runtime", runtime)
+    monkeypatch.setitem(sys.modules, "triton.runtime.build", build)
+    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path / "venv_platlib"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, raising = False)
+    monkeypatch.delenv("CC", raising = False)
+    monkeypatch.delenv("VCToolsVersion", raising = False)
+    monkeypatch.setattr(_msvc_env, "_triton_driver_builds", lambda: True)
+    return str(tcc)
+
+
+def _stock_get_cc(tcc_in_platlib):
+    def get_cc():
+        if os.environ.get("CC"):
+            return os.environ["CC"]
+        if os.environ.get("VCINSTALLDIR"):
+            from pathlib import Path
+            Path(os.environ["VCINSTALLDIR"]) / os.environ.get("VCToolsVersion")
+        if tcc_in_platlib:
+            return tcc_in_platlib
+        raise RuntimeError("Failed to find C compiler. Please specify via CC environment variable.")
+
+    return get_cc
+
+
+def test_a_stray_vcinstalldir_is_cleared_before_triton_picks_its_compiler(tmp_path, monkeypatch):
+    tcc = str(tmp_path / "platlib_tcc.exe")
+    _fake_triton_cc(monkeypatch, tmp_path, _stock_get_cc(tcc), tcc_beside_build = False)
+    monkeypatch.setenv("VCINSTALLDIR", "C:\\stale\\VC\\")
+    assert _msvc_env.crt_headers_reachable() is True
+    assert "VCINSTALLDIR" not in os.environ
+    assert _msvc_env._triton_cc() == tcc
+    assert "CC" not in os.environ
+
+    monkeypatch.setenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, "0")
+    monkeypatch.setenv("VCINSTALLDIR", "C:\\stale\\VC\\")
+    _msvc_env.crt_headers_reachable()
+    assert os.environ["VCINSTALLDIR"] == "C:\\stale\\VC\\"
+    with pytest.raises(TypeError):
+        _msvc_env._triton_cc()
+
+
+def test_triton_outside_platlib_builds_with_the_tinycc_beside_it(tmp_path, monkeypatch):
+    tcc = _fake_triton_cc(monkeypatch, tmp_path, _stock_get_cc(None), tcc_beside_build = True)
+    monkeypatch.delenv("VCINSTALLDIR", raising = False)
+    assert _msvc_env._bundled_tcc() == tcc
+    assert _msvc_env.crt_headers_reachable() is True
+    assert os.environ.get("CC") == tcc
+
+    monkeypatch.delenv("CC")
+    monkeypatch.setenv(_msvc_env.TRITON_TOOLCHAIN_FIX_ENV, "0")
+    assert _msvc_env._bundled_tcc() is None
+    assert "CC" not in os.environ
+
+
+def test_an_explicit_cc_survives_the_toolchain_fix(tmp_path, monkeypatch):
+    _fake_triton_cc(monkeypatch, tmp_path, _stock_get_cc(None), tcc_beside_build = True)
+    monkeypatch.setenv("CC", "C:\\mine\\clang.exe")
+    monkeypatch.delenv("VCINSTALLDIR", raising = False)
+    _msvc_env.crt_headers_reachable()
+    assert os.environ["CC"] == "C:\\mine\\clang.exe"

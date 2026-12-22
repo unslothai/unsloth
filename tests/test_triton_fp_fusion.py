@@ -14,6 +14,8 @@ import sys
 import pytest
 
 KERNELS = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "kernels"
+# Optimizers launch Triton too; their stochastic rounding kernels state False on purpose.
+OPTIMIZERS = KERNELS.parent / "optimizers"
 
 # Subscript calls that are not launches, or forward options already carrying enable_fp_fusion.
 _NOT_LAUNCHES = {
@@ -22,20 +24,28 @@ _NOT_LAUNCHES = {
         "compiled",
         "call",
     },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
+    "adam8bit_blockwise.py": {
+        "compiled"
+    },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
     "utils.py": {"plan"},
     "nf4.py": {"kernel"},
     "triton_launch.py": {"kernel"},
     "layernorm.py": {"kernel"},
     "rms_layernorm.py": {"wrap(kernel)"},
+    "large_head_attention.py": {"kernel", "kernel.fn"},
 }
 # Launch helpers forwarding options to the excluded sites above: each call is checked instead.
-_LAUNCH_HELPERS = {"layernorm.py": "_launch", "rms_layernorm.py": "_launch"}
+_LAUNCH_HELPERS = {
+    "layernorm.py": "_launch",
+    "rms_layernorm.py": "_launch",
+    "large_head_attention.py": "_launch",
+}
 
 
 def _launch_sites():
-    for path in sorted(KERNELS.rglob("*.py")):
-        rel = path.relative_to(KERNELS)
-        if rel.parts[0] == "moe" and rel.parts[1] in ("tests", "benchmark"):
+    for path in sorted(KERNELS.rglob("*.py")) + sorted(OPTIMIZERS.rglob("*.py")):
+        rel = path.relative_to(KERNELS.parent)
+        if rel.parts[:2] == ("kernels", "moe") and rel.parts[2] in ("tests", "benchmark"):
             continue
         src = path.read_text(encoding = "utf-8")
         if "triton" not in src:
@@ -49,17 +59,63 @@ def _launch_sites():
             ):
                 yield f"{rel}:{node.lineno}:{helper}", node
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript):
+                # Not launches: `refs[1]()` (a launch always passes arguments) and `table["name"](...)`
+                # (a grid is a tuple or callable, never a string key).
+                key = node.func.slice
+                if (not node.args and not node.keywords) or (
+                    isinstance(key, ast.Constant) and isinstance(key.value, str)
+                ):
+                    continue
                 name = ast.get_source_segment(src, node.func.value)
                 if name in _NOT_LAUNCHES.get(path.name, ()):
                     continue
                 yield f"{rel}:{node.lineno}:{name}", node
 
 
+def _option_dicts(tree):
+    """Names bound to `dict(..., enable_fp_fusion = ...)` or `{"enable_fp_fusion": ...}`, which a launch
+    may spread as `**name`."""
+    names = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+            continue
+        target, value = node.targets[0], node.value
+        if not isinstance(target, ast.Name):
+            continue
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "dict"
+            and any(k.arg == "enable_fp_fusion" for k in value.keywords)
+        ) or (
+            isinstance(value, ast.Dict)
+            and any(
+                isinstance(k, ast.Constant) and k.value == "enable_fp_fusion" for k in value.keys
+            )
+        ):
+            names.add(target.id)
+    return names
+
+
+def _sets_fp_fusion(node, option_dicts):
+    return any(
+        k.arg == "enable_fp_fusion"
+        or (k.arg is None and isinstance(k.value, ast.Name) and k.value.id in option_dicts)
+        for k in node.keywords
+    )
+
+
 def test_every_launch_requests_fp_fusion():
     sites = list(_launch_sites())
     assert len(sites) >= 25, [s for s, _ in sites]
+    option_dicts = {}
+    for site, _ in sites:
+        rel = site.split(":")[0]
+        if rel not in option_dicts:
+            path = KERNELS.parent / rel
+            option_dicts[rel] = _option_dicts(ast.parse(path.read_text(encoding = "utf-8")))
     missing = [
-        site for site, node in sites if not any(k.arg == "enable_fp_fusion" for k in node.keywords)
+        site for site, node in sites if not _sets_fp_fusion(node, option_dicts[site.split(":")[0]])
     ]
     assert not missing, f"Triton launches without enable_fp_fusion: {missing}"
 
@@ -263,7 +319,6 @@ def test_compiled_kernels_keep_fp_fusion(tmp_path, default):
     expected = {
         "rms_layernorm._rms_layernorm_forward",
         "rms_layernorm._rms_layernorm_backward",
-        "rope_embedding._rope_embedding",
         "rope_embedding._rope_embedding_QK",
         "cross_entropy_loss._cross_entropy_forward",
         "cross_entropy_loss._chunked_cross_entropy_forward",
@@ -293,8 +348,27 @@ def test_compiled_kernels_keep_fp_fusion(tmp_path, default):
     if not result["hip"]:
         # Contraction really happened: fma.rn in PTX.
         for name in (
-            "rope_embedding._rope_embedding",
+            "rope_embedding._rope_embedding_QK",
             "geglu._exact_forward_kernel",
             "swiglu._DWf_DW_dfg_kernel",
         ):
             assert all(fma for _, fma in meta[name]), (name, meta[name])
+
+
+def test_a_spread_option_dict_counts_only_when_it_sets_fp_fusion():
+    tree = ast.parse(
+        "common = dict(num_warps = 4, enable_fp_fusion = False)\n"
+        "plain = dict(num_warps = 4)\n"
+        "literal = {'enable_fp_fusion': True}\n"
+        "k[grid](x, **common)\n"
+        "k[grid](x, **plain)\n"
+        "k[grid](x, **literal)\n"
+        "k[grid](x, **unknown)\n"
+    )
+    dicts = _option_dicts(tree)
+    assert dicts == {"common", "literal"}
+    launches = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Subscript)
+    ]
+    launches.sort(key = lambda n: n.lineno)
+    assert [_sets_fp_fusion(n, dicts) for n in launches] == [True, False, True, False]

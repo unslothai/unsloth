@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -56,9 +57,8 @@ def _studio_env(
     src_link: bool = False,
     restart_exit: int = 0,
 ) -> dict:
-    """A Studio home whose venv python is the real interpreter over a fake `studio`
-    package, so the script's own import and frontend checks run for real. pip,
-    supervisorctl, git and the bundled npm are recording stubs."""
+    """Builds a Studio home whose venv runs the real interpreter over a fake studio package so
+    import and frontend checks run; pip, supervisorctl, git and npm are recording stubs."""
     home = tmp_path / "studio"
     site = tmp_path / "site"
     (site / "studio" / "backend").mkdir(parents = True)
@@ -143,7 +143,13 @@ def _studio_env(
         "esac\nexit 0\n",
     )
     env = dict(os.environ)
-    env["PATH"] = f"{bin_dir}{os.pathsep}" + env["PATH"]
+    # never an installed unsloth-llama-update (the image has one); tests stub it in bin_dir
+    ambient = [
+        d
+        for d in env["PATH"].split(os.pathsep)
+        if d and not os.access(os.path.join(d, "unsloth-llama-update"), os.X_OK)
+    ]
+    env["PATH"] = os.pathsep.join([str(bin_dir), *ambient])
     env["UNSLOTH_STUDIO_HOME"] = str(home)
     env["UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT"] = "0"
     env["STUB_LOG"] = str(tmp_path / "calls.log")
@@ -208,9 +214,8 @@ def test_studio_update_restarts_a_studio_that_is_not_running(tmp_path: Path, sta
 
 
 def test_studio_update_fails_when_supervisor_cannot_restart_studio(tmp_path: Path):
-    """A restart that fails used to leave the new install in place with Studio down and
-    the previous tree already deleted. The previous tree is kept until the service is
-    up, so a failed restart puts it back and starts that."""
+    """The previous tree is kept until the service is up, so a failed restart puts it back and
+    starts that tree again instead of leaving Studio down."""
     env = _studio_env(tmp_path, restart_exit = 1)
     res = _run(STUDIO_UPDATE, ["--ref", "main"], env)
     home = Path(env["UNSLOTH_STUDIO_HOME"])
@@ -360,9 +365,8 @@ def test_studio_update_rollback_keeps_the_editable_uri_pip_recorded(tmp_path: Pa
 
 
 def test_studio_update_ref_restores_the_tree_when_interrupted_after_the_swap(tmp_path: Path):
-    """Ctrl-C or `docker stop` between the swap and the checks left the half-installed
-    tree in place and the previous one beside it as .src-prev.*, which the next
-    container start links into the Studio home."""
+    """An interrupt (Ctrl-C or docker stop) between the swap and the checks left the half-installed
+    tree and the old one as .src-prev entries, which the next start links into the Studio home."""
     env = _studio_env(tmp_path)
     env["STUB_PIP_INTERRUPT"] = "1"
     res = _run(STUDIO_UPDATE, ["--ref", "main", "--no-restart"], env)
@@ -392,9 +396,8 @@ def test_studio_update_release_restores_the_pins_when_interrupted_during_pip(tmp
 def test_studio_update_restores_once_and_leaves_no_temp_files_when_signalled_mid_restore(
     tmp_path: Path,
 ):
-    """After a failed tree check the script restores explicitly, then exits; the exit
-    trap must not restore a second time, and a signal during the restore must not skip
-    the temp-file cleanup."""
+    """After a failed tree check the script restores explicitly, so the exit trap must not restore a
+    second time and a signal mid-restore must not skip temp-file cleanup."""
     env = _studio_env(tmp_path, dist_ok = False)
     env["STUB_PIP_INTERRUPT_RESTORE"] = "1"
     tmpd = tmp_path / "tmpd"
@@ -509,9 +512,8 @@ def test_studio_update_puts_the_install_back_when_pip_itself_fails(tmp_path: Pat
 
 
 def test_a_signal_during_the_health_wait_puts_the_service_back_too(tmp_path: Path):
-    """Ctrl-C while waiting for /api/health: the service is already running the new
-    code, so restoring the files alone would leave it serving a mix of versions.
-    The cleanup restarts it on the restored install, as back_out does."""
+    """A Ctrl-C while waiting for /api/health must restart the service on the restored install, as
+    back_out does, since restoring files alone leaves a mix of versions."""
     env = _studio_env(tmp_path)
     env["UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT"] = "30"
     _stub(
@@ -615,9 +617,8 @@ def test_studio_update_health_wait_zero_commits_once_the_restart_command_succeed
 
 
 def test_studio_update_clears_leftovers_of_a_killed_run_before_it_starts(tmp_path: Path):
-    """`docker stop` ends in SIGKILL, so no trap ran: a previous tree can sit beside src
-    with a pid-derived name that a later run could reuse (mv would nest into it) and a
-    staging tree can sit there with its node_modules."""
+    """SIGKILL from docker stop runs no trap, so leftover previous and staging trees can sit beside
+    src; a pid-derived name could be reused and mv would nest into it."""
     env = _studio_env(tmp_path)
     home = Path(env["UNSLOTH_STUDIO_HOME"])
     (home / ".src-prev.4242" / "junk").mkdir(parents = True)
@@ -660,9 +661,8 @@ def test_studio_update_puts_back_a_previous_tree_a_killed_run_never_committed(tm
 
 
 def test_studio_update_reads_the_install_record_from_the_venv_not_the_cwd(tmp_path: Path):
-    """`python -` searches the caller's cwd first, so a checkout there with its own
-    dist-info would answer for the venv's installed unsloth and a rollback would
-    reinstall the wrong thing."""
+    """python - searches the current directory first, so a checkout there with its own dist-info
+    would answer for the venv's unsloth and a rollback would reinstall the wrong thing."""
     env = _studio_env(tmp_path, import_ok = False)
     site = tmp_path / "site"
     info = site / "unsloth-2026.9.4.dist-info"  # seeded by _studio_env
@@ -684,9 +684,8 @@ def test_studio_update_reads_the_install_record_from_the_venv_not_the_cwd(tmp_pa
 
 
 def test_studio_update_records_every_packages_target_for_the_rollback(tmp_path: Path):
-    """--packages can name more than unsloth and unsloth_zoo; a restore that put only
-    those two back would leave the extra target upgraded, or newly installed, while
-    reporting the previous install is back."""
+    """--packages can name targets beyond unsloth and unsloth_zoo; the rollback must record all of
+    them, or an extra target stays upgraded while the restore reports success."""
     env = _studio_env(tmp_path, import_ok = False)
     site = tmp_path / "site"
     info = site / "bar-1.0.dist-info"
@@ -715,9 +714,8 @@ def test_studio_update_with_deps_stops_when_the_dependency_snapshot_fails(tmp_pa
 
 
 def test_studio_update_finishes_the_package_restore_a_killed_run_left(tmp_path: Path):
-    """SIGKILL after pip had replaced the packages but before the commit: the record
-    kept beside the tree says what to put back, and the next run does that before it
-    records anything as the previous install."""
+    """SIGKILL after pip replaced packages but before the commit leaves a rollback record beside the
+    tree; the next run finishes that restore before recording a new previous install."""
     env = _studio_env(tmp_path)
     home = Path(env["UNSLOTH_STUDIO_HOME"])
     (home / ".src-update.rollback").write_text("-e file:///opt/prev-src\n# absent: foo\n")
@@ -758,9 +756,8 @@ def test_studio_update_recovery_puts_the_service_on_the_restored_install(
 
 
 def test_studio_update_with_deps_rollback_fails_when_pip_cannot_list_packages(tmp_path: Path):
-    """The list of what the update pulled in comes from a second `pip freeze`; when
-    that fails, nothing would be removed, so the restore is reported as unfinished
-    and the record stays."""
+    """The packages the update pulled in come from a second pip freeze; if that fails nothing can be
+    removed, so the restore is reported unfinished and the record stays."""
     env = _studio_env(tmp_path, import_ok = False)
     env["STUB_FREEZE_EXIT_AFTER"] = "1"
     res = _run(STUDIO_UPDATE, ["--with-deps", "--no-restart"], env)
@@ -774,9 +771,8 @@ def test_studio_update_with_deps_rollback_fails_when_pip_cannot_list_packages(tm
 
 
 def test_recover_finishes_a_killed_update_and_does_nothing_else(tmp_path: Path):
-    """The container start runs --recover before supervisord starts Studio: a previous
-    tree beside src goes back over the unverified one, the recorded packages are
-    reinstalled, and no update is attempted."""
+    """The container start runs --recover before supervisord starts Studio: a previous tree goes
+    back over the unverified src, recorded packages are reinstalled, and no update runs."""
     env = _studio_env(tmp_path)
     home = Path(env["UNSLOTH_STUDIO_HOME"])
     (home / "src" / "OLD_TREE").unlink()
@@ -829,9 +825,8 @@ def test_studio_update_keeps_the_lock_file(tmp_path: Path):
 
 
 def test_studio_update_treats_a_previous_tree_without_a_record_as_scratch(tmp_path: Path):
-    """The record is unlinked before the previous tree is deleted, so a previous tree
-    with no record is a committed update that was killed mid-delete, and src is the
-    tree that passed the health check."""
+    """The record is unlinked before the previous tree is deleted, so a previous tree without a
+    record is scratch from a committed update killed mid-delete; src is the healthy tree."""
     env = _studio_env(tmp_path)
     home = Path(env["UNSLOTH_STUDIO_HOME"])
     (home / ".src-prev.abc123" / "studio").mkdir(parents = True)
@@ -918,6 +913,69 @@ def test_studio_update_help_prints_only_the_header(tmp_path: Path):
     assert "UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT" in res.stdout
 
 
+def _stub_llama_updater(env, exit_code: int = 0) -> None:
+    """A recording unsloth-llama-update on the updater's PATH."""
+    _stub(
+        Path(env["PATH"].split(os.pathsep)[0]),
+        "unsloth-llama-update",
+        f'echo "STUB-LLAMA-UPDATE $*" >> "$STUB_LOG"\nexit {exit_code}\n',
+    )
+
+
+def test_studio_update_updates_llama_cpp_before_studio(tmp_path: Path):
+    """So the restart starts Studio on the new build."""
+    env = _studio_env(tmp_path)
+    _stub_llama_updater(env)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    calls = _calls(env).splitlines()
+    first_install = next(i for i, line in enumerate(calls) if " install " in line)
+    assert calls.index("STUB-LLAMA-UPDATE --if-newer") < first_install, calls
+
+
+def test_studio_update_goes_on_when_the_llama_update_fails(tmp_path: Path):
+    env = _studio_env(tmp_path)
+    _stub_llama_updater(env, exit_code = 1)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "STUB-SUPERVISORCTL restart studio" in _calls(env)
+    assert "retry with: docker exec <container> unsloth-llama-update" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "args, setup, ok",
+    [
+        (["--no-llama"], {}, True),
+        (["--recover"], {}, True),
+        # runs that end in "nothing was changed" must not have moved llama.cpp either
+        (["--with-deps"], {"STUB_FREEZE_EXIT": "1"}, False),
+        (["--ref", "main"], {"npm_build_ok": False}, False),
+    ],
+)
+def test_studio_update_skips_the_llama_update(tmp_path: Path, args, setup, ok):
+    setup = dict(setup)
+    env = _studio_env(tmp_path, npm_build_ok = setup.pop("npm_build_ok", True))
+    env.update(setup)
+    _stub_llama_updater(env)
+    res = _run(STUDIO_UPDATE, args, env)
+    assert (res.returncode == 0) == ok, res.stderr + res.stdout
+    if not ok:
+        assert "nothing was changed" in res.stderr, res.stderr
+    assert "STUB-LLAMA-UPDATE" not in _calls(env)
+
+
+def test_studio_update_without_the_helper_never_runs_an_installed_one(tmp_path: Path, monkeypatch):
+    """The image has a real unsloth-llama-update on PATH; the fixture keeps the tests off it."""
+    ambient = tmp_path / "ambient"
+    _stub(ambient, "unsloth-llama-update", 'echo AMBIENT >> "$STUB_LOG"\n')
+    monkeypatch.setenv("PATH", f"{ambient}{os.pathsep}{os.environ['PATH']}")
+    env = _studio_env(tmp_path)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "no unsloth-llama-update here" in res.stdout
+    assert "AMBIENT" not in _calls(env)
+
+
 def _llama_env(
     tmp_path: Path,
     *,
@@ -997,6 +1055,48 @@ def test_llama_check_does_not_claim_up_to_date_when_it_could_not_look(tmp_path: 
     )
     assert res.returncode != 0, "an unperformed check must not exit 0"
     assert "UNKNOWN" in res.stdout + res.stderr
+
+
+def _if_newer(tmp_path: Path, installed: str, latest):
+    """--if-newer over an install at `installed`, against a feed whose latest is `latest`
+    (None: unreachable). Returns the run and the release installed afterwards."""
+    install = tmp_path / "llama.cpp"
+    install.mkdir()
+    (install / "UNSLOTH_PREBUILT_INFO.json").write_text(json.dumps({"release_tag": installed}))
+    resolve = f"    return {latest!r}\n" if latest else "    raise RuntimeError('offline')\n"
+    fetcher = tmp_path / "fetch_llama_prebuilt.py"
+    fetcher.write_text(
+        "import json, os, sys\n"
+        f"def resolve_latest_tag(repo):\n{resolve}"
+        "if __name__ == '__main__':\n"
+        "    os.makedirs(sys.argv[3])\n"
+        "    info = os.path.join(sys.argv[3], 'UNSLOTH_PREBUILT_INFO.json')\n"
+        "    json.dump({'release_tag': sys.argv[1]}, open(info, 'w'))\n"
+    )
+    env = dict(os.environ)
+    env["UNSLOTH_LLAMA_CPP_PATH"] = str(install)
+    env["UNSLOTH_LLAMA_FETCHER"] = str(fetcher)
+    res = _run(LLAMA_UPDATE, ["--if-newer"], env)
+    return res, json.loads((install / "UNSLOTH_PREBUILT_INFO.json").read_text())["release_tag"]
+
+
+def test_llama_if_newer_installs_the_release_it_compared(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12858-mix-86f7dbf", "b12966-mix-e49c75f")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert tag == "b12966-mix-e49c75f"
+
+
+def test_llama_if_newer_skips_the_download_when_current(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12966-mix-e49c75f", "b12966-mix-e49c75f")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "up to date" in res.stdout and "fetching" not in res.stdout
+    assert tag == "b12966-mix-e49c75f"
+
+
+def test_llama_if_newer_leaves_the_install_when_it_could_not_look(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12858-mix-86f7dbf", None)
+    assert res.returncode == 1
+    assert tag == "b12858-mix-86f7dbf"
 
 
 def _llama_inplace_env(tmp_path: Path, old: list[str], new: list[str]) -> dict:
@@ -1088,6 +1188,63 @@ def test_llama_rollback_keeps_every_old_file_when_the_drain_is_interrupted(tmp_p
         assert name in survivors, f"{name} was lost during an interrupted drain: {survivors}"
 
 
+def _llama_swap_env(tmp_path: Path, *, online: bool = True) -> dict:
+    fetcher = tmp_path / "fetch_llama_prebuilt.py"
+    fetcher.write_text(
+        "import os, sys\n"
+        + ("" if online else "sys.exit('network down')\n")
+        + "os.makedirs(sys.argv[3])\n"
+        "open(os.path.join(sys.argv[3], 'llama-server'), 'w').write('NEW\\n')\n",
+        encoding = "utf-8",
+    )
+    env = dict(os.environ)
+    env["UNSLOTH_LLAMA_CPP_PATH"] = str(tmp_path / "llama.cpp")
+    env["UNSLOTH_LLAMA_FETCHER"] = str(fetcher)
+    return env
+
+
+def _strand_install(tmp_path: Path) -> None:
+    previous = tmp_path / "llama.cpp.old.4242"
+    previous.mkdir()
+    (previous / "llama-server").write_text("OLD\n", encoding = "utf-8")
+    (previous / ".unsloth-studio-owned").touch()
+
+
+def test_llama_update_repairs_an_install_a_killed_run_moved_aside(tmp_path: Path):
+    _strand_install(tmp_path)
+    res = _run(LLAMA_UPDATE, [], _llama_swap_env(tmp_path))
+    assert res.returncode == 0, res.stderr + res.stdout
+    install = tmp_path / "llama.cpp"
+    assert (install / "llama-server").read_text() == "NEW\n"
+    assert (install / ".unsloth-studio-owned").exists()
+    assert not list(tmp_path.glob("llama.cpp.old.*"))
+
+
+def test_llama_update_puts_back_a_moved_aside_install_when_the_fetch_fails(tmp_path: Path):
+    _strand_install(tmp_path)
+    res = _run(LLAMA_UPDATE, [], _llama_swap_env(tmp_path, online = False))
+    assert res.returncode != 0
+    assert (tmp_path / "llama.cpp" / "llama-server").read_text() == "OLD\n"
+    assert not list(tmp_path.glob("llama.cpp.old.*"))
+
+
+def test_llama_update_installs_a_missing_bundle(tmp_path: Path):
+    res = _run(LLAMA_UPDATE, [], _llama_swap_env(tmp_path))
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert (tmp_path / "llama.cpp" / "llama-server").read_text() == "NEW\n"
+    assert not list(tmp_path.glob("llama.cpp.old.*"))
+
+
+def test_llama_update_replaces_a_dangling_install_symlink(tmp_path: Path):
+    (tmp_path / "llama.cpp").symlink_to(tmp_path / "gone")
+    res = _run(LLAMA_UPDATE, [], _llama_swap_env(tmp_path))
+    assert res.returncode == 0, res.stderr + res.stdout
+    install = tmp_path / "llama.cpp"
+    assert not install.is_symlink()
+    assert (install / "llama-server").read_text() == "NEW\n"
+    assert not list(tmp_path.glob("llama.cpp.old.*"))
+
+
 def _fetcher_module():
     """Import the build-time fetcher by path; stdlib-only, with a __main__ guard."""
     import importlib.util
@@ -1113,11 +1270,62 @@ def test_fetcher_normalizes_the_base_build_for_the_marker_tag(release_tag, expec
 
 
 def test_a_failed_studio_update_puts_the_previous_install_back(tmp_path: Path):
-    """Not restarting protected only the code the running process had already
-    imported; the venv on disk stayed replaced, so any lazy import or later restart
-    failed the same way. The update now reinstalls exactly what it started from."""
+    """Not restarting protected only already-imported code while the venv stayed replaced, so lazy
+    imports and later restarts failed; a failed update now reinstalls its starting set."""
     env = _studio_env(tmp_path, import_ok = False)
     res = _run(STUDIO_UPDATE, [], env)
     assert res.returncode != 0, "a broken update must not report success"
     assert "previous install was restored" in res.stdout, res.stdout
     assert "not restarted" in res.stdout, res.stdout
+
+
+def _managed_node(
+    tmp_path: Path,
+    env,
+    installer_exit: int = 0,
+    kept: bool = False,
+) -> None:
+    """The image's managed Node (installer metadata) and a recording installer in the package."""
+    (Path(env["UNSLOTH_STUDIO_HOME"]) / "node" / "UNSLOTH_NODE_PREBUILT_INFO.json").write_text("{}")
+    (tmp_path / "site" / "studio" / "install_node_prebuilt.py").write_text(
+        "import os, sys\n"
+        "with open(os.environ['STUB_LOG'], 'a') as f:\n"
+        "    f.write('STUB-NODE ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        + ("print('Node download failed (x); keeping existing isolated Node')\n" if kept else "")
+        + f"sys.exit({installer_exit})\n"
+    )
+
+
+def test_studio_update_moves_the_managed_node_to_the_new_pin(tmp_path: Path):
+    env = _studio_env(tmp_path)
+    _managed_node(tmp_path, env)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    node_dir = Path(env["UNSLOTH_STUDIO_HOME"]) / "node"
+    assert f"STUB-NODE --install-dir {node_dir}" in _calls(env), _calls(env)
+    assert "STUB-SUPERVISORCTL restart studio" in _calls(env), _calls(env)
+
+
+@pytest.mark.parametrize("installer_exit, kept", [(1, False), (0, True)])
+def test_studio_update_keeps_the_current_node_when_the_new_pin_cannot_install(
+    tmp_path: Path, installer_exit: int, kept: bool
+):
+    env = _studio_env(tmp_path)
+    _managed_node(tmp_path, env, installer_exit = installer_exit, kept = kept)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "keeping the current one" in res.stdout, res.stdout
+    assert "matches the new pin" not in res.stdout, res.stdout
+    assert "STUB-SUPERVISORCTL restart studio" in _calls(env), _calls(env)
+
+
+@pytest.mark.parametrize("skip", ["0", "1"])
+def test_studio_update_leaves_a_node_it_does_not_manage(tmp_path: Path, skip: str):
+    env = _studio_env(tmp_path)
+    _managed_node(tmp_path, env)
+    env["UNSLOTH_SKIP_NODE_INSTALL"] = skip
+    if skip == "0":
+        (Path(env["UNSLOTH_STUDIO_HOME"]) / "node" / "UNSLOTH_NODE_PREBUILT_INFO.json").unlink()
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "STUB-NODE" not in _calls(env), _calls(env)

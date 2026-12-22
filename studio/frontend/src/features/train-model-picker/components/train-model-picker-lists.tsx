@@ -19,7 +19,7 @@ import {
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { VramFitStatus } from "@/lib/vram";
-import { FolderSearchIcon } from "@hugeicons/core-free-icons";
+import { FolderSearchIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { TrainModelDeviceItem } from "./train-model-picker-view-model";
@@ -128,7 +128,27 @@ export function TrainModelDeviceList({
   }
   return (
     <ul className="flex flex-col gap-0.5 p-0.5">
-      {items.map((model) => (
+      {items.map((model) =>
+        model.disabledReason ? (
+          <li key={model.key}>
+            <div
+              aria-disabled={true}
+              className="flex w-full cursor-not-allowed items-center rounded-md px-2 py-1.5 text-left text-xs opacity-50"
+            >
+              <span className="block min-w-0 flex-1">
+                <span className="block truncate">
+                  {model.title || model.id}
+                </span>
+                <span className="block text-ui-10p5 leading-snug text-muted-foreground">
+                  {model.disabledReason}
+                </span>
+              </span>
+              <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
+                GGUF
+              </span>
+            </div>
+          </li>
+        ) : (
         <li key={model.key}>
           <SelectablePickerItem
             active={activeKey === model.key}
@@ -145,12 +165,18 @@ export function TrainModelDeviceList({
                 {model.path}
               </TooltipContent>
             </Tooltip>
-            <span className="ml-2 shrink-0 rounded-[6px] border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
+            {model.modelFormat === "gguf" && (
+              <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
+                GGUF
+              </span>
+            )}
+            <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
               {model.sourceLabel}
             </span>
           </SelectablePickerItem>
         </li>
-      ))}
+        ),
+      )}
       {warning && (
         <li className="flex items-center justify-between gap-3 px-2 py-1 text-ui-10p5 text-muted-foreground/80">
           {warningContent}
@@ -272,7 +298,7 @@ export function TrainModelHubList({
                 </Tooltip>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {exceeds && (
-                    <span className="rounded bg-red-50 px-1.5 py-0.5 text-ui-9 font-semibold text-red-700 dark:bg-red-950 dark:text-red-400">
+                    <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-ui-9 font-semibold text-red-700 dark:bg-red-950 dark:text-red-400">
                       {t("studio.modelPicker.vramOomBadge")}
                     </span>
                   )}
