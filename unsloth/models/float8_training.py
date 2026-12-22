@@ -1307,6 +1307,7 @@ def _nf4_int8_16bit_shrink(model):
             or "_unsloth_fp8_lora" in base.__dict__
             or _has_variant(module)
             or int8_lora.eligible_base(base) is not None
+            # The same skips as _enable_fp8_lora: those stay in 16 bit.
             or _name_in(name, tower_skips)
             or is_hp(base, name + ".base_layer")
             or is_hp(module, name)
