@@ -172,3 +172,13 @@ def test_a_plain_tuple_stack_from_an_older_pickle_is_rebuilt(monkeypatch):
 
     block.__dict__["_unsloth_grouped_experts"] = tuple(rms._grouped_experts(block))
     assert rms._grouped_experts(block).snapshot is not None
+
+
+def test_a_wrapped_expert_keeps_the_loop(monkeypatch):
+    # torch.compile(expert) and PEFT's modules_to_save forward `gate_proj` without owning it.
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    block.experts[1] = torch.compile(block.experts[1])
+    assert type(block.experts[1].gate_proj) is nn.Linear
+    assert rms._grouped_experts(block) is None

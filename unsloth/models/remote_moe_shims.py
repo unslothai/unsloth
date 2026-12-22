@@ -395,14 +395,16 @@ _STACK_LOCK = threading.Lock()
 
 
 def _plain_expert(expert, dtype):
-    names = _EXPERT_PROJECTIONS
+    # A wrapper (torch.compile, PEFT modules_to_save) only forwards its projections: it keeps the loop.
+    children = getattr(expert, "_modules", {})
+    linears = [children.get(name) for name in _EXPERT_PROJECTIONS]
     return all(
-        type(getattr(expert, name, None)) is torch.nn.Linear
-        and getattr(expert, name).bias is None
+        type(linear) is torch.nn.Linear
+        and linear.bias is None
         # DataParallel replicas hold the weight as a plain attribute.
-        and "weight" in getattr(expert, name)._parameters
-        and getattr(expert, name).weight.dtype == dtype
-        for name in names
+        and "weight" in linear._parameters
+        and linear.weight.dtype == dtype
+        for linear in linears
     ) and hasattr(expert, "act_fn")
 
 
