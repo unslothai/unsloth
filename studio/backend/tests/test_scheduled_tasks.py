@@ -3523,7 +3523,7 @@ def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
 
 
 def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
-    # The five pauses add up to more than the limit; one alone leaves 0.75 s of it for a busy host.
+    # Pauses total over the limit; one alone leaves 0.75 s of headroom on a busy host.
     monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 1.0)
     stream = _local_stream(
         ": prefill-progress\n\n",
@@ -3665,7 +3665,7 @@ def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
         await real_start(self, cancel_event)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
-    # Admission plus the first pause outlast the limit; each alone leaves 0.8 s of it for a busy host.
+    # Admission plus first pause exceed the limit; each alone leaves at least 0.8 s for a busy host.
     monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 2.0)
     stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 1.0)
 
