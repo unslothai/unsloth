@@ -500,6 +500,7 @@ _REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
 
 
 def _reasoning(message: dict, content: str) -> Optional[str]:
+    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
     for key in _REASONING_KEYS:
         text = message.get(key)
         if text and isinstance(text, str):
