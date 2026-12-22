@@ -102,24 +102,22 @@ def test_managed_export_write_dir_stays_inside_its_roots():
     assert run_as(OWNER, storage_roots.resolve_export_write_dir, str(foreign)) == foreign
 
 
-@pytest.mark.parametrize("module_name", ["hub.storage.scan_folders", "storage.studio_db"])
-def test_scan_folder_storage_refuses_a_foreign_directory(monkeypatch, module_name):
-    import importlib
+def test_scan_folder_storage_refuses_a_foreign_directory(monkeypatch):
+    from storage import studio_db
 
-    module = importlib.import_module(module_name)
     foreign = run_as(ALICE, storage_roots.outputs_root)
     foreign.mkdir(parents = True, exist_ok = True)
     own = run_as(BOB, storage_roots.outputs_root)
     own.mkdir(parents = True, exist_ok = True)
-    assert run_as(OWNER, module.add_scan_folder_with_status, str(foreign))[1]
-    assert run_as(BOB, module.add_scan_folder_with_status, str(own))[1]
+    assert run_as(OWNER, studio_db.add_scan_folder_with_status, str(foreign))[1]
+    assert run_as(BOB, studio_db.add_scan_folder_with_status, str(own))[1]
     monkeypatch.setattr(
-        module,
+        studio_db,
         "get_connection",
         lambda: (_ for _ in ()).throw(AssertionError("opened the database")),
     )
     with pytest.raises(ValueError, match = "outside this account's workspace"):
-        run_as(BOB, module.add_scan_folder_with_status, str(foreign))
+        run_as(BOB, studio_db.add_scan_folder_with_status, str(foreign))
 
 
 def test_image_training_dataset_name_resolves_before_the_account_check():

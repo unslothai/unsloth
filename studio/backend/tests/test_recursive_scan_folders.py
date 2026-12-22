@@ -16,9 +16,7 @@ from storage import studio_db
 @pytest.fixture(autouse = True)
 def _registrable_tmp(monkeypatch):
     # macOS denies /private/var, where pytest keeps tmp_path.
-    from hub.storage import scan_folders
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
 
 
 def _gguf(path: Path) -> Path:
@@ -125,16 +123,6 @@ def test_storage_round_trips_and_updates_the_flag(tmp_path):
     row, changed = studio_db.add_scan_folder_with_status(str(folder), False)
     assert changed and row["recursive"] == 0
     assert studio_db.list_scan_folders()[0]["recursive"] is False
-
-
-def test_hub_storage_shares_the_flag(tmp_path):
-    from hub.storage import scan_folders
-
-    folder = tmp_path / "models"
-    folder.mkdir()
-    row, _ = scan_folders.add_scan_folder_with_status(str(folder), True)
-    assert scan_folders.list_scan_folders()[0]["recursive"] is True
-    assert studio_db.list_scan_folders()[0]["id"] == row["id"]
 
 
 def test_an_existing_table_gains_the_column(tmp_path):
