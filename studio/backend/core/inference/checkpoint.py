@@ -40,6 +40,7 @@ from core.inference.context_window import (
     _OMITTED_TOOL_EXCHANGE,
     _calibrated_total,
     _counted_overflow,
+    _reply_floor,
     clamp_compaction_headroom_ratio,
     compact_completed_tool_arguments,
     context_length_for_prompt_budget,
@@ -992,6 +993,7 @@ def fit_checkpoint_context(
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
     # Newest first: the turn in progress outranks the recap turns, which take the room left.
     draft = None
+    live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
     if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
         if on_evict is not None:
@@ -1061,7 +1063,15 @@ def fit_checkpoint_context(
             with_block = False,
         )
         measured = projected
-    if current_tokens > prompt_target:
+    if current_tokens > prompt_target and not (
+        # The newest exchange of a tool turn can be over the line by itself. Dropping the older ones
+        # still leaves the reply more room than sending them all.
+        turn_record is not None
+        and live
+        and is_new_epoch
+        and current_tokens < initial_tokens
+        and current_tokens + _reply_floor(context_length) <= context_length
+    ):
         # let the rolling fit retry from the originals; any projection made here would be discarded by `_fit_context`
         from core.inference.context_window import turn_diagnosis  # noqa: PLC0415
         return messages, {
@@ -1088,7 +1098,10 @@ def fit_checkpoint_context(
                 current_tokens,
                 room = room_for(
                     prompt_target,
-                    left = receipt_limit - current_tokens,
+                    # Over the line by the newest exchange alone: a quarter of what the reply gets.
+                    left = receipt_limit - current_tokens
+                    if current_tokens <= prompt_target
+                    else (context_length - current_tokens) // 4,
                     free = hold_target - current_tokens,
                 ),
                 count_tokens = count_tokens,

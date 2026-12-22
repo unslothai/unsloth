@@ -66,7 +66,7 @@ _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
 )
 _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
-_CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
+_CUT_FILE = re.compile(r"(?:[Ff]ull output|\) is) saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
 _FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)

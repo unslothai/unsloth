@@ -24501,6 +24501,26 @@ def _save_reader_output(text, session_id, thread_id):
         return _spill_full_output(redact_studio_credentials(text), workdir, scope)
 
 
+def save_cut_call(text: str, session_id: "str | None") -> "tuple[str | None, bool]":
+    """Keeps what the model wrote in a call that was cut off, beside the saved tool output.
+
+    In a project too, where output is not saved: this is text the chat was writing there itself."""
+    from .tool_loop_controller import redact_studio_credentials
+
+    if not session_id:
+        return None, True
+    with _session_in_flight(session_id):
+        try:
+            workdir = _get_workdir(session_id)
+        except Exception:
+            logger.debug("cut call: no workdir", exc_info = True)
+            return None, True
+        saved = _spill_full_output(redact_studio_credentials(text), workdir)
+        if saved[0] and _is_user_project_folder(session_id, workdir):
+            _git_ignore_dir(os.path.join(workdir, _SPILL_DIR))
+        return saved
+
+
 def cap_tool_text(
     text: str,
     *,
