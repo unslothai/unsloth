@@ -354,3 +354,104 @@ def test_windows_gfx1151_dense_is_refused_and_the_hosted_int8_dit_fits():
     assert "needs about 73 GB" in unified_memory_shortfall_message(dense, family = "ltx-2.5")
     assert unified_memory_shortfall_message(dense, family = "ltx-2.5") is not None
     assert unified_memory_shortfall_message(hosted, family = "ltx-2.5") is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Auto on that host: the refusal had no offload to fall back on, although the hosted int8 DiT fits.
+
+
+def _unified_host(
+    monkeypatch,
+    *,
+    free_gib = 77,
+    total_gib = 80,
+    kind = "unified_memory",
+):
+    _host(monkeypatch, rocm = True)
+    target = DiffusionDeviceTarget(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        backend = "cuda",
+        vendor = "amd",
+        supports_model_cpu_offload = True,
+        supports_default_torch_compile = True,
+        supports_pinned_transfer = True,
+    )
+    memory = DeviceMemory("cuda", "cuda", kind, free_mib = free_gib * GIB, total_mib = total_gib * GIB)
+    monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **_k: target)
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: memory)
+    monkeypatch.setattr(V, "_pipeline_device_mib", lambda pipe, ordinal = None: 0)
+    monkeypatch.setattr(V, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(V, "te_bf16_auto_can_fetch", lambda _offline: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_component_sizes.video_components_gb",
+        lambda fam, base, **kw: tuple(fam.bf16_components_gb),
+    )
+
+
+def _planned_quant(
+    monkeypatch,
+    requested = None,
+    speed_mode = None,
+):
+    """The transformer_quant ``_run_load`` hands its download planner (and so the prefetch and the load)."""
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def _planner(self, fam, **kw):
+        seen.append(kw["transformer_quant"])
+        raise _Stop
+
+    monkeypatch.setattr(V.VideoBackend, "_video_planned_auto_denoiser_scheme", _planner)
+    V.VideoBackend()._run_load(
+        repo_id = LTX[0],
+        family_override = LTX[1],
+        model_kind = "pipeline",
+        transformer_quant = requested,
+        speed_mode = speed_mode,
+        _load_token = 7,
+    )
+    assert len(seen) == 1
+    return seen[0]
+
+
+@pytest.mark.parametrize("requested", [None, "auto"])
+def test_auto_takes_the_hosted_int8_dit_where_unified_memory_refuses_bf16(monkeypatch, requested):
+    _unified_host(monkeypatch)
+    assert _planned_quant(monkeypatch, requested) == "int8"
+
+
+@pytest.mark.parametrize(
+    "host, requested, speed_mode",
+    [
+        ({"free_gib": 118, "total_gib": 120}, None, None),  # bf16 fits
+        (
+            {"free_gib": 30, "total_gib": 80},
+            None,
+            None,
+        ),  # int8 does not fit either: the guard answers
+        ({"kind": "discrete_vram"}, None, None),  # offload is the fallback there
+        ({}, "off", None),
+        ({}, "fp8", None),
+        ({}, None, "off"),  # Speed "off" is dense and bit-exact
+    ],
+)
+def test_other_loads_keep_their_request(monkeypatch, host, requested, speed_mode):
+    _unified_host(monkeypatch, **host)
+    assert _planned_quant(monkeypatch, requested, speed_mode) == requested
+
+
+def test_auto_keeps_bf16_off_rocm_under_load_anyway_and_with_the_kill_switch(monkeypatch):
+    from core.inference.diffusion_memory import UNIFIED_OVERSIZE_ENV
+
+    _unified_host(monkeypatch)
+    with monkeypatch.context() as m:
+        m.setenv(UNIFIED_OVERSIZE_ENV, "1")
+        assert _planned_quant(m) is None
+    with monkeypatch.context() as m:
+        m.setenv(V.VIDEO_UNIFIED_AUTO_INT8_ENV, "0")
+        assert _planned_quant(m) is None
+    monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
+    assert _planned_quant(monkeypatch) is None
