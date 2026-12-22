@@ -39,9 +39,7 @@ from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     MAX_ACT_REPROMPTS,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
     RAG_SEARCH_CAP_NUDGE,
-    RAG_SEARCH_TOOLS,
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
     is_reprompt_repeat,
@@ -71,6 +69,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
+    SearchLimit,
     ToolLoopController,
     _reruns_after_new_work,
     append_deferred_nudges,
@@ -775,8 +774,7 @@ def run_safetensors_tool_loop(
         thread_id = thread_id,
         client_tool_names = client_tool_names,
     )
-    # RAG: cap knowledge-base searches per assistant turn (controller-agnostic).
-    kb_search_count = 0
+    searches = SearchLimit()
     final_attempt_done = False
     next_call_id = 0
     reprompt_count = 0
@@ -1791,11 +1789,7 @@ def run_safetensors_tool_loop(
                     abort_tool_decision(decision_slot, approval_id)
 
             eff_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-            # RAG: cap paraphrased KB re-searches that slip past the dup guard.
-            if (
-                decision.tool_name in RAG_SEARCH_TOOLS
-                and kb_search_count >= RAG_MAX_SEARCHES_PER_TURN
-            ):
+            if searches.reached(decision.tool_name):
                 result = RAG_SEARCH_CAP_NUDGE
             else:
                 # Worker thread so stdout/heartbeats stream; host paths only for an answered call.
@@ -1966,8 +1960,7 @@ def run_safetensors_tool_loop(
                 except Exception as exc:
                     logger.exception("Tool %s raised: %s", decision.tool_name, exc)
                     result = f"Error: tool raised an exception: {exc}"
-                if decision.tool_name in RAG_SEARCH_TOOLS:
-                    kb_search_count += 1
+                searches.ran(decision.tool_name, result)
 
             completion = tool_controller.record_result(decision, result)
             if provisional_match:

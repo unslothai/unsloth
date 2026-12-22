@@ -1,22 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every tool loop and request default share one tool-call budget (50) instead of scattered literals."""
+"""Every tool loop and request default share one tool-call budget (no limit) instead of scattered literals."""
 
 import ast
+import sys
 from pathlib import Path
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from models.inference import ChatCompletionRequest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_length_truncated_reasoning_continuation import (  # noqa: E402
+    _WEB_SEARCH_TOOL,
+    _done,
+    _make_backend,
+    _sse,
+    _tool_call_sse,
+)
+
 BACKEND = Path(__file__).resolve().parents[1]
 BUDGET_NAMES = {"max_tool_iterations", "max_tool_calls_per_message", "max_calls"}
 
 
-def test_request_default_is_fifty():
-    assert DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE == 50
+def test_request_default_is_no_limit():
+    assert DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE == 9999
     request = ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}])
-    assert request.max_tool_calls_per_message == 50
+    assert request.max_tool_calls_per_message == 9999
 
 
 def _literal_budgets(path: Path) -> list[str]:
@@ -67,3 +77,30 @@ def test_no_tool_loop_hard_codes_its_own_default():
     ]
     offenders = [hit for path in sources for hit in _literal_budgets(path)]
     assert offenders == []
+
+
+def _run_with_the_default(monkeypatch, calls):
+    """Every scripted call, then the answer; the requests sent and the text shown."""
+    from core.inference import tools
+
+    streams = [[_tool_call_sse(call), _done()] for call in calls]
+    streams += [[_sse({"content": "All of them are read."}), _done()] for _ in range(2)]
+    payloads = []
+    monkeypatch.setattr(
+        tools, "execute_tool", lambda _name, arguments, **_: f"Page {arguments['query']}"
+    )
+    events = _make_backend(monkeypatch, streams, payloads).generate_chat_completion_with_tools(
+        messages = [{"role": "user", "content": "Read every page"}], tools = [_WEB_SEARCH_TOOL]
+    )
+    return payloads, [event["text"] for event in events if event.get("type") == "content"]
+
+
+def test_a_long_run_is_not_told_to_stop(monkeypatch):
+    payloads, shown = _run_with_the_default(monkeypatch, range(120))
+    assert len(payloads) == 121 and shown[-1] == "All of them are read."
+    assert "used all available tool calls" not in str(payloads[-1]["messages"])
+
+
+def test_a_run_that_only_repeats_itself_still_ends(monkeypatch):
+    payloads, _ = _run_with_the_default(monkeypatch, [7] * 120)
+    assert len(payloads) < 10

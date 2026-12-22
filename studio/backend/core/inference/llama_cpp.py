@@ -590,9 +590,7 @@ from core.inference.tool_call_parser import (
     promotable_gemma_call_pos,
     TOOL_XML_SIGNALS as _SHARED_TOOL_XML_SIGNALS,
     StreamingMarkupStripper as _StreamingMarkupStripper,
-    RAG_MAX_SEARCHES_PER_TURN,
     RAG_SEARCH_CAP_NUDGE,
-    RAG_SEARCH_TOOLS,
     parse_tool_calls_from_text as _shared_parse_tool_calls_from_text,
     has_tool_signal,
     strip_leading_bare_json_call,
@@ -648,6 +646,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
+    SearchLimit,
     ToolLoopController,
     _reruns_after_new_work,
     append_deferred_nudges,
@@ -63135,8 +63134,7 @@ class LlamaCppBackend:
         # Hold a leading ``{`` well past the 32-char XML cap until it balances (mirrors safetensors).
         _MAX_BARE_JSON_BUFFER = 16384
         _append_budget_exhausted_nudge = True
-        # KB search cap per assistant turn; lives here as the controller is tool-agnostic.
-        _kb_search_count = 0
+        _searches = SearchLimit()
 
         # ── Re-prompt on plan-without-action ─────────────────
         # Re-prompt once when the model states intent without a tool call; direct answers will not match. Pattern shared with tool_call_parser.INTENT_SIGNAL.
@@ -65965,11 +65963,7 @@ class LlamaCppBackend:
                         continue
 
                     _effective_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-                    # RAG: cap paraphrased KB re-searches that slip past the dup guard.
-                    if (
-                        decision.tool_name in RAG_SEARCH_TOOLS
-                        and _kb_search_count >= RAG_MAX_SEARCHES_PER_TURN
-                    ):
+                    if _searches.reached(decision.tool_name):
                         result = RAG_SEARCH_CAP_NUDGE
                     else:
                         # Worker thread so stdout and SSE heartbeats stream while the tool blocks;
@@ -66315,8 +66309,7 @@ class LlamaCppBackend:
                                 _tool_exc,
                             )
                             result = f"Error: tool raised an exception: {_tool_exc}"
-                        if decision.tool_name in RAG_SEARCH_TOOLS:
-                            _kb_search_count += 1
+                        _searches.ran(decision.tool_name, result)
                     # Logs actual cost beside allowance: only the pair tells an undelivered budget from an ignored one.
                     logger.info(
                         "tool result: name=%s budget_tokens=%s chars=%d",

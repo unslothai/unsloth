@@ -926,7 +926,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
-        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
+        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 200),
     }
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})

@@ -32,7 +32,12 @@ from core.inference.tool_facts import (
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, TOOL_ERROR_PREFIXES
+from core.inference.tool_call_parser import (
+    RAG_MAX_IDLE_SEARCHES,
+    RAG_SEARCH_TOOLS,
+    TOOL_ERROR_NUDGE,
+    TOOL_ERROR_PREFIXES,
+)
 
 # Never deduplicated: an identical call is new work (the page as it is now, another render).
 REPEATABLE_TOOL_NAMES = REPEATABLE
@@ -1235,6 +1240,29 @@ def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
     """Appended after the tool results, so a nudge never splits tool_calls from their role=tool replies."""
     if msgs:
         conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
+
+
+_PASSAGE = re.compile(r"^<chunk [^\n]*>\n(.*?)\n</chunk>$", re.DOTALL | re.MULTILINE)
+
+
+class SearchLimit:
+    """Searches of the user's documents and of this chat, limited by what they find, not by their
+    number: a long task may need many, while the same passages again and again lead nowhere."""
+
+    def __init__(self) -> None:
+        self._read: set[str] = set()
+        self._idle = 0
+
+    def reached(self, tool_name: str) -> bool:
+        return tool_name in RAG_SEARCH_TOOLS and self._idle >= RAG_MAX_IDLE_SEARCHES
+
+    def ran(self, tool_name: str, result: str) -> None:
+        if tool_name not in RAG_SEARCH_TOOLS:
+            self._idle = 0
+            return
+        found = _PASSAGE.findall(result) or [result.strip()]
+        self._idle = self._idle + 1 if self._read.issuperset(found) else 0
+        self._read.update(found)
 
 
 def tool_call_limit_nudge(

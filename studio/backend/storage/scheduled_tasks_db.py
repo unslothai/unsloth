@@ -225,7 +225,7 @@ def _task_values(task: dict) -> tuple:
         None if task.get("skills") is None else json.dumps(task["skills"]),
         task.get("access", "sandboxed"),
         task.get("sandboxLevel", "high"),
-        task.get("maxToolCalls", 50),
+        task.get("maxToolCalls", 200),
         task.get("maxRunMinutes", 30),
         json.dumps(task.get("mcpServerIds", [])),
         task.get("threadId"),

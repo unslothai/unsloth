@@ -1299,7 +1299,7 @@
       "NUDGE_TOOL_CALLS_STATUS": {
         "kind": "assign"
       },
-      "RAG_MAX_SEARCHES_PER_TURN": {
+      "RAG_MAX_IDLE_SEARCHES": {
         "kind": "assign"
       },
       "RAG_SEARCH_CAP_NUDGE": {

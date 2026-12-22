@@ -455,7 +455,7 @@ def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
 def test_task_tools_defaults_and_fields_round_trip(client):
     task = create(client).json()
     assert (task["tools"], task["skills"], task["access"]) == ([], None, "sandboxed")
-    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 50, 30)
+    assert (task["sandboxLevel"], task["maxToolCalls"], task["maxRunMinutes"]) == ("high", 200, 30)
     chosen = {
         "tools": ["web_search", "code"],
         "skills": ["haiku-notes"],

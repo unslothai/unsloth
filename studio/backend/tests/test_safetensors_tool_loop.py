@@ -21,7 +21,8 @@ from core.inference.safetensors_agentic import (
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
+    RAG_MAX_IDLE_SEARCHES,
+    RAG_SEARCH_CAP_NUDGE,
     has_tool_signal,
     parse_tool_calls_from_text,
     strip_tool_markup,
@@ -2798,8 +2799,9 @@ class TestLoopBehaviour:
             for event in events
         )
 
-    def test_kb_search_capped_per_turn(self):
-        n = RAG_MAX_SEARCHES_PER_TURN
+    @pytest.mark.parametrize("new", [False, True])
+    def test_kb_searches_go_on_while_they_find_something(self, new):
+        n = 1 + RAG_MAX_IDLE_SEARCHES
         queries = [f"paraphrase {i}" for i in range(n + 1)]
         turns = [
             [
@@ -2820,7 +2822,9 @@ class TestLoopBehaviour:
                 acc += c
                 yield acc
 
-        exec_fn = FakeExecuteTool([f"chunk-{i}" for i in range(n)])
+        exec_fn = FakeExecuteTool(
+            [f'<chunk id="1" source="a.pdf">\nfact {i * new}\n</chunk>' for i in range(n + 1)]
+        )
         loop = run_safetensors_tool_loop(
             single_turn = _gen,
             messages = [{"role": "user", "content": "hi"}],
@@ -2828,11 +2832,11 @@ class TestLoopBehaviour:
             execute_tool = exec_fn,
         )
         events = _collect_events(loop)
-        assert len(exec_fn.calls) == n
+        assert len(exec_fn.calls) == n + new
         assert all(c[0] == "search_knowledge_base" for c in exec_fn.calls)
         tool_end_events = [e for e in events if e["type"] == "tool_end"]
         assert len(tool_end_events) == n + 1
-        assert "do not search again" in tool_end_events[n]["result"].lower()
+        assert (tool_end_events[n]["result"] == RAG_SEARCH_CAP_NUDGE) is not new
 
     def test_image_sentinel_stripped_from_model_feed(self):
         loop, exec_fn = _make_loop(
