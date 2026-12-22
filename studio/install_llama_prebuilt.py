@@ -132,9 +132,7 @@ VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1
 # Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
 LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
-# Linux discrete RDNA 4 with 24 GB or more: one card takes ROCm (r14.2 on an R9700, 8 models: decode +13%, 8K
-# prompts +12%, and only ROCm has the MoE expert cache). Vulkan stays for several cards (unmeasured) and where
-# /dev/kfd cannot be opened. 16 GB cards were on ROCm already. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 forces Vulkan.
+# 24 GB+ RDNA 4: one card on ROCm (r14.2 R9700: decode +13%, 8K +12%, MoE cache); several cards on Vulkan, unmeasured.
 LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
 _KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
@@ -10772,7 +10770,6 @@ def _kfd_usable() -> bool:
 
 
 def _rdna4_vulkan_setting() -> bool | None:
-    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True takes Vulkan on any RDNA 4 card, None (unset) decides."""
     raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
@@ -10782,7 +10779,6 @@ def _rdna4_vulkan_setting() -> bool | None:
 
 
 def _kfd_rdna4_min_vram_bytes() -> int | None:
-    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable."""
     sizes = _kfd_rdna4_vram_sizes()
     return min(sizes) if sizes else None
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux discrete RDNA 4 (gfx1200 / gfx1201) with 24 GB or more: one card takes the ROCm llama.cpp prebuilt,
-several cards and hosts that cannot open /dev/kfd take the Vulkan one."""
 
 from __future__ import annotations
 
@@ -113,7 +111,6 @@ def test_one_card_beside_an_igpu_takes_rocm(monkeypatch):
 
 
 def test_one_card_without_kfd_access_takes_vulkan(monkeypatch):
-    # A user outside the render group: the ROCm bundle cannot start there.
     _one_card(monkeypatch, usable = False)
     assert _routes_to_vulkan(_host()) is True
 
