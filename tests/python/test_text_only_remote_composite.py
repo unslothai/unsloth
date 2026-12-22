@@ -1654,6 +1654,62 @@ def test_unreachable_hub_reads_a_sharded_checkpoint_from_the_cache(
     assert names == (set(weights) if readable else None)
 
 
+@pytest.mark.parametrize("layout", ["single", "sharded", "sharded_bin"])
+@pytest.mark.parametrize("recovers", [True, False])
+def test_one_failed_header_request_is_settled_by_a_retried_one(
+    tmp_path, monkeypatch, layout, recovers
+):
+    from types import SimpleNamespace
+    import huggingface_hub as hub
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    ns = _ns()
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    on_hub = {
+        "single": "model.safetensors",
+        "sharded": "model.safetensors.index.json",
+        "sharded_bin": "pytorch_model.bin.index.json",
+    }[layout]
+    index = tmp_path / on_hub
+    index.write_text(json.dumps({"weight_map": {"live.weight": "part"}}))
+    # An earlier use_safetensors = False load left the .bin files, with other names, in the cache.
+    cached = tmp_path / "cached.json"
+    cached.write_text(json.dumps({"weight_map": {"cached.weight": "part"}}))
+    (tmp_path / "part").touch()
+    failures = [RuntimeError("503 Service Unavailable")]
+
+    def header(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        if layout != "single":
+            raise EntryNotFoundError("missing")
+        return SimpleNamespace(tensors = {"live.weight": object()})
+
+    def download(
+        repo_id,
+        name,
+        *,
+        local_files_only,
+        dry_run = False,
+        **kwargs,
+    ):
+        if name == "pytorch_model.bin.index.json" and local_files_only:
+            return str(cached)
+        if local_files_only or not recovers:
+            raise LocalEntryNotFoundError("not cached, and the Hub did not answer")
+        if name != on_hub:
+            raise EntryNotFoundError("missing")
+        if name == "model.safetensors" and not dry_run:
+            pytest.fail("downloaded weights to inspect tensor names")
+        return str(index)
+
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    monkeypatch.setattr(hub, "file_exists", lambda *a, **k: pytest.fail("request is not retried"))
+    names = ns["_checkpoint_weight_names"]("fake-org/tiny-omni")
+    assert names == ({"live.weight"} if recovers else {"cached.weight"})
+
+
 def test_unreachable_index_does_not_select_a_different_format(monkeypatch):
     import huggingface_hub as hub
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError

@@ -3353,7 +3353,12 @@ def _checkpoint_weight_names(
     bin_name = _add_variant("pytorch_model.bin")
     local = os.path.isdir(str(model_name))
 
-    def _find(filename, *, weights = False):
+    def _find(
+        filename,
+        *,
+        weights = False,
+        **kwargs,
+    ):
         if local:
             path = os.path.join(model_name, subfolder or "", filename)
             return path if os.path.isfile(path) else None
@@ -3366,6 +3371,7 @@ def _checkpoint_weight_names(
                 subfolder = subfolder or None,
                 local_files_only = weights or offline,
                 cache_dir = cache_dir,
+                **kwargs,
             )
         except LocalEntryNotFoundError:
             if not (offline or weights):
@@ -3384,6 +3390,18 @@ def _checkpoint_weight_names(
                 return None
         return set(weight_map) or None
 
+    def _cached_names():
+        return _checkpoint_weight_names(
+            model_name,
+            token = token,
+            revision = revision,
+            local_files_only = True,
+            subfolder = subfolder,
+            variant = variant,
+            cache_dir = cache_dir,
+            use_safetensors = use_safetensors,
+        )
+
     try:
         if not local:
             from huggingface_hub import constants, hf_hub_download
@@ -3401,41 +3419,35 @@ def _checkpoint_weight_names(
                         return set(f.keys()) or None
             if not offline:
                 from huggingface_hub import parse_safetensors_file_metadata
-                try:
+                def _header_names():
                     metadata = parse_safetensors_file_metadata(
                         model_name, prefix + single_name, token = token, revision = revision
                     )
                     return set(metadata.tensors) or None
+
+                try:
+                    return _header_names()
                 except EntryNotFoundError:
                     pass
+                except Exception:
+                    # huggingface_hub does not retry that request. The load waits out a busy Hub, and so does a dry run.
+                    if _find(single_name, dry_run = True):
+                        return _header_names()
             index = _find(index_name)
             if index:
                 return _index_names(index)
             if use_safetensors is True:
                 return None
-        if offline:
-            if _find(bin_name, weights = True):
-                return None
-        else:
-            from huggingface_hub import file_exists
-            if file_exists(model_name, prefix + bin_name, token = token, revision = revision):
-                return None
+        single_bin = _find(bin_name, weights = True) if offline else _find(bin_name, dry_run = True)
+        if single_bin:
+            return None
         bin_index = _find(bin_index_name)
         return _index_names(bin_index) if bin_index else None
     except Exception:
         if local or local_files_only:
             return None
         # Hub unreachable or rate limited: transformers loads from the cache, so read the names there too.
-        return _checkpoint_weight_names(
-            model_name,
-            token = token,
-            revision = revision,
-            local_files_only = True,
-            subfolder = subfolder,
-            variant = variant,
-            cache_dir = cache_dir,
-            use_safetensors = use_safetensors,
-        )
+        return _cached_names()
 
 
 def _infer_text_submodel_prefix(expected_names, checkpoint_names):
