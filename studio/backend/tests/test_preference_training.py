@@ -263,6 +263,7 @@ def test_explicit_prompt_keeps_multi_turn_completions():
 
 _SYSTEM = {"role": "system", "content": "Be brief."}
 _QUESTION = {"role": "user", "content": "2+2?"}
+_GREETING = {"role": "assistant", "content": "Hi"}
 
 
 @pytest.mark.parametrize(
@@ -276,6 +277,7 @@ _QUESTION = {"role": "user", "content": "2+2?"}
         ("2+2?", [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
         ([_SYSTEM, _QUESTION], [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
         ("2+2?", [_SYSTEM]),
+        ([_SYSTEM, _GREETING, _QUESTION], [_GREETING, _QUESTION]),
     ],
 )
 def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening):

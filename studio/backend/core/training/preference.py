@@ -212,8 +212,10 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
         shared = 0
         while shared < limit and _trimmed(turns[shared]) == _trimmed(opening[shared]):
             shared += 1
-        if shared or turns[0]["role"] == "assistant":
+        if shared:
             return turns[shared:]
+    if turns[0]["role"] == "assistant":
+        return turns
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 
