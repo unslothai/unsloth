@@ -1584,11 +1584,12 @@ def test_prepare_grpo_dataset_preserves_history_reasoning(explicit_answer):
     assert evaluation[1]["answer"] == "4"
 
 
-def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path, key):
     datasets = pytest.importorskip("datasets")
     question = {"role": "user", "content": "2+2?"}
     answer = {"role": "assistant", "content": "4"}
-    history = {"role": "assistant", "content": "Which base?", "reasoning_content": "Ask first."}
+    history = {"role": "assistant", "content": "Which base?", key: "Ask first."}
     rows = [{"messages": [question, answer]}] * 1000
     rows.append({"messages": [question, history, {"role": "user", "content": "Ten."}, answer]})
     path = tmp_path / "chat.jsonl"
@@ -1596,12 +1597,31 @@ def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
     dataset = datasets.load_dataset(
         "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
     )
-    info, _ = _prepare_harness()._prepare_grpo_dataset(
-        dataset, {"rewards": [{"type": "numeric_match"}]}
-    )
-    last = info["dataset"][-1]
-    assert last["prompt"][1] == history
-    assert last["answer"] == "4"
+    kept = {"role": "assistant", "content": "Which base?", "reasoning_content": "Ask first."}
+    for source in (dataset, _dataset(rows)):
+        info, _ = _prepare_harness()._prepare_grpo_dataset(
+            source, {"rewards": [{"type": "numeric_match"}]}
+        )
+        last = info["dataset"][-1]
+        assert last["prompt"][1] == kept
+        assert last["answer"] == "4"
+
+
+@pytest.mark.parametrize("key", ["thinking", "reasoning"])
+@pytest.mark.parametrize(
+    "turn, kept",
+    [
+        ({"role": "user", "content": "a"}, None),
+        ({"role": "assistant", "content": "a", "reasoning_content": "Own"}, "Own"),
+        ({"role": "assistant", "content": "<think>Other</think>a"}, None),
+        ({"role": "assistant", "content": "[THINK]Why.[/THINK]a"}, None),
+    ],
+)
+def test_prompt_messages_reads_other_reasoning_names_only_when_needed(key, turn, kept):
+    end = {"role": "user", "content": "z"}
+    row = _grpo_module().prompt_messages([{**turn, key: "Why."}, end], None)
+    expected = {"role": turn["role"], "content": turn["content"]}
+    assert row == [dict(expected, reasoning_content = kept) if kept else expected, end]
 
 
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():

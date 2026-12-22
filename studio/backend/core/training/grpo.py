@@ -496,6 +496,10 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
+# The names datasets give an assistant turn's reasoning. Most chat templates read the first.
+_REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+
+
 def _messages(value: Any) -> Optional[list[dict]]:
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
@@ -505,6 +509,13 @@ def _messages(value: Any) -> Optional[list[dict]]:
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         message = {"role": role, "content": _message_text(m)}
         reasoning = m.get("reasoning_content")
+        if not reasoning:
+            reasoning = m.get("thinking") or m.get("reasoning")
+            # Content that already spells the reasoning out must not repeat it.
+            if isinstance(reasoning, str) and any(
+                text in message["content"] for text in ("</think>", reasoning.strip())
+            ):
+                reasoning = None
         if role == "assistant" and isinstance(reasoning, str) and reasoning:
             message["reasoning_content"] = reasoning
         out.append(message)
@@ -520,7 +531,7 @@ def _reasoning_message_features(dataset, columns):
         )
         # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
         untyped = "Json" in (type(column).__name__, type(turn).__name__)
-        if untyped or (isinstance(turn, dict) and "reasoning_content" in turn):
+        if untyped or (isinstance(turn, dict) and any(key in turn for key in _REASONING_KEYS)):
             from datasets import Value
             return [
                 {

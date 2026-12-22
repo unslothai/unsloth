@@ -178,9 +178,12 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     if not messages[-1]["content"].strip():
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
     shared = 0
+    # The prompt column decides the history, so a repeated turn may differ in its reasoning.
     for prompt_turns in prompts:
         limit, matched = min(len(prompt_turns), len(messages) - 1), 0
-        while matched < limit and messages[matched] == prompt_turns[matched]:
+        while matched < limit and all(
+            messages[matched][key] == prompt_turns[matched][key] for key in ("role", "content")
+        ):
             matched += 1
         shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":

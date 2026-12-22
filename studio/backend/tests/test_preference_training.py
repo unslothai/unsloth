@@ -377,24 +377,43 @@ def test_preference_retains_assistant_reasoning():
     assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]
 
 
-def test_preference_reads_late_reasoning_from_json(tmp_path):
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+def test_preference_reads_late_reasoning_from_json(tmp_path, key):
     datasets = pytest.importorskip("datasets")
     user = {"role": "user", "content": "2+2?"}
     good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
     plain = {"role": "assistant", "content": "4"}
     bad = {"role": "assistant", "content": "5"}
     rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
-    rows.append({"chosen": [user, good], "rejected": [user, bad]})
+    rows.append(
+        {"chosen": [user, dict(plain, **{key: "Two pairs make four"})], "rejected": [user, bad]}
+    )
     path = tmp_path / "pairs.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
     dataset = datasets.load_dataset(
         "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
     )
-    kto = _pref().build_preference_dataset(dataset, "kto")[0]
-    assert kto[-2]["completion"] == [good]
-    dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
-    assert dpo[-1]["chosen"] == [good]
-    assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
+    for source in (dataset, _dataset(rows)):
+        kto = _pref().build_preference_dataset(source, "kto")[0]
+        assert kto[-2]["completion"] == [good]
+        dpo = _pref().build_preference_dataset(source, "dpo")[0]
+        assert dpo[-1]["chosen"] == [good]
+        assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
+
+
+@pytest.mark.parametrize("key", ["reasoning_content", "reasoning"])
+def test_preference_response_repeats_the_prompt_with_reasoning(key):
+    user = {"role": "user", "content": "2+2?"}
+    reply = {"role": "assistant", "content": "4"}
+    again = {"role": "user", "content": "Sure?"}
+    yes, no = ({"role": "assistant", "content": text} for text in ("Yes", "No"))
+    history = [user, dict(reply, **{key: "Two pairs make four"}), again]
+    ds = _dataset(
+        [{"prompt": [user, reply, again], "chosen": [*history, yes], "rejected": [*history, no]}]
+    )
+    row = _pref().build_preference_dataset(ds, "dpo")[0][0]
+    assert [m["content"] for m in row["chosen"]] == ["Yes"]
+    assert [m["content"] for m in row["rejected"]] == ["No"]
 
 
 def test_sharegpt_turns_are_normalised():
