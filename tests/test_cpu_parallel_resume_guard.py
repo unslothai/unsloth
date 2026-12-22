@@ -41,19 +41,31 @@ def make(output_dir, callbacks = ()):
     return Trainer(model = model, args = args, train_dataset = rows, callbacks = list(callbacks))
 
 
-make(os.path.join(out, "write")).train()
+writer = make(os.path.join(out, "write"))
+writer.train()
 base = os.path.join(out, "write", "checkpoint-1")
+names = {id(p): n for n, p in writer.model.named_parameters()}
+order = [names[id(p)] for g in writer.optimizer.param_groups for p in g["params"]]
 layouts = {}
 for name, keep_opt, shard_dir in (
     ("ep_shards", False, "unsloth_ep"),
     ("tp_shards", False, "unsloth_tp"),
-    ("ep_portable", True, "unsloth_ep"),
+    ("ep_portable", "named", "unsloth_ep"),
+    ("ep_positional", True, "unsloth_ep"),
     ("plain", True, None),
 ):
     dst = os.path.join(out, name)
     shutil.copytree(base, dst)
     if not keep_opt:
         os.remove(os.path.join(dst, "optimizer.pt"))
+    elif keep_opt == "named":
+        # What an expert parallel save writes: optimizer.pt keyed by parameter name.
+        path = os.path.join(dst, "optimizer.pt")
+        saved = torch.load(path, weights_only = False)
+        saved["state"] = {order[i]: v for i, v in saved["state"].items()}
+        for group in saved["param_groups"]:
+            group["params"] = [order[i] for i in group["params"]]
+        torch.save(saved, path)
     if shard_dir:
         os.makedirs(os.path.join(dst, shard_dir))
     layouts[name] = dst
@@ -106,6 +118,8 @@ def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
     # Shard-only parallel checkpoints: refused before training, not a silent AdamW restart (steps [1]).
     assert result["ep_shards"] == "refused", result
     assert result["tp_shards"] == "refused", result
-    # A portable optimizer.pt beside the shards, and an ordinary checkpoint, resume as before.
+    # A positional optimizer.pt beside expert parallel shards holds rank 0's experts only: refused.
+    assert result["ep_positional"] == "refused", result
+    # A name-keyed optimizer.pt beside the shards, and an ordinary checkpoint, resume as before.
     assert result["ep_portable"] == [2], result
     assert result["plain"] == [2], result

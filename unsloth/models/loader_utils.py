@@ -78,6 +78,24 @@ BAD_MAPPINGS = {
 }
 
 
+_NOTED_16BIT_REDIRECTS = set()
+
+
+def _note_16bit_redirect(model_name, new_model_name, load_in_4bit):
+    requested = str(model_name)
+    if not (
+        load_in_4bit and type(new_model_name) is str and requested.lower().endswith("bnb-4bit")
+    ):
+        return
+    if new_model_name.lower().endswith("bnb-4bit") or requested.lower() in _NOTED_16BIT_REDIRECTS:
+        return
+    _NOTED_16BIT_REDIRECTS.add(requested.lower())
+    print(
+        f"Unsloth: `{requested}` loads from the 16-bit `{new_model_name}` and is quantized to 4-bit while loading, "
+        "so the download and the disk space it needs are the 16-bit checkpoint's."
+    )
+
+
 def _get_torchao_fp8_config(fp8_mode):
     from unsloth_zoo.vllm_utils import _get_torchao_fp8_config as _impl
     return _impl(fp8_mode)
@@ -2382,6 +2400,7 @@ def get_model_name(
     elif new_model_name is None and model_name.lower() in BAD_MAPPINGS:
         # Some bad names (the -unsloth-bnb-4bit dynamic quants) are keys of the mappers, not values, so the resolver returns None and the remap above is skipped; remap the input name directly.
         new_model_name = BAD_MAPPINGS[model_name.lower()]
+    _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
 
     if (
         load_in_4bit
@@ -3751,9 +3770,13 @@ def _decompress_like_a_full_load(module, dense = None):
         if dense is not None:
             module._parameters.pop("weight_packed", None)
             module.weight = torch.nn.Parameter(dense, requires_grad = False)
-        elif decompress_module is not None:
+        elif (
+            decompress_module is not None
+            and getattr(module, "quantization_scheme", None) is not None
+        ):
             decompress_module(module)
         else:
+            # decompress_module skips modules with no quantization_scheme (and may be absent), so decode them here.
             _dequantize_in_place_without_compressed_tensors(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)

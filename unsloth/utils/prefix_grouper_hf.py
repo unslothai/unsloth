@@ -557,7 +557,11 @@ def _gdn_tree_ready(
     if any(getattr(m, "_unsloth_varlen_wrapped", False) and not _gdn_kwargs_mode(m) for m in gdns):
         return False
     try:
-        from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
+        from ..models.rl import (
+            _patch_tree_recurrent_namespace,
+            _tree_gdn_plan,
+            record_tree_namespace_patch,
+        )
     except Exception:
         return False
     families = (_GDN_OP_NAMES, _GDN_OP_NAMES[:1]) if ples else (_GDN_OP_NAMES,)
@@ -580,6 +584,7 @@ def _gdn_tree_ready(
                 if callable(alias.get(name)) and not getattr(
                     alias[name], "_unsloth_tree_recurrent", False
                 ):
+                    record_tree_namespace_patch(alias, name, alias[name], space[name])
                     alias[name] = space[name]
     return True
 

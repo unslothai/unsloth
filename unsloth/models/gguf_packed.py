@@ -1067,9 +1067,9 @@ class GgufPackedState:
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
-# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, bases
-# under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every LoRA base (the others through
-# forward); "0" = never.
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, models at
+# least kernels.min_hidden wide, bases under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every
+# LoRA base (the others through forward); "0" = never.
 def _gguf_int8_mode(value):
     """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
@@ -1127,6 +1127,25 @@ def _gguf_int8_auto_class_ok(device, model = None):
         return bool(_is_geforce(index))
     except Exception:
         return False
+
+
+def _gguf_int8_auto_hidden_ok(device, model = None):
+    """Auto converts only models at least kernels.min_hidden(device) wide, as the 16-bit int8 LoRA base does: narrower
+    ones (Qwen3-0.6B, hidden 1024) gained no step time over the packed 16-bit path and add the codes' byte per weight.
+    An unknown width is not refused."""
+    try:
+        from .float8_training import _model_hidden_size
+        hidden = next(
+            (
+                h
+                for h in (_model_hidden_size(r) for r in _gguf_int8_roots(model))
+                if isinstance(h, int)
+            ),
+            None,
+        )
+        return hidden is None or hidden >= _int8_kernels().min_hidden(device)
+    except Exception:
+        return True
 
 
 def _gguf_int8_live_mode():
@@ -1624,7 +1643,8 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
+            device = base._parameters["weight_packed"].device
+            if _gguf_int8_auto_class_ok(device, model) and _gguf_int8_auto_hidden_ok(device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
@@ -2072,7 +2092,8 @@ def gguf_expert_param_class():
                 data = data.data
             if ggml_type is None or packed_cols is None:
                 raise ValueError(
-                    "Unsloth: a GGUF expert stack needs its ggml_type and column count"
+                    "Unsloth: a GGUF expert stack needs its ggml_type and column count. A device_map that "
+                    "offloads packed GGUF experts to disk loses them; load with offload_layers = 'auto' instead."
                 )
             if data.dtype != torch.uint8 or data.dim() != 3:
                 raise ValueError("Unsloth: a GGUF expert stack must be uint8 (E, N, row_bytes)")
@@ -2528,7 +2549,7 @@ def gguf_dense_load_goes_packed(
         hub_kwargs.update(
             {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
         )
-        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        paths = _gguf_model_paths(model_name, gguf_file, hub_kwargs)
         need = _dense_gguf_host_bytes(paths)
         if need <= _DENSE_HOST_SHARE * available:
             return False
@@ -2639,7 +2660,7 @@ def gguf_packed_offload_default(
         hub_kwargs.update(
             {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
         )
-        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        paths = _gguf_model_paths(model_name, gguf_file, hub_kwargs)
         need = sum(os.path.getsize(path) for path in paths)
     except Exception:
         return False
@@ -2906,6 +2927,9 @@ def _remember_gguf_load(
             # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
             gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
         model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+        from ._utils import track_added_rows
+
+        track_added_rows(model)
     except Exception:
         return
     _install_adapter_gguf_record()
@@ -4644,6 +4668,25 @@ def _host_decoded_input_embedding(model, output_embeddings):
     return embedding
 
 
+def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
+    try:
+        return _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+    except Exception:
+        from .._gguf_load import adapter_base
+
+        base = adapter_base(
+            model_name,
+            hub_kwargs.get("token"),
+            hub_kwargs.get("revision"),
+            hub_kwargs.get("cache_dir"),
+            bool(hub_kwargs.get("local_files_only")),
+        )
+        if not base or base == model_name:
+            raise
+        # The revision named the adapter, not its base.
+        return _gguf_local_paths(base, gguf_file, {**hub_kwargs, "revision": None})
+
+
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
     import re
@@ -5839,9 +5882,27 @@ def convert_gguf_packed_model(model, dtype = None):
 _FLOAT32_EXPERTS_WARNED = [False]
 
 
+def _cpu_experts_compute_float32():
+    try:
+        from ..device_type import DEVICE_TYPE
+
+        if DEVICE_TYPE != "cpu":
+            return False
+        # zoo's helper reads the runtime only once it is loaded.
+        import unsloth_zoo.cpu.runtime  # noqa: F401
+        from unsloth_zoo.temporary_patches.moe_utils import _cpu_float32_experts
+    except Exception:
+        return False
+    try:
+        return bool(_cpu_float32_experts())
+    except Exception:
+        return False
+
+
 def _warn_float32_packed_experts(dtype, packed_experts):
-    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
     if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
+        return
+    if _cpu_experts_compute_float32():
         return
     _FLOAT32_EXPERTS_WARNED[0] = True
     warnings.warn(

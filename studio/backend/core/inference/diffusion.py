@@ -19,7 +19,7 @@ in the arbiter the routes call, not here.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import collections
 import contextvars
 import functools
@@ -65,6 +65,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
+from .image_color import condition_srgb
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -178,11 +179,14 @@ from .diffusion_conditioning import (
     match_source_size,
 )
 from .diffusion_ideogram4 import (
+    IDEOGRAM4_COMPONENT_FOLDERS,
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
+    ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
 from .diffusion_ideogram4_6 import (
+    IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
@@ -432,6 +436,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
@@ -501,8 +506,10 @@ from .diffusion_precision import (
     torchao_quantize_importable,
 )
 from .diffusion_te_prequant import (
+    _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
+    reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
 )
@@ -533,7 +540,11 @@ from .diffusion_fp16_hosted_int8 import (
     hosted_auto_host_ram_shortfall,
     small_host_hosted_int8_reason,
 )
-from .diffusion_hosted_vae import hosted_vae_pipe_kwargs, hosted_vae_plan_files
+from .diffusion_hosted_vae import (
+    cached_hosted_vae_scope,
+    hosted_vae_pipe_kwargs,
+    hosted_vae_plan_files,
+)
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
     is_fp16_dtype,
@@ -676,12 +687,14 @@ from .diffusion_transformer_quant import (
     mark_source_precision,
     nvfp4_gated_base,
     native_int8_act,
+    RDNA_AUTO_W8A8_CACHED_BUILD,
     RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     rdna_w8a8_host_quant_device,
+    cuda_w8a8_host_quant_device,
     fp16_card_w8a8_host_quant_device,
     turing_auto_int8_reason,
     native_offload_host,
@@ -1019,6 +1032,25 @@ def _drop_dense_twin_files(
         saved / 1e9,
     )
     return max(0, int(expected) - saved)
+
+
+# "0": stage hosted denoiser, hosted encoder / BF16 VAE, and base files one phase after another.
+HOSTED_FETCH_OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
+_HOSTED_PREFETCH_FILES: contextvars.ContextVar[
+    Optional[tuple[Optional[tuple[str, str, int]], tuple[tuple[str, str, int], ...]]]
+] = contextvars.ContextVar("_HOSTED_PREFETCH_FILES", default = None)
+_H3_IMAGE_LOAD_CANCEL: contextvars.ContextVar[Optional[threading.Event]] = contextvars.ContextVar(
+    "_H3_IMAGE_LOAD_CANCEL", default = None
+)
+
+
+def _hosted_fetch_overlap_enabled() -> bool:
+    return (os.environ.get(HOSTED_FETCH_OVERLAP_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _planned_progress_files(
@@ -2057,6 +2089,10 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 
 
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
+# "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
+ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
+# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -2380,6 +2416,7 @@ class _LoadingState:
     h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
     # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
     h3_image_te_source: Optional[Callable[[str], None]] = None
+    h3_image_listings: Optional[dict[str, dict[str, tuple[int, Optional[str]]]]] = None
 
 
 def _account_owned_load(method):
@@ -5154,6 +5191,7 @@ def _rocm_hosted_int8_route_reason(
     W8A8 quantise at load). Never raises."""
     try:
         from .diffusion_rocm_hosted_int8 import (
+            rocm_image_hosted_int8_auto_enabled,
             rocm_image_hosted_int8_enabled,
             rocm_image_hosted_int8_family_ok,
             rocm_image_hosted_int8_reason,
@@ -5171,9 +5209,13 @@ def _rocm_hosted_int8_route_reason(
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
         if auto:
-            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, and only for the
-            # rows measured with that file on gfx1151 (the Qwen rows keep their own AUTO build).
-            if getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY:
+            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, for measured
+            # rdna_auto_w8a8 families on gfx1151 (rocm_image_hosted_int8_reason enforces ROCM_IMAGE_HOSTED_INT8_ARCHS
+            # and hosted ConvRot availability; UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0 keeps arch-free rows at-load).
+            if (
+                getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                and not rocm_image_hosted_int8_auto_enabled()
+            ):
                 return None
             if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
                 SPEED_DEFAULT,
@@ -5197,6 +5239,42 @@ def _rocm_hosted_int8_route_reason(
                 return None
         return rocm_image_hosted_int8_reason(fam, transformer_quant, target)
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
+        return None
+
+
+def _rdna_auto_w8a8_after_failed_seed(
+    fam: Any,
+    target: Any,
+    transformer_quant: Optional[str],
+    *,
+    kind: str,
+    speed_mode: Optional[str],
+    memory_mode: Optional[str],
+    cpu_offload: bool,
+) -> Optional[str]:
+    """AUTO's at-load W8A8 reason once its hosted int8 seed failed at load, for rows that otherwise build at load
+    (Qwen-Image-2.1), else None: hosted-only rows keep bf16 as before. Never raises."""
+    try:
+        if (
+            transformer_quant != TQ_AUTO
+            or getattr(fam, "name", None) in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        ):
+            return None
+        if (
+            _rocm_hosted_int8_route_reason(
+                fam,
+                target,
+                None,
+                kind = kind,
+                speed_mode = speed_mode,
+                memory_mode = memory_mode,
+                cpu_offload = cpu_offload,
+            )
+            is None
+        ):
+            return None
+        return rdna_auto_w8a8_reason(target, getattr(fam, "name", None))
+    except Exception:  # noqa: BLE001 - unanswerable keeps bf16
         return None
 
 
@@ -5665,7 +5743,11 @@ def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], 
             name = getattr(fam, "name", None)
             raw = kwargs.get("transformer_quant")
             if raw is None or str(raw).strip().lower() in ("", "auto"):
-                return rdna_auto_w8a8_reason(target, name) is not None
+                # Hosted-file AUTO rows never quantise at load; a planned hosted seed starts the probe itself.
+                return (
+                    name not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                    and rdna_auto_w8a8_reason(target, name) is not None
+                )
             if normalize_transformer_quant(raw) != TQ_INT8:
                 return False
             return rdna_explicit_w8a8_reason(target, name) is not None
@@ -5732,6 +5814,23 @@ def _converted_shards_pread(
 
 def _load_device(target: Any, device: Any = None) -> Any:
     return getattr(target, "torch_device", None) or device
+
+
+CUSTOM_PIPELINE_PREAD_ENV = "UNSLOTH_CUSTOM_PIPELINE_PREAD"
+
+
+def _custom_pipeline_pread(dtype: Any, small_host: Any, device: Any) -> Any:
+    from .host_pinning import cuda_is_integrated, rocm_is_integrated
+
+    off = (os.environ.get(CUSTOM_PIPELINE_PREAD_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+    if off or device is None or not (cuda_is_integrated(device) or rocm_is_integrated(device)):
+        return nullcontext()
+    return _converted_shards_pread(dtype, small_host, device)
 
 
 # Reserved slot turn (a coalesced batch keeps its place), and whether a call is a follow-up pass (goes first).
@@ -5861,6 +5960,62 @@ class _KeyPipe:
             import types
             return types.SimpleNamespace(tokenizer = self._own(value.tokenizer))
         return value
+
+
+def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
+    """Split placement, or an armed CFG-parallel router on a guided call (its CFG split sends one branch per card).
+    An unguided batch on a router has no row split and the token split takes batch 1 only, so it stays on the first
+    card (Kaggle 2xT4 rb4 0.74x of N1): rows alone then token-split over both cards. The Z-Image CFG split arms on
+    every one-card load, so it is not a second card. Unreadable placement: True."""
+    if pipe is None:
+        return False
+    try:
+        from . import diffusion_multigpu as mg
+        if mg.is_split(pipe):
+            return True
+        if mg._CFG_ROUTERS.get(pipe) is None:
+            return False
+    except Exception:  # noqa: BLE001 - unknown placement: keep the batched call
+        return True
+    return guided
+
+
+def _rows_guided(family: Any, guidance: Any) -> bool:
+    """Whether this call runs a negative branch per row (unknown family or guidance: True)."""
+    if guidance is None or family is None:
+        return True
+    try:
+        return bool(_negative_prompt_engaged(family, guidance))
+    except Exception:  # noqa: BLE001 - unknown guidance mode: guided
+        return True
+
+
+def _qwen21_rows_tp(pipe: Any) -> bool:
+    """Qwen-Image-2.1 under tensor parallel: every call already runs on both cards, so its rows lose nothing alone,
+    and a batched call was no faster per image (Kaggle 2xT4 Qwen-Image-2.1-Turbo rb4: 0.92x of N1). One-card and
+    CFG-replica loads keep the batched call (not measured). Unreadable: False, the batched call."""
+    try:
+        from .diffusion_tp2 import is_installed
+        transformer = getattr(pipe, "transformer", None)
+        return transformer is not None and bool(is_installed(transformer))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _zimage_rows_nvidia(pipe: Any) -> bool:
+    """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        transformer = getattr(pipe, "transformer", None)
+        param = next(iter(transformer.parameters()), None) if transformer is not None else None
+        return param is not None and param.device.type == "cuda"
+    except Exception:  # noqa: BLE001 - unknown device: keep the batched call
+        return False
 
 
 def _flux3_pair_coalesce(
@@ -7230,26 +7385,59 @@ class DiffusionBackend:
         hf_token: Optional[str],
         *,
         cancel_event: Optional[threading.Event] = None,
+        local_files_only: bool = False,
     ) -> None:
         """Stage the seeded denoiser, best-effort; done here so an unload can preempt the fetch."""
         if entry is None:
             return
         repo, filename, _size = entry
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
         try:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             hf_hub_download_with_xet_fallback(
                 repo,
                 filename,
                 hf_token,
-                cancel_event = cancel_event if cancel_event is not None else self._cancel_event,
+                cancel_event = cancel,
                 reuse_other_cache_root = True,
+                local_files_only = local_files_only,
             )
         except Exception as exc:  # noqa: BLE001 -- the loader re-resolves and falls back to dense
-            if isinstance(exc, RuntimeError) and str(exc) == "Cancelled":
+            if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
+                raise
+            if local_files_only and isinstance(exc, OSError):
                 raise
             logger.warning(
                 "diffusion.denoiser_prequant_fetch_failed: %s/%s: %s", repo, filename, exc
             )
+
+    def _fetch_hosted_hub_file(
+        self,
+        entry: tuple[str, str, int],
+        hf_token: Optional[str],
+        *,
+        cancel_event: Optional[threading.Event] = None,
+        local_files_only: bool = False,
+    ) -> None:
+        """Stage a hosted pre-quantized encoder or hosted BF16 VAE outside the lock under cancel_event."""
+        repo, filename, _size = entry
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+        try:
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            hf_hub_download_with_xet_fallback(
+                repo,
+                filename,
+                hf_token,
+                cancel_event = cancel,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+        except Exception as exc:  # noqa: BLE001 -- load_pipeline re-resolves and falls back or reports disk full
+            if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
+                raise
+            if local_files_only and isinstance(exc, OSError):
+                raise
+            logger.warning("diffusion.te_prequant_fetch_failed: %s/%s: %s", repo, filename, exc)
 
     def _prefetch_files(
         self,
@@ -7294,17 +7482,61 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
             )
 
-        # The checkpoint and the base repo's files (VAE / text-encoder / scheduler; list from the estimate) download
-        # together, results in this order; cache lookups need no pool.
-        tasks = [_fetch_gguf] if fetch_gguf else []
-        tasks += [functools.partial(_fetch_base_file, rfilename) for rfilename in base_files]
+        hosted = _HOSTED_PREFETCH_FILES.get()
+        dit_entry, te_entries = hosted if hosted is not None else (None, ())
+        overlap_hosted = (dit_entry is not None or bool(te_entries)) and (
+            not local_files_only and _hosted_fetch_overlap_enabled()
+        )
+        if not overlap_hosted:
+            if dit_entry is not None:
+                self._fetch_denoiser_prequant(
+                    dit_entry,
+                    hf_token,
+                    cancel_event = cancel,
+                    local_files_only = local_files_only,
+                )
+            for te_entry in te_entries:
+                self._fetch_hosted_hub_file(
+                    te_entry,
+                    hf_token,
+                    cancel_event = cancel,
+                    local_files_only = local_files_only,
+                )
+
+        hosted_tasks: list[Callable[[threading.Event], Any]] = []
+        if overlap_hosted:
+            if dit_entry is not None:
+                hosted_tasks.append(
+                    lambda event, entry = dit_entry: self._fetch_denoiser_prequant(
+                        entry,
+                        hf_token,
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                    )
+                )
+            for te_entry in te_entries:
+                hosted_tasks.append(
+                    lambda event, entry = te_entry: self._fetch_hosted_hub_file(
+                        entry,
+                        hf_token,
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                    )
+                )
+
+        # The hosted denoiser / text-encoder / BF16 VAE, GGUF checkpoint and base companions download together
+        # outside _lock, results in this order; cache lookups need no pool.
+        prefix_tasks = [*hosted_tasks, *([_fetch_gguf] if fetch_gguf else [])]
+        tasks = prefix_tasks + [
+            functools.partial(_fetch_base_file, rfilename) for rfilename in base_files
+        ]
         fetched = run_downloads(
             tasks,
             cancel = cancel,
             cancelled = lambda: RuntimeError("Cancelled"),
             workers = 1 if local_files_only else download_workers(len(tasks)),
         )
-        base_paths = fetched[1:] if fetch_gguf else fetched
+        base_paths = fetched[len(prefix_tasks) :]
         snapshot_root: Optional[str] = None
         # Files may resolve through different roots; only return a snapshot that holds all of them.
         roots: set[str] = set()
@@ -7321,6 +7553,8 @@ class DiffusionBackend:
         if snapshot_root is not None and roots != {snapshot_root}:
             return None
         return snapshot_root
+
+    _ORIG_PREFETCH_FILES = _prefetch_files
 
     @staticmethod
     def _validate_component_files(
@@ -8052,6 +8286,12 @@ class DiffusionBackend:
             logger.info("diffusion.replicas: %s", note)
         if plan is None and key is None:
             return None, ordinals
+        try:
+            from dataclasses import asdict
+            from utils.account_context import current_account
+            load_account = asdict(current_account())
+        except Exception:  # noqa: BLE001
+            load_account = None
         record = card_replicas.LoadReplicas(
             token = -1,
             child_kwargs = card_replicas.child_load_kwargs(begin_args),
@@ -8059,6 +8299,7 @@ class DiffusionBackend:
             measure_key = key,
             note = note,
             measure_cards = measure_cards,
+            load_account = load_account,
         )
         # Automatic placement stays as it is; a replica takes its card back only when one starts.
         return record, ordinals
@@ -8092,6 +8333,7 @@ class DiffusionBackend:
                     restore_card = functools.partial(
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
+                    load_account = getattr(record, "load_account", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -8305,6 +8547,7 @@ class DiffusionBackend:
     @scoped_local_files_only
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
+    @cached_hosted_vae_scope()
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -8320,6 +8563,9 @@ class DiffusionBackend:
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
         load_failed = False
+        # ROCm: a failed load before this one may still be releasing its memory; plan against what it frees.
+        failed_load_cleanup.wait_idle(logger)
+        release_token = failed_load_cleanup.request()
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -8369,7 +8615,11 @@ class DiffusionBackend:
                     )
                 )
                 self._claim_h3_image_progress(kwargs, base, fam, token)
-                self.load_pipeline(**kwargs)
+                cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
+                try:
+                    self.load_pipeline(**kwargs)
+                finally:
+                    _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
                 with self._load_cancel_lock:
                     if self._load_token == token:
                         self._loading = None
@@ -8468,6 +8718,7 @@ class DiffusionBackend:
                 fam, base, kind, kwargs, te_quant_planned, replaced, bool(vae_hosted_files)
             )
             kwargs["_te_fp16_int8"] = te_fp16_pick
+            reused_encoders: set[str] = set()
             with fp16_te_pick_scope(te_fp16_pick, te_fp16_supplied):
                 te_prequant_files = {
                     c: v
@@ -8478,6 +8729,7 @@ class DiffusionBackend:
                         kwargs.get("gpu_ordinal"),
                         local_files_only = local_files_only,
                         base_repo = base,
+                        reused_out = reused_encoders,
                     ).items()
                     if c not in replaced
                 }
@@ -8614,11 +8866,32 @@ class DiffusionBackend:
             # load_pipeline downloads the pre-cast encoder. A mirrored file is read in place, never cached.
             from .diffusion_te_prequant import te_prequant_unmirrored
 
+            te_downloads = [
+                files for c, files in te_prequant_files.items() if c not in reused_encoders
+            ]
+            vae_downloads = vae_hosted_files.values() if kind == "pipeline" else ()
             te_hub_files = [
                 (repo, name, int(size or 0))
-                for repo, files in (*te_prequant_files.values(), *vae_hosted_files.values())
+                for repo, files in (*te_downloads, *vae_downloads)
                 for name, size in te_prequant_unmirrored(repo, files)
             ]
+            dit_key = (
+                (dit_prequant[0].lower(), dit_prequant[1])
+                if skip_transformer_weights and dit_prequant is not None
+                else None
+            )
+            seen_hosted = {dit_key} if dit_key is not None else set()
+            fetch_te_list: list[tuple[str, str, int]] = []
+            for repo, files in (
+                *(v for c, v in te_prequant_files.items() if c not in reused_encoders),
+                *vae_downloads,
+            ):
+                for name, size in te_prequant_unmirrored(repo, files):
+                    key = (repo.lower(), name)
+                    if key not in seen_hosted:
+                        seen_hosted.add(key)
+                        fetch_te_list.append((repo, name, int(size or 0)))
+            fetch_te_files = tuple(fetch_te_list)
             expected += sum(size for _repo, _name, size in te_hub_files)
             # Dense fallback uses only shards this prefetch staged, or a local base on disk.
             kwargs["_transformer_prefetched"] = any(
@@ -8718,7 +8991,29 @@ class DiffusionBackend:
                 except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
                     pass
             # Outside the lock: a disk scan, and nothing of ours has written to the artifact repo yet.
-            asset_baseline = self._cache_bytes(dit_prequant[0]) if skip_transformer_weights else 0
+            real_prefetch = (
+                "_prefetch_files" not in self.__dict__
+                and getattr(type(self), "_prefetch_files", None)
+                is DiffusionBackend._ORIG_PREFETCH_FILES
+            )
+            claimed_assets: list[tuple[str, str, int]] = []
+            if skip_transformer_weights and dit_prequant is not None:
+                claimed_assets.append((dit_prequant[0], dit_prequant[1], int(dit_prequant[2])))
+            if real_prefetch and te_hub_files:
+                claimed_assets.extend((repo, name, int(size)) for repo, name, size in te_hub_files)
+            assets_by_claim_repo: dict[str, list[tuple[str, int]]] = {}
+            for repo, name, size in claimed_assets:
+                assets_by_claim_repo.setdefault(repo, []).append((name, size))
+            claim_baselines: dict[str, int] = {}
+            for repo, entries in assets_by_claim_repo.items():
+                raw_cache = self._cache_bytes(repo)
+                if len(entries) > 1:
+                    already = sum(
+                        min(size, self._cache_file_bytes(repo, name)) for name, size in entries
+                    )
+                    claim_baselines[repo] = max(0, raw_cache - already)
+                else:
+                    claim_baselines[repo] = raw_cache
             planned_files = _planned_progress_files(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -8750,42 +9045,42 @@ class DiffusionBackend:
                         # Last: load_progress reads lock-free and takes the planned path once this is set.
                         self._loading.planned_files = planned_files
                     self._loading.expected_bytes = expected
-                    if skip_transformer_weights:
-                        # Claimed before a byte moves. File entry first: load_progress reads lock-free.
-                        self._loading.asset_files += (
-                            (
-                                dit_prequant[0],
-                                dit_prequant[1],
-                                int(dit_prequant[2]),
-                                asset_baseline,
-                            ),
-                        )
-                        self._loading.asset_repos = tuple(
-                            dict.fromkeys(self._loading.asset_repos + (dit_prequant[0],))
-                        )
-            if skip_transformer_weights:
-                self._fetch_denoiser_prequant(
-                    dit_prequant,
-                    kwargs.get("hf_token"),
-                    cancel_event = cancel_event,
-                )
-            if te_hub_files:
-                # Baselined AFTER the denoiser fetch: one repo can hold both, and its bytes are not the encoder's.
-                te_baselines = {
-                    repo: self._cache_bytes(repo) for repo in {r for r, _n, _s in te_hub_files}
-                }
-                with self._load_cancel_lock:
-                    if self._load_token == token and self._loading is not None:
+                    if claimed_assets:
+                        # Claimed before a byte moves. File entries first: load_progress reads lock-free.
                         self._loading.asset_files += tuple(
-                            (repo, name, size, te_baselines[repo])
-                            for repo, name, size in te_hub_files
+                            (repo, name, size, claim_baselines[repo])
+                            for repo, name, size in claimed_assets
                         )
                         self._loading.asset_repos = tuple(
                             dict.fromkeys(
                                 self._loading.asset_repos
-                                + tuple(repo for repo, _n, _s in te_hub_files)
+                                + tuple(repo for repo, _n, _s in claimed_assets)
                             )
                         )
+            if not real_prefetch:
+                if skip_transformer_weights:
+                    self._fetch_denoiser_prequant(
+                        dit_prequant,
+                        kwargs.get("hf_token"),
+                        cancel_event = cancel_event,
+                    )
+                if te_hub_files:
+                    # Baselined AFTER the denoiser fetch when _prefetch_files is stubbed by tests.
+                    te_baselines = {
+                        repo: self._cache_bytes(repo) for repo in {r for r, _n, _s in te_hub_files}
+                    }
+                    with self._load_cancel_lock:
+                        if self._load_token == token and self._loading is not None:
+                            self._loading.asset_files += tuple(
+                                (repo, name, size, te_baselines[repo])
+                                for repo, name, size in te_hub_files
+                            )
+                            self._loading.asset_repos = tuple(
+                                dict.fromkeys(
+                                    self._loading.asset_repos
+                                    + tuple(repo for repo, _n, _s in te_hub_files)
+                                )
+                            )
             # Download outside the lock so unload can preempt it; the carried snapshot is a fallback
             # for an empty size estimate, else the load 401s with every byte on disk. Mirrors
             # diffusers' Couldn't connect fallback minus untimed revision and model_info calls.
@@ -8802,27 +9097,52 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
-                staged = self._prefetch_files(
-                    kwargs["repo_id"],
-                    kwargs.get("gguf_filename"),
-                    base,
-                    base_files,
-                    kwargs.get("hf_token"),
-                    cancel_event = cancel_event,
-                    fetch_base = fetch_base,
-                    local_files_only = offline,
+                if not offline and fetch_te_files:
+                    reuse_hosted_encoder_files(fetch_te_files, hub_cache_dir(), cancel_event)
+                hosted_token = (
+                    _HOSTED_PREFETCH_FILES.set(
+                        (
+                            dit_prequant if skip_transformer_weights else None,
+                            fetch_te_files,
+                        )
+                    )
+                    if real_prefetch
+                    else None
                 )
+                try:
+                    staged = self._prefetch_files(
+                        kwargs["repo_id"],
+                        kwargs.get("gguf_filename"),
+                        base,
+                        base_files,
+                        kwargs.get("hf_token"),
+                        cancel_event = cancel_event,
+                        fetch_base = fetch_base,
+                        local_files_only = offline,
+                    )
+                finally:
+                    if hosted_token is not None:
+                        _HOSTED_PREFETCH_FILES.reset(hosted_token)
                 kwargs["_base_local_dir"] = staged or base_snapshot
                 # Only a single-root prefetch can vouch for all the files. The access check
                 # may return just the directory of a cached manifest.
                 if (
                     not offline
                     and kind == "pipeline"
-                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
                     and staged
                     and (Path(staged) / "text_encoder" / "config.json").is_file()
                     and Path(staged).name == planned_revisions.get(fetch_base)
-                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                    and (
+                        (
+                            getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                            and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                        )
+                        or (
+                            getattr(fam, "name", None)
+                            in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
+                            and ideogram_cache_root_enabled()
+                        )
+                    )
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
@@ -8842,6 +9162,11 @@ class DiffusionBackend:
                     kwargs["repo_id"],
                     exc,
                 )
+                if failed_load_cleanup.deferred():
+                    # the offline attempt left its memory for this handler; the online retry plans without it
+                    failed_load_cleanup.begin()
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
                 _prefetch_and_load(False)
             with self._load_cancel_lock:
                 # Only clear the marker if this load is still current (a superseder has its own token).
@@ -8849,43 +9174,56 @@ class DiffusionBackend:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
-            # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
-            if self._load_token != token:
-                return
-            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
-            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            # ROCm: the error first, then the memory (diffusion_failed_load_cleanup); the next load waits for it.
+            release_after = failed_load_cleanup.deferred()
+            if release_after:
+                failed_load_cleanup.begin()
             try:
-                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
-            except Exception:  # noqa: BLE001
-                pass
-            if self._state is not None:
-                from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
-                from hub.services.models.account_access import restore_resident_metadata
+                # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
+                if self._load_token != token:
+                    return
+                # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+                # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+                try:
+                    logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+                except Exception:  # noqa: BLE001
+                    pass
+                if self._state is not None:
+                    from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
+                    from hub.services.models.account_access import restore_resident_metadata
 
-                restore_owner_account(DIFFUSION)
-                restore_media_need(DIFFUSION)
-                restore_resident_metadata(DIFFUSION)
-            try:
-                clear_gpu_cache()
-            except Exception:  # noqa: BLE001
-                pass
-            # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
-            from utils.native_path_leases import redact_native_paths
+                    restore_owner_account(DIFFUSION)
+                    restore_media_need(DIFFUSION)
+                    restore_resident_metadata(DIFFUSION)
+                if not release_after:
+                    try:
+                        clear_gpu_cache()
+                    except Exception:  # noqa: BLE001
+                        pass
+                # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
+                from utils.native_path_leases import redact_native_paths
 
-            try:
-                text = (
-                    modelscope_missing(exc)
-                    or hub_access_message(exc, had_token = _hf_token_in_play(kwargs.get("hf_token")))
-                    or dynamo_partial_init_message(exc)
-                    or str(exc)
-                )
-            except Exception:  # noqa: BLE001
-                text = str(exc)
-            with self._load_cancel_lock:
-                if self._load_token == token and self._loading is not None:
-                    self._loading.error = redact_native_paths(text)
-                    self._loading.error_code = unified_memory_refusal_code(exc)
+                try:
+                    text = (
+                        modelscope_missing(exc)
+                        or hub_access_message(
+                            exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
+                        )
+                        or dynamo_partial_init_message(exc)
+                        or str(exc)
+                    )
+                except Exception:  # noqa: BLE001
+                    text = str(exc)
+                with self._load_cancel_lock:
+                    if self._load_token == token and self._loading is not None:
+                        self._loading.error = redact_native_paths(text)
+                        self._loading.error_code = unified_memory_refusal_code(exc)
+            finally:
+                if release_after:
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
+            failed_load_cleanup.reset(release_token)
             int8_defer.disarm(defer_token)
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
@@ -8956,14 +9294,31 @@ class DiffusionBackend:
         for asset in asset_repos:
             if asset and asset not in (loading.repo_id, companion) and asset not in scoped:
                 downloaded += self._cache_bytes(asset)
+        assets_by_repo: dict[str, list[tuple[str, int, int]]] = {}
         for repo, filename, size, baseline in asset_files:
             if not repo or repo in (loading.repo_id, companion):
                 continue
-            # Capped at the one file; a sibling scheme sits in the baseline.
-            downloaded += min(
-                size,
-                self._cache_file_bytes(repo, filename) + max(0, self._cache_bytes(repo) - baseline),
-            )
+            assets_by_repo.setdefault(repo, []).append((filename, size, baseline))
+        for repo, entries in assets_by_repo.items():
+            if len(entries) == 1:
+                filename, size, baseline = entries[0]
+                # Capped at the one file; a sibling scheme sits in the baseline.
+                downloaded += min(
+                    size,
+                    self._cache_file_bytes(repo, filename)
+                    + max(0, self._cache_bytes(repo) - baseline),
+                )
+            else:
+                planned_repo_total = sum(size for _f, size, _b in entries)
+                done_repo = sum(
+                    min(size, self._cache_file_bytes(repo, filename))
+                    for filename, size, _b in entries
+                )
+                repo_baseline = min(baseline for _f, _s, baseline in entries)
+                downloaded += min(
+                    planned_repo_total,
+                    max(done_repo, self._cache_bytes(repo) - repo_baseline),
+                )
         return DiffusionBackend._progress_from(loading, downloaded)
 
     @staticmethod
@@ -9252,6 +9607,7 @@ class DiffusionBackend:
             if self._load_token == token and self._loading is not None:
                 self._loading.h3_image_dit_source = on_dit_source
                 self._loading.h3_image_te_source = on_te_source
+                self._loading.h3_image_listings = listings
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -9746,8 +10102,11 @@ class DiffusionBackend:
             logger.info(
                 "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
                 "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
-                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)",
+                "(%s=0 keeps the dense shards)",
                 "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
+                "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+                if raw is not None
+                else "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO",
             )
             return TQ_INT8
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
@@ -10704,6 +11063,19 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
+            if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                reusable.update(
+                    name
+                    for name in missing
+                    if self._hub_file_is_cached(
+                        repo,
+                        name,
+                        revision,
+                        declared_sizes.get(name),
+                        roots = (live,),
+                        pinned_only = True,
+                    )
+                )
             if checkpoint:
                 missing_checkpoints.add(repo)
             if hosted_denoiser:
@@ -10824,7 +11196,13 @@ class DiffusionBackend:
             "required_bytes": int(required_total),
             "checkpoint_bytes": checkpoint_bytes,
             "planned_te_bf16_auto": bool(te_bf16_auto),
-            "reused_text_encoder": "fp8" if reused_encoders else None,
+            "reused_text_encoder": "fp8"
+            if any(
+                _is_fp8_te_name(name)
+                for c in reused_encoders
+                for name, _size in budget_te_files[c][1]
+            )
+            else None,
             "incompatible_reason": incompatible,
             "incompatible_code": incompatible_code,
             # Companion discovery failed: the file list is partial, the UI stages what it can, the
@@ -10871,12 +11249,20 @@ class DiffusionBackend:
                 found.add(name)
             return found
 
-        live = _hits(roots[0])
-        if live == wanted:
+        for root in roots:
+            hits = _hits(root)
+            if not hits:
+                continue
+            if hits != wanted:
+                return set()
+            # A repo-id load reads refs/main, which a by-SHA download leaves behind; one ref per root.
+            if os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                if not DiffusionBackend._hub_file_is_cached(
+                    repo_id, files[0], revision, roots = (root,)
+                ):
+                    return set()
             return wanted
-        if live:
-            return set()
-        return wanted if _hits(roots[1]) == wanted else set()
+        return set()
 
     @staticmethod
     def _reusable_from_older_snapshot(
@@ -10956,8 +11342,10 @@ class DiffusionBackend:
         revision: Optional[str] = None,
         expected_size: Optional[int] = None,
         roots: Optional[tuple[Optional[str], ...]] = None,
+        *,
+        pinned_only: bool = False,
     ) -> bool:
-        """Network-free; a pinned miss proves nothing; a hit must match the declared size, be a real file, and be the path the unpinned main ref resolves to."""
+        """Require a usable main ref to skip staging. Only the transfer estimate can count an unpublished pin."""
         try:
             from huggingface_hub import try_to_load_from_cache
 
@@ -10976,6 +11364,10 @@ class DiffusionBackend:
                 except OSError:
                     return False
 
+            if pinned_only:
+                return bool(revision) and any(
+                    sound(value) for root in search if (value := hit(root, revision))
+                )
             unpinned = [(root, value) for root in search if (value := hit(root, None))]
             if revision is None:
                 return any(sound(value) for _root, value in unpinned)
@@ -11885,6 +12277,26 @@ class DiffusionBackend:
         else:
             _nvfp4_install_outcome = None
 
+        # Not self._cancel_event: it stays set after an unload and would cancel a later direct load.
+        _h3_cancel_event = _H3_IMAGE_LOAD_CANCEL.get()
+        _h3_baked_loras: Optional[tuple] = None
+        _h3_staged_root: Optional[Path] = None
+        _h3_pre_staged = False
+        if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+            _h3_baked_loras, _h3_staged_root, _h3_pre_staged = self._stage_h3_image_outside_lock(
+                fetch_base = _base_local_dir or fetch_base,
+                fam = fam,
+                target = target,
+                hf_token = hf_token,
+                local_files_only = local_files_only,
+                transformer_quant = transformer_quant,
+                text_encoder_quant_requested = text_encoder_quant_requested,
+                te_bf16_auto = bool(_te_bf16_auto),
+                load_token = _load_token,
+                cancel_event = _h3_cancel_event,
+                loras = loras,
+            )
+
         with self._lock:
             self._raise_if_load_cancelled(_load_token)
             with self._generation_cancel_lock:
@@ -11943,6 +12355,10 @@ class DiffusionBackend:
                         loras = loras,
                         int8_policy = int8_policy,
                         attention_backend = attention_backend,
+                        cancel_event = _h3_cancel_event,
+                        resolved_loras = _h3_baked_loras,
+                        staged_base_root = _h3_staged_root,
+                        pre_staged = _h3_pre_staged,
                     )
 
                 single_file_path = (
@@ -12244,8 +12660,13 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start (Krea-2).
+                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start.
                     and getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                    # The resident cache never serves a LoRA load, so a cached-build row would rebuild every time.
+                    and not (
+                        getattr(fam, "name", None) in RDNA_AUTO_W8A8_CACHED_BUILD
+                        and _has_active_lora(loras)
+                    )
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     # Compiling tiers only; the fused W8A8 linear compiles regardless.
                     and (
@@ -12946,6 +13367,7 @@ class DiffusionBackend:
                 load_audit = None
                 compile_ctx = None
                 state_committed = False
+                load_raised = False
                 load_bg_compile = None
                 state = None
                 pending_cache_write = None
@@ -13082,10 +13504,15 @@ class DiffusionBackend:
 
                     if pipe is None:
                         if kind == "pipeline":
-                            if fam.name == IDEOGRAM4_FAMILY_NAME:
+                            if fam.name in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
                                 # ideogram ships the same transformers-5.x Qwen stack as krea; assemble per-component too,
-                                # from the mirror for the same reason. A hosted pre-cast fp8 encoder replaces the dense
-                                # vendor-fp8 one (whose shards the download plan then leaves out), as on krea.
+                                _ideogram_cache_ok = ideogram_cache_root_enabled()
+                                _ideogram_dir = (
+                                    _base_local_dir
+                                    if local_files_only and _ideogram_cache_ok
+                                    else None
+                                )
+                                _ideogram_staged = _krea_staged_dir if _ideogram_cache_ok else None
                                 ideogram_te = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -13095,59 +13522,77 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    # assembly reads fetch_base (never the staged dir), like krea
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = _ideogram_dir
+                                    or (fetch_base if local_files_only else None),
+                                    **(
+                                        {"config_source": _ideogram_dir or _ideogram_staged}
+                                        if (_ideogram_dir or _ideogram_staged)
+                                        else {}
+                                    ),
                                 ).get("text_encoder")
                                 self._raise_if_load_cancelled(_load_token)
+                                _ideogram_folders = (
+                                    IDEOGRAM4_COMPONENT_FOLDERS
+                                    if fam.name == IDEOGRAM4_FAMILY_NAME
+                                    else IDEOGRAM46_COMPONENT_FOLDERS
+                                )
+                                if (
+                                    _ideogram_dir is None
+                                    and _ideogram_staged
+                                    and local_pipeline_components_are_complete(
+                                        _ideogram_staged,
+                                        "model_index.json",
+                                        fixed_component_folders = _ideogram_folders,
+                                        excluded_components = ("text_encoder",)
+                                        if ideogram_te is not None
+                                        else (),
+                                    )
+                                ):
+                                    _ideogram_dir = _ideogram_staged
+                                _ideogram_source = _ideogram_dir or fetch_base
+                                _ideogram_local_kw = (
+                                    {"local_files_only": True}
+                                    if local_files_only and _ideogram_cache_ok
+                                    else {}
+                                )
                                 ideogram_fp8_storage = self._ideogram4_fp8_storage(
                                     fam,
-                                    fetch_base,
+                                    _ideogram_source,
                                     dtype,
                                     hf_token = hf_token,
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
-                                )
-                                pipe = load_ideogram4_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    **({"fp8_storage": True} if ideogram_fp8_storage else {}),
-                                )
-                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
-                                ideogram_te = te_prequant_pipe_kwargs(
-                                    fam,
-                                    fetch_base,
-                                    te_quant_mode = text_encoder_quant,
-                                    target = target,
-                                    dtype = dtype,
-                                    hf_token = hf_token,
-                                    logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
-                                ).get("text_encoder")
-                                self._raise_if_load_cancelled(_load_token)
-                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
-                                    fam,
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    text_encoder_ready = ideogram_te is not None,
-                                    lora_active = _has_active_lora(loras),
                                 )
-                                pipe = load_ideogram46_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    fp8_storage = ideogram_fp8_storage,
-                                )
+                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                    if fam.name == IDEOGRAM4_FAMILY_NAME:
+                                        pipe = load_ideogram4_pipeline(
+                                            _ideogram_source,
+                                            dtype,
+                                            hf_token = hf_token,
+                                            check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                _load_token
+                                            ),
+                                            text_encoder = ideogram_te,
+                                            **_ideogram_local_kw,
+                                            **(
+                                                {"fp8_storage": True}
+                                                if ideogram_fp8_storage
+                                                else {}
+                                            ),
+                                        )
+                                    else:
+                                        pipe = load_ideogram46_pipeline(
+                                            _ideogram_source,
+                                            dtype,
+                                            hf_token = hf_token,
+                                            check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                _load_token
+                                            ),
+                                            text_encoder = ideogram_te,
+                                            fp8_storage = ideogram_fp8_storage,
+                                            **_ideogram_local_kw,
+                                        )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -13216,6 +13661,13 @@ class DiffusionBackend:
                                     _base_local_dir or fetch_base,
                                     prequant_scheme = pipeline_seed_scheme,
                                     prequant_path_override = transformer_prequant_path,
+                                    native_resident_act = (
+                                        native_resident_act
+                                        if native_resident_act is not None
+                                        and not _pipeline_prequant_skipped
+                                        and plan_keeps_transformer_resident(plan)
+                                        else None
+                                    ),
                                     prequant_base_repo = base,
                                     text_encoders_replaced = tuple(_te_replaced or ())
                                     + tuple(_image_cast_cached(_cast_cands, _fp16_variant))
@@ -13354,6 +13806,39 @@ class DiffusionBackend:
                                         )
                                         pipeline_seed_scheme = None
                                         plan = bf16_pipeline_plan
+                                        rdna_auto_w8a8 = _rdna_auto_w8a8_after_failed_seed(
+                                            fam,
+                                            target,
+                                            transformer_quant,
+                                            kind = kind,
+                                            speed_mode = speed_mode,
+                                            memory_mode = memory_mode,
+                                            cpu_offload = cpu_offload,
+                                        )
+                                        if rdna_auto_w8a8 is not None:
+                                            # The seed stood in for AUTO's at-load W8A8 build: fall back to it, not bf16.
+                                            logger.info(
+                                                "diffusion.transformer_quant: auto keeps its at-load native int8 "
+                                                "W8A8 build on this RDNA GPU (%s)",
+                                                rdna_auto_w8a8,
+                                            )
+                                            transformer_quant = TQ_INT8
+                                            native_scheme = native_quant_scheme(
+                                                target, TQ_INT8, family = getattr(fam, "name", None)
+                                            )
+                                            native_resident_act = _native_resident_cache_act(
+                                                target,
+                                                native_scheme,
+                                                native_offload_scheme,
+                                                getattr(fam, "name", None),
+                                                kind = kind,
+                                                rdna_auto_w8a8 = rdna_auto_w8a8,
+                                                rdna_explicit_int8 = rdna_explicit_int8,
+                                                forced_offload = _memory_request_forces_offload(
+                                                    memory_mode, cpu_offload
+                                                ),
+                                                lora_active = _has_active_lora(loras),
+                                            )
                                         raise_on_unified_memory_shortfall(
                                             self._resident_sized_plan(
                                                 plan,
@@ -13528,60 +14013,65 @@ class DiffusionBackend:
                                     # FLUX.3 ships modular blocks only: assemble per component behind the classic
                                     # face (diffusion_flux3), from the staged dir when there is one.
                                     try:
-                                        pipe = load_flux3_pipeline(
-                                            _base_local_dir or fetch_base,
-                                            dtype,
-                                            hf_token = hf_token,
-                                            check_cancelled = lambda: self._raise_if_load_cancelled(
-                                                _load_token
-                                            ),
-                                            local_files_only = local_files_only,
-                                            text_encoder = pipe_kwargs.get("text_encoder"),
-                                            transformer = pipe_kwargs.get("transformer"),
-                                            family_name = fam.name,
-                                            storage_dtype = flux3_storage_dtype(target, dtype),
-                                            # fp16-card native build reads Linears as stored (bf16, manual cast).
-                                            # A dense transformer reads as stored only when that saves memory.
-                                            transformer_storage = (
-                                                True
-                                                if (
-                                                    fp16_card_quant_storage_enabled()
-                                                    and native_scheme is not None
-                                                    and native_offload_scheme is None
-                                                    and fp16_card_int8_host(target)
-                                                    and native_quant_scheme(
-                                                        target,
-                                                        transformer_quant_pinned,
-                                                        family = getattr(fam, "name", None),
+                                        with _custom_pipeline_pread(
+                                            dtype, None, _load_device(target)
+                                        ):
+                                            pipe = load_flux3_pipeline(
+                                                _base_local_dir or fetch_base,
+                                                dtype,
+                                                hf_token = hf_token,
+                                                check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                    _load_token
+                                                ),
+                                                local_files_only = local_files_only,
+                                                text_encoder = pipe_kwargs.get("text_encoder"),
+                                                transformer = pipe_kwargs.get("transformer"),
+                                                family_name = fam.name,
+                                                storage_dtype = flux3_storage_dtype(target, dtype),
+                                                # fp16-card native: Linears as stored; dense only if that saves memory.
+                                                transformer_storage = (
+                                                    True
+                                                    if (
+                                                        fp16_card_quant_storage_enabled()
+                                                        and native_scheme is not None
+                                                        and native_offload_scheme is None
+                                                        and fp16_card_int8_host(target)
+                                                        and native_quant_scheme(
+                                                            target,
+                                                            transformer_quant_pinned,
+                                                            family = getattr(fam, "name", None),
+                                                        )
+                                                        is None
                                                     )
-                                                    is None
-                                                )
-                                                else None
-                                                if (
-                                                    transformer_quant_pinned is None
-                                                    and native_scheme is None
-                                                    and native_offload_scheme is None
-                                                )
-                                                else False
-                                            ),
-                                        )
+                                                    else None
+                                                    if (
+                                                        transformer_quant_pinned is None
+                                                        and native_scheme is None
+                                                        and native_offload_scheme is None
+                                                    )
+                                                    else False
+                                                ),
+                                            )
                                     finally:
                                         self._stop_load_prefetch()
                                 elif is_anima_family(fam):
                                     from .diffusion_anima import load_anima_pipeline
                                     try:
-                                        pipe = load_anima_pipeline(
-                                            _base_local_dir or fetch_base,
-                                            dtype,
-                                            hf_token = hf_token,
-                                            check_cancelled = lambda: self._raise_if_load_cancelled(
-                                                _load_token
-                                            ),
-                                            local_files_only = local_files_only,
-                                            cache_dir = hub_cache_dir(),
-                                            text_encoder = pipe_kwargs.get("text_encoder"),
-                                            transformer = pipe_kwargs.get("transformer"),
-                                        )
+                                        with _custom_pipeline_pread(
+                                            dtype, None, _load_device(target)
+                                        ):
+                                            pipe = load_anima_pipeline(
+                                                _base_local_dir or fetch_base,
+                                                dtype,
+                                                hf_token = hf_token,
+                                                check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                    _load_token
+                                                ),
+                                                local_files_only = local_files_only,
+                                                cache_dir = hub_cache_dir(),
+                                                text_encoder = pipe_kwargs.get("text_encoder"),
+                                                transformer = pipe_kwargs.get("transformer"),
+                                            )
                                     finally:
                                         self._stop_load_prefetch()
                                 elif fam.name == MOSS_IMAGE_FAMILY_NAME:
@@ -13606,22 +14096,25 @@ class DiffusionBackend:
                                                 hub_token,
                                             ),
                                         )
-                                        pipe = load_moss_image_pipeline(
-                                            _base_local_dir or fetch_base,
-                                            dtype,
-                                            hf_token = hf_token,
-                                            check_cancelled = lambda: self._raise_if_load_cancelled(
-                                                _load_token
-                                            ),
-                                            local_files_only = local_files_only,
-                                            text_encoder = pipe_kwargs.get("text_encoder"),
-                                            transformer = pipe_kwargs.get("transformer"),
-                                            vae = pipe_kwargs.get("vae"),
-                                            checkpoint = base,
-                                            storage_dtypes = small_host.storage_dtypes
-                                            if small_host is not None and small_host.engaged
-                                            else None,
-                                        )
+                                        with _custom_pipeline_pread(
+                                            dtype, small_host, _load_device(target)
+                                        ):
+                                            pipe = load_moss_image_pipeline(
+                                                _base_local_dir or fetch_base,
+                                                dtype,
+                                                hf_token = hf_token,
+                                                check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                    _load_token
+                                                ),
+                                                local_files_only = local_files_only,
+                                                text_encoder = pipe_kwargs.get("text_encoder"),
+                                                transformer = pipe_kwargs.get("transformer"),
+                                                vae = pipe_kwargs.get("vae"),
+                                                checkpoint = base,
+                                                storage_dtypes = small_host.storage_dtypes
+                                                if small_host is not None and small_host.engaged
+                                                else None,
+                                            )
                                     finally:
                                         self._stop_load_prefetch()
                                 elif fam.name == KREA2_FAMILY_NAME:
@@ -13657,21 +14150,24 @@ class DiffusionBackend:
                                                 allow_patterns = krea2_hub_patterns(),
                                             ),
                                         )
-                                        pipe = load_krea2_pipeline(
-                                            component_dir or fetch_base,
-                                            dtype,
-                                            hf_token = hf_token,
-                                            check_cancelled = lambda: self._raise_if_load_cancelled(
-                                                _load_token
-                                            ),
-                                            local_files_only = local_files_only,
-                                            text_encoder = pipe_kwargs.get("text_encoder"),
-                                            transformer = pipe_kwargs.get("transformer"),
-                                            vae = pipe_kwargs.get("vae"),
-                                            storage_dtypes = small_host.storage_dtypes
-                                            if small_host is not None and small_host.engaged
-                                            else None,
-                                        )
+                                        with _custom_pipeline_pread(
+                                            dtype, small_host, _load_device(target)
+                                        ):
+                                            pipe = load_krea2_pipeline(
+                                                component_dir or fetch_base,
+                                                dtype,
+                                                hf_token = hf_token,
+                                                check_cancelled = lambda: self._raise_if_load_cancelled(
+                                                    _load_token
+                                                ),
+                                                local_files_only = local_files_only,
+                                                text_encoder = pipe_kwargs.get("text_encoder"),
+                                                transformer = pipe_kwargs.get("transformer"),
+                                                vae = pipe_kwargs.get("vae"),
+                                                storage_dtypes = small_host.storage_dtypes
+                                                if small_host is not None and small_host.engaged
+                                                else None,
+                                            )
                                     finally:
                                         self._stop_load_prefetch()
                                 else:
@@ -13794,11 +14290,18 @@ class DiffusionBackend:
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
-                                        from .diffusion_cast_cache import defer_writes
+                                        from .diffusion_cast_cache import defer_writes, render_turn
 
                                         # Names only: the write reads the live tensors once the load is published.
                                         pending_cast_write = defer_writes(
-                                            pipe, _cast_missed, logger = logger
+                                            pipe,
+                                            _cast_missed,
+                                            logger = logger,
+                                            device_turn = render_turn(
+                                                self._generate_lock,
+                                                wait = self._te_restore_busy,
+                                                give_up = lambda: self._teardown_waiters > 0,
+                                            ),
                                         )
                                     if fam.single_file_is_pipeline:
                                         # Staged copy omits v_pred/ztsnr; read header from Hub.
@@ -14019,31 +14522,32 @@ class DiffusionBackend:
                                 # The single file / GGUF is the denoiser; the modular companions come from the base.
                                 # From the staged dir when the prefetch resolved one, as every other assembly does: a plan
                                 # that found the companions under another cache root must not re-resolve them here.
-                                pipe = load_flux3_pipeline(
-                                    _base_local_dir or fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    transformer = transformer,
-                                    local_files_only = local_files_only,
-                                    text_encoder = te_prequant_pipe_kwargs(
-                                        fam,
-                                        fetch_base,
-                                        te_quant_mode = text_encoder_quant,
-                                        target = target,
-                                        dtype = dtype,
+                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                    pipe = load_flux3_pipeline(
+                                        _base_local_dir or fetch_base,
+                                        dtype,
                                         hf_token = hf_token,
-                                        logger = logger,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        transformer = transformer,
                                         local_files_only = local_files_only,
-                                        dense_source = _base_local_dir
-                                        or (fetch_base if local_files_only else None),
-                                        config_source = _base_local_dir,
-                                    ).get("text_encoder"),
-                                    family_name = fam.name,
-                                    storage_dtype = flux3_storage_dtype(target, dtype),
-                                )
+                                        text_encoder = te_prequant_pipe_kwargs(
+                                            fam,
+                                            fetch_base,
+                                            te_quant_mode = text_encoder_quant,
+                                            target = target,
+                                            dtype = dtype,
+                                            hf_token = hf_token,
+                                            logger = logger,
+                                            local_files_only = local_files_only,
+                                            dense_source = _base_local_dir
+                                            or (fetch_base if local_files_only else None),
+                                            config_source = _base_local_dir,
+                                        ).get("text_encoder"),
+                                        family_name = fam.name,
+                                        storage_dtype = flux3_storage_dtype(target, dtype),
+                                    )
                             elif fam.name == MOSS_IMAGE_FAMILY_NAME:
                                 from .diffusion_moss_image import load_moss_image_pipeline
                                 moss_components = te_prequant_pipe_kwargs(
@@ -14059,19 +14563,20 @@ class DiffusionBackend:
                                     or (fetch_base if local_files_only else None),
                                     config_source = _base_local_dir,
                                 )
-                                pipe = load_moss_image_pipeline(
-                                    _base_local_dir or fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    transformer = transformer,
-                                    local_files_only = local_files_only,
-                                    text_encoder = moss_components.get("text_encoder"),
-                                    vae = moss_components.get("vae"),
-                                    checkpoint = base,
-                                )
+                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                    pipe = load_moss_image_pipeline(
+                                        _base_local_dir or fetch_base,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        transformer = transformer,
+                                        local_files_only = local_files_only,
+                                        text_encoder = moss_components.get("text_encoder"),
+                                        vae = moss_components.get("vae"),
+                                        checkpoint = base,
+                                    )
                             elif is_anima_family(fam):
                                 from .diffusion_anima import load_anima_pipeline
                                 anima_supplied = supplied_component_pipe_kwargs(
@@ -14082,20 +14587,21 @@ class DiffusionBackend:
                                     family = fam.name,
                                     logger = logger,
                                 )
-                                pipe = load_anima_pipeline(
-                                    _base_local_dir or fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    transformer = transformer,
-                                    text_conditioner = anima_conditioner,
-                                    text_encoder = anima_supplied.get("text_encoder"),
-                                    vae = anima_supplied.get("vae"),
-                                    local_files_only = local_files_only,
-                                    cache_dir = hub_cache_dir(),
-                                )
+                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                    pipe = load_anima_pipeline(
+                                        _base_local_dir or fetch_base,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        transformer = transformer,
+                                        text_conditioner = anima_conditioner,
+                                        text_encoder = anima_supplied.get("text_encoder"),
+                                        vae = anima_supplied.get("vae"),
+                                        local_files_only = local_files_only,
+                                        cache_dir = hub_cache_dir(),
+                                    )
                             elif fam.name == KREA2_FAMILY_NAME:
                                 krea_components = te_prequant_pipe_kwargs(
                                     fam,
@@ -14108,19 +14614,19 @@ class DiffusionBackend:
                                     local_files_only = local_files_only,
                                     dense_source = fetch_base if local_files_only else None,
                                 )
-                                pipe = load_krea2_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    transformer = transformer,
-                                    # Same as full-pipeline: single file supplies only the denoiser; other GB parts must not be fetched.
-                                    local_files_only = local_files_only,
-                                    text_encoder = krea_components.get("text_encoder"),
-                                    vae = krea_components.get("vae"),
-                                )
+                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                    pipe = load_krea2_pipeline(
+                                        fetch_base,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        transformer = transformer,
+                                        local_files_only = local_files_only,
+                                        text_encoder = krea_components.get("text_encoder"),
+                                        vae = krea_components.get("vae"),
+                                    )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -14484,14 +14990,26 @@ class DiffusionBackend:
                                     )
                                 if cached_scheme is not None:
                                     engaged.append(cached_scheme)
-                                quant_device = rdna_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_kwargs.get("act_int8"),
-                                ) or fp16_card_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_scheme,
+                                quant_device = (
+                                    rdna_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_kwargs.get("act_int8"),
+                                    )
+                                    or fp16_card_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_scheme,
+                                    )
+                                    or (
+                                        cuda_w8a8_host_quant_device(
+                                            target,
+                                            native_scheme,
+                                            native_kwargs.get("act_int8"),
+                                        )
+                                        if not keeps_resident
+                                        else None
+                                    )
                                 )
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
@@ -15754,6 +16272,7 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
                         pass
                 except BaseException as exc:
+                    load_raised = True
                     _clear_exception_frames(exc)
                     raise
                 finally:
@@ -15806,7 +16325,9 @@ class DiffusionBackend:
                             _uninstall_fused_dit_patches()
                         state = pipe = transformer = None
                         pipe_kwargs.clear()
-                        clear_gpu_cache()
+                        # ROCm: _run_load releases the memory after it reports the error (diffusion_failed_load_cleanup)
+                        if not (load_raised and failed_load_cleanup.deferred()):
+                            clear_gpu_cache()
 
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
@@ -15857,6 +16378,92 @@ class DiffusionBackend:
 
         return hook
 
+    def _stage_h3_image_outside_lock(
+        self,
+        *,
+        fetch_base: str,
+        fam: Any,
+        target: Any,
+        hf_token: Optional[str],
+        local_files_only: bool,
+        transformer_quant: Optional[str],
+        text_encoder_quant_requested: Optional[str],
+        te_bf16_auto: bool,
+        load_token: Optional[int],
+        cancel_event: Optional[threading.Event],
+        loras: Any = None,
+    ) -> tuple[Optional[tuple], Optional[Path], bool]:
+        from . import diffusion_minimax_h3_image as h3i
+
+        self._raise_if_load_cancelled(load_token)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        real_loader = (
+            "_load_h3_image_locked" not in self.__dict__
+            and getattr(type(self), "_load_h3_image_locked", None)
+            is DiffusionBackend._ORIG_LOAD_H3_IMAGE_LOCKED
+            and h3i.load_minimax_h3_image_pipeline is h3i._ORIG_LOAD_MINIMAX_H3_IMAGE_PIPELINE
+        )
+        if not real_loader or not h3i._h3_image_prelock_stage_enabled():
+            return None, None, False
+        baked: tuple = ()
+        if _has_active_lora(loras):
+            baked = self._resolve_lora_set(
+                [(i, w) for (i, w) in loras if w != 0],
+                family = getattr(fam, "name", None),
+                hf_token = hf_token,
+                cancel = cancel_event,
+            )
+        h3_te_bf16_auto = bool(te_bf16_auto) and te_quant_is_auto(text_encoder_quant_requested)
+        te_scheme = h3i.h3_image_te_scheme(
+            "none" if h3_te_bf16_auto else text_encoder_quant_requested
+        )
+        with self._load_cancel_lock:
+            listings = (
+                dict(self._loading.h3_image_listings)
+                if self._loading is not None
+                and self._load_token == load_token
+                and self._loading.h3_image_listings
+                else None
+            )
+            resident_state = self._state
+        reclaimable_gb = (
+            pipeline_host_mib(getattr(resident_state, "pipe", None)) * 2**20 / 1e9
+            if resident_state is not None
+            else 0.0
+        )
+        try:
+            staged_root = h3i.stage_minimax_h3_image_downloads(
+                fetch_base,
+                dtype = target.dtype,
+                device = target.device,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = te_scheme,
+                hf_token = hf_token,
+                cache_dir = hub_cache_dir(),
+                local_files_only = local_files_only,
+                cancel_event = cancel_event,
+                check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
+                has_loras = bool(baked),
+                resident_present = resident_state is not None,
+                reclaimable_host_gb = reclaimable_gb,
+                listings = listings,
+                on_dit_source = self._h3_image_dit_source_hook(load_token),
+                on_te_source = self._h3_image_te_source_hook(load_token),
+            )
+        except Exception as exc:  # noqa: BLE001
+            if (cancel_event is not None and cancel_event.is_set()) or (
+                isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+            ):
+                raise
+            self._raise_if_load_cancelled(load_token)
+            logger.warning(
+                "diffusion.minimax_h3_image: pre-lock staging failed (%r); fetching inside the load",
+                exc,
+            )
+            staged_root = None
+        return baked, staged_root, True
+
     def _load_h3_image_locked(
         self,
         *,
@@ -15876,6 +16483,10 @@ class DiffusionBackend:
         int8_policy: Any = None,
         attention_backend: Optional[str] = None,
         te_bf16_auto: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+        resolved_loras: Optional[tuple] = None,
+        staged_base_root: Optional[Path] = None,
+        pre_staged: bool = False,
     ) -> dict[str, Any]:
         """MiniMax-H3-Image load under the transition slot and state lock (the previous model is already evicted).
         LoRAs named in the load are merged into the DiT weights before quantization (``diffusion_minimax_h3_image``)."""
@@ -15891,12 +16502,13 @@ class DiffusionBackend:
         try:
             # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
             te_scheme = h3_image_te_scheme(text_encoder_quant)
-            baked: tuple = ()
-            if _has_active_lora(loras):
+            baked: tuple = () if resolved_loras is None else resolved_loras
+            if resolved_loras is None and _has_active_lora(loras):
                 baked = self._resolve_lora_set(
                     [(i, w) for (i, w) in loras if w != 0],
                     family = getattr(fam, "name", None),
                     hf_token = hf_token,
+                    cancel = cancel_event,
                 )
             pipe = load_minimax_h3_image_pipeline(
                 fetch_base,
@@ -15908,11 +16520,14 @@ class DiffusionBackend:
                 hf_token = hf_token,
                 cache_dir = hub_cache_dir(),
                 local_files_only = local_files_only,
+                cancel_event = cancel_event,
                 check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
                 int8_policy = int8_policy,
                 attention_backend = attention_backend,
                 on_dit_source = self._h3_image_dit_source_hook(load_token),
                 on_te_source = self._h3_image_te_source_hook(load_token),
+                _staged_base_root = staged_base_root,
+                _pre_staged = pre_staged,
             )
             if baked:
                 pipe._unsloth_loras = baked
@@ -16018,6 +16633,8 @@ class DiffusionBackend:
             if not published:
                 _cancel_int8_defer_of_this_load()
             raise
+
+    _ORIG_LOAD_H3_IMAGE_LOCKED = _load_h3_image_locked
 
     @staticmethod
     def _gguf_route_artifact(
@@ -16629,16 +17246,23 @@ class DiffusionBackend:
             spec = native_spec(
                 scheme, family, act_int8 = scheme == TQ_INT8 and native_int8_act(target)
             )
-            return build_from_shards(
-                transformer_cls,
-                str(source_base),
-                spec,
-                family = family,
-                dtype = dtype,
-                config_kwargs = config_kwargs,
-                logger = logger,
-                cancel_check = cancel_check,
-            )
+            keep_fp32_stream = os.environ.get(
+                "UNSLOTH_DIFFUSION_NATIVE_STREAM_KEEP_FP32", "1"
+            ).strip().lower() not in ("0", "off", "false", "no")
+            quant_device = cuda_w8a8_host_quant_device(target, scheme, spec.get("act_int8"))
+            with quantise_host_linears_on(quant_device):
+                return build_from_shards(
+                    transformer_cls,
+                    str(source_base),
+                    spec,
+                    family = family,
+                    dtype = dtype,
+                    config_kwargs = config_kwargs,
+                    logger = logger,
+                    cancel_check = cancel_check,
+                    cast_floats = keep_fp32_stream
+                    and bool(getattr(transformer_cls, "_keep_in_fp32_modules", None)),
+                )
         except Exception as exc:  # noqa: BLE001 - the dense load still runs
             logger.warning("diffusion.transformer_quant: per-tensor native build skipped (%s)", exc)
             return None
@@ -16748,32 +17372,34 @@ class DiffusionBackend:
                     config_source = base_local_dir,
                 ).get("text_encoder")
             check_cancelled()
-            pipe = load_flux3_pipeline(
-                base_local_dir or base,
-                dtype,
-                hf_token = hf_token,
-                transformer = transformer,
-                text_encoder = flux3_te,
-                check_cancelled = check_cancelled,
-                local_files_only = local_files_only,
-                family_name = getattr(fam, "name", None),
-                storage_dtype = flux3_storage_dtype(target, dtype),
-            )
+            with _custom_pipeline_pread(dtype, None, _load_device(target, device)):
+                pipe = load_flux3_pipeline(
+                    base_local_dir or base,
+                    dtype,
+                    hf_token = hf_token,
+                    transformer = transformer,
+                    text_encoder = flux3_te,
+                    check_cancelled = check_cancelled,
+                    local_files_only = local_files_only,
+                    family_name = getattr(fam, "name", None),
+                    storage_dtype = flux3_storage_dtype(target, dtype),
+                )
             check_cancelled()
             pipe.to(device)
             return pipe
         if is_anima_family(fam):
             from .diffusion_anima import load_anima_pipeline
 
-            pipe = load_anima_pipeline(
-                base_local_dir or base,
-                dtype,
-                hf_token = hf_token,
-                transformer = transformer,
-                check_cancelled = check_cancelled,
-                local_files_only = local_files_only,
-                cache_dir = hub_cache_dir(),
-            )
+            with _custom_pipeline_pread(dtype, None, _load_device(target, device)):
+                pipe = load_anima_pipeline(
+                    base_local_dir or base,
+                    dtype,
+                    hf_token = hf_token,
+                    transformer = transformer,
+                    check_cancelled = check_cancelled,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                )
             check_cancelled()
             pipe.to(device)
             return pipe
@@ -16795,24 +17421,25 @@ class DiffusionBackend:
                     config_source = base_local_dir,
                 ).get("text_encoder")
             check_cancelled()
-            pipe = load_moss_image_pipeline(
-                base_local_dir or base,
-                dtype,
-                hf_token = hf_token,
-                transformer = transformer,
-                text_encoder = moss_te,
-                check_cancelled = check_cancelled,
-                local_files_only = local_files_only,
-                checkpoint = base,
-                vae = supplied_component_pipe_kwargs(
-                    base,
-                    dtype = dtype,
+            with _custom_pipeline_pread(dtype, None, _load_device(target, device)):
+                pipe = load_moss_image_pipeline(
+                    base_local_dir or base,
+                    dtype,
                     hf_token = hf_token,
+                    transformer = transformer,
+                    text_encoder = moss_te,
+                    check_cancelled = check_cancelled,
                     local_files_only = local_files_only,
-                    family = fam.name,
-                    logger = logger,
-                ).get("vae"),
-            )
+                    checkpoint = base,
+                    vae = supplied_component_pipe_kwargs(
+                        base,
+                        dtype = dtype,
+                        hf_token = hf_token,
+                        local_files_only = local_files_only,
+                        family = fam.name,
+                        logger = logger,
+                    ).get("vae"),
+                )
             check_cancelled()
             pipe.to(device)
             return pipe
@@ -16833,24 +17460,24 @@ class DiffusionBackend:
                     config_source = base_local_dir,
                 ).get("text_encoder")
             check_cancelled()
-            pipe = load_krea2_pipeline(
-                base_local_dir or base,
-                dtype,
-                hf_token = hf_token,
-                transformer = transformer,
-                text_encoder = krea_te,
-                check_cancelled = check_cancelled,
-                # ``base_local_dir`` is None if nothing was staged, leaving a repo id; pipe_kwargs guards it too.
-                local_files_only = local_files_only,
-                vae = supplied_component_pipe_kwargs(
-                    base,
-                    dtype = dtype,
+            with _custom_pipeline_pread(dtype, None, _load_device(target, device)):
+                pipe = load_krea2_pipeline(
+                    base_local_dir or base,
+                    dtype,
                     hf_token = hf_token,
+                    transformer = transformer,
+                    text_encoder = krea_te,
+                    check_cancelled = check_cancelled,
                     local_files_only = local_files_only,
-                    family = fam.name,
-                    logger = logger,
-                ).get("vae"),
-            )
+                    vae = supplied_component_pipe_kwargs(
+                        base,
+                        dtype = dtype,
+                        hf_token = hf_token,
+                        local_files_only = local_files_only,
+                        family = fam.name,
+                        logger = logger,
+                    ).get("vae"),
+                )
             check_cancelled()
             pipe.to(device)
             return pipe
@@ -17521,10 +18148,11 @@ class DiffusionBackend:
         hf_token: Optional[str],
         text_encoder_ready: bool,
         lora_active: bool,
+        local_files_only: bool = False,
     ) -> bool:
         """Whether this Ideogram 4 assembly keeps the DiTs' fp8 Linears stored; raises the host RAM refusal.
         ``text_encoder_ready``: the hosted pre-cast encoder is already built (and counted in the host reading)."""
-        if not ideogram4_repo_is_fp8(str(source), hf_token):
+        if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)
         if table is None:
@@ -19491,8 +20119,12 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
-                        init_pil = decode_b64_image(
-                            init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
+                        init_pil = condition_srgb(
+                            decode_b64_image(
+                                init_image,
+                                mode = getattr(fam, "condition_image_mode", "RGB") or "RGB",
+                            ),
+                            in_place = True,
                         )
                 elif requested_workflow == "edit":
                     if not (
@@ -19522,13 +20154,17 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     mask_pil = decode_b64_image(mask_image, mode = "L")
                 elif init_image is not None and upscale is not None and upscale > 1.0:
                     # Upscale (hires fix): enlarge with Lanczos, then re-run img2img at low strength to add detail.
                     workflow = "upscale"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     iw, ih = init_pil.size
                     # Cap factor, then longest side 2048; round to 16 (VAE downsample + patch).
                     factor = max(1.0, min(float(upscale), 4.0))
@@ -19572,7 +20208,9 @@ class DiffusionBackend:
                 elif init_image is not None:
                     workflow = "img2img"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                 else:
                     workflow = "txt2img"
                 ref_resolution = None
@@ -19890,8 +20528,14 @@ class DiffusionBackend:
 
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
-                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
+                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone:
+                    logger.info(
+                        "diffusion.rows_alone: %d images render one per call (%s)",
+                        len(jobs),
+                        getattr(state.family, "name", "?"),
+                    )
                 row_order: list[int] = []
                 chunks = _generation_chunks(
                     state.family,
@@ -20276,6 +20920,8 @@ class DiffusionBackend:
                             extra_mib = extra_mib,
                             measured_activation = guard_measured,
                             tiled = verdict.action == ACTIVATION_TILE,
+                            cfg = guard_cfg,
+                            workflow = _peak_workflow(fam, workflow),
                         )
                         # streamed encoders come back for this encode only if they and the whole render fit
                         te_residency.before_encode(state.pipe, te_residency_need, logger = logger)
@@ -20490,7 +21136,15 @@ class DiffusionBackend:
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
+                        te_stop = nullcontext()
+                        if (
+                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
+                            and not batch_idle_race.racing()
+                        ):
+                            from .diffusion_minimax_h3_image import deferred_te_stop_scope
+                            te_stop = deferred_te_stop_scope(cancel)
                         with (
+                            te_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
@@ -21180,19 +21834,49 @@ class DiffusionBackend:
                 private = True
         return prompt_key, private
 
-    def _flux3_rows_alone(self, state: Any) -> bool:
+    def _flux3_rows_alone(
+        self,
+        state: Any,
+        guidance: Any = None,
+    ) -> bool:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
-        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them."""
-        if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
+        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
+        replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
+        (:func:`_qwen21_rows_tp`)."""
+        family = getattr(state, "family", None)
+        name = getattr(family, "name", None)
+        zimage = name == "z-image"
+        qwen21 = name == "qwen-image-2.1"
+        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
-        if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
+        env = (
+            ZIMAGE_ROWS_SERIAL_ENV
+            if zimage
+            else QWEN21_ROWS_SERIAL_ENV
+            if qwen21
+            else FLUX3_ROWS_SERIAL_ENV
+        )
+        if (os.environ.get(env) or "").strip().lower() in (
             "0",
             "off",
             "false",
             "no",
+        ):
+            return False
+        pipe = getattr(state, "pipe", None)
+        if zimage and (
+            not _zimage_rows_nvidia(pipe)
+            or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
+        ):
+            return False
+        if qwen21 and (
+            not _zimage_rows_nvidia(pipe)
+            or not _qwen21_rows_tp(pipe)
+            or _rows_guided(family, guidance)
         ):
             return False
         try:
@@ -21204,7 +21888,10 @@ class DiffusionBackend:
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
-        instead of each image taking the token split alone. Not with guidance: its branches take the replica."""
+        instead of each image taking the token split alone. Not with guidance: its branches take the replica.
+        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        if not is_flux3_family(getattr(state, "family", None)):
+            return False
         try:
             if _negative_prompt_engaged(state.family, guidance):
                 return False
@@ -21679,7 +22366,9 @@ class DiffusionBackend:
         ]
         for event in events:
             event.set()
-        return bool(events)
+        replica_pool = getattr(self, "_card_replica_pool", None)
+        replica_hit = bool(replica_pool is not None and replica_pool.cancel_waiting(account))
+        return bool(events or replica_hit)
 
     def stop_waiting_work(self, account: Optional[str] = None) -> bool:
         with self._generation_cancel_lock:
@@ -21695,9 +22384,11 @@ class DiffusionBackend:
         """Live per-step progress for an in-flight generation (lock-free read)."""
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_card_replica_pool", None)
             return {
-                # A render on a card replica has no step feed here but still runs.
-                "active": bool(getattr(self, "_replica_generate_cancels", None)),
+                # A render on a card replica (or waiting in its line) has no step feed here but still runs.
+                "active": bool(getattr(self, "_replica_generate_cancels", None))
+                or bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -21798,12 +22489,28 @@ class DiffusionBackend:
                     return None
                 if expected_account is not None:
                     from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
-                    from hub.services.models.account_access import require_resident_control
+                    from hub.services.models.account_access import (
+                        foreign_slot_holders,
+                        require_resident_control,
+                    )
 
                     # Authorize before changing either cancellation event.
+                    replica_pool = getattr(self, "_card_replica_pool", None)
                     if (
-                        self._active_generate_cancel is not None
-                        and self._active_generate_account != expected_account
+                        (
+                            self._active_generate_cancel is not None
+                            and self._active_generate_account != expected_account
+                        )
+                        # Another account's request riding the running batch.
+                        or foreign_slot_holders("diffusion", expected_account)
+                        or any(
+                            account not in (None, expected_account)
+                            for account in getattr(self, "_replica_generate_cancels", {}).values()
+                        )
+                        or (
+                            replica_pool is not None
+                            and replica_pool.has_foreign_waiting(expected_account)
+                        )
                     ):
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                     require_resident_control(DIFFUSION, getattr(self._state, "repo_id", None))
@@ -22906,4 +23613,11 @@ def get_diffusion_backend() -> DiffusionBackend:
 def generation_in_flight() -> bool:
     """Read the active-generation marker without constructing or locking the backend."""
     backend = _diffusion_backend
-    return backend is not None and backend._gen is not None
+    if backend is None:
+        return False
+    pool = getattr(backend, "_card_replica_pool", None)
+    return (
+        backend._gen is not None
+        or bool(getattr(backend, "_replica_generate_cancels", None))
+        or bool(pool is not None and pool.has_waiting())
+    )

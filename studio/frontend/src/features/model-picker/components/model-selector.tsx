@@ -691,6 +691,7 @@ export function ModelSelector({
         icon: (
           <ApiProviderLogo
             providerType={externalModel.providerType}
+            providerId={externalModel.providerId}
             className="size-4"
             title={externalModel.providerName}
           />

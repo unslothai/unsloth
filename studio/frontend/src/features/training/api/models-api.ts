@@ -34,6 +34,10 @@ interface BackendTrainingDefaults {
   drafter?: unknown;
   /** GRPO settings (same shape as the start request's `grpo`). */
   grpo?: unknown;
+  /** DPO / ORPO / KTO settings (same shape as the start request's `preference`). */
+  preference?: unknown;
+  /** YAML only: which preference objective the preference block is for. */
+  preference_method?: unknown;
   weight_decay?: number;
   random_seed?: number;
   offload_layers?: number | "auto";

@@ -99,6 +99,129 @@ def h3_kohya_module(module: str) -> Optional[str]:
 _H3_HEAD_DIM = 128
 
 
+# LTX-2 / LTX-2.3 / LTX-2.5 LoRAs in the original ltx-core names (the Lightricks releases, ltx-trainer and most
+# community trainers): the DiT renames of diffusers' LTX-2 LoRA converter, plus the text connector renames of its
+# checkpoint converter (convert_ltx2_to_diffusers.py), which the LoRA converter lacks. Matched on the leading module.
+LTX2_LORA_KEYS_ENV = "UNSLOTH_VIDEO_LTX2_LORA_KEYS"
+_LTX2_FAMILIES = frozenset({"ltx-2", "ltx-2.5"})
+_LTX2_DIT_RENAMES = {
+    "patchify_proj": "proj_in",
+    "audio_patchify_proj": "audio_proj_in",
+    "adaln_single": "time_embed",
+    "audio_adaln_single": "audio_time_embed",
+    "prompt_adaln_single": "prompt_adaln",
+    "audio_prompt_adaln_single": "audio_prompt_adaln",
+    "av_ca_video_scale_shift_adaln_single": "av_cross_attn_video_scale_shift",
+    "av_ca_a2v_gate_adaln_single": "av_cross_attn_video_a2v_gate",
+    "av_ca_audio_scale_shift_adaln_single": "av_cross_attn_audio_scale_shift",
+    "av_ca_v2a_gate_adaln_single": "av_cross_attn_audio_v2a_gate",
+}
+_LTX2_CONNECTOR_RENAMES = {
+    "text_embedding_projection.aggregate_embed": "text_proj_in",
+    "text_embedding_projection.video_aggregate_embed": "video_text_proj_in",
+    "text_embedding_projection.audio_aggregate_embed": "audio_text_proj_in",
+    "video_embeddings_connector.transformer_1d_blocks": "video_connector.transformer_blocks",
+    "audio_embeddings_connector.transformer_1d_blocks": "audio_connector.transformer_blocks",
+}
+# Module names bound for ``pipe.connectors`` (LTX2TextConnectors) carry this prefix; the rest adapt the denoiser.
+LTX2_CONNECTORS = "connectors."
+
+
+# Module names hold underscores too, so each kohya layout is matched whole.
+_LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
+_LTX2_ADALN = (
+    r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
+    r"|(?:audio_)?time_embed|(?:audio_)?prompt_adaln"
+    r"|av_cross_attn_(?:video_scale_shift|audio_scale_shift|video_a2v_gate|audio_v2a_gate)"
+)
+_LTX2_CONNECTOR_BLOCKS = r"(video|audio)_embeddings_connector_transformer_1d_blocks_(\d+)"
+_LTX2_KOHYA_MODULES = tuple(
+    (re.compile(pattern), dotted)
+    for pattern, dotted in (
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_(to_q|to_k|to_v|to_gate_logits)",
+            r"transformer_blocks.\1.\2.\3",
+        ),
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_to_out_0",
+            r"transformer_blocks.\1.\2.to_out.0",
+        ),
+        (
+            r"transformer_blocks_(\d+)_(ff|audio_ff)_net_0_proj",
+            r"transformer_blocks.\1.\2.net.0.proj",
+        ),
+        (r"transformer_blocks_(\d+)_(ff|audio_ff)_net_2", r"transformer_blocks.\1.\2.net.2"),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_(to_q|to_k|to_v|to_gate_logits)",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.\3",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_to_out_0",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.to_out.0",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_0_proj",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.0.proj",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_2",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.2",
+        ),
+        (
+            r"text_embedding_projection_((?:video_|audio_)?aggregate_embed)",
+            r"text_embedding_projection.\1",
+        ),
+        (rf"({_LTX2_ADALN})_linear", r"\1.linear"),
+        (
+            rf"({_LTX2_ADALN})_emb_timestep_embedder_linear_([12])",
+            r"\1.emb.timestep_embedder.linear_\2",
+        ),
+        (r"((?:audio_)?caption_projection)_linear_([12])", r"\1.linear_\2"),
+        (
+            r"(audio_patchify_proj|patchify_proj|audio_proj_in|proj_in|audio_proj_out|proj_out)",
+            r"\1",
+        ),
+    )
+)
+
+
+def ltx2_kohya_module(module: str) -> Optional[str]:
+    if not module.startswith("lora_unet_"):
+        return None
+    flat = module[len("lora_unet_") :]
+    for pattern, dotted in _LTX2_KOHYA_MODULES:
+        if pattern.fullmatch(flat):
+            return pattern.sub(dotted, flat)
+    return None
+
+
+def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
+    """LTX-2 / LTX-2.5 map the original module names and bake text connector LoRAs into ``pipe.connectors``;
+    ``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
+    import os
+    return family in _LTX2_FAMILIES and (
+        os.environ.get(LTX2_LORA_KEYS_ENV) or ""
+    ).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def ltx2_module_name(module: str) -> str:
+    """The diffusers name of an LTX-2 LoRA module: ``connectors.<path>`` for the text connectors, else the denoiser
+    path."""
+    module = ltx2_kohya_module(module) or module
+    if module.startswith(LTX2_CONNECTORS):
+        return module
+    for old, new in _LTX2_CONNECTOR_RENAMES.items():
+        if module == old or module.startswith(old + "."):
+            return LTX2_CONNECTORS + new + module[len(old) :]
+    head, dot, rest = module.partition(".")
+    return _LTX2_DIT_RENAMES.get(head, head) + dot + rest
+
+
 def checked_lora_alpha(alpha: float, file: str, module: str) -> float:
     """Refuse a NaN, inf or non-positive alpha: merged into the dense weights, it would corrupt them silently."""
     if not (math.isfinite(alpha) and alpha > 0):
@@ -601,15 +724,21 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
     return default
 
 
-def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = None) -> dict:
+def read_deltas(
+    files: Iterable[tuple[str, float]],
+    *,
+    family: Optional[str] = None,
+    as_stored: bool = False,
+) -> dict:
     """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` diffusers / PEFT LoRA files.
     Scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else from ``.alpha``
     keys, else from the Studio trainer sidecar, else 1 (alpha = r, as diffusers reads such a file). ``family``
     ``minimax-h3`` also maps the community layout (fused qkv, gated fc1, and its kohya ``lora_unet_`` spelling) onto the
-    diffusers module names."""
+    diffusers module names; ``ltx-2`` / ``ltx-2.5`` map the original ltx-core names (``ltx2_module_name``)."""
     from safetensors.torch import load_file
 
     out: dict = {}
+    ltx2 = ltx2_lora_keys_enabled(family)
     for path, weight in files:
         if not float(weight):
             continue
@@ -629,6 +758,8 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                     module = name[: -len(hit)]
                     if family == _H3_FAMILY:
                         module = h3_kohya_module(module) or module
+                    elif ltx2:
+                        module = ltx2_module_name(module)
                     slots = parts.setdefault(_diffusers_module_name(module), {})
                     slots[slot] = tensor
                     if slot == "b":
@@ -642,7 +773,7 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                 raise ValueError(
                     f"{Path(str(path)).name}: {module} has only one of its LoRA factors"
                 )
-            a, b = slots["a"].float(), slots["b"].float()
+            a, b = _factor(slots["a"], as_stored), _factor(slots["b"], as_stored)
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
@@ -667,6 +798,13 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
     return out
 
 
+def _factor(tensor: Any, as_stored: bool) -> Any:
+    import torch
+    if as_stored and tensor.dtype in (torch.float32, torch.bfloat16, torch.float16):
+        return tensor
+    return tensor.float()
+
+
 def _plain_float(tensor: Any) -> bool:
     import torch
     return (
@@ -676,19 +814,9 @@ def _plain_float(tensor: Any) -> bool:
     )
 
 
-def bake_into_module_(
-    module: Any,
-    files: Iterable[tuple[str, float]],
-    *,
-    device: Any = None,
-    label: str = "denoiser",
-    family: Optional[str] = None,
-) -> int:
-    """Merges LoRA deltas into dense Linear weights in place and returns the layer count; a missing
-    or non-float layer raises ValueError with nothing merged (no silent partial bake)."""
-    import torch
-
-    deltas = read_deltas(files, family = family)
+def _checked_params(module: Any, deltas: dict, label: str) -> dict:
+    """``module``'s parameters once every delta in ``deltas`` matches a dense float Linear weight of its shape; a
+    missing, quantized or mis-shaped layer raises ValueError."""
     params = dict(module.named_parameters())
     missing = [m for m in deltas if f"{m}.weight" not in params]
     if missing:
@@ -703,32 +831,92 @@ def bake_into_module_(
         # the layers exist but keep quantized codes (e.g. a ModelOpt FP8 runtime) rather than a float weight
         raise ValueError(
             f"The {label} layers {shown} hold quantized weights, not a dense float weight; LoRAs bake only into "
-            "the bfloat16 denoiser."
+            "dense bfloat16 weights."
         )
     for m, terms in deltas.items():
         weight = params[f"{m}.weight"]
         if not _plain_float(weight.data):
             raise ValueError(
                 f"The {label} layer {m} is not a dense float weight here ({type(weight.data).__name__}, "
-                f"{weight.dtype}); LoRAs bake only into the bfloat16 denoiser."
+                f"{weight.dtype}); LoRAs bake only into dense bfloat16 weights."
             )
         want = tuple(weight.shape)
         for a, b, _scale in terms:
             got = (int(b.shape[0]), *tuple(a.shape[1:]))
             if a.ndim != 2 or b.ndim != 2 or got != want or b.shape[1] != a.shape[0]:
                 raise ValueError(f"LoRA for {m} is {got}, the {label} layer is {want}")
+    return params
+
+
+BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
+
+
+def bake_fresh_host_weights_enabled() -> bool:
+    import os
+    return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def bake_into_module_(
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    device: Any = None,
+    label: str = "denoiser",
+    family: Optional[str] = None,
+    connectors: Any = None,
+    connectors_label: str = "text connectors",
+) -> int:
+    """Merges LoRA deltas into dense Linear weights in place and returns the layer count; a missing
+    or non-float layer raises ValueError with nothing merged (no silent partial bake). ``connectors``: the LTX-2
+    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
+    import torch
+
+    # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
+    # double its host footprint.
+    deltas = read_deltas(files, family = family, as_stored = True)
+    if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
+        raise ValueError(
+            "This LoRA also adapts the LTX-2 text connectors, which this load does not have to bake into."
+        )
+    targets = [(module, label, deltas)]
+    if connectors is not None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
+        cut = len(LTX2_CONNECTORS)
+        targets = [
+            (module, label, {m: t for m, t in deltas.items() if not m.startswith(LTX2_CONNECTORS)}),
+            (
+                connectors,
+                connectors_label,
+                {m[cut:]: t for m, t in deltas.items() if m.startswith(LTX2_CONNECTORS)},
+            ),
+        ]
+    # Every target is checked before any weight changes.
+    checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    fresh = bake_fresh_host_weights_enabled()
     with torch.no_grad():
-        for m, terms in deltas.items():
-            param = params[f"{m}.weight"]
-            dev = torch.device(device) if device is not None else param.device
-            w = param.data.to(dev, torch.float32)
-            for a, b, scale in terms:
-                w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-            param.data.copy_(w.to(param.dtype))
-            del w
-    if deltas:
-        # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.
-        setattr(module, LORAS_BAKED_ATTR, True)
+        for mod, part, params in checked:
+            for m, terms in part.items():
+                param = params[f"{m}.weight"]
+                dev = torch.device(device) if device is not None else param.device
+                w = param.data.to(dev, torch.float32)
+                for a, b, scale in terms:
+                    w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
+                if fresh and param.device.type == "cpu":
+                    # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
+                    merged = torch.empty_like(param.data)
+                    merged.copy_(w.to(param.dtype))
+                    param.data = merged
+                    del merged
+                else:
+                    param.data.copy_(w.to(param.dtype))
+                del w
+            if part:
+                # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.
+                setattr(mod, LORAS_BAKED_ATTR, True)
     return len(deltas)
 
 

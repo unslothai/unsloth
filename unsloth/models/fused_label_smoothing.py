@@ -35,7 +35,7 @@ try:
 except Exception:
     _zoo_head_needs_module_forward = None
 
-__all__ = ["fused_label_smoothing_compute_loss"]
+__all__ = ["fused_label_smoothing_compute_loss", "shift_missed_label_smoothing"]
 
 
 def _off():
@@ -385,3 +385,17 @@ def fused_label_smoothing_compute_loss(
     finally:
         trainer.label_smoother = original
         handle.remove()
+
+
+def shift_missed_label_smoothing(trainer, model, call):
+    """Runs `call()` (Trainer.compute_loss) with shifted LabelSmoother targets for a causal VLM that
+    Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2; UnslothSFTTrainer goes
+    through fused_label_smoothing_compute_loss, whose smoother proxy is not a LabelSmoother)."""
+    original = trainer.label_smoother
+    if not isinstance(original, _LabelSmoother) or not _shift_missed(trainer, model):
+        return call()
+    trainer.label_smoother = _ShiftedLabelSmoother(original)
+    try:
+        return call()
+    finally:
+        trainer.label_smoother = original

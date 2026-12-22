@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
@@ -100,7 +101,7 @@ test("a GRPO run posts training_type GRPO with its settings", () => {
   });
 });
 
-test("GRPO turns off evaluation, packing, completion masking, offload and drafters", () => {
+test("GRPO turns off early stopping, packing, completion masking, offload and drafters", () => {
   const payload = payloadFor({
     evalSteps: 0.1,
     earlyStoppingPatience: 3,
@@ -111,8 +112,9 @@ test("GRPO turns off evaluation, packing, completion masking, offload and drafte
     drafterEnabled: true,
     loraBasePrecision: "fp8",
   });
-  assert.equal(payload.eval_steps, 0);
-  assert.equal(payload.eval_split, null);
+  // Evaluation scores the rewards on the held-out prompts.
+  assert.equal(payload.eval_steps, 0.1);
+  assert.equal(payload.eval_split, "test");
   assert.equal(payload.early_stopping_patience, 0);
   assert.equal(payload.packing, false);
   assert.equal(payload.train_on_completions, false);
@@ -399,4 +401,39 @@ test("GRPO keeps the LoRA+ ratio and PiSSA init, and validates the ratio", () =>
     validateTrainingConfig(configFor({ loraPlusRatio: 0 })).errorKey,
     "studio.training.validation.loraPlusRatioRange",
   );
+});
+
+test("GRPO evaluation stays off unless an eval interval is set", () => {
+  const payload = payloadFor();
+  assert.equal(payload.eval_steps, 0);
+  assert.equal(payload.eval_split, null);
+});
+
+test("GRPO eval metrics parse and merge into the trained step's point", () => {
+  assert.deepEqual(
+    parseRlMetrics({
+      eval_reward: 0.5,
+      eval_reward_std: "x",
+      eval_completion_length: 40,
+      eval_rewards: { exact_match: 0.5, bad: Number.NaN },
+    }),
+    { eval_reward: 0.5, eval_completion_length: 40, eval_rewards: { exact_match: 0.5 } },
+  );
+  let history = upsertRlPoint([], { step: 4, reward: 0.25, kl: 0.01 });
+  history = upsertRlPoint(history, { step: 4, eval_reward: 0.5 });
+  assert.deepEqual(history, [{ step: 4, reward: 0.25, kl: 0.01, eval_reward: 0.5 }]);
+  assert.deepEqual(
+    mergeRlHistory(history, [{ step: 4, eval_reward: 0.75 }]),
+    [{ step: 4, reward: 0.25, kl: 0.01, eval_reward: 0.75 }],
+  );
+});
+
+test("the GRPO reward chart draws the eval reward line only when there is one", () => {
+  const charts = readFileSync(
+    new URL("../src/features/studio/sections/charts-content.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(charts, /eval_reward: point\.eval_reward/);
+  assert.match(charts, /hasEvalReward\s*\?\s*\[\s*\{\s*key: "eval_reward"/);
+  assert.equal(en.studio.charts.grpoEvalReward, "Eval reward");
 });

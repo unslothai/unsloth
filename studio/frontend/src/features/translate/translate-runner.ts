@@ -15,7 +15,7 @@ import {
   parseExternalModelId,
 } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { buildTitleRequest } from "@/features/chat/utils/chat-title";
+import { buildShortRequest } from "@/features/chat/utils/chat-title";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
 import {
@@ -35,6 +35,7 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
+  CHAT_TRANSLATE_MODEL,
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   TRANSLATE_CONTEXT_TOKENS,
@@ -409,7 +410,7 @@ async function baseRequest(
       enable_thinking: false,
     };
   }
-  const base = await buildTitleRequest(requestModel, "", "");
+  const base = await buildShortRequest(requestModel, "", "");
   if (!base) throw new TranslateRunError("unavailable");
   // A provider's own minimum can sit above this cap.
   return {
@@ -467,6 +468,9 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
         messages: translateMessages(promptModel, source, { ...prompt, names }),
       },
       signal,
+      undefined,
+      false,
+      { useChatModel: modelId === CHAT_TRANSLATE_MODEL },
     );
     for await (const event of stream) {
       const choice = event.choices?.[0];

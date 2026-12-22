@@ -475,7 +475,7 @@ test("the store write merges per key and reaches the live params", () => {
   );
   assert.match(
     runtime,
-    /const liveParams = live\s*\? restoreThreadScopedParams\(\{ \.\.\.state\.params, \.\.\.patch \}\)\s*: null;/,
+    /const liveParams = live\s*\? restoreThreadScopedParams\(\s*capParamsToLoadedContext\(state, \{ \.\.\.state\.params, \.\.\.patch \}\),\s*\)\s*: null;/,
   );
   assert.match(
     runtime,

@@ -2417,6 +2417,7 @@ def load_prequantized_transformer(
     family: Optional[str] = None,
     into: Optional[Any] = None,
     host_copy_follows: bool = False,
+    cancel_event: Optional[Any] = None,
 ) -> Optional[Any]:
     """Load the pre-quantized transformer described by ``source`` onto ``device``.
 
@@ -2467,6 +2468,7 @@ def load_prequantized_transformer(
             local_files_only = local_files_only,
             scheme = scheme,
             logger = logger,
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if path is None:
             return None
@@ -2693,6 +2695,10 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
         return None
 
@@ -2724,38 +2730,52 @@ def _download_checkpoint_name(
     *,
     propagate_missing: bool,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
 ) -> str:
     """A remote 404 must propagate while another name is still to try, or a stale other-root copy wins."""
     from huggingface_hub import hf_hub_download
 
     EntryNotFoundError, LocalEntryNotFoundError = _entry_not_found_errors()
 
+    def _fetch(target_cache: Optional[str]) -> str:
+        if cancel_event is not None:
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            return hf_hub_download_with_xet_fallback(
+                source.location,
+                name,
+                hf_token,
+                cache_dir = target_cache,
+                cancel_event = cancel_event,
+                # None means the other root's copy: without reuse it would resolve to Studio's root and re-download.
+                reuse_other_cache_root = target_cache is None,
+                local_files_only = local_files_only,
+            )
+        return hf_hub_download(
+            repo_id = source.location,
+            filename = name,
+            token = hf_token,
+            cache_dir = target_cache,
+            local_files_only = local_files_only,
+        )
+
     if cache_dir is not None and _cached_in_root(source, cache_dir, name) is None:
         elsewhere = _cached_in_root(source, None, name)
         if elsewhere is not None:
             try:
-                return hf_hub_download(
-                    repo_id = source.location,
-                    filename = name,
-                    token = hf_token,
-                    cache_dir = None,
-                    local_files_only = local_files_only,
-                )
+                return _fetch(None)
             except LocalEntryNotFoundError:  # offline with the copy right there: use it
                 return elsewhere
             except EntryNotFoundError:
                 if not propagate_missing:
                     return elsewhere
                 raise
-            except Exception:  # noqa: BLE001 - revalidation is a bonus, never a new failure
+            except Exception as exc:  # noqa: BLE001
+                if (cancel_event is not None and cancel_event.is_set()) or (
+                    isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+                ):
+                    raise
                 return elsewhere
-    return hf_hub_download(
-        repo_id = source.location,
-        filename = name,
-        token = hf_token,
-        cache_dir = cache_dir,
-        local_files_only = local_files_only,
-    )
+    return _fetch(cache_dir)
 
 
 def _resolve_checkpoint_path(
@@ -2766,6 +2786,7 @@ def _resolve_checkpoint_path(
     local_files_only: bool = False,
     scheme: Optional[str] = None,
     logger: Any = None,
+    cancel_event: Optional[Any] = None,
 ) -> Optional[str]:
     """Same scheme filter as the plan, else a two-container repo fetches both; local-only must not fetch."""
     if source.kind == "path":
@@ -2819,6 +2840,7 @@ def _resolve_checkpoint_path(
                     # Only the last name may swallow its 404; earlier ones must propagate so the next is tried.
                     propagate_missing = not last,
                     local_files_only = local_files_only,
+                    **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 explain_container_choice(
                     source.location,

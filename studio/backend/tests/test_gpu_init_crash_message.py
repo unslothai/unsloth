@@ -185,6 +185,9 @@ def _run_cpu_fallback_load(
             return None
 
     def _popen(cmd, **kwargs):
+        # Hardware probes must not consume a scripted server launch.
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         index = len(launches)
         launches.append((list(cmd), dict(kwargs["env"])))
         return _Process(returncodes[index])
@@ -1295,6 +1298,8 @@ def test_terminal_signal_with_explicit_child_placement_does_not_replay(
             return None
 
     def _popen(cmd, **kwargs):
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         launches.append((list(cmd), dict(kwargs["env"])))
         return _SignalProcess()
 

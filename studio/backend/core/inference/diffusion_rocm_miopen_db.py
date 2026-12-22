@@ -320,3 +320,61 @@ def uninstall(pipe: Any = None) -> None:
 
 def is_active() -> bool:
     return bool(_STATE["active"])
+
+
+# A Windows ROCm process's first conv loads MIOpen's CK grouped-conv library (MIOpenCKGroupedConv_<arch>.dll, ~2.0 s
+# on gfx1151) and creates the first MIOpen handle (~0.4 s), whatever solver the conv ends up on. One small conv on a
+# background thread during the load moves both off the first image. Only once the db is active: MIOpen reads
+# MIOPEN_USER_DB_PATH on the process's first conv, so a warm-up before the db would lock it out for the process.
+WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
+WARM_THREAD = "unsloth-miopen-warm"
+_WARM: dict = {"started": False}
+
+
+def _warm_conv(device: Any) -> None:
+    import torch
+    with torch.no_grad():
+        x = torch.randn(1, 16, 64, 64, device = device, dtype = torch.bfloat16)
+        w = torch.randn(128, 16, 3, 3, device = device, dtype = torch.bfloat16)
+        torch.nn.functional.conv2d(x, w, padding = 1)
+        torch.cuda.synchronize(device)
+
+
+def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
+    """Start the once-per-process background conv on Windows when Studio's MIOpen db is active. Never raises."""
+    try:
+        if sys.platform != "win32" or (os.environ.get(WARM_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        if not is_active():
+            return False
+        with _LOCK:
+            if _WARM["started"]:
+                return False
+            _WARM["started"] = True
+        dev = device if device is not None else "cuda"
+
+        def _run() -> None:
+            import time
+
+            t0 = time.perf_counter()
+            try:
+                _warm_conv(dev)
+            except Exception as exc:  # noqa: BLE001 - the first VAE decode pays the load instead
+                if logger is not None:
+                    logger.info("diffusion.rocm_miopen_db: conv warm-up skipped (%s)", exc)
+                return
+            if logger is not None:
+                logger.info(
+                    "diffusion.rocm_miopen_db: MIOpen conv libraries loaded off the request path in %.1f s",
+                    time.perf_counter() - t0,
+                )
+
+        threading.Thread(target = _run, name = WARM_THREAD, daemon = True).start()
+        return True
+    except Exception:  # noqa: BLE001
+        return False

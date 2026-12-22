@@ -1210,6 +1210,7 @@ def test_base_fetch_is_cancellable_between_files(monkeypatch):
         "Info", (), {"sha": "abc", "siblings": [type("S", (), {"rfilename": f}) for f in files]}
     )
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", lambda self, *a, **k: info)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "1")
     cancel = threading.Event()
     fetched = []
 
@@ -1467,6 +1468,60 @@ def _hub_listing(monkeypatch, files):
     return listed
 
 
+@pytest.mark.parametrize("outcome", ["complete", "error", "unload"])
+def test_mlx_cold_companions_overlap_and_drain(monkeypatch, tmp_path, outcome):
+    import huggingface_hub
+    import utils.hf_xet_fallback as xet
+
+    files = ["text_encoder/a.safetensors", "text_encoder/b.safetensors", "model_index.json"]
+    _hub_listing(monkeypatch, files)
+    monkeypatch.setattr(mb, "prefer_ungated_mirror", lambda base, *a, **k: base)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "2")
+    cancel = threading.Event()
+    both = threading.Barrier(2, timeout = 5)
+    finished = threading.Event()
+    seen = []
+
+    def _download(repo, name, token, *, cancel_event, revision, cache_dir):
+        assert (repo, revision) == (BASE, "abc")
+        seen.append((name, cache_dir))
+        if name in files[:2]:
+            both.wait()
+            if outcome == "unload":
+                if name == files[1]:
+                    cancel.set()
+                assert cancel_event.wait(5)
+                finished.set()
+                raise RuntimeError("Cancelled")
+            if name == files[1]:
+                if outcome == "error":
+                    raise OSError("shard unavailable")
+                finished.set()
+            elif outcome == "error":
+                assert cancel_event.wait(5)
+                finished.set()
+                raise RuntimeError("Cancelled")
+            else:
+                assert finished.wait(5)
+        return str(tmp_path / "snapshots" / revision / name)
+
+    monkeypatch.setattr(xet, "hf_hub_download_with_xet_fallback", _download)
+    if outcome == "unload":
+        with pytest.raises(mb.MlxCancelled):
+            mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+    elif outcome == "error":
+        with pytest.raises(OSError, match = "shard unavailable"):
+            mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+        assert not cancel.is_set()
+    else:
+        path = mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+        assert Path(path) == tmp_path / "snapshots" / "abc"
+    assert finished.is_set()
+    assert sorted(name for name, _ in seen) == sorted(files if outcome == "complete" else files[:2])
+    assert len({root for _, root in seen}) == 1
+
+
 def test_base_companions_come_from_the_repo_the_plan_staged(monkeypatch):
     import utils.hf_xet_fallback as xet
 
@@ -1489,7 +1544,7 @@ def test_base_companions_come_from_the_repo_the_plan_staged(monkeypatch):
     mb.fetch_base_snapshot(BASE, None, local_files_only = False)
     assert judged == [files]
     assert listed == [BASE, "unsloth/Z-Image-Turbo"]
-    assert fetched == [("unsloth/Z-Image-Turbo", f, "abc") for f in files]
+    assert sorted(fetched) == [("unsloth/Z-Image-Turbo", f, "abc") for f in files]
 
 
 def _companion_snapshot(
@@ -2634,3 +2689,34 @@ def test_the_base_fake_runtime_without_the_hook_loads_stock(env, monkeypatch):
     assert _load(backend)["phase"] == "ready"
     info, _st = _int8_status(backend)
     assert info["engaged"] is False and info["reason"] == "unsupported_runtime"
+
+
+def test_a_stopped_waiter_leaves_while_another_render_holds_the_engine(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    backend, runtime, _calls = env
+    _load(backend)
+    runtime.step_gate = threading.Event()
+    ticket = GenerationTicket()
+
+    def stopped_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "b", steps = 4, seed = 2, width = 256, height = 256)
+
+    with ThreadPoolExecutor(max_workers = 2) as workers:
+        holder = workers.submit(
+            backend.generate, prompt = "a", steps = 4, seed = 1, width = 256, height = 256
+        )
+        assert runtime.in_step.wait(5)
+        waiting = workers.submit(stopped_request)
+        time.sleep(0.3)
+        assert not waiting.done()
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert not holder.done()
+        runtime.step_gate.set()
+        assert holder.result(timeout = 10)["seeds"] == [1]

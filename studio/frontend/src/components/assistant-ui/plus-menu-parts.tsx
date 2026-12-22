@@ -12,6 +12,7 @@ import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-stor
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
+import { isSubmenuClosing } from "@/lib/submenu-placement";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -95,6 +96,7 @@ export function PlusSubContent({
     const trigger = document.querySelector<HTMLElement>(
       `[aria-controls="${CSS.escape(element.id)}"]`,
     );
+    if (isSubmenuClosing(element, trigger)) return;
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     let next = 0;
     if (trigger && chevron) {
@@ -203,6 +205,8 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   projects: "Projects",
   characters: "Characters",
   assistants: "Assistants",
+  connectedApps: "Connected apps",
+  skillList: "Skill list",
 };
 
 export const PLUS_ITEM_DESCRIPTIONS = {
@@ -238,6 +242,8 @@ const SEARCH_LABELS: Record<string, string> = {
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
+  addConnectors: "Connect apps",
+  addSkill: "Add skill",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -251,7 +257,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
   computerUse: "desktop screen mouse agent",
-  mcp: "servers plugins connectors integrations",
+  mcp: "servers plugins connectors connected apps integrations",
   skills: "agent skills",
   memory: "remember",
   enhancePrompt: "rewrite improve rephrase",
@@ -262,6 +268,8 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   characters: "persona roleplay character",
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
+  addConnectors: "mcp plugins integrations apps",
+  addSkill: "new create skill",
 };
 
 /** Descriptions are left out: their incidental words matched unrelated rows. */
@@ -547,6 +555,10 @@ export function usePlusMenuSearch(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
+        content.toggleAttribute(
+          "data-scrollbar-space",
+          viewport.offsetWidth > viewport.clientWidth,
+        );
         const top = viewport.getBoundingClientRect().top;
         let pinned: HTMLElement | undefined;
         const headings = viewport.querySelectorAll<HTMLElement>(
@@ -589,10 +601,19 @@ export function usePlusMenuSearch(
       };
       content.addEventListener("scroll", pin, { passive: true });
       viewport.addEventListener("scroll", update, { passive: true });
+      // Rows can grow after open (late fonts) without resizing the viewport.
       const observer = new ResizeObserver(update);
-      observer.observe(viewport);
+      const watch = () => {
+        observer.disconnect();
+        observer.observe(viewport);
+        for (const child of viewport.children) observer.observe(child);
+      };
+      watch();
       // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
-      const swapped = new MutationObserver(update);
+      const swapped = new MutationObserver(() => {
+        watch();
+        update();
+      });
       swapped.observe(viewport, { childList: true });
       detach = () => {
         content.removeEventListener("scroll", pin);
@@ -611,7 +632,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
-export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
+export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 6;
@@ -693,28 +714,34 @@ export function usePlusMenuPlacement(
 }
 
 export function PlusMenuFooter() {
-  const t = useT();
-  const label = t("composerSettings.settings");
   return (
     <>
       <div className="plus-menu-footer" aria-hidden="true">
         Type to search features
       </div>
       <div className="plus-menu-dock" />
-      <DropdownMenuItem
-        className="plus-customize-btn"
-        aria-label={label}
-        title={label}
-        onSelect={() =>
-          afterPlusPanelCloses(() =>
-            useSettingsDialogStore.getState().openDialog("chat", {
-              scrollTarget: "chat-menu",
-            }),
-          )
-        }
-      >
-        <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-      </DropdownMenuItem>
     </>
+  );
+}
+
+/** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
+export function PlusMenuSettingsButton() {
+  const t = useT();
+  const label = t("composerSettings.settings");
+  return (
+    <DropdownMenuItem
+      className="plus-customize-btn"
+      aria-label={label}
+      title={label}
+      onSelect={() =>
+        afterPlusPanelCloses(() =>
+          useSettingsDialogStore.getState().openDialog("chat", {
+            scrollTarget: "chat-menu",
+          }),
+        )
+      }
+    >
+      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+    </DropdownMenuItem>
   );
 }

@@ -4974,6 +4974,7 @@ class CfgParallelRouter:
         self.sequence_split_off: Optional[str] = None
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
+        self._uneven_logged: Optional[tuple] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
         # inside flux3_rows_pair_render: this call's two rows are two single renders, one per card from the first
@@ -5510,6 +5511,20 @@ class CfgParallelRouter:
         self.stats["replica_calls"] += 1
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
+        uneven = sp.uneven_tail(module, kwargs) if edit else None
+        if uneven is not None:
+            self.stats["uneven_reference_splits"] = self.stats.get("uneven_reference_splits", 0) + 1
+            if uneven != self._uneven_logged and self.logger is not None:
+                self._uneven_logged = uneven
+                self.logger.info(
+                    "diffusion.multigpu: edit steps split by tokens over %s + %s with unequal reference halves "
+                    "(%d + %d of %d reference tokens)",
+                    self.primary,
+                    self.secondary,
+                    uneven[0],
+                    uneven[1],
+                    sum(uneven),
+                )
         return out
 
     def _split_room_refusal(

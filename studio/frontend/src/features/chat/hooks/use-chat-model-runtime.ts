@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
   ggufOnManagedEngine,
+  isGgufEngine,
   loadPathForEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
@@ -93,6 +95,8 @@ import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
   isOllamaModelId,
+  keepRecoveringCopies,
+  loadingModelId,
   modelDisplayName,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
@@ -101,6 +105,7 @@ import { subscribeResidentStatusRefresh } from "@/features/hub/lib/resident-stat
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
   pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import {
@@ -147,11 +152,14 @@ import {
 } from "../utils/model-lifecycle-gate";
 import {
   GPU_LAYERS_AUTO,
+  forgetNewChatModel,
   isLocalModelPath,
   loadedGpuMemoryFields,
+  noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
   persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
+  readLoadedStatus,
   readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuIds,
@@ -310,6 +318,7 @@ export type SelectedModelInput = {
   keepSpeculative?: boolean;
   /** Only take a model already serving exactly as this pick would load it; never reach /load. */
   adoptOnly?: boolean;
+  pickedInChat?: boolean;
   /** For an adoptOnly pick: false once the chat that asked for it is no longer open. */
   stillWanted?: () => boolean;
   config?: PerModelConfig;
@@ -538,6 +547,7 @@ export function syncModelCapabilities(
     has_audio_input?: boolean;
     has_video_input?: boolean;
     speaks?: boolean;
+    chat_audio?: boolean;
   },
 ): void {
   const store = useChatRuntimeStore.getState();
@@ -553,6 +563,7 @@ export function syncModelCapabilities(
     hasVideoInput: Boolean(resp.has_video_input),
 
     speaks: Boolean(resp.speaks),
+    chatAudio: Boolean(resp.chat_audio),
   };
   const idx = models.findIndex((m) => m.id === modelId);
   if (idx === -1) {
@@ -690,7 +701,11 @@ function unloadKeptModel(keptId: string): Promise<boolean> {
     async (decision) => {
       if (!decision.proceed) return false;
       stopQueuedRuns(decision, true);
+      const { loadedModels, newChatModel } = useChatRuntimeStore.getState();
       await unloadModel({ model_path: keptId, force_cancel_active: decision.forceCancelActive });
+      forgetNewChatModel(
+        (modelId) => servedCheckpoint(loadedModels, modelId, newChatModel.ggufVariant) === keptId,
+      );
       return true;
     },
   );
@@ -704,6 +719,8 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
+  /** The model New chat replaced; nothing vouches it is still loaded. */
+  previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;
   const downWhenIssued = isBackendDownForDesktopUpdate();
@@ -753,6 +770,7 @@ export async function syncInferenceStatusToStore(options?: {
 
     syncKeepModelsLoaded(statusRes.multi_model_mode);
     setModels(listRes.models.map(toChatModelRow));
+    const loadedBefore = useChatRuntimeStore.getState().loadedModels;
     publishLoadedModels(
       statusRes.serving ?? [],
       statusRes.active_model,
@@ -760,6 +778,20 @@ export async function syncInferenceStatusToStore(options?: {
       statusRes.serving_checkpoints,
       statusRes.serving_quants,
     );
+    const recovering = useChatRuntimeStore.getState();
+    if (
+      recovering.residentCheckpoint &&
+      statusRes.loading?.includes(loadingModelId(recovering.residentCheckpoint))
+    ) {
+      const kept = keepRecoveringCopies(
+        loadedBefore,
+        recovering.loadedModels,
+        recovering.residentCheckpoint,
+        recovering.activeGgufVariant,
+      );
+      if (kept !== recovering.loadedModels)
+        useChatRuntimeStore.setState({ loadedModels: [...kept] });
+    }
 
     const statusLoading = (statusRes.loading?.length ?? 0) > 0;
     // Adopting the outgoing model would set the checkpoint the observer needs empty.
@@ -777,6 +809,18 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
+    // A character's load displaced the chat's model: keep the pick until it is loaded back.
+    if (
+      isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
+      selectedCheckpoint &&
+      !isExternalSelectionActive &&
+      !selectionChanged &&
+      (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
+        (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
+    ) {
+      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      return;
+    }
     if (
       chatActiveModel &&
       !isExternalSelectionActive &&
@@ -802,8 +846,8 @@ export async function syncInferenceStatusToStore(options?: {
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
-          previousCheckpoint: selectedCheckpoint,
-          previousGgufVariant,
+          previousCheckpoint: options?.previous?.checkpoint ?? selectedCheckpoint,
+          previousGgufVariant: options?.previous ? options.previous.ggufVariant : previousGgufVariant,
           adoptingExistingServerModel: selectedCheckpoint === "",
         });
         // Re-apply live status: catalog data omits audio capability.
@@ -829,6 +873,12 @@ export async function syncInferenceStatusToStore(options?: {
       // Image, video or audio loads evict the chat model; clear the stale selection.
       const { residentCheckpoint: wasResident, modelLoading } =
         useChatRuntimeStore.getState();
+      // The server is reloading it after its process stopped.
+      if (
+        wasResident &&
+        statusRes.loading?.includes(loadingModelId(wasResident))
+      )
+        return;
       // specFallbackReason survives here; clearing activeModelIsLocal alone mislabels the warning.
       useChatRuntimeStore.setState({
         residentCheckpoint: null,
@@ -841,7 +891,7 @@ export async function syncInferenceStatusToStore(options?: {
       // persisted Chat pick is stale. Do not clear for a Chat load that this tab
       // started. A TTS load without Keep multiple models loaded takes this same slot.
       if (
-        (wasResident || isSpeechOnlyStatus(statusRes)) &&
+        (wasResident || options?.previous || isSpeechOnlyStatus(statusRes)) &&
         selectedCheckpoint &&
         (!modelLoading || options?.externalChatSlotLoad)
       ) {
@@ -1040,6 +1090,7 @@ export function useChatModelRuntime() {
       includeLoras?: boolean;
       preserveIdleUnloaded?: boolean;
       externalChatSlotLoad?: boolean;
+      previous?: { checkpoint: string; ggufVariant: string | null };
     }) => {
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
@@ -1278,6 +1329,9 @@ export function useChatModelRuntime() {
 
   const selectModel = useCallback(
     async (selection: string | SelectedModelInput) => {
+      const pickedInChat =
+        (typeof selection === "string" ? undefined : selection.pickedInChat) ??
+        useChatRuntimeStore.getState().chatOwnsModel;
       const modelId = typeof selection === "string" ? selection : selection.id;
       const loadPath =
         (typeof selection === "string" ? null : selection.loadId) || modelId;
@@ -1646,7 +1700,8 @@ export function useChatModelRuntime() {
             resolveContextLength: (customContextLength) => {
               const live = useChatRuntimeStore.getState();
               const platform = usePlatformStore.getState();
-              const residentIsGguf = status.is_gguf ?? false;
+              const residentIsGguf =
+                (status.is_gguf ?? false) || isGgufEngine(status.engine);
               return resolveLoadMaxSeqLength({
                 modelId,
                 ggufVariant,
@@ -1721,7 +1776,7 @@ export function useChatModelRuntime() {
             });
             useChatRuntimeStore
               .getState()
-              .setCheckpoint(modelId, confirmedStatus.gguf_variant);
+              .setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat });
             applyActiveModelStatusToStore(confirmedStatus, {
               previousCheckpoint: selectedCheckpoint,
               previousGgufVariant,
@@ -2144,16 +2199,19 @@ export function useChatModelRuntime() {
           );
           // What the outgoing model loaded with, not an unapplied control value.
           const previousPin = rollbackState.loadedCustomContextLength;
-          const rollbackMaxSeqLength = previousIsGguf
-            ? resolveFitMaxSeqLength(
-                previousIsGguf,
-                rollbackState.loadedGpuMemoryMode ?? "auto",
-                rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
-                rollbackState.loadedCustomContextLength,
-                rollbackState.loadedContextLength ?? 0,
-              )
-            : (previousPin ??
-              unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
+          // Strata's status echoes the request back as a pin, so an Auto load must roll back as 0.
+          const rollbackMaxSeqLength = isGgufEngine(rollbackState.loadedEngine)
+            ? (previousPin ?? 0)
+            : previousIsGguf
+              ? resolveFitMaxSeqLength(
+                  previousIsGguf,
+                  rollbackState.loadedGpuMemoryMode ?? "auto",
+                  rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
+                  rollbackState.loadedCustomContextLength,
+                  rollbackState.loadedContextLength ?? 0,
+                )
+              : (previousPin ??
+                unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
           // Do not re-read the raw stored token here: it would undo the credential preparation.
           const previousModelRequiresTrustRemoteCode =
             stateBeforeUnload.modelRequiresTrustRemoteCode;
@@ -2410,7 +2468,10 @@ export function useChatModelRuntime() {
             // After explicitCtxPin, so the kept resident context is not recorded as the user's.
             loadCustomContextLength =
               fixedLayerContextPin({
-                isGguf: isGguf && !switchingModelOrVariant,
+                isGguf:
+                  isGguf &&
+                  !switchingModelOrVariant &&
+                  !ggufOnManagedEngine(true, loadEngineFields.engine),
                 gpuMemoryMode: loadGpuMemoryMode,
                 gpuLayers: loadGpuLayers,
                 customContextLength: loadCustomContextLength,
@@ -2481,7 +2542,12 @@ export function useChatModelRuntime() {
                   llamaExtraArgs: loadLlamaExtraArgs,
                   ...loadServerTuning,
                 },
-                { isGguf, isDiffusion: targetIsDiffusion, isMlx: targetIsMlx },
+                {
+                  isGguf,
+                  isDiffusion: targetIsDiffusion,
+                  isMlx: targetIsMlx,
+                  engine: engineForModel(loadEngineFields.engine, isGguf),
+                },
               ),
               tensor_parallel: loadTensorParallel,
               disable_vision: loadDisableVision,
@@ -2775,27 +2841,6 @@ export function useChatModelRuntime() {
                 maxTokensCap: loadedContextCap,
               },
             );
-            // Qwen3.5/3.6 small models default thinking off; anchored so "qwen3.5" itself does not match.
-            let reasoningDefault = loadResponse.supports_reasoning ?? false;
-            if (reasoningDefault) {
-              const mid = modelId.toLowerCase();
-              if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-                // Scan segments right to left; the trailing boundary stops "8bit".
-                const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-                const sizeMatch = mid
-                  .replace(/\\/g, "/")
-                  .split("/")
-                  .reduceRight<RegExpMatchArray | null>(
-                    (found, seg) => found ?? seg.match(sizeRe),
-                    null,
-                  );
-                if (sizeMatch) {
-                  const size = parseFloat(sizeMatch[1]);
-                  const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-                  if (sizeB <= 9) reasoningDefault = false;
-                }
-              }
-            }
             const loadedKv = loadResponse.cache_type_kv ?? null;
             const loadedTp = loadResponse.tensor_parallel ?? false;
             const loadedSpec = normalizeSpeculativeType(
@@ -2827,7 +2872,9 @@ export function useChatModelRuntime() {
                   : clearedServerTuningState();
             // Keep the user's pin so an Auto load stays Auto; MLX pins the same way.
             const keepCustomCtx = resolveExplicitCtxPin(
-              loadResponse.is_gguf || targetIsMlx ? explicitCtxPin : null,
+              loadResponse.is_gguf || targetIsMlx || isGgufEngine(loadResponse.engine)
+                ? explicitCtxPin
+                : null,
             );
             const reasoningAlwaysOn = loadResponse.reasoning_always_on ?? false;
             const reasoningStyle = loadResponse.reasoning_style ?? "enable_thinking";
@@ -2867,7 +2914,7 @@ export function useChatModelRuntime() {
                 (previousCheckpoint === loadPath &&
                   (ggufVariant ?? null) === (previousVariant ?? null)),
               previousEnabled: stateBeforeUnload.reasoningEnabled,
-              reasoningDefault,
+              reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
             });
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
             // A later rollback reads the snapshot path, not the id this was stored under.
@@ -2978,6 +3025,16 @@ export function useChatModelRuntime() {
                 ? nativePathExpiresAtMs
                 : null,
             });
+            noteLoadedModelForNewChat(
+              {
+                modelId,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
+                loadId: loadedPath === modelId ? null : loadedPath,
+                nativePathToken: nativePathToken ?? null,
+                nativePathExpiresAtMs: nativePathToken ? nativePathExpiresAtMs : null,
+              },
+              pickedInChat,
+            );
             noteLoadedModelReasoningMode(modelId, nextReasoningEnabled, true);
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();
@@ -2992,7 +3049,9 @@ export function useChatModelRuntime() {
                 maxTokensCap: loadedContextCap,
               });
             }
-            await refresh({ signal: abortCtrl.signal, adopting: modelId });
+            await readLoadedStatus(async () => {
+              await refresh({ signal: abortCtrl.signal, adopting: modelId });
+            }, pickedInChat);
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
@@ -3792,6 +3851,7 @@ export function useChatModelRuntime() {
       reload?: { forceReload?: boolean; config?: PerModelConfig },
     ) => {
       const store = useChatRuntimeStore.getState();
+      const pickedInChat = store.chatOwnsModel;
       if (
         !reload?.forceReload &&
         store.params.checkpoint === modelPath &&
@@ -3892,7 +3952,7 @@ export function useChatModelRuntime() {
         if (signal.aborted) return;
         const status = await getInferenceStatus();
         if (signal.aborted) return;
-        useChatRuntimeStore.getState().setCheckpoint(modelPath, null);
+        useChatRuntimeStore.getState().setCheckpoint(modelPath, null, { pickedInChat });
         applyActiveModelStatusToStore(status, {
           previousCheckpoint,
           previousGgufVariant,

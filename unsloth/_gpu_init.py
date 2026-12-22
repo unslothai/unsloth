@@ -28,6 +28,7 @@ from .import_fixes import (
     fix_torch_check_is_size,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
+    disable_unloadable_mslk,
     disable_torchao_if_torch_too_old,
     propagate_torchao_fix_to_subprocesses,
     check_fbgemm_gpu_version,
@@ -88,6 +89,8 @@ fix_bitsandbytes_rocm_arch_detection()
 fix_torchao_torch_symbol_skew()
 # Same skew for torchao 0.17+ on torch 2.6 (no pytree register_constant).
 fix_torchao_pytree_register_constant()
+# Before anything imports transformers -> torchao, which imports mslk unguarded.
+disable_unloadable_mslk()
 # Before unsloth_zoo and transformers (and vllm, below): real torchao on a torch without torch.distributed.
 from ._torchao_nodist import fix_torchao_without_torch_distributed
 
@@ -123,6 +126,7 @@ del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
+del disable_unloadable_mslk
 del disable_torchao_if_torch_too_old
 del propagate_torchao_fix_to_subprocesses
 del check_fbgemm_gpu_version
@@ -464,6 +468,7 @@ try:
         cuda_bf16_capability,
         cuda_order_mismatch_names,
         distributed_launch,
+        hip_current_arch,
         hip_visible_archs,
         xpu_supports_native_bf16,
         zoo_shares_xpu_bf16,
@@ -781,18 +786,16 @@ elif DEVICE_TYPE == "cuda":
         del _order_hint
     del _mixed_names
 elif DEVICE_TYPE == "hip":
-    old_is_bf16_supported = torch.cuda.is_bf16_supported
+    _hip_torch_bf16 = torch.cuda.is_bf16_supported()
 
-    # SUPPORTS_BFLOAT16 is process-wide, so one gfx10 in the visible set must disable it for all.
-    SUPPORTS_BFLOAT16 = (
-        not any(arch_lacks_bf16(arch) for arch in hip_visible_archs()) and old_is_bf16_supported()
-    )
-
+    # Current card, so set_device is followed; all visible cards when distributed (ranks agree).
     def is_bf16_supported(*args, **kwargs):
-        return SUPPORTS_BFLOAT16
+        arch = "" if distributed_launch() else hip_current_arch()
+        archs = [arch] if arch else hip_visible_archs()
+        return not any(arch_lacks_bf16(a) for a in archs) and _hip_torch_bf16
 
+    SUPPORTS_BFLOAT16 = is_bf16_supported()
     torch.cuda.is_bf16_supported = is_bf16_supported
-    del old_is_bf16_supported
 elif DEVICE_TYPE == "xpu":
     # Don't patch torch.xpu.is_bf16_supported: Studio reads its strict answer.
     SUPPORTS_BFLOAT16 = (

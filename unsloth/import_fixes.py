@@ -170,6 +170,10 @@ if not UNSLOTH_ENABLE_LOGGING:
     )
     # torch >= 2.11: torchao logs failed _C*.so loads (ABI tag/arch) then falls back; harmless.
     logging.getLogger("torchao").addFilter(HideLoggingMessage("Failed to load "))
+    # transformers 5 wrongly says "eetq" when bnb skips every nn.Linear (MoE experts); harmless.
+    logging.getLogger("transformers.integrations.bitsandbytes").addFilter(
+        HideLoggingMessage("You are loading your model using eetq but no linear modules were found")
+    )
     # SyntaxWarning: invalid escape sequence '\.'
     warnings.filterwarnings("ignore", message = "invalid escape sequence", category = SyntaxWarning)
     # PYTORCH_CUDA_ALLOC_CONF is deprecated warning from torch
@@ -1974,10 +1978,8 @@ def _gemma4_object_arguments(conversations):
 
 
 def fix_gemma4_string_tool_arguments():
-    """Gemma 4 templates write call:NAME{key:<|"|>value<|"|>} only for mapping arguments and paste an
-    OpenAI-style JSON string verbatim (Google's raises), so training data with string arguments teaches
-    the wrong call syntax. Decode JSON-object strings before rendering any template with that call syntax;
-    anything else renders as before."""
+    """Decode OpenAI-style JSON objects before rendering templates that expect mapping arguments.
+    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings."""
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -1990,7 +1992,18 @@ def fix_gemma4_string_tool_arguments():
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
-        if isinstance(chat_template, str) and _GEMMA4_TOOL_CALL_MARKER in chat_template:
+        if isinstance(chat_template, str) and (
+            _GEMMA4_TOOL_CALL_MARKER in chat_template
+            or (
+                "tool_call.arguments | tojson" in chat_template
+                # Qwen 3 has the same tool instructions but handles strings itself.
+                and "tool_call.arguments is string" not in chat_template
+                and (
+                    '"parameters": dictionary' in chat_template
+                    or "<args-json-object>" in chat_template
+                )
+            )
+        ):
             if args:
                 args = (_gemma4_object_arguments(args[0]),) + args[1:]
             elif "conversations" in kwargs:
@@ -2346,7 +2359,10 @@ def _unmask_rows_attending_to_nothing(
         positions = torch.arange(q_len, device = mask.device) + q_offset
     if isinstance(kv_offset, torch.Tensor):
         kv_offset = kv_offset.to(device = mask.device, dtype = torch.long)
-    columns = (positions - kv_offset).clamp(0, kv_len - 1)
+    if isinstance(kv_offset, torch.Tensor) and kv_offset.dim() == 1 and kv_offset.numel() > 1:
+        columns = (positions - kv_offset[0]).remainder(kv_len)
+    else:
+        columns = (positions - kv_offset).clamp(0, kv_len - 1)
     index = columns.view(q_len, 1).expand(*mask.shape[:-1], 1)
     own = mask.gather(-1, index)
     if mask.dtype == torch.bool:
@@ -9466,26 +9482,36 @@ _SDPA_CUDNN_D256_FLAG = "_unsloth_avoids_cudnn_d256_masked_backward"
 _SDPA_CUDNN_D256_WARNED = False
 
 
-# NaN dQ reproduces on SM100; SM90 runs the same head_dim-256 kernels, guarded without a repro.
-_SDPA_CUDNN_D256_MAJORS = (9, 10)
+# SM90 is guarded only below cuDNN 9.24: 9.24 and 9.26 matched fp32 on the masked shapes tried; older is unmeasured.
+_SDPA_CUDNN_D256_MAJORS = (10,)
+_SDPA_CUDNN_D256_SM90_MIN_CUDNN = 92400
+
+
+def _sdpa_cudnn_d256_guarded(major, cudnn_version):
+    if major in _SDPA_CUDNN_D256_MAJORS:
+        return True
+    if major == 9:
+        return cudnn_version is None or int(cudnn_version) < _SDPA_CUDNN_D256_SM90_MIN_CUDNN
+    return False
 
 
 def _sdpa_cudnn_d256_sm100_devices():
     try:
         import torch
+
         if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
             return frozenset()
+        cudnn_version = torch.backends.cudnn.version()
         return frozenset(
             i
             for i in range(torch.cuda.device_count())
-            if torch.cuda.get_device_capability(i)[0] in _SDPA_CUDNN_D256_MAJORS
+            if _sdpa_cudnn_d256_guarded(torch.cuda.get_device_capability(i)[0], cudnn_version)
         )
     except Exception:
         return frozenset()
 
 
 def _sdpa_needs_cudnn_d256_detour(sm100_devices, query, key, attn_mask):
-    """True for the calls whose cuDNN backward returns NaN dQ on SM100 / SM90 (no-grad never reaches it)."""
     import torch
 
     if attn_mask is None or not torch.is_grad_enabled():
@@ -9506,11 +9532,10 @@ def _sdpa_needs_cudnn_d256_detour(sm100_devices, query, key, attn_mask):
 
 
 def fix_cudnn_sdpa_d256_masked_backward():
-    """Run masked head_dim-256 SDPA training without cuDNN attention on SM100 and SM90.
+    """Run masked head_dim-256 SDPA training without cuDNN attention on SM100.
 
     torch 2.14 (cuDNN 9.24) first dispatches such calls to cuDNN, whose backward returns NaN dQ
-    (bf16 / fp16); torch <= 2.13 never picks cuDNN here, so the detour is a no-op
-    there. Gated on the device, not the torch version. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
+    (bf16 / fp16) on SM100. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
     """
     if os.environ.get("UNSLOTH_ALLOW_CUDNN_SDPA_D256", "0") == "1":
         return
@@ -9545,7 +9570,7 @@ def fix_cudnn_sdpa_d256_masked_backward():
                 if not _SDPA_CUDNN_D256_WARNED:
                     _SDPA_CUDNN_D256_WARNED = True
                     logger.warning(
-                        "Unsloth: head_dim 256 attention with a mask is training on an SM90 / SM100 GPU; "
+                        "Unsloth: head_dim 256 attention with a mask is training on an SM100 GPU (or SM90 on cuDNN < 9.24); "
                         "running it without cuDNN attention, whose backward returns NaN gradients "
                         "there (set UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 to keep cuDNN)."
                     )
@@ -9557,7 +9582,7 @@ def fix_cudnn_sdpa_d256_masked_backward():
     setattr(scaled_dot_product_attention, _SDPA_CUDNN_D256_FLAG, True)
     F.scaled_dot_product_attention = scaled_dot_product_attention
     logger.info(
-        "Unsloth: SM90 / SM100 GPU found; masked head_dim 256 SDPA training will avoid cuDNN attention "
+        "Unsloth: SM100 GPU (or SM90 on cuDNN < 9.24) found; masked head_dim 256 SDPA training will avoid cuDNN attention "
         f"(devices {sorted(sm100_devices)})"
     )
 
@@ -9890,6 +9915,65 @@ def fix_cudnn_sdpa_known_bad_shapes():
     )
 
 
+_ROCM_CONCRETE_GFX_ARCH = re.compile(r"^gfx[0-9][0-9a-f]{2,4}$")
+_ROCM_KERNEL_PACK_NAME = re.compile(r"^torch_(.+)\.kpack$", re.IGNORECASE)
+
+
+def _rocm_torch_kernel_arches(torch):
+    """Arches this torch has kernels for: get_arch_list() narrowed to shipped .kpack packs; None if unknown."""
+    try:
+        tokens = {str(a).split(":")[0].strip().lower() for a in (torch.cuda.get_arch_list() or ())}
+        tokens.discard("")
+        if not tokens or any(not _ROCM_CONCRETE_GFX_ARCH.match(t) for t in tokens):
+            return None
+        pack_dir = Path(torch.__file__).parent / ".kpack"
+        if pack_dir.is_dir():
+            packs = set()
+            for entry in pack_dir.iterdir():
+                match = _ROCM_KERNEL_PACK_NAME.match(entry.name)
+                if match:
+                    packs.add(match.group(1).lower())
+            if packs and all(_ROCM_CONCRETE_GFX_ARCH.match(p) for p in packs):
+                tokens &= packs
+        return tokens
+    except Exception:
+        return None
+
+
+def _rocm_device_lacks_torch_kernels(torch, device, arch):
+    arch = str(arch or "").split(":")[0].strip().lower()
+    covered = _rocm_torch_kernel_arches(torch)
+    if not arch or covered is None or arch in covered:
+        return False
+    usable = []
+    try:
+        for i in range(torch.cuda.device_count()):
+            other = str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", ""))
+            other = other.split(":")[0].strip().lower()
+            if other in covered:
+                usable.append(f"{i} ({other})")
+    except Exception:
+        pass
+    hint = " Reinstall Unsloth for this GPU."
+    if usable:
+        # Torch ordinals index into an existing mask, so name the id HIP itself was given.
+        ordinal = int(usable[0].split()[0])
+        mask = os.environ.get("HIP_VISIBLE_DEVICES") or os.environ.get("CUDA_VISIBLE_DEVICES")
+        ids = [x.strip() for x in mask.split(",")] if mask else None
+        hip_id = str(ordinal) if ids is None else (ids[ordinal] if ordinal < len(ids) else None)
+        hint = (
+            f" Set HIP_VISIBLE_DEVICES to {hip_id} before starting Python to use "
+            f"GPU {usable[0]} instead."
+            if hip_id
+            else f" Make GPU {usable[0]} the only visible device before starting Python."
+        )
+    logger.warning(
+        f"Unsloth: GPU {device.index} ({arch}) cannot run this PyTorch build, which has kernels for "
+        f"{', '.join(sorted(covered))} only, so anything run on it will crash.{hint}"
+    )
+    return True
+
+
 def _rocm_windows_broken_sdpa_backends():
     """Fused SDPA backends ("flash", "mem_efficient") failing on this process's Windows ROCm GPU.
 
@@ -9931,6 +10015,9 @@ def _rocm_windows_broken_sdpa_backends():
         arch = torch.cuda.get_device_properties(device).gcnArchName
     except Exception:
         arch_lacks_bf16, arch = (lambda _: True), None
+    # Probing a device the wheel has no kernels for kills the process instead of raising.
+    if _rocm_device_lacks_torch_kernels(torch, device, arch):
+        return []
     # gfx10 claims bf16 it lacks (device_type.arch_lacks_bf16); fp16 is safe everywhere.
     dtype = torch.float16 if arch_lacks_bf16(arch) else torch.bfloat16
     broken = []
@@ -10789,6 +10876,37 @@ def _transformers_imports_torchaudio_at_import():
             return True
         pending.extend(ast.iter_child_nodes(node))
     return False
+
+
+def disable_unloadable_mslk():
+    """Make an unloadable installed mslk behave as if uninstalled."""
+    if "mslk" in sys.modules:
+        return False
+    try:
+        if importlib.util.find_spec("mslk") is None:
+            return False
+    except Exception:
+        return False
+    try:
+        import mslk  # noqa: F401
+        return False
+    except Exception as exc:
+        error = exc
+    for _stale in [n for n in list(sys.modules) if n == "mslk" or n.startswith("mslk.")]:
+        sys.modules.pop(_stale, None)
+    sys.modules["mslk"] = None
+    try:
+        warnings.warn(
+            "Unsloth: mslk is installed but its library does not load with this torch, so it is "
+            "disabled for this process (torchao and xFormers treat it as missing). "
+            "`unsloth install-kernels xformers` installs a matching mslk, or `pip uninstall mslk` "
+            "removes it where none is published for this torch. "
+            f"Original error: {str(error)[:300]}",
+            stacklevel = 2,
+        )
+    except Exception:
+        pass
+    return True
 
 
 def disable_torchaudio_if_cuda_mismatched():
@@ -12104,6 +12222,36 @@ def _moe_linear_targets_to_restore(twc, model, before, peft_config):
     return restore
 
 
+def _scope_moe_regex_parameters(
+    pattern,
+    targets,
+    names,
+    aliases,
+    *,
+    path_prefix = "",
+    inferred = False,
+):
+    """A resolved suffix applies to every layer. Keep it only when the regex selected them all."""
+    match = re.compile(pattern).fullmatch
+    scoped = []
+    for target in targets:
+        if target not in aliases:
+            scoped.append(target)
+            continue
+        paths = [name for name in names if name == target or name.endswith("." + target)]
+        selected = []
+        for name in paths:
+            prefix = path_prefix + name[: -len(target)]
+            if match(path_prefix + name) or any(match(prefix + old) for old in aliases[target]):
+                selected.append(name)
+        # Family-generated regexes may imply experts without naming their parameters.
+        if len(selected) == len(paths) or (inferred and not selected):
+            scoped.append(target)
+        else:
+            scoped.extend(selected)
+    return scoped
+
+
 def _narrow_regex_leaf_targets(model, before, peft_config):
     """PEFT >= 0.22 converts a regex target_modules to the bare leaf names it resolves to, so a regex scoped
     to one layer's projections puts LoRA on every layer's namesakes. A leaf that names only Linears, some of
@@ -12147,6 +12295,16 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        scope_parameters = (
+            isinstance(before, str)
+            and before.lower() != "all-linear"
+            and not getattr(peft_config, "target_parameters", None)
+        )
+        if scope_parameters:
+            patterns = {
+                key: dict(getattr(peft_config, key, None) or {})
+                for key in ("rank_pattern", "alpha_pattern")
+            }
         # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
         pinned = set()
         if (
@@ -12179,6 +12337,32 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
+        parameters = getattr(peft_config, "target_parameters", None)
+        if scope_parameters and parameters:
+            kind = getattr(getattr(model, "config", None), "model_type", None)
+            family = getattr(twc, "_MODEL_TO_CONVERSION_PATTERN", {}).get(kind)
+            aliases = {}
+            for old, new in getattr(twc, "_MOE_TARGET_MODULE_MAPPING", {}).get(family, {}).items():
+                aliases.setdefault(new, []).append(old)
+            if aliases:
+                scoped = _scope_moe_regex_parameters(
+                    before, parameters, [name for name, _ in model.named_parameters()], aliases
+                )
+                peft_config.target_parameters = set(scoped)
+                # Shared-only regex can drop a routed stack: undo PEFT's fused rank/alpha for it, keep user patterns.
+                for target in parameters:
+                    if len(aliases.get(target, ())) < 2 or any(
+                        name == target or name.endswith("." + target) for name in scoped
+                    ):
+                        continue
+                    key = rf".*\.{re.escape(target)}"
+                    for field, previous in patterns.items():
+                        current = getattr(peft_config, field, None)
+                        if current and key in current:
+                            if key in previous:
+                                current[key] = previous[key]
+                            else:
+                                current.pop(key)
         try:
             _narrow_regex_leaf_targets(model, before, peft_config)
         except Exception as exc:

@@ -31,6 +31,10 @@ export async function startCharacterChat(
   // Not swallowed: unloaded personas would address the stored greetings to the account instead.
   if (store.personasStatus !== "ready") await store.refreshPersonas();
   const persona = resolvePersona(null, useCharactersStore.getState().personas);
+  const missing = [...new Set(characterIds)].filter((id) => !useCharactersStore.getState().characters[id]);
+  for (const full of await Promise.all(missing.map((id) => charactersApi.getCharacter(id).catch(() => null)))) {
+    if (full) useCharactersStore.getState().upsert(full);
+  }
   // Resolved here, where the user's clock and locale are, and stored once so history never rerolls.
   const { characters } = useCharactersStore.getState();
   const cast = [...new Set(characterIds)].map((id) => characters[id]).filter((c): c is Character => Boolean(c));

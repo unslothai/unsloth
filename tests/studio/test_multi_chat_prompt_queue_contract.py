@@ -1111,8 +1111,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
     )
 
+    # Match the call, not its argument list: it may carry options such as draftMaterialized.
+    publish = re.search(r"store\.setActiveThreadId\(\s*remoteId\s*[,)]", append)
     assert (
-        "store.setActiveThreadId(remoteId);" in append
+        publish is not None
     ), "this test is about the history adapter's publication; if it moved, follow it"
     assert (
         "!backgroundedRef?.current &&" in append
@@ -1121,6 +1123,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "...and the same stand-down while a New Chat switch this provider started is still "
         "resolving; see the autosave test for why mainThreadId cannot be trusted in that gap"
     )
+    assert (
+        append.index("!backgroundedRef?.current &&") < publish.start()
+        and append.index("!switchInFlight") < publish.start()
+    ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
     assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER

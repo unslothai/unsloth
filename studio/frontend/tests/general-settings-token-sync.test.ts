@@ -170,6 +170,9 @@ function generalTab(initialToken: string) {
     },
     "lucide-react": componentStub,
     "@/lib/tick-icon": { Tick02Icon: {} },
+    "@/lib/llama-cpp-name": {
+      UNSLOTH_LLAMA_CPP_NAME: "Unsloth optimized llama.cpp",
+    },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": new Proxy({}, { get: () => ({}) }),
     "@/lib/folder-icons": new Proxy({}, { get: () => ({}) }),
@@ -198,6 +201,10 @@ function generalTab(initialToken: string) {
     "../api/tray-icon": {
       loadTrayIconVisible: noop,
       updateTrayIconVisible: noop,
+    },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
     },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,

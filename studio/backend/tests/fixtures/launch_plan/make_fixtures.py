@@ -34,6 +34,14 @@ MODELS = {
             "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
         ],
     ),
+    "qwen4_35b_a3b_q8kxl": (
+        "unsloth/Qwen4-35B-A3B-GGUF",
+        "3260a77d",
+        [
+            "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+            "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+        ],
+    ),
     "gemma4_26b_a4b_q4kxl": (
         "unsloth/gemma-4-26B-A4B-it-GGUF",
         "c099eb48",
@@ -54,8 +62,29 @@ MODELS = {
         "4af51b35",
         ["Qwen3.8-27B-UD-Q4_K_XL.gguf"],
     ),
+    "muse_glimmer_q4kxl": (
+        "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        "29b3d2c3",
+        ["Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"],
+    ),
+    "nemochonk_95b_a7b_q4kxl": (
+        "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+        "25d0e957",
+        [
+            "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+            "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+        ],
+    ),
 }
-COMPANION_PREFIXES = ("mmproj-F16.gguf", "mmproj-BF16.gguf", "MTP/", "mtp-")
+COMPANION_PREFIXES = (
+    "mmproj-F16.gguf",
+    "mmproj-BF16.gguf",
+    "MTP/",
+    "mtp-",
+    "mmproj-Muse-",
+    "dflash-",
+    "dflash/",
+)
 # Copies of a model in their own folder that also carry these sidecars; the plain folder keeps
 # none, so cells without the sidecars stay as they are. key -> (base key, folder suffix, extra files).
 SIDECAR_VARIANTS = {
@@ -144,7 +173,7 @@ def _compact(kvs):
             v = (et, [s if len(s) <= 64 and _MARKUP & set(s) else "" for s in items])
         elif k == "tokenizer.ggml.scores":
             et, items = v
-            v = (et, [0.0] * len(items))
+            v = (et, [0 if et in (0, 1, 2, 3, 4, 5, 10, 11) else 0.0] * len(items))
         out.append((k, t, v))
     return out
 

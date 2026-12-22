@@ -353,6 +353,8 @@ test("applying a theme sends every Glass field it sets, even ones that already m
     "@/lib/base64-bytes": {},
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
+    "../../holiday/holiday-store.ts": { pickHolidayTheme: () => undefined },
+    "../lib/color-themes.ts": { isHolidayThemeId: () => false },
     "../lib/client-prefs-pending.ts": pending,
     "../stores/appearance-custom-store.ts": {
       useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },

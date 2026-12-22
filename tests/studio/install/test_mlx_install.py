@@ -100,6 +100,9 @@ def _run_to_extras(
     return [call for call in install.call_args_list if call.args[0].startswith("Installing MLX")]
 
 
+_LATEST_MLX = "0.33.0"
+
+
 def _repair_specs():
     path = Path(stack.SCRIPT_DIR) / "backend" / "utils" / "mlx_repair.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
@@ -223,7 +226,8 @@ def test_mlx_install_respects_platform_mode_and_pins(
         requirements = [Requirement(arg) for arg in pins]
         actual = {req.name: str(req.specifier) for req in requirements}
         expected = _repair_specs()
-        expected["mlx-metal"] = expected["mlx"]
+        # The installer's pin is chosen for the Python / macOS it was imported on, which this test does not mock.
+        expected["mlx"] = expected["mlx-metal"] = f"=={stack._MLX_VERSION}"
         assert actual == {
             name: str(Requirement(name + spec).specifier) for name, spec in expected.items()
         }
@@ -314,7 +318,7 @@ def test_mlx_command_preserves_pins_and_interpreter_on_fallback(monkeypatch, ret
 def test_mlx_pin_floor_matches_the_published_wheels(
     monkeypatch, python_version, macos_major, installable
 ):
-    """mlx 0.32.5 ships macosx_14_0_arm64 wheels, no sdist, and the pinned set starts at cp310."""
+    """The fallback pin, mlx 0.32.5, ships macosx_14_0_arm64 wheels, no sdist, and starts at cp310."""
     monkeypatch.setattr(stack.sys, "version_info", python_version)
     monkeypatch.setattr(stack, "_macos_release_major", Mock(return_value = macos_major))
     assert stack._mlx_pins_are_installable() is installable
@@ -323,7 +327,7 @@ def test_mlx_pin_floor_matches_the_published_wheels(
 def test_pin_floor_is_revisited_whenever_the_pins_move():
     """A pin bumped without its floor silently starts failing installs, so tie them here."""
     assert _repair_specs() == {
-        "mlx": "==0.32.5",
+        "mlx": f"=={_LATEST_MLX}",
         "mlx-lm": ">=0.31.3,<=0.32.2",
         "mlx-vlm": ">=0.6.4,<=0.8.5",
     }
@@ -411,6 +415,55 @@ def test_mlx_pins_stay_ours_without_an_exact_zoo_pin(monkeypatch, declared):
 
     monkeypatch.setattr(importlib.metadata, "requires", _requires)
     assert stack._mlx_pins_for_installed_zoo() == stack._MLX_PINS
+
+
+@pytest.mark.parametrize(
+    "python_version, macos_major, expected",
+    [
+        ((3, 11, 0), 15, "0.33.0"),
+        ((3, 13, 1), 26, "0.33.0"),
+        ((3, 10, 14), 26, "0.32.5"),
+        ((3, 12, 0), 14, "0.32.5"),
+        ((3, 12, 0), None, "0.32.5"),
+    ],
+)
+def test_mlx_pin_follows_the_published_wheels(monkeypatch, python_version, macos_major, expected):
+    assert stack._MLX_PINS == (f"mlx=={stack._mlx_version()}", f"mlx-metal=={stack._mlx_version()}")
+    monkeypatch.setattr(stack.sys, "version_info", python_version)
+    monkeypatch.setattr(stack, "_macos_release_major", Mock(return_value = macos_major))
+    assert stack._mlx_version() == expected
+
+
+@pytest.mark.parametrize(
+    "python_version, release, expected",
+    [
+        ("3.12.0", "25.5.0", "0.33.0"),
+        ("3.12.0", "23.6.0", "0.32.5"),
+        ("3.10.14", "25.5.0", "0.32.5"),
+    ],
+)
+def test_mlx_pins_follow_the_zoo_pin_for_this_python_and_macos(
+    monkeypatch, python_version, release, expected
+):
+    import importlib.metadata
+
+    # unsloth-zoo's METADATA lines: the base pins, then the [mlx] extra's.
+    monkeypatch.setattr(
+        importlib.metadata,
+        "requires",
+        lambda _name: [
+            'mlx==0.33.0; (sys_platform == "darwin" and platform_machine == "arm64") and python_version >= "3.11" and "23." not in platform_release',
+            'mlx==0.32.5; (sys_platform == "darwin" and platform_machine == "arm64") and (python_version < "3.11" or "23." in platform_release)',
+            'mlx==0.33.0; (python_version >= "3.11" and (sys_platform != "darwin" or "23." not in platform_release)) and extra == "mlx"',
+            'mlx==0.32.5; (python_version < "3.11" or sys_platform == "darwin" and "23." in platform_release) and extra == "mlx"',
+        ],
+    )
+    # packaging >= 26.3 caches the host environment on first use.
+    monkeypatch.setitem(stack._APPLE_SILICON_MARKERS, "platform_release", release)
+    monkeypatch.setitem(
+        stack._APPLE_SILICON_MARKERS, "python_version", python_version.rsplit(".", 1)[0]
+    )
+    assert stack._mlx_pins_for_installed_zoo() == (f"mlx=={expected}", f"mlx-metal=={expected}")
 
 
 def test_mlx_vlm_spec_is_unchanged_without_an_installed_zoo(monkeypatch):
@@ -529,7 +582,7 @@ def test_an_unchanged_zoo_does_not_re_resolve_mlx(monkeypatch):
 
 
 def test_mlx_image_engine_pins_leave_the_mlx_stack_alone():
-    assert stack._MLX_PINS == ("mlx==0.32.5", "mlx-metal==0.32.5")
+    assert stack._MLX_PINS == (f"mlx=={stack._MLX_VERSION}", f"mlx-metal=={stack._MLX_VERSION}")
     names = {Requirement(spec).name.lower() for spec in stack._MLX_DIFFUSION_PINS}
     names |= {Requirement(spec).name.lower() for spec in stack._MLX_DIFFUSION_DEPS}
     assert names == {"mflux", "pillow", "piexif", "platformdirs", "toml"}

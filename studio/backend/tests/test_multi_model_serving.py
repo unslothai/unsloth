@@ -133,6 +133,32 @@ def _serving(info):
 _MUSIC, _SPEECH = {"audio_music": {"modes": []}}, {"is_audio": True, "audio_type": "csm"}
 
 
+def test_kept_mlx_chat_speaker_serves_read_aloud_and_unnamed_speech(backends):
+    info = {
+        "is_audio": False,
+        "is_mlx": True,
+        "audio_type": "audio_vlm",
+        "speaks": True,
+        "audio_options": [{"name": "voice", "values": ["female", "male"]}],
+    }
+    speaker = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [speaker]
+
+    async def route():
+        await inf._route_to_kept_audio_model("speak")
+        return model_slots.routed_slot.get()
+
+    assert asyncio.run(route()) is None
+    assert "audio_workflows" not in inf._openai_model_objects()[-1]
+    info["audio_workflows"] = ["speak"]
+    assert asyncio.run(route()) is speaker
+    entry = inf._openai_model_objects()[-1]
+    assert entry["id"] == "org/Audio"
+    assert "task" not in entry
+    assert entry["audio_workflows"] == ["speak"]
+    assert entry["audio_voices"] == ["female", "male"]
+
+
 @pytest.mark.parametrize(
     "workflow, primary, kept",
     [
@@ -152,6 +178,36 @@ def test_omitted_audio_model_routes_to_the_kept_one(backends, monkeypatch, workf
 
     want = orchestrator._inference_backend if primary else model_slots.slots[-1].orchestrator
     assert asyncio.run(run()) is want
+
+
+@pytest.mark.parametrize(
+    "workflow, info",
+    [
+        (None, _SPEECH),
+        ("music", _MUSIC),
+        ("separate", {"is_audio": True, "audio_workflows": ["separate"]}),
+    ],
+)
+def test_kept_audio_does_not_wait_for_a_crashed_chat_primary(backends, monkeypatch, workflow, info):
+    primary, _ = backends
+    primary.is_loaded = False
+    primary.crash_reload_model = primary.model_identifier
+    kept = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [kept]
+    monkeypatch.setattr(inf, "_CRASH_RELOAD_WAIT_S", 0)
+
+    async def run():
+        await inf._maybe_auto_switch_model(
+            inf._RELOAD_ONLY_MODEL,
+            object(),
+            "owner",
+            claim_resident = False,
+            require_speech = workflow != "separate",
+            require_audio_workflow = workflow,
+        )
+        return inf.get_inference_backend()
+
+    assert asyncio.run(run()) is kept.orchestrator
 
 
 def test_loaded_models_lists_every_backend(backends):
@@ -2433,3 +2489,207 @@ def test_when_they_fit_keeps_the_gguf_only_while_ram_holds_the_npu_model(
     assert inf._primary_stays_beside_npu(request, _npu_model(size_gb = 4.0)) is kept
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
     assert inf._primary_stays_beside_npu(request, _npu_model()) is False
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "Q8_0"])
+def test_pick_is_rechecked_under_the_load_gate(backends, monkeypatch, variant):
+    async def current(subject):
+        return InferenceStatusResponse(model_identifier = "org/A-GGUF", gguf_variant = variant)
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/A-GGUF", expected_resident = ("org/A-GGUF", "Q4_K_M"))
+    if variant == "Q4_K_M":
+        assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(inf.load_model_gated(request, None, "bob"))
+        assert exc.value.status_code == 409
+        load.assert_not_awaited()
+
+
+def test_picker_rejects_a_now_hidden_resident(backends, monkeypatch):
+    async def hidden(subject):
+        return inf.account_access.hidden_chat_status_response()
+
+    monkeypatch.setattr(inf, "get_status", hidden)
+    load = AsyncMock()
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("org/A", None))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()
+
+
+def test_native_picker_rechecks_the_load_id_under_the_gate(backends, monkeypatch):
+    async def current(subject):
+        return InferenceStatusResponse(
+            active_model = "native.gguf", native_load_id = "load-B", is_gguf = True, gguf_variant = "Q4_K_M"
+        )
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("load-A", "Q4_K_M"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()
+    request.expected_resident = ("load-B", "Q4_K_M")
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+
+
+def test_native_turn_admission_pins_the_selected_load(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, _ = backends
+    primary._native_grant_backed = True
+    primary._native_load_id = "load-B"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}], stream = True, expected_native_load_id = "load-A"
+    )
+    seen = []
+
+    async def produce(*args, **kwargs):
+        seen.append(active_generations.count())
+        return "reply"
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    before = active_generations.count()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409
+    assert not seen
+    primary._native_load_id = "load-A"
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) == "reply"
+    assert seen == [before + 1]
+    assert active_generations.count() == before
+
+
+def test_guard_uses_kept_slot_only_while_primary_is_empty(backends, monkeypatch):
+    primary, extra = backends
+    primary.unload_model()
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = llama.model_identifier,
+            model_identifier = llama.model_identifier,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(
+        model_path = "org/B-GGUF", gguf_variant = "Q8_0", expected_resident = ("org/B-GGUF", "Q8_0")
+    )
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    primary.is_loaded = primary.is_active = True
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_awaited_once()
+
+
+def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, extra = backends
+    primary.unload_model()
+    extra.llama._native_grant_backed = True
+    extra.llama._native_load_id = "kept-load"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}],
+        stream = True,
+        expected_native_load_id = "kept-load",
+    )
+
+    producer = None
+
+    async def produce(*args, **kwargs):
+        nonlocal producer
+        event = request.state.generation_cancel_event
+        assert extra.refs > 0
+        assert event in extra.generations
+        assert extra not in model_slots.eviction_victims(None, 1)
+        with pytest.raises(HTTPException):
+            inf._raise_or_cancel_slot_generations(extra, force = False)
+        producer = inf._TrackedCancel(event)
+        producer.__enter__()
+        return inf.get_llama_cpp_backend()
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) is extra.llama
+    try:
+        assert extra.refs == 0
+        assert request.state.generation_cancel_event in extra.generations
+    finally:
+        producer.__exit__(None, None, None)
+    assert not extra.generations
+    inf.disable_openai_auto_switch_for_request(request.scope)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409
+
+
+def test_status_round_trips_local_build_keys_with_nested_variants(backends, monkeypatch, tmp_path):
+    primary, extra = backends
+    primary.unload_model()
+    folder = str(tmp_path / "weights")
+    variants = ["distilled/model-Q4_K_M", "instruct/model-Q4_K_M"]
+    extra.llama = FakeLlama(folder, variants[0])
+    twin = model_slots.ExtraSlot(FakeLlama(folder, variants[1]), FakeOrchestrator(), "owner")
+    model_slots.slots.append(twin)
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = "weights",
+            model_identifier = folder,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    keys = asyncio.run(inf.get_status("s")).serving_checkpoints
+    assert keys == [f"{folder}:{variant}" for variant in variants]
+    for key, variant, slot in zip(keys, variants, [extra, twin]):
+        status = asyncio.run(inf.get_status("s", model = key))
+        assert status.model_identifier == key
+        assert status.gguf_variant == variant
+        assert _routed(key)[0] is slot
+        assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
+    assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
+
+
+def test_status_reads_embedding_detection_once_per_file():
+    from routes import inference
+
+    class Backend:
+        calls = 0
+        _gguf_path = "/m/a.gguf"
+
+        @property
+        def is_embedding_gguf(self):
+            Backend.calls += 1
+            return self._gguf_path.endswith("embed.gguf")
+
+    backend = Backend()
+    assert inference._status_is_embedding(backend) is False
+    assert inference._status_is_embedding(backend) is False
+    assert Backend.calls == 1
+    backend._gguf_path = "/m/embed.gguf"
+    assert inference._status_is_embedding(backend) is True
+    assert Backend.calls == 2

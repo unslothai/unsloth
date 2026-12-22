@@ -680,7 +680,10 @@ def te_prequant_sources_confirmed(
 
 def auto_int8_takes_file_only(te_quant_mode: Any, sources: dict) -> bool:
     """Only use the smaller INT8 budget when the automatic pick will actually load INT8."""
-    if any(getattr(source, "cached_bytes", 0) for source in sources.values()):
+    if any(
+        getattr(source, "cached_bytes", 0) and _is_fp8_te_name(getattr(source, "filename", None))
+        for source in sources.values()
+    ):
         return False
     try:
         from .diffusion_precision import TE_QUANT_INT8, normalize_te_quant
@@ -1403,6 +1406,16 @@ def cached_te_pick_scope():
         _CACHED_TE_PICK.reset(token)
 
 
+def _te_snapshot_pin_enabled() -> bool:
+    import os
+    return (os.environ.get("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT") or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def _prefer_cached_fp8(
     fam: Any, base: str, target: Any, preferred: TePrequantSource
 ) -> TePrequantSource:
@@ -1421,6 +1434,12 @@ def _prefer_cached_fp8(
         return staged["automatic"]
     if _held_locally(preferred.location, preferred.filename, None):
         return preferred
+    if _te_snapshot_pin_enabled() and te_candidate_is_readable(preferred.filename):
+        int8_pick = _cached_qwen_encoder(preferred, base, "int8")
+        if int8_pick is not None:
+            if staged is not None:
+                staged["automatic"] = int8_pick
+            return int8_pick
     pick = _cached_qwen_encoder(fp8, base, "fp8")
     if pick is None:
         return preferred
@@ -1434,7 +1453,8 @@ def _cached_qwen_encoder(
 ) -> Optional[TePrequantSource]:
     import os
 
-    path = _local_te_path(source.location, source.filename)
+    pin = _te_snapshot_pin_enabled()
+    path = _local_te_path(source.location, source.filename, pin)
     if path is None:
         return None
     from .prequant_safetensors import read_prequant_header
@@ -1447,7 +1467,6 @@ def _cached_qwen_encoder(
         return None
     try:
         from .diffusion_compat import _snapshot_revision
-        pin = os.environ.get("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", "1") != "0"
         return replace(
             source,
             fallback_filenames = (),
@@ -2217,7 +2236,11 @@ def _held_locally(repo_id: str, name: Optional[str], hf_token: Optional[str]) ->
     return _local_te_path(repo_id, name) is not None
 
 
-def _local_te_path(repo_id: str, name: Optional[str]) -> Optional[str]:
+def _local_te_path(
+    repo_id: str,
+    name: Optional[str],
+    allow_older_snapshots: bool = False,
+) -> Optional[str]:
     """Look in the operator's mirror, then the live and import-time Hub caches, without network access."""
     try:
         mirrored = te_prequant_mirror_path(repo_id, name)
@@ -2225,13 +2248,20 @@ def _local_te_path(repo_id: str, name: Optional[str]) -> Optional[str]:
             return mirrored
         from utils.hf_cache_settings import active_hf_hub_cache
 
+        from .diffusion_compat import _cached_hub_snapshot_file
         from .diffusion_prequant import _cached_in_root
 
         source = TePrequantSource(kind = "repo", location = repo_id, filename = name)
-        for root in (active_hf_hub_cache(), None):
+        roots = tuple(dict.fromkeys((active_hf_hub_cache(), None)))
+        for root in roots:
             path = _cached_in_root(source, root, name)
             if path is not None:
                 return path
+        if allow_older_snapshots and _te_snapshot_pin_enabled():
+            for root in roots:
+                path = _cached_hub_snapshot_file(repo_id, name, root, allow_older_snapshots = True)
+                if path is not None:
+                    return path
     except Exception:  # noqa: BLE001 - not cached, or unanswerable
         pass
     return None
@@ -2673,17 +2703,71 @@ def te_prequant_hub_files(
         except Exception as exc:  # noqa: BLE001 -- unavailable pre-cast means the dense encoder
             _warn(logger, f"hub_files:{source.location}", exc)
             continue
-        sizes = {s.rfilename: int(getattr(s, "size", 0) or 0) for s in (info.siblings or [])}
+        siblings = {s.rfilename: s for s in (info.siblings or [])}
         from .diffusion_prequant import prefer_cached_pickle_twins
 
         ordered = prefer_cached_pickle_twins(
             source.location, te_candidate_filenames(source), readable = te_candidate_is_readable
         )
         for name in ordered:
-            if name in sizes and te_candidate_is_readable(name):
-                found[component] = [(name, sizes[name])]
+            if name in siblings and te_candidate_is_readable(name):
+                sibling = siblings[name]
+                found[component] = [(name, int(getattr(sibling, "size", 0) or 0))]
+                staged = _CACHED_TE_PICK.get()
+                if staged is not None:
+                    staged.setdefault("listings", {})[(source.location, name)] = (
+                        getattr(info, "sha", None),
+                        sibling,
+                    )
                 break
     return found
+
+
+def reuse_hosted_encoder_files(
+    files: Iterable[tuple[str, str, int]], cache_dir: str, cancel: Any
+) -> None:
+    """Before a Hub read advances main, verify unchanged encoder bytes in regular-file caches (best-effort)."""
+    listings = (_CACHED_TE_PICK.get() or {}).get("listings")
+    if not listings:
+        return
+    try:
+        import os
+        from pathlib import Path
+
+        if os.environ.get("UNSLOTH_DIFFUSION_REUSE_TE_SNAPSHOT", "1") == "0":
+            return
+        from huggingface_hub import constants
+        from huggingface_hub.file_download import are_symlinks_supported
+        from hub.utils.download_manifest import ExpectedFile
+        from hub.utils.download_registry import incomplete_blob_hashes
+        from hub.utils.gguf_plan import sibling_sha256
+        from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
+
+        root = Path(cache_dir)
+        if root != Path(constants.HF_HUB_CACHE):
+            return
+        for repo, name, size in files:
+            if cancel.is_set():
+                return
+            revision, sibling = listings.get((repo, name), (None, None))
+            if not revision or not size:
+                continue
+            previous = cached_ref_commit("model", repo, root)
+            if not previous or previous == revision or are_symlinks_supported(root):
+                continue
+            reuse_unchanged_snapshot_files(
+                "model",
+                repo,
+                revision,
+                [ExpectedFile(name, size, sibling_sha256(sibling))],
+                hub_cache = root,
+                protected_blob_hashes = frozenset(
+                    incomplete_blob_hashes("model", repo, active_only = True, root = root)
+                ),
+                cancel = cancel.is_set,
+            )
+    except Exception:  # noqa: BLE001
+        return
 
 
 def _has_meta_tensors(module: Any) -> bool:

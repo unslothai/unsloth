@@ -57,11 +57,12 @@ test("the download dialog uses the Images page's pick and load toasts, and a sup
   assert.match(dialog, /classNames: MODEL_LOAD_TOAST_CLASSNAMES,/);
   assert.match(dialog, /loadToast\.open\(\{ name: pick\.name, progress: null \}, pickToastId\);/);
   assert.match(dialog, /if \(!staged\.current\) preparing\.current = pickToast\.show\(pending\.name\);/);
-  assert.match(dialog, /void loadPick\(pending, plan\.plan, pickToast\.take\(preparing\.current\)\);/);
+  // loadPick(pick, plan, encoder, pickToastId): the encoder slot is #23554's cached FP8 / INT8 choice.
+  assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\);/);
   // A load deferred to the next turn, or dropped, still closes the toast it was handed.
   assert.match(dialog, /if \(loadOnSend\) \{[\s\S]{0,140}?return noLoad\(\);/);
   assert.match(dialog, /if \(pickToastId !== undefined\) toast\.dismiss\(pickToastId\);/);
-  assert.match(dialog, /void loadPick\(done\.pick, done\.plan, pickToast\.take\(done\.toastId\)\);/);
+  assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
   assert.match(dialog, /if \(superseded\(\)\) return close\(\);\s*useCreateImageStore\.getState\(\)\.setGenerator/);
   // Load progress is one per server: a newer pick's load owns the toast, and an older load stops polling.
   assert.match(dialog, /if \(loadToastPick !== pick\) return;/);
@@ -97,10 +98,11 @@ test("a generator's repo half keeps a Windows drive path whole", async () => {
 
 test("paused tool calls show in the existing notice, and the MCP path asks for its hint", () => {
   const notice = readSrc("features/chat/tool-calls-paused-notice.tsx");
-  assert.match(notice, /paused &&\s*createImageOn &&\s*!s\.supportsBuiltinImageGeneration &&\s*selectedToolsRunInStudio\(\{ \.\.\.s, toolsEnabled: true \}\)/);
+  assert.match(notice, /paused &&\s*createImageOn &&\s*!s\.supportsBuiltinImageGeneration &&\s*selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, toolsEnabled: true \}\)/);
   assert.match(notice, /if \(!\(paused && \(toolsOn \|\| createImageBlocked\)\)\) \{/);
   // A hosted image model still renders while paused, so only a blocked Create image is named.
-  assert.match(notice, /\{createImageBlocked \? ", code tools and Create image" : " and code tools"\}/);
+  assert.match(notice, /<RemoteToolsPausedNotice createImage=\{createImageBlocked\} \/>/);
+  assert.match(notice, /\{createImage \? <>\{t\("settings\.remoteLan\.imagePaused"\)\}/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /\} else if \(createImageServerId !== null\) \{[\s\S]{0,160}?create_image_server: createImageServerId \};/);
 });

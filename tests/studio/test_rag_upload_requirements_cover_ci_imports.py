@@ -141,3 +141,28 @@ def test_every_rag_harness_import_is_installed_by_the_upload_requirements():
         if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
     )
     assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"
+
+
+def _harness_backend_modules():
+    """Backend code those tests run whose missing wheel reads as "no result" rather than an import error."""
+    backend = ROOT / "studio/backend"
+    return [
+        *sorted((backend / "core/rag").rglob("*.py")),
+        backend / "core/inference/template_capabilities.py",
+    ]
+
+
+# Loading a real embedding model: the harness stubs embeddings and installs no ML stack.
+_EMBEDDING_STACK = {"sentence_transformers", "torch", "transformers"}
+
+
+def test_every_backend_import_the_harness_runs_is_installed():
+    # #24768 classified a chat template from the captioner, which needs jinja2: the caption came back empty.
+    upload = _pins(UPLOAD_REQS)
+    missing = sorted(
+        f"{path.relative_to(ROOT).as_posix()}: {module}"
+        for path in _harness_backend_modules()
+        for module in _third_party_imports(path) - _EMBEDDING_STACK
+        if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
+    )
+    assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"

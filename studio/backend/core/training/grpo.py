@@ -103,6 +103,9 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
+# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -125,7 +128,11 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker present wins
+    else:  # auto: the most explicit marker in the final response wins
+        # The prompt may open <think>; drafts in the reasoning never override the final response.
+        text = text.rpartition("</think>")[2]
+        if "<think>" in text:
+            return ""
         found = _tagged(text, "answer")
         if found is None:
             found = _boxed(text)
@@ -143,6 +150,28 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
+# A fraction is one number: grade it by its value, not by its denominator.
+_FRACTION = _re.compile(
+    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
+    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+)
+
+
+def _trailing_fraction(text: str, number_end: int):
+    """The value of a fraction whose denominator is the last number, else False."""
+    for match in _FRACTION.finditer(text):
+        top, bottom, sign, latex_top, latex_bottom = match.groups()
+        if match.end(2 if top is not None else 5) != number_end:
+            continue
+        try:
+            if top is not None:
+                return int(top) / int(bottom)
+            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return None
+    return False
+
+
 def parse_number(value: Any) -> Optional[float]:
     """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
@@ -150,13 +179,24 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    raw = _last_number_text(text)
-    if raw is None:
+    text = text.replace("\N{MINUS SIGN}", "-")
+    last = None
+    for last in _NUMBER.finditer(text):
+        pass
+    if last is None:
         return None
+    if "/" in text or "frac" in text:
+        fraction = _trailing_fraction(text, last.end())
+        if fraction is not False:
+            return fraction
     try:
-        number = float(raw.replace(",", ""))
+        number = float(last.group().replace(",", ""))
     except ValueError:
         return None
+    if not last.group().startswith("-"):
+        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
     return number if math.isfinite(number) else None
 
 
@@ -206,7 +246,10 @@ def _numeric_match(spec: dict) -> Callable:
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
-            got = parse_number(extract_answer(completion, mode))
+            # parse_number needs the text around the last number to see a fraction.
+            got = parse_number(
+                extract_answer(completion, "full" if mode == "last_number" else mode)
+            )
             if want is None or got is None:
                 scores.append(0.0)
                 continue
@@ -282,10 +325,17 @@ def _xml_format(spec: dict) -> Callable:
         + r"\s*$",
         _re.DOTALL,
     )
+    # Wildcards can swallow extra delimiters. Require the configured sequence,
+    # allowing only the first opening tag to come from the prompt.
+    expected = [marker for tag in tags for marker in (f"<{tag}>", f"</{tag}>")]
+    marker_pattern = _re.compile("|".join(_re.escape(marker) for marker in expected))
     per_tag = 0.5 / (2 * len(tags))
 
     def score(text: str) -> float:
-        if strict.match(text) or opened.match(text):
+        markers = marker_pattern.findall(text)
+        if (markers == expected and strict.match(text)) or (
+            markers == expected[1:] and opened.match(text)
+        ):
             return 1.0
         partial = 0.0
         for tag in tags:
@@ -421,13 +471,31 @@ def resolve_columns(
     return prompt, answer
 
 
+def _message_text(message: dict) -> str:
+    # Arrow fills absent fields with null when a dataset mixes the two schemas.
+    content = message.get("content")
+    return _content_text(message.get("value") if content is None else content)
+
+
+def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
+    """Use Studio's text dataset system columns unless the run supplies a fixed prompt."""
+    if configured:
+        return configured
+    for name in ("system", "system_prompt", "system_instruction"):
+        if name not in used_columns:
+            value = example.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
         messages = [
             {
-                "role": str(m.get("role") or m.get("from") or "user"),
-                "content": _content_text(m.get("content", m.get("value"))),
+                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
+                "content": _message_text(m),
             }
             for m in value
         ]
@@ -455,14 +523,19 @@ def _final_assistant(value: Any) -> Optional[str]:
     assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
-        if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
-            return _content_text(m.get("content", m.get("value")))
+        if isinstance(m, dict):
+            role = str(m.get("role") or m.get("from") or "").strip().lower()
+            if role in ("assistant", "gpt"):
+                return _message_text(m)
     return None
+
+
+_ALPACA_PROMPT = ("instruction", "input")
 
 
 def build_prompt_dataset(
     dataset,
-    prompt_column: Optional[str] = None,
+    prompt_column: Optional[str | tuple[str, str]] = None,
     answer_column: Optional[str] = None,
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
@@ -471,9 +544,20 @@ def build_prompt_dataset(
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
+    # The worker passes the resolved selector back in for a separate eval split.
+    alpaca = prompt_column == _ALPACA_PROMPT
     prompt_col, answer_col = resolve_columns(
-        columns, prompt_column, answer_column, rewards, first_row
+        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
     )
+    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
+        text_pair = "instruction" in columns and all(
+            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
+        )
+        if alpaca and not text_pair:
+            raise GRPOConfigError(
+                "Expected text instruction and input columns in the eval dataset."
+            )
+        alpaca = text_pair
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -483,7 +567,13 @@ def build_prompt_dataset(
     )
 
     def _row(example):
-        out = {"prompt": prompt_messages(example[prompt_col], system_prompt)}
+        prompt = example[prompt_col]
+        if alpaca:
+            instruction = _content_text(example["instruction"]).strip()
+            context = _content_text(prompt).strip()
+            prompt = f"{instruction}\n\n{context}".strip()
+        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
+        out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
             value = example[answer_col]
             out["answer"] = (
@@ -498,7 +588,8 @@ def build_prompt_dataset(
         return out
 
     mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
-    return mapped, prompt_col, answer_col or (prompt_col if answer_from_messages else None)
+    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 
 # ---------------------------------------------------------------- trainer arguments and metrics
@@ -562,11 +653,12 @@ def total_grpo_steps(
     epochs: float,
     max_steps: int,
 ) -> int:
-    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions."""
+    """TRL's sampler drops a last batch smaller than one step, so the epoch length rounds down."""
     if max_steps and max_steps > 0:
         return int(max_steps)
     per_step = max(1, int(batch_size) * int(grad_accum))
-    per_epoch = math.ceil(max(0, int(num_prompts)) * max(1, int(num_generations)) / per_step)
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
     return max(1, math.ceil(per_epoch * float(epochs or 1)))
 
 
@@ -601,6 +693,29 @@ def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
     if per_reward:
         out["rewards"] = per_reward
     return out or None
+
+
+def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
+    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
+    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
+    if not logs:
+        return None
+    stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
+    metrics = rl_metrics_from_logs(stripped)
+    if not metrics:
+        return None
+    return {f"eval_{name}": value for name, value in metrics.items()}
+
+
+def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
+    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
+    out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
+    return out or None
+
+
+# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
+# eval prompts are capped well below the automatic held-out split's 128 rows.
+GRPO_EVAL_MAX_PROMPTS = 64
 
 
 def _finite(value: Any) -> Optional[float]:

@@ -202,8 +202,10 @@ jobs:
           $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
           $dir = Join-Path $studioHome "mxc-runtime\$arch"
           $env:UNSLOTH_STUDIO_HOME = $studioHome
+          $clock = [Diagnostics.Stopwatch]::StartNew()
           python studio/install_mxc_prebuilt.py --install-dir $dir
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC install failed ($LASTEXITCODE)"; exit 1 }
+          Write-Host ("MXC install took {0:N1} s" -f $clock.Elapsed.TotalSeconds)
           if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
             # No built-in container (Server, or an older 26100 UBR): MXC 1.0.1 needs its AppContainer tier and opt-in.
             python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host

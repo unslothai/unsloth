@@ -221,14 +221,15 @@ def test_trl_packing_matches_an_in_memory_input_ids_dataset(tmp_path, strategy):
 
 
 def test_exported_from_dataprep_without_torch():
-    source = (_ROOT / "unsloth" / "dataprep" / "pretokenized.py").read_text()
+    source = (_ROOT / "unsloth" / "dataprep" / "pretokenized.py").read_text(encoding = "utf-8")
     assert "import torch" not in source
-    assert (
-        "from .pretokenized import *"
-        in (_ROOT / "unsloth" / "dataprep" / "__init__.py").read_text()
-    )
+    assert "from .pretokenized import *" in (
+        _ROOT / "unsloth" / "dataprep" / "__init__.py"
+    ).read_text(encoding = "utf-8")
     for name in ("_gpu_init.py", "_cpu_init.py", "__init__.py"):
-        assert "load_pretokenized_dataset" in (_ROOT / "unsloth" / name).read_text(), name
+        assert "load_pretokenized_dataset" in (_ROOT / "unsloth" / name).read_text(
+            encoding = "utf-8"
+        ), name
 
 
 # End to end: SFT on a text dataset (tokenized by SFTTrainer) and on the token file: identical batches and losses.

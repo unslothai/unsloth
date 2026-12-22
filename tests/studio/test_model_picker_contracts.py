@@ -1209,7 +1209,10 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
+    # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
+    assert "formatValue={formatCount}" in page
+    assert "const formatCount = (v: number) => v.toLocaleString();" in page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
@@ -1239,6 +1242,7 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # A record from before the pin moved fields carries it in maxSeqLength, and wins.
     assert "servedWindow(savedContextPin(config)) ??\n    mlxServedWindow ??" in page
     assert "final !== value || displayValue != null || derived;" in numeric
+    assert "displayValue ?? formatValue?.(value) ?? String(value)" in numeric
     assert "if (isEdit(final)) {\n      onChange(final);\n    }\n    return final;" in numeric
     assert "lastBlurCommittedRef.current = isEdit(final) ? final : null;" in numeric
     assert "update(contextPinPatch(value, pinsContextLength, config.npuPrefillChunkLen))" in page
@@ -2099,7 +2103,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     baseline = src.index("const probeBaseline = newRecordProbeBaseline(")
     assert snapshot.start() < baseline
     assert baseline < src.index("await generateDiffusionImage(", baseline)
-    assert "settleLostGeneration(() => isMounted.current, probeBaseline)" in src
+    assert "settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive)" in src
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
@@ -2567,7 +2571,7 @@ def test_auth_retries_tag_transport_failures_like_the_first_attempt():
     ), "every tag belongs to the one helper"
     retry = src.split("async function retryWithCurrentToken", 1)[1]
     retry = retry.split("\n}\n", 1)[0]
-    assert "fetchWithTauriNetworkRetry" in retry
+    assert "fetchWithNetworkRetry" in retry
     # Without the await a pending promise is thrown and the tag is never seen.
     assert "throw await asTransportFailure(err);" in retry
     first = src.split("export async function authFetch", 1)[1]
@@ -2582,7 +2586,7 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
-        ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
+        ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 

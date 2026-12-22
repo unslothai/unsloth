@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -45,6 +46,8 @@ class FakePortal:
     def __init__(self, address: str) -> None:
         self.conn = open_dbus_connection(bus = address, enable_fds = True)
         self.conn.send_and_get_reply(message_bus.RequestName("org.freedesktop.portal.Desktop"))
+        self.lookup = open_dbus_connection(bus = address)
+        self.identified: set[str] = set()
         self.calls: list[tuple[str, tuple]] = []
         self.sessions: list[str] = []
         self.answer = 0
@@ -111,6 +114,18 @@ class FakePortal:
         threading.Thread(target = later, daemon = True).start()
         return path
 
+    def _identify(self, sender: str) -> "str | None":
+        if sender in self.identified:
+            return None
+        reply = self.lookup.send_and_get_reply(message_bus.GetConnectionUnixProcessID(sender))
+        root = f"/proc/{reply.body[0]}/root"
+        try:
+            os.close(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        except OSError:
+            return f"Portal operation not allowed: Unable to open {root}"
+        self.identified.add(sender)
+        return None
+
     def _serve(self) -> None:
         while not self.stop:
             try:
@@ -126,6 +141,12 @@ class FakePortal:
             interface = fields.get(HeaderFields.interface)
             sender = fields[HeaderFields.sender]
             self.calls.append((member, msg.body))
+            denied = None if member == "Get" else self._identify(sender)
+            if denied:
+                self._send(
+                    new_error(msg, "org.freedesktop.DBus.Error.AccessDenied", "s", (denied,))
+                )
+                continue
             reply = self._handle(interface, member, msg.body, sender)
             if isinstance(reply, str):
                 self._send(new_error(msg, "org.freedesktop.DBus.Error.Failed", "s", (reply,)))
@@ -199,6 +220,7 @@ def bus(tmp_path, monkeypatch):
     yield portal
     portal.stop = True
     portal.thread.join(timeout = 2)
+    portal.lookup.close()
     daemon.terminate()
     daemon.wait(timeout = 5)
 
@@ -635,3 +657,43 @@ def test_a_stream_without_a_size_is_measured_from_its_frame(bus, tmp_path):
         (1344.0, 0.0, 64.0, 32.0),
         (64.0, 0.0, 1280.0, 1024.0),
     ]
+
+
+_HARDENED_CLIENT = """
+import ctypes, json, sys
+from core.inference.tools import _harden_parent_against_proc_env_leak
+from core.inference.computer_use.backends import _portal
+prctl = ctypes.CDLL(None).prctl
+if sys.argv[1] == "hardened":
+    assert _harden_parent_against_proc_env_leak()
+seen = {"before": prctl(3, 0, 0, 0, 0)}
+session = _portal.PortalSession(2)
+try:
+    session.start()
+    seen["started"] = prctl(3, 0, 0, 0, 0)
+    session.pointer(session.streams[0], 5, 5)
+    session.keysym(0x61, True)
+    seen["after"] = prctl(3, 0, 0, 0, 0)
+except Exception as exc:
+    seen["error"] = str(exc)
+finally:
+    session.close()
+print(json.dumps(seen))
+"""
+
+
+@pytest.mark.parametrize("state, dumpable", [("hardened", 0), ("plain", 1)])
+def test_the_portal_can_name_a_server_the_python_tool_hardened(bus, state, dumpable):
+    env = dict(os.environ, PYTHONPATH = os.pathsep.join(sys.path))
+    run = subprocess.run(
+        [sys.executable, "-c", _HARDENED_CLIENT, state],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    assert run.returncode == 0, run.stderr
+    seen = json.loads(run.stdout.strip().splitlines()[-1])
+    assert "error" not in seen, seen["error"]
+    assert seen == {"before": dumpable, "started": dumpable, "after": dumpable}
+    assert [name for name, _ in bus.calls].count("NotifyKeyboardKeysym") == 1

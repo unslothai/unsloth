@@ -125,14 +125,15 @@ def restore_float32_checkpoint_weights(
         or os.environ.get("UNSLOTH_DISABLE_FLOAT32_CHECKPOINT_RESTORE", "0") == "1"
     ):
         return 0
-    params = [
-        (n, p)
-        for n, p in model.named_parameters()
-        if p.dtype in (torch.bfloat16, torch.float16) and p.device.type != "meta"
-    ]
-    if not params:
+    loaded = [(n, p) for n, p in model.named_parameters() if p.device.type != "meta"]
+    sixteen = [p for _, p in loaded if p.dtype in (torch.bfloat16, torch.float16)]
+    if not sixteen:
         return 0
-    loaded_dtype = params[0][1].dtype
+    loaded_dtype = sixteen[0].dtype
+    # float32 params of a 16-bit load were upcast after the load rounded them: restore them too.
+    params = [
+        (n, p) for n, p in loaded if p.dtype in (torch.bfloat16, torch.float16, torch.float32)
+    ]
     if float32_mixed_precision is None:
         float32_mixed_precision = loaded_dtype != torch.bfloat16
     # bfloat16 mixed precision upcasts only the norms; float16 and float32 mixed precision upcast everything.
