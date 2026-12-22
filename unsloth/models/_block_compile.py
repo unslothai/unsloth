@@ -5266,6 +5266,63 @@ def _layer_kind(layer):
     )
 
 
+# Dynamic 4-bit uploads keep a few layers' projections in 16-bit, and each such group compiles graphs of its own, seconds
+# each. A small group whose layers run fewer micro-batches than this in the whole run stays eager; 0 compiles every group.
+try:
+    _RARE_KIND_MIN_CALLS = max(
+        0, int(os.environ.get("UNSLOTH_BLOCK_COMPILE_RARE_KIND_CALLS", "2000"))
+    )
+except ValueError:
+    _RARE_KIND_MIN_CALLS = 2000
+# Larger groups are not rare: Gemma 2 alternates two attention types, so half its layers would stay eager.
+_RARE_KIND_MAX_SHARE = 0.25
+_RARE_KIND_CAUSE = "few layers of this kind: too short a run to win their compile back"
+# layer -> (weakref to the TrainerState decided for, stays eager). Not in layer.__dict__: a weakref cannot be pickled.
+_RARE_KINDS = weakref.WeakKeyDictionary()
+
+
+def _guard_signature(layer):
+    """What Dynamo guards on for this decoder layer, apart from tensors: its kind and module classes."""
+    return _layer_kind(layer), tuple((name, type(module)) for name, module in layer.named_modules())
+
+
+def _rare_kind_stays_eager(layer):
+    """True for a layer of a small odd group while the Trainer.train in progress is too short to win its graphs back.
+    Decided once per train(); an unknown run length compiles."""
+    if not _RARE_KIND_MIN_CALLS:
+        return False
+    try:
+        from ._gc_train_scope import active_trainer
+        trainer = active_trainer()
+    except Exception:
+        return False
+    state = getattr(trainer, "state", None)
+    if state is None:
+        return False
+    known = _RARE_KINDS.get(layer)
+    if known is not None and known[0]() is state:
+        return known[1]
+    steps = _cpp_wrapper_steps_left()
+    micro = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1) or 1
+    groups = {}
+    for peer in _block_peers(layer):
+        groups.setdefault(_guard_signature(peer), []).append(peer)
+    largest = max(len(group) for group in groups.values())
+    ref = weakref.ref(state)
+    for group in groups.values():
+        eager = (
+            steps is not None
+            and len(group) <= _RARE_KIND_MAX_SHARE * largest
+            and len(group) * steps * micro < _RARE_KIND_MIN_CALLS
+            # An earlier, longer train() already paid for these graphs.
+            and not any(peer.__dict__.get("_unsloth_block_checked", 0) for peer in group)
+        )
+        for peer in group:
+            _RARE_KINDS[peer] = (ref, eager)
+    known = _RARE_KINDS.get(layer)
+    return known is not None and known[1]
+
+
 def _is_hf_checkpoint_wrapper(fn):
     """transformers >= 5.23 wraps forward not __call__; checkpoints only if type(self).forward."""
     code = getattr(fn, "__code__", None)
@@ -5776,6 +5833,16 @@ def _wrap(
                 self.__dict__["_unsloth_block_mode"] = mode
                 if mode == _OFF and kind in state["cause"]:
                     _count_layer(self, "fallback", state["cause"][kind])
+        # Unsloth's own layer forward only: its eager path runs hand-written kernels, a transformers layer's does not.
+        if (
+            unsloth_forward
+            and self.training
+            and mode != _OFF
+            and not tracing
+            and _rare_kind_stays_eager(self)
+        ):
+            _count_layer(self, "skipped", _RARE_KIND_CAUSE)
+            return original(self, hidden_states, *args, **kwargs)
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
             mode == _OFF
