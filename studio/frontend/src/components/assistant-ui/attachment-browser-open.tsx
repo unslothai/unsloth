@@ -59,10 +59,13 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
     default: {
       if (text === undefined) return null;
       return () => {
-        const { label } = parseAttachmentText(text);
+        const body = attachmentBodyText(text);
+        // A notebook sent without its original is only the text the model read.
+        const plainText =
+          Boolean(parseAttachmentText(text).label) || (/\.ipynb$/i.test(source.name) && !body.trimStart().startsWith("{"));
         return Promise.resolve({
-          blob: new Blob([attachmentBodyText(text)], { type: label ? "text/plain" : source.contentType || "text/plain" }),
-          plainText: Boolean(label),
+          blob: new Blob([body], { type: plainText ? "text/plain" : source.contentType || "text/plain" }),
+          plainText,
         });
       };
     }
