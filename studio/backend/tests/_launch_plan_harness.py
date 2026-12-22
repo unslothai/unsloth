@@ -92,6 +92,11 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
+    "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
+    "pin_oi_lib_loop_off": {
+        "pin_oi_lib": True,
+        "env": {"UNSLOTH_INKLING_CACHE_REFILL_GUARD": "off"},
+    },
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -516,6 +521,11 @@ def cells(full = None):
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_loop_fix", "pin_oi_lib_loop_off"):
+        add("cuda-linux", "inkling2_mini_iq2xxs", 8, 4, 32, profile)
+    for group, vram in (("cuda-win", 8), ("rocm-linux", 8), ("cuda-linux", 24)):
+        add(group, "inkling2_mini_iq2xxs", vram, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 32, "pin_oi_lib")
     add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")
     for vram, profile in (
         (12, "pin_oi_lib_ot"),
@@ -765,6 +775,10 @@ def _parse_header(path):
     return mod._parse(buf, tensors = True)
 
 
+# (block, bytes) of ggml types a released gguf package may not know yet: Q2_0.
+_NEW_QUANT_SIZES = {42: (64, 18)}
+
+
 def model_facts(models_dir, key):
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
@@ -781,7 +795,9 @@ def model_facts(models_dir, key):
             if ".ssm." in k or k.endswith(".full_attention_interval"):
                 recurrent = True
         for name, dims, ttype in tensors:
-            block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            block, size = (
+                _NEW_QUANT_SIZES.get(ttype) or GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            )
             n = 1
             for d in dims:
                 n *= d
@@ -1808,6 +1824,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if prof.get("pin_oi_no_markers")
                 else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
             )
+            if prof.get("pin_oi_loop_fix"):
+                _oi_marks |= {m for row in L._PIN_OPT_INS for m in getattr(row, "absent", ())}
             L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
