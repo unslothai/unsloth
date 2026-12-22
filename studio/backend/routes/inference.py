@@ -31154,13 +31154,50 @@ def _refuse_long_source(
     seconds = audio_edit.wav_seconds(source.path)
     if seconds is None or seconds <= cap:
         return
-    who = "A connection takes" if connection else "This model transcribes"
-    longest = audio_inputs.length_words(audio_inputs.transcribe_max_seconds())
-    raise audio_inputs.AudioInputError(
-        413,
-        f"{who} up to {audio_inputs.length_words(cap)} of audio. Trim it, or pick an audio.cpp "
-        f"model, which takes up to {longest}.",
-    )
+    length = audio_inputs.length_words(cap)
+    if connection:
+        longest = audio_inputs.length_words(audio_inputs.transcribe_max_seconds())
+        detail = (
+            f"A connection takes up to {length} of audio. Trim it, or pick an on-device model, "
+            f"which takes up to {longest}."
+        )
+    else:
+        detail = f"This model transcribes up to {length} of audio. Trim it and try again."
+    raise audio_inputs.AudioInputError(413, detail)
+
+
+async def _transcribe_parts(path: Path, transcribe, on_progress) -> dict:
+    """Transcribe a long prepared WAV piece by piece, reporting the share of the audio done."""
+    from core.inference import audio_metrics, stt_parts
+
+    duration = await asyncio.to_thread(audio_metrics.wav_seconds, path)
+    parts = stt_parts.wav_parts(path)
+    texts: list[str] = []
+    language = None
+    result: dict = {}
+
+    def report(seconds: float, partial: str = "") -> None:
+        text = " ".join(t for t in (*texts, partial.strip()) if t)
+        on_progress({"text": text, "processed_seconds": seconds, "duration": duration})
+
+    report(0.0)
+    while (part := await asyncio.to_thread(next, parts, None)) is not None:
+        start, end, raw = part
+        result = await transcribe(
+            raw,
+            lambda update, start = start: report(
+                start + (update.get("processed_seconds") or 0.0), update.get("text") or ""
+            ),
+        )
+        texts.append(str(result.get("text") or "").strip())
+        language = language or result.get("language")
+        report(end)
+    return {
+        **result,
+        "text": " ".join(t for t in texts if t),
+        "language": language,
+        "duration": duration,
+    }
 
 
 @studio_router.post("/audio/transcribe/source")
@@ -31170,7 +31207,7 @@ async def transcribe_audio_source(
     current_subject: str = Depends(get_current_subject),
 ):
     """Transcribe Audio page audio named by id, streamed as NDJSON and saved to history."""
-    from core.inference import audio_inputs, stt_capabilities, stt_details
+    from core.inference import audio_inputs, audio_metrics, stt_capabilities, stt_details
     from core.inference.transcript_stream import stream_transcript
 
     accent_prompt = stt_capabilities.accent_prompt(body.speaker_accent)
@@ -31212,12 +31249,20 @@ async def transcribe_audio_source(
 
     try:
         source, path = await asyncio.to_thread(_prepare)
+        # Only audio.cpp takes hours in one go; the other engines stop at the connection limit.
+        in_parts = serving_engine != "audiocpp" and await asyncio.to_thread(
+            audio_metrics.wav_seconds, path
+        ) > stt_capabilities.max_seconds_for(None)
     except audio_inputs.AudioInputError as exc:
         raise _audio_source_error(exc) from None
 
-    async def _run(on_progress):
-        result = await _transcribe_audio_result(
-            b"",
+    async def _transcribe(
+        raw,
+        on_progress,
+        source_path = None,
+    ):
+        return await _transcribe_audio_result(
+            raw,
             body.model,
             body.language,
             False,
@@ -31225,11 +31270,17 @@ async def transcribe_audio_source(
             None,
             body.device,
             on_progress,
-            source_path = path,
+            source_path = source_path,
             timestamps = body.timestamps,
             context_length = body.context_length,
             prompt = accent_prompt,
         )
+
+    async def _run(on_progress):
+        if in_parts:
+            result = await _transcribe_parts(path, _transcribe, on_progress)
+        else:
+            result = await _transcribe(b"", on_progress, path)
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(

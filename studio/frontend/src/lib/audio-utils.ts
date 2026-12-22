@@ -39,6 +39,36 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
+// Keep in sync with _MAX_AUDIO_SECONDS in the backend inference routes.
+const MAX_AUDIO_MINUTES = 30;
+// Speech codecs stay above 1 KB/s, so a smaller file cannot run past the limit.
+const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 1024;
+const AUDIO_PROBE_TIMEOUT_MS = 2000;
+
+/** Refuses audio the browser can tell is too long; one it cannot read is left to the server. */
+export async function getAudioLengthError(file: File): Promise<string | null> {
+  if (file.size < MIN_LONG_AUDIO_BYTES || typeof Audio === "undefined") {
+    return null;
+  }
+  const url = URL.createObjectURL(file);
+  const audio = new Audio();
+  try {
+    const seconds = await new Promise<number>((resolve) => {
+      setTimeout(() => resolve(0), AUDIO_PROBE_TIMEOUT_MS);
+      audio.onloadedmetadata = () => resolve(audio.duration);
+      audio.onerror = () => resolve(0);
+      audio.preload = "metadata";
+      audio.src = url;
+    });
+    return Number.isFinite(seconds) && seconds > MAX_AUDIO_MINUTES * 60
+      ? `Audio is longer than ${MAX_AUDIO_MINUTES} minutes`
+      : null;
+  } finally {
+    audio.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Keep in sync with _MAX_AUDIO_CLIPS_PER_REQUEST. MAX_AUDIO_SIZE covers all clips together.
 export const MAX_AUDIO_FILES = 8;
 
