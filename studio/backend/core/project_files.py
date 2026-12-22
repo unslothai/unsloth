@@ -545,7 +545,11 @@ def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -
     return out
 
 
-def _shows_rename(root: str, old: str, skip_names: frozenset = frozenset()) -> bool:
+def _shows_rename(
+    root: str,
+    old: str,
+    skip_names: frozenset = frozenset(),
+) -> bool:
     """A hidden file's old name and lines stay hidden; a folder there now would match the files below it."""
     return not (
         old in skip_names

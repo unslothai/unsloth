@@ -463,9 +463,19 @@ def test_a_renamed_file_names_its_old_path_and_shows_only_its_changes(tmp_path):
     (repo / "log.md").write_text(body.replace("line 3\n", "line three\n") + "notes.md")
     root = str(repo)
     renamed = {
-        "log.md": {"path": "log.md", "status": "renamed", "oldPath": "notes.md", "added": 1, "removed": 1},
+        "log.md": {
+            "path": "log.md",
+            "status": "renamed",
+            "oldPath": "notes.md",
+            "added": 1,
+            "removed": 1,
+        },
         "roadmap.md": {
-            "path": "roadmap.md", "status": "renamed", "oldPath": "plan.md", "added": 0, "removed": 0,
+            "path": "roadmap.md",
+            "status": "renamed",
+            "oldPath": "plan.md",
+            "added": 0,
+            "removed": 0,
         },
         # Its old name and lines are hidden, so it reads as a new file.
         "config.txt": {"path": "config.txt", "status": "added"},
@@ -478,7 +488,10 @@ def test_a_renamed_file_names_its_old_path_and_shows_only_its_changes(tmp_path):
         diff = project_files.git_file_diff(root, "log.md", scope = scope)["diff"]
         assert "rename from notes.md" in diff and "-line 3\n+line three\n" in diff
         assert "+line 9\n" not in diff
-        assert "rename from" not in project_files.git_file_diff(root, "config.txt", scope = scope)["diff"]
+        assert (
+            "rename from"
+            not in project_files.git_file_diff(root, "config.txt", scope = scope)["diff"]
+        )
 
     check("uncommitted")
     _git(repo, "commit", "-qam", "move")
