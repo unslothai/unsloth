@@ -430,6 +430,12 @@ PROFILES["gfx1151_hip"] = {
     "hc_lib": True,
 }
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+# The same machine with a ROCm torch, which sizes the shared pool: the APU rules plan it.
+PROFILES["gfx1151_torch"] = {
+    **PROFILES["gfx1151_hip"],
+    "rocm_torch": "gfx1151",
+    "apu_pool_mib": (100418, 100575),
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -751,6 +757,8 @@ def cells(full = None):
     add("cuda-linux", "qwen38_27b_q4kxl", 32, 4, 64, "px_lib")
     for profile in ("gb10_px", "gb10_px_off"):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
+    for vram in (16, 24, 32, 48):
+        add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64)
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -809,6 +817,11 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
+    # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
+    for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
+        add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
+    add("rocm-linux", "muse_glimmer_q4kxl", 100, 4, 128, "gfx1151_hip")
+    add("rocm-linux", "muse_glimmer_q4kxl", 100, 4, 128, "gfx1151_torch")
     for group in ("rocm-linux", "rocm-win"):
         for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
@@ -2043,6 +2056,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):
         L._build_caps_image_tokens = lambda *_a, **_k: True
+    if prof.get("apu_pool_mib"):
+        B._get_gpu_memory_torch = staticmethod(lambda *x, **k: [(0, *prof["apu_pool_mib"])])
+        B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {0})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
