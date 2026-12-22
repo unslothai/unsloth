@@ -1070,7 +1070,6 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
 
 _PROBE_REASON_CODES = (
     ("reason: version ", "old-webkit"),
-    ("reason: probe exit 3,", "no-tray-library"),
     ("reason: probe exit 4,", "no-audio-sink"),
     ("reason: probe exit ", "probe-failed"),
     ("reason: unrecognized probe output", "probe-output"),
@@ -1082,10 +1081,7 @@ _PROBE_REASON_CODES = (
     [
         ({"FAKE_PROBE_OUTPUT": "webkit=2.52.6\\n"}, "reason: version 2.52.6 < 2.54"),
         ({"FAKE_PROBE_OUTPUT": "webkit=1.99.0\\n"}, "reason: version 1.99.0 < 2.54"),
-        (
-            {"FAKE_PROBE_EXIT": "3"},
-            "reason: probe exit 3, no tray library (libayatana-appindicator)",
-        ),
+        ({"FAKE_PROBE_EXIT": "3"}, "reason: probe exit 3"),
         (
             {"FAKE_PROBE_EXIT": "4"},
             "reason: probe exit 4, no GStreamer autoaudiosink (gst-plugins-good)",

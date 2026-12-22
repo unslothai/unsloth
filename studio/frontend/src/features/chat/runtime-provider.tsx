@@ -3323,6 +3323,7 @@ function useStudioRuntimeAdapters(
             ) {
               store.setActiveThreadId(remoteId, {
                 draftMaterialized: store.activeThreadId === null,
+                fromDraft: true,
               });
             }
           }

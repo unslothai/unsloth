@@ -62,6 +62,7 @@ function TextFile({
   name,
   contentType,
   plainText,
+  chatPage,
   scale,
   tabId,
   reloadNonce,
@@ -71,6 +72,7 @@ function TextFile({
   name: string;
   contentType: string;
   plainText: boolean;
+  chatPage: boolean;
   scale: number;
   tabId: string | undefined;
   reloadNonce: number;
@@ -182,6 +184,7 @@ function TextFile({
           <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ArtifactHtmlFrame
               code={previewHtml}
+              chatPreview={chatPage && !origin}
               onFrameReady={onFrameReady}
               title={name}
               fill={true}
@@ -226,6 +229,7 @@ export function FileView({
   name,
   contentType,
   plainText = false,
+  chatPage = false,
   scale = 1,
   tabId,
   reloadNonce = 0,
@@ -236,6 +240,7 @@ export function FileView({
   name: string;
   contentType: string;
   plainText?: boolean;
+  chatPage?: boolean;
   scale?: number;
   tabId?: string;
   reloadNonce?: number;
@@ -307,6 +312,7 @@ export function FileView({
         name={name}
         contentType={contentType}
         plainText={plainText}
+        chatPage={chatPage}
         scale={scale}
         tabId={tabId}
         reloadNonce={reloadNonce}

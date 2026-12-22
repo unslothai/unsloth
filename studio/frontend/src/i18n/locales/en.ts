@@ -643,6 +643,12 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Or type your own answer",
+    skip: "Skip",
+    skipMessage: "Skip, you decide",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",
@@ -716,7 +722,7 @@ export const en = {
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
     strataFullInstall: "Strata requires the full install of Unsloth.",
-    useLlamaCpp: "Use llama.cpp",
+    useLlamaCpp: "Use Unsloth optimized llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
     precisionHelp: "Model default preserves stored precision. Other options convert unquantized weights when loading.",
@@ -916,6 +922,19 @@ export const en = {
     availableBeforeCompaction: "Free before compaction",
     deferredMcp: "Deferred MCP tools",
     connectors: "MCP connections",
+    autoCompact: {
+      title: "Auto-compact at",
+      auto: "Auto",
+      inherited: "Default · {value}",
+      help: "Lower keeps chats lighter. Older messages compact sooner.",
+      untilCompact: "{tokens} until auto-compact",
+      compactsNext: "Compacts on the next message",
+      compact: "Compact",
+      wouldCompactNow: "Would compact now",
+      appliesTo: "Applies to",
+      thisChat: "This chat only",
+      useForNewChats: "Every time for this model",
+    },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
     memoryThreadDisabled: "Memory is off.",
@@ -1030,7 +1049,7 @@ export const en = {
   },
   picker: {
     unifiedTightFit: "Tight fit",
-    unifiedTightFitHint: "May load with a shorter context or run slower on this Mac.",
+    unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
     residentToRun: "to run",
     residentToRunHint: "GPU memory the load check needs while running",
     onDevice: "On Device",
@@ -2601,6 +2620,9 @@ export const en = {
         performanceEstimate:
           "Expect minutes per denoising step: a 5-frame 832x480 clip from Wan2.1 1.3B at 3 steps took about 4 minutes on 16 CPU threads, and a full-length clip at default settings can take hours.",
         confirmAction: "Enable anyway",
+        claudeAgent: "Claude Agent (experimental)",
+        claudeAgentForcedOnByEnv: "Turned on by UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Turned off by UNSLOTH_CLAUDE_AGENT.",
         loadError: "Failed to load Developer mode settings.",
         saveError: "Failed to save Developer mode settings.",
       },
@@ -2642,21 +2664,27 @@ export const en = {
         sectionTitle: "Model aliases (OpenAI API)",
         description:
           "Short names that API clients can use instead of the full model name.",
-        namePlaceholder: "fast-chat",
+        namePlaceholder: "Alias, e.g. qwen",
         nameAriaLabel: "Alias name",
         modelAriaLabel: "Model the alias points to",
-        modelPlaceholder: "unsloth/Qwen3-4B-GGUF:Q4_K_M",
+        modelPlaceholder: "Pick a model or paste an ID",
         removeAriaLabel: "Remove alias",
         add: "Add alias",
+        loadedModels: "Loaded",
+        noModels: "No downloaded models yet",
+        loadingModels: "Loading models…",
         loadError: "Failed to load model aliases.",
         saveError: "Failed to save model aliases.",
         contextLength: "Context length",
+        contextLengthHint: "How many tokens the model can hold. Auto uses your saved run settings for this model if you have any; otherwise Unsloth fits the context to your memory.",
         kvCacheType: "KV cache type",
+        kvCacheTypeHint: "How precisely the attention cache is stored. q8_0 or q4_0 fit more context in memory at a small quality cost. Auto uses your saved run settings for this model if you have any; otherwise Unsloth picks the default.",
         speculativeDecoding: "Speculative decoding",
-        savedSetting: "Saved setting",
+        speculativeDecodingHint: "Drafts tokens ahead to speed up generation. Auto uses your saved run settings for this model if you have any; otherwise Unsloth picks the default.",
+        savedSetting: "Auto",
         loadSettings: "Load settings",
-        loadSettingsHint:
-          "GGUF models only. Blank fields use the model's saved settings.",
+        fillFromSaved: "Fill from saved setting",
+        fillFromSavedLabel: "Copies context, KV cache and speculative decoding",
       },
       previewSharing: {
         sectionTitle: "Preview sharing",
@@ -2755,6 +2783,13 @@ export const en = {
         menuBarIconDescription:
           "Show the Unsloth icon in the macOS menu bar. When hidden, Unsloth stays in the Dock instead, including when it starts at login.",
         menuBarIconSaveError: "Failed to update the menu bar icon setting.",
+        hideFromDock: "Hide from Dock",
+        hideFromDockDescription:
+          "Remove the Dock icon and the Cmd-Tab entry while the Unsloth window is closed, so Unsloth runs from the menu bar. They come back while the window is open.",
+        hideFromDockNeedsMenuBar:
+          "Turn on Show in menu bar first: without the menu bar icon, the Dock icon is the only way back to Unsloth.",
+        hideFromDockSaveError:
+          "Failed to update the hide from Dock setting.",
         loadError: "Failed to load the launch at login setting.",
         saveError: "Failed to update the launch at login setting.",
       },
@@ -2819,7 +2854,7 @@ export const en = {
         speedLimitDescription:
           "No limit unless a figure is set. A limited download uses HTTPS.",
         speedLimitNoLimit: "No limit",
-        speedLimitInvalid: "Enter a number of Mbit/s, or leave the field empty.",
+        speedLimitInvalid: "Enter a number in {unit} or leave the field empty.",
         speedLimitUsesHttps: "Downloads use HTTPS while a speed limit is set. Files over 50 GB still use Xet, without the limit.",
       },
       uploads: {
@@ -2979,6 +3014,7 @@ export const en = {
       avatarShape: "Avatar shape",
       avatarShapeCircle: "Circle",
       avatarShapeRounded: "Rounded",
+      avatarShapeNone: "None",
       greetingSloth: "Greeting",
       greetingSlothDescription: "Show the greeting on new chats.",
       greetingDefault: "Default",
@@ -3398,7 +3434,7 @@ export const en = {
         sharedWithSystemRam: "Shared with system RAM",
         estimatedAvailable: "Estimated available: {value}",
         alsoSystemRam: "Can also borrow up to {value} of system RAM",
-        llamaCppBuild: "llama.cpp {backend} build",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} build",
         ggufInference: "GGUF model memory",
         unavailable: "unavailable",
         detecting: "Checking for GPUs...",
@@ -3434,25 +3470,25 @@ export const en = {
       llamaBackend: {
         title: "GGUF inference engine",
         label: "Compute backend",
-        description: "The backend llama.cpp uses to run GGUF models.",
-        runningOn: "llama.cpp currently runs on {backend}.",
-        hint: "Installs the llama.cpp build for this backend and keeps it across updates. Useful when the automatic choice crashes or your GPU driver does not support it. Backends your GPUs could use but that cannot install yet are greyed out with the reason; training is unaffected.",
+        description: "The backend Unsloth optimized llama.cpp uses to run GGUF models.",
+        runningOn: "Unsloth optimized llama.cpp currently runs on {backend}.",
+        hint: "Installs the Unsloth optimized llama.cpp build for this backend and keeps it across updates. Useful when the automatic choice crashes or your GPU driver does not support it. Backends your GPUs could use but that cannot install yet are greyed out with the reason; training is unaffected.",
         autoWith: "Automatic ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm not installed",
           rocmNoAccess: "no access to the GPU",
-          otherRelease: "needs a llama.cpp update",
+          otherRelease: "needs an Unsloth optimized llama.cpp update",
           checkFailed: "could not check",
           noBuild: "no build for this machine",
         },
         apply: "Apply",
         applying: "Installing...",
-        applyHint: "Downloads the new build and restarts llama.cpp. A loaded model is unloaded.",
-        applyHintWithSize: "Downloads {size} and restarts llama.cpp. A loaded model is unloaded.",
-        switchedTo: "llama.cpp now runs on {backend}.",
-        switchFailed: "Could not change the llama.cpp backend.",
+        applyHint: "Installs the new build and restarts Unsloth optimized llama.cpp. A loaded model is unloaded.",
+        applyHintWithSize: "Downloads {size} and restarts Unsloth optimized llama.cpp. A loaded model is unloaded.",
+        switchedTo: "Unsloth optimized llama.cpp now runs on {backend}.",
+        switchFailed: "Could not change the Unsloth optimized llama.cpp backend.",
         switchInterrupted: "The switch was interrupted before completion.",
         envLocked: "Set to {backend} by the UNSLOTH_LLAMA_CPP_BACKEND environment variable, which overrides this setting.",
         customPath: {
@@ -3460,7 +3496,7 @@ export const en = {
           description: "Use your own llama-server build.",
           hint: "Choose the llama.cpp folder containing llama-server, or a build where it is under build/bin. The custom runtime is used for GGUF chat, embeddings, and supported voice models. Environment variables still take priority.",
           automatic: "Automatic (bundled)",
-          bundled: "Uses the llama.cpp runtime installed by Unsloth.",
+          bundled: "Uses the bundled Unsloth optimized llama.cpp runtime.",
           active: "Your custom llama-server will be used for the next model load.",
           environmentManaged: "Managed by the {variable} environment variable.",
           missingBinary: "llama-server is no longer available in this folder. Choose another folder or use the bundled runtime.",
@@ -3482,7 +3518,7 @@ export const en = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "No managed llama.cpp install was found, so there is no backend to switch.",
+          notInstalled: "Unsloth optimized llama.cpp is not installed, so there is no backend to switch.",
           localLink: "llama.cpp is a local directory you linked yourself, so Unsloth will not replace it.",
           sourceBuild: "This llama.cpp was built from source, so its backend cannot be switched from here.",
           customPath: "A custom llama.cpp folder is selected. Its build decides the compute backend.",
@@ -3492,7 +3528,7 @@ export const en = {
         },
         // Not rendered: extra settings-search terms.
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "Model loading",
@@ -3694,6 +3730,10 @@ export const en = {
       configurationFlagsSuffix: "for flags.",
       modelNote:
         "Claude Code and Codex need a GGUF model served by llama-server, or an MLX model. Other agents can also use transformer-backed models; remove --model to use the model already loaded in Unsloth.",
+      health: {
+        notDetected: "Not detected",
+        terminal: "Check your {agent} setup in the terminal.",
+      },
       subagent: {
         title: "Use a local model as a subagent",
         description:
@@ -3702,7 +3742,7 @@ export const en = {
         copySetupCommand: "Copy subagent setup command",
         usagePrompt: "Then in {agent}, type:",
         copyUsagePrompt: "Copy subagent usage prompt",
-        defaultPrompt: "Spawn a local agent to implement this function.",
+        defaultPrompt: "Ask a local agent to explain how this function works.",
         opencodePrompt: "@unsloth find the cause of this test failure",
       },
       quickstart: {
@@ -3739,7 +3779,7 @@ export const en = {
         launch: "Launch the agent, or just print the command and environment.",
         persist: "Keep Unsloth-managed agent storage between runs.",
         asSubagent:
-          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenCode, and Pi).",
+          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, and Pi).",
         apiKey: "Provide your Unsloth API key (or set UNSLOTH_API_KEY).",
         reasoning:
           "Use reasoning in the chat: on, off, or auto. Auto follows the model's chat template, which usually means on.",
@@ -3756,6 +3796,14 @@ export const en = {
         title: "Passing agent arguments",
         description:
           "Arguments after the Unsloth flags are forwarded to the agent itself, so native commands like resume still work:",
+      },
+      claudeDesktop: {
+        description:
+          "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
+        disconnect: "Disconnect",
+        quitBody:
+          "It has to quit to switch. Anything you haven't sent will be lost.",
+        quitTitle: "Claude Desktop is open",
       },
       dryRun: {
         title: "Preview without launching",
@@ -3793,6 +3841,17 @@ export const en = {
       pastedTextOffDescription: "Pasted text always stays in the message box.",
       title: "Chat",
       description: "Customize how chat behaves on this device.",
+      modelPickerSize: {
+        title: "Model picker",
+        reset: "Reset",
+        auto: "Auto",
+        width: "Width",
+        widthDescription: "How wide the model picker opens. Auto follows the window.",
+        height: "Height",
+        heightDescription: "How tall the model list and Run settings open. Auto follows the window.",
+        scale: "Element size",
+        scaleDescription: "Text, icons and spacing inside the model picker.",
+      },
       modelSelection: {
         title: "Model selection",
         expandQuantizations: "Expand quantizations",
@@ -3914,6 +3973,9 @@ export const en = {
         "Older turns move to a searchable archive when a chat fills its context.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Auto-compact at",
+      autoCompactAtDescription:
+        "For models and chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",
@@ -3990,6 +4052,9 @@ export const en = {
         visibility: "Tool calls",
         visibilityDescription:
           "How tool activity opens. You can still expand or collapse any call yourself.",
+        followUpQuestions: "Follow-up questions",
+        followUpQuestionsDescription:
+          "Let the model ask a quick multiple-choice question when a request is unclear.",
         foldIntoThinking: "Group tool calls under Thinking",
         foldIntoThinkingDescription:
           "Show a turn's tool calls inside its Thinking block instead of on their own rows.",
@@ -4285,6 +4350,11 @@ export const en = {
         label: "Report token usage",
         description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
       },
+      remoteToolsOnly: {
+        label: "Never run tools on this computer",
+        description:
+          "If the remote Unsloth can't run a tool, your message isn't sent.",
+      },
       firstTokenWait: {
         useSettings: "Settings limit",
         description: "How long this connection may wait for its first token. Settings limit uses the app-wide waiting limit from Settings.",
@@ -4567,7 +4637,7 @@ export const en = {
       packageVersion: "Package Version",
       backendVersion: "Backend Version",
       desktopAppVersionUnavailable: "Unavailable",
-      llamaCppVersion: "llama.cpp Version",
+      llamaCppVersion: "Unsloth optimized llama.cpp Version",
       audioCppVersion: "audio.cpp Version",
       mlxVersion: "MLX Version",
       fastflowlmVersion: "FastFlowLM Version",
@@ -5992,8 +6062,8 @@ export const en = {
       mcpNoServers: "No MCP servers are on. Add one from MCP in the composer + menu.",
       thinking: "Thinking effort",
       chatDefault: "Chat default",
-      preferredModel: "Preferred model",
-      preferredModelHint: "Suggested in new chats; never loaded on its own.",
+      preferredModel: "Model",
+      preferredModelHint: "Answers this assistant's chats, loaded when a chat needs it.",
       useLoadedModel: "Use loaded model",
       suggestModel: "Works best with {model}",
       suggestModelHint: "This assistant prefers {model}. Open the model picker to switch.",
@@ -6289,13 +6359,8 @@ export const en = {
       section: "Model",
       hint: "The model that answers as this character. In a group chat each character can use its own, so one conversation can mix models.",
       chatDefault: "The chat's model",
-      loaded: "Loaded models",
-      connections: "Connections",
-      empty: "No model is loaded. Load one in a chat first.",
-      unavailable: "{model} (not available)",
-      notAvailable: "{model} isn't loaded or its connection is off, so the chat's model answers for now. It is never loaded on its own.",
       fallbackTitle: "{name}'s model isn't available",
-      fallbackBody: "The chat's model answered instead. Load {model} or turn on its connection to use it.",
+      fallbackBody: "The chat's model answered instead. {model} couldn't be loaded, or its connection is off.",
       fallbackTip: "This character's model wasn't available, so the chat's model answered.",
     },
     voice: {
@@ -7341,7 +7406,7 @@ export const en = {
     noItemisedNotes:
       "This build predates itemised release notes, so its changes cannot be compared.",
     compareFailed: "Could not compare these releases.",
-    llamaChangesLabel: "New llama.cpp changes from {from} to {to}",
+    llamaChangesLabel: "New Unsloth optimized llama.cpp changes from {from} to {to}",
     showingChanges: "Showing {shown} of {total} changes",
     noCarriedChanges: "No new carried changes are listed for this build.",
     notesFor: "Release notes for {release}",
@@ -7513,8 +7578,48 @@ export const en = {
   },
   // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
   // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Experimental",
+    intro: "Use Claude Code with an API key or cloud provider.",
+    turnOn: "Turn on",
+    turningOn: "Turning on...",
+    forcedOff: "Turned off by UNSLOTH_CLAUDE_AGENT.",
+    checking: "Checking Claude Code...",
+    ready: "Ready",
+    notReady: "Claude Code isn't ready",
+    stepInstall: "Install Claude Code",
+    stepInstallHelp: "Run in a terminal.",
+    stepInstallNpm: "Or with Node.js:",
+    stepInstallOther: "Other ways to install",
+    stepSignIn: "Configure the provider",
+    stepSignInHelp: "Set credentials before starting Studio.",
+    stepCheck: "Check again",
+    stepCheckHelp: "Rechecks when you come back.",
+    sdkMissing: "The Claude Agent SDK is missing.",
+    sdkManual: "Or install it by hand:",
+    install: "Install",
+    installing: "Installing...",
+    checkFailed: "Could not check Claude Code.",
+    checkAgain: "Check again",
+    models: "Models",
+    modelsSelected: "{count} selected",
+    moreModels: "More models",
+    advanced: "Advanced",
+    extraModels: "Add another model ID",
+    extraModelsHelp: "One per line.",
+    maxTokens: "Max Tokens limit",
+    maxTokensHelp: "Leave blank for each model's limit.",
+    connect: "Connect",
+    save: "Save connection",
+    cancel: "Cancel",
+    pickModel: "Choose at least one model.",
+    copy: "Copy",
+    copied: "Copied",
+  },
   generationStats: {
     working: "Working...",
+    startingClaude: "Starting Claude...",
     processingPrompt: "Processing prompt {percent}%",
     compactingContext: "Compacting context...",
     // {eta}: a short duration such as "12s" or "2m 10s".
@@ -7583,6 +7688,19 @@ export const en = {
     dropFiles: "Drop files here",
     removeAttachment: "Remove attachment",
     removeAudio: "Remove audio",
+    quotes: {
+      toolbar: "Selected text actions",
+      addToChat: "Add to chat",
+      commentPlaceholder: "Add an optional comment…",
+      remove: "Remove quote",
+      removeAll: "Remove all",
+      viewAll: "View all",
+      more: "More quote actions",
+      selectedText: "Selected text:",
+      editComment: "Edit comment",
+      editQuote: "Edit quote {index}",
+      userComment: "User comment:",
+    },
     toolsAndAttachments: "Tools and attachments",
     addConnectors: "Connect apps",
     addSkill: "Add skill",
@@ -7792,9 +7910,9 @@ export const en = {
       information: "Information",
     },
     llama: {
-      update: "Update llama.cpp",
+      update: "Update Unsloth optimized llama.cpp",
       updating: "Updating...",
-      updated: "llama.cpp updated to {tag}.",
+      updated: "Unsloth optimized llama.cpp updated to {tag}.",
       latestBuild: "the latest build",
       modelReloaded: "Your model was reloaded.",
       reloadToEnable: "Reload your model to enable {drafter}.",
@@ -7825,10 +7943,10 @@ export const en = {
       mtpNotFoundLocal:
         "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model.",
       mtpNotFoundRemote:
-        "This model supports MTP, but its drafter file could not be downloaded, so MTP is off and it falls back to n-gram speculative decoding where the llama.cpp build supports it. Check your network connection or Hugging Face access, then reload the model to retry the drafter.",
+        "This model supports MTP, but its drafter file could not be downloaded, so MTP is off and it falls back to n-gram speculative decoding where the Unsloth optimized llama.cpp build supports it. Check your network connection or Hugging Face access, then reload the model to retry the drafter.",
       notInBuild:
-        "{drafter} is not available in the installed llama.cpp build, so this model is running without it.",
-      updateToEnable: "Update llama.cpp to enable it.",
+        "{drafter} is not available in the installed Unsloth optimized llama.cpp build, so this model is running without it.",
+      updateToEnable: "Update Unsloth optimized llama.cpp to enable it.",
     },
     context: {
       aboveFreeMemory:
@@ -8398,8 +8516,8 @@ export const en = {
       anePrefillHint: "Reads long prompts faster by running part of each layer on the Neural Engine beside the GPU. Answers can change slightly. Loading takes longer the first time while it measures this Mac.",
     },
     engram: {
-      unsupportedSwapped: "This llama.cpp build cannot load a separate table, so the next load fails. Update llama.cpp, or pick the built-in table.",
-      unsupported: "Swapping the table needs a newer llama.cpp. Update it to choose another precision.",
+      unsupportedSwapped: "This Unsloth optimized llama.cpp build cannot load a separate table, so the next load fails. Update it, or pick the built-in table.",
+      unsupported: "Swapping the table needs a newer Unsloth optimized llama.cpp. Update it to choose another precision.",
       downloadsTable: "The next load downloads the {precision} table ({size}).",
       builtInNotNeeded: "The built-in {precision} table ({size}) is not needed.",
       downloadsBuiltIn: "The next load downloads the built-in {precision} table ({size}).",

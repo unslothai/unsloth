@@ -5242,6 +5242,10 @@ class FastLlamaModel:
         debug_info = debug_info.split("\n")
         debug_info = "\n".join([debug_info[0]] + [spaces + x[8:] for x in debug_info[1:]])
         inner_training_loop = inner_training_loop.replace("debug_info =", debug_info, 1)
+        # transformers <= 4.57 keeps the window loop in _inner_training_loop.
+        from ._ga_window_sync import sync_short_accumulation_windows
+
+        inner_training_loop = sync_short_accumulation_windows(inner_training_loop)
 
         front_spaces = re.match(r"[\t\s]{1,}", inner_training_loop).group(0)
         inner_training_loop = re.sub(

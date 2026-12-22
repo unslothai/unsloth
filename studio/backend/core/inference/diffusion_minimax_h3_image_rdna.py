@@ -11,8 +11,9 @@ only Studio's stub). The file is read here with plain ``safetensors`` instead: e
 text-conditioning Linears are dequantised to bf16 as the torchao load does (``densify_conditioning_path``), and the
 AdaLN curve form is installed by the same ``h3_image_prepare_prequant_model``.
 
-Only gfx1151 is measured (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 only, resident placements only. Kill switches:
-``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
+gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_IMAGE_RDNA_EXTRA_ARCHS``), bf16 only, resident placements
+only. Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only),
+``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Torch-free at import."""
 
 from __future__ import annotations
@@ -24,10 +25,14 @@ from typing import Any, Optional
 
 H3_IMAGE_RDNA_ENV = "UNSLOTH_H3_IMAGE_RDNA_W8A8"
 H3_IMAGE_RDNA_AUTO_ENV = "UNSLOTH_H3_IMAGE_RDNA_AUTO"
+H3_IMAGE_RDNA_GFX1201_ENV = "UNSLOTH_H3_IMAGE_RDNA_GFX1201"
+# gfx1201 (R9700 32 GB) has its own measured W8A8 tiles (diffusion_native_w8a8_rdna._ARCH_CFG). Off this route its int8
+# DiT runs torchao's per-Linear torch._int_mm: 2.93 s/step at 2048x2048 vs 2.03 for bf16 with 21 of 50 blocks streamed.
+H3_IMAGE_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 
-RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151)"
+RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151 and gfx1201)"
 RDNA_H3_IMAGE_AUTO_REASON = (
-    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151)"
+    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151 and gfx1201)"
 )
 # Auto takes the route by default: on gfx1151 at 2048x2048 the bf16 DiT runs 8.3 s/step vs 6.6 on this route.
 # Its LPIPS vs bf16 matches the NVIDIA int8 Auto. UNSLOTH_H3_IMAGE_RDNA_AUTO=0 opts out.
@@ -51,6 +56,15 @@ def rdna_h3_image_auto_enabled() -> bool:
     if raw in _ON:
         return True
     return RDNA_H3_IMAGE_AUTO_MEASURED
+
+
+def h3_image_rdna_archs() -> frozenset:
+    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels (H3 video keeps gfx1151 only)."""
+    from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+    if (os.environ.get(H3_IMAGE_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | H3_IMAGE_RDNA_EXTRA_ARCHS
 
 
 def _switched_off() -> bool:
@@ -92,17 +106,21 @@ def rdna_h3_image_w8a8_reason(
             return None
     except Exception:  # noqa: BLE001 - unanswerable keeps the torchao / bf16 answer
         return None
-    return RDNA_H3_IMAGE_W8A8_REASON if rdna_card_ready(device, dtype, probe = probe) else None
+    if not rdna_card_ready(device, dtype, probe = probe, archs = h3_image_rdna_archs()):
+        return None
+    return RDNA_H3_IMAGE_W8A8_REASON
 
 
 def rdna_card_ready(
     device: Any,
     dtype: Any = None,
     probe: bool = True,
+    archs: Optional[frozenset] = None,
 ) -> bool:
-    """Whether ``device`` can run a hosted INT8-ConvRot DiT on the RDNA Triton kernels: a ROCm card of a measured arch,
-    bf16 compute, and the kernels' own parity probe passed on that card (``probe=False`` skips the probe, the only
-    gate that touches the card). Route kill switches are the caller's. Never raises."""
+    """Whether ``device`` can run a hosted INT8-ConvRot DiT on the RDNA Triton kernels: a ROCm card of a measured arch
+    (``archs``, default ``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 compute, and the kernels' own parity probe passed on that
+    card (``probe=False`` skips the probe, the only gate that touches the card). Route kill switches are the caller's.
+    Never raises."""
     try:
         import torch
 
@@ -117,7 +135,9 @@ def rdna_card_ready(
             return False
         from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
-        if _device_gfx_arch(torch, dev.index) not in ROCM_IMAGE_HOSTED_INT8_ARCHS:
+        if _device_gfx_arch(torch, dev.index) not in (
+            ROCM_IMAGE_HOSTED_INT8_ARCHS if archs is None else archs
+        ):
             return False
         from . import diffusion_native_w8a8_rdna as rdna
 

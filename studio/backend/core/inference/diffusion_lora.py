@@ -1087,8 +1087,25 @@ _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
 _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES: tuple[str, ...] = ("hunyuanimage-2.1",)
 
 
+# LoRA support follows the resolved pipeline class: the vendored copy lacks load_lora_weights without diffusers' mixin.
+_DIFFUSERS_LORA_IN_TREE_LOADER_FAMILIES: tuple[str, ...] = ("ideogram-4.6",)
+
+
+def _in_tree_pipeline_has_lora_loader(family: str) -> bool:
+    try:
+        from .diffusion_ideogram4_6 import pipeline_class
+        return callable(getattr(pipeline_class(), "load_lora_weights", None))
+    except Exception:  # noqa: BLE001 - diffusers missing or the vendored import failing: no loader either way
+        return False
+
+
 def diffusers_lora_family_supported(family: Optional[str]) -> bool:
-    return (family or "").strip().lower() not in _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES
+    fam = (family or "").strip().lower()
+    if fam in _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES:
+        return False
+    if fam in _DIFFUSERS_LORA_IN_TREE_LOADER_FAMILIES:
+        return _in_tree_pipeline_has_lora_loader(fam)
+    return True
 
 
 def diffusers_lora_family_message(family: Optional[str]) -> str:

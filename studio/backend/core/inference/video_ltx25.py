@@ -1072,6 +1072,11 @@ PARK_COMPANIONS_ENV = "UNSLOTH_LTX25_PARK_FOR_ENCODE"
 # page cache through the render. "0" keeps the copy, "1" frees it on any host.
 PARK_RELEASE_ENV = "UNSLOTH_LTX25_PARK_RELEASE_HOST"
 _PARK_RELEASED = {"count": 0, "mib": 0}
+# Where the parked copy would be freed after the encode (``_park_release_wanted``), the companions stay on the card when
+# the room after lending covers the worker's fit tier: the park is then a fresh anonymous copy and its round trip
+# (RX 9060 XT, 15 GiB host: 6 GiB out and back in 10-17 s of swap per render). "0" parks as before, "1" on any host.
+PARK_FIT_ENV = "UNSLOTH_LTX25_PARK_FIT"
+_PARK_FIT_SKIPPED = {"count": 0, "mib": 0}
 # "0" lends the denoiser's room once per prompt encode again, so a CFG request's two misses park and restore twice.
 ONE_LEASE_ENV = "UNSLOTH_LTX25_TE_ONE_LEASE"
 # "0" encodes a batched render's clips one worker request (one lease, one encoder onload) per clip again.
@@ -1219,6 +1224,21 @@ def _park_release_wanted(pipe: Any, device: Any, kept_bytes: int) -> bool:
         return False
 
 
+def _fit_skips_park(
+    pipe: Any, device: Any, info: dict, room: Optional[int], parkable_mib: int
+) -> bool:
+    """Whether the companions stay on the card: ``room`` already covers the worker's streamed fit need (see ``PARK_FIT_ENV``)."""
+    raw = (os.environ.get(PARK_FIT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    fit = info.get("stream_fit_need_mib")
+    if fit is None or room is None or int(room) < int(fit):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    return _park_release_wanted(pipe, device, int(parkable_mib) << 20)
+
+
 def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable[[], None]]:
     """Park companions on their host copy, largest first, until ``need_mib`` is freed; returns the restore or None."""
     if (os.environ.get(PARK_COMPANIONS_ENV) or "").strip() == "0" or need_mib <= 0:
@@ -1353,9 +1373,20 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
                 torch.cuda.empty_cache()
                 room = _encode_room_mib(client)
         if parkable and room is not None and room < target:
-            restore = _park_for_encode(pipe, config["device"], target - room)
-            if restore is not None:
-                restores.append(restore)
+            if _fit_skips_park(pipe, config["device"], info, room, parkable):
+                _PARK_FIT_SKIPPED["count"] += 1
+                _PARK_FIT_SKIPPED["mib"] += int(parkable)
+                logger.info(
+                    "video.ltx25_te: companions (%d MiB) stay on the card: %d MiB of room covers the streamed encode "
+                    "(%s MiB) on this host",
+                    parkable,
+                    room,
+                    info.get("stream_fit_need_mib"),
+                )
+            else:
+                restore = _park_for_encode(pipe, config["device"], target - room)
+                if restore is not None:
+                    restores.append(restore)
         if not restores:
             return None
 

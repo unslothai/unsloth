@@ -101,6 +101,102 @@ _EXPORT_AUTO_OFFLOAD_KWARGS = {
 }
 
 
+_EXPORT_RAM_HEADROOM_BYTES = 4 << 30
+
+
+def _checkpoint_files(model_id: str, token, local_files_only: bool):
+    if Path(model_id).is_dir():
+        folder = Path(model_id)
+    elif local_files_only:
+        from huggingface_hub import snapshot_download
+        folder = Path(snapshot_download(model_id, token = token, local_files_only = True))
+    else:
+        info = HfApi(token = token).model_info(model_id, files_metadata = True)
+        return [(f.rfilename, f.size or 0) for f in info.siblings or []], None
+    return [(p.name, p.stat().st_size) for p in folder.iterdir() if p.is_file()], folder
+
+
+def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
+    try:
+        if folder is not None:
+            path = folder / "config.json"
+        else:
+            from huggingface_hub import hf_hub_download
+            path = Path(hf_hub_download(model_id, "config.json", token = token))
+        config = json.loads(path.read_text(encoding = "utf-8"))
+        text = config.get("text_config") or {}
+        return (
+            str(
+                config.get("dtype")
+                or config.get("torch_dtype")
+                or text.get("dtype")
+                or text.get("torch_dtype")
+                or ""
+            )
+            or None
+        )
+    except Exception:
+        return None
+
+
+def _default_weight_bytes(files, suffix: str, stem: str) -> int:
+    single = [size for name, size in files if name == stem + suffix]
+    if single:
+        return single[0]
+    shards = re.compile(rf"{re.escape(stem)}-\d+-of-\d+{re.escape(suffix)}")
+    chosen = [size for name, size in files if shards.fullmatch(name)]
+    if chosen:
+        return sum(chosen)
+    return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
+
+
+def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
+    try:
+        files, folder = _checkpoint_files(model_id, token, local_files_only)
+        serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
+            files, ".bin", "pytorch_model"
+        )
+        if not serialized:
+            return None
+        dtype = _checkpoint_dtype(model_id, folder, token)
+        if dtype in ("float32", "float"):
+            return serialized // 2
+        return serialized
+    except Exception:
+        return None
+
+
+def _export_memory_budget() -> Optional[Tuple[int, int]]:
+    try:
+        import psutil
+        from utils.hardware.hardware import trusted_mem_get_info
+
+        if torch is None or not torch.cuda.is_available():
+            return None
+        free, _total = trusted_mem_get_info(torch.cuda.current_device())
+        return int(free), int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
+def _adapter_base_fit(
+    weight_bytes: int, free_vram: int, free_ram: int
+) -> Tuple[dict, Optional[str]]:
+    """(load kwargs, refusal) for a 16-bit base: a GPU spill lands on meta, which the merge cannot read."""
+    reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
+    if weight_bytes <= free_vram - reserve:
+        return {}, None
+    if weight_bytes <= free_vram - reserve + free_ram - _EXPORT_RAM_HEADROOM_BYTES:
+        return _EXPORT_AUTO_OFFLOAD_KWARGS, None
+    gb = 1024**3
+    return {}, (
+        f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
+        f"computer only has {free_vram / gb:.0f} GB of free GPU memory and {free_ram / gb:.0f} GB "
+        f"of free system memory, so the merged export would fail. Run the export on a machine "
+        f"with more GPU or system memory, or export the LoRA adapter alone."
+    )
+
+
 def _offload_layers_kwargs(offload_layers, device_map_kw: Optional[dict] = None) -> dict:
     if not offload_layers or offload_layers == "auto":
         return {}
@@ -1246,6 +1342,9 @@ class ExportBackend:
         # True from a load's start until cleanup_memory clears the GPU cache.
         self._gpu_cache_dirty = False
 
+    def _peft_merge_refusal(self) -> Optional[str]:
+        return getattr(self, "_merge_refusal", None) if getattr(self, "is_peft", False) else None
+
     def _diffusion_refusal(self, method: str) -> Optional[str]:
         profile = getattr(self, "diffusion_lm_profile", None)
         if not profile:
@@ -1383,6 +1482,7 @@ class ExportBackend:
             self.diffusion_lm_profile = None
             self._gguf_base = None
             self._qat_export_applied = False
+            self._merge_refusal = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1485,6 +1585,20 @@ class ExportBackend:
             refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base, adapter_free)
             if refusal:
                 return False, refusal
+
+            if (
+                base_model
+                and not load_in_4bit
+                and not _IS_MLX
+                and offload_layers == "auto"
+                and not _offload_kw
+                and not _device_map_kw
+                and not self.diffusion_lm_profile
+            ):
+                weight_bytes = _checkpoint_weight_bytes(base_model, token, local_files_only)
+                budget = _export_memory_budget() if weight_bytes else None
+                if budget:
+                    _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -1667,6 +1781,13 @@ class ExportBackend:
                 self.is_peft = adapter_config.exists()
             else:
                 self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
+                # A single-GPU full-precision spill loads silently; the merge cannot read the spilled weights.
+                if self.is_peft and not _device_map_kw and _cpu_offloaded_modules(model):
+                    self._merge_refusal = self._merge_refusal or (
+                        "The base model did not fit in GPU memory, so part of it was left in system "
+                        "memory where the LoRA merge cannot read it. Run the export on a machine "
+                        "with more GPU memory, or export the LoRA adapter alone."
+                    )
                 _restore_use_cache(model)
 
             restored_repo_id = restore_hf_cache_repo_identity(model, base_model)
@@ -2070,7 +2191,7 @@ class ExportBackend:
             return False, _export_runtime_message(), None
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("merged")
+        refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2636,7 +2757,7 @@ class ExportBackend:
             )
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("gguf")
+        refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
 

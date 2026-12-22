@@ -125,10 +125,42 @@ def test_every_kill_switch_drops_the_reason_before_the_probe(monkeypatch, env, v
     assert calls == []
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942", ""])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx942", ""])
 def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
     _fake_rocm(monkeypatch, arch = arch)
     assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_gfx1201_reads_the_hosted_dit_on_the_rdna_kernels(monkeypatch, stubbed):
+    # R9700 32 GB: the int8 DiT (21.9 GB) + VAE stay resident; off this route Auto ran torchao's per-Linear _int_mm
+    calls = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    _stub_torchao(monkeypatch, stubbed)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
+    assert calls and torch.device(calls[0]) == torch.device("cuda:0")
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 33.8, hosted_int8 = True)
+    assert (got, why) == ("int8", R.RDNA_H3_IMAGE_AUTO_REASON)
+    assert h3i._rdna_auto_may_apply(None, "cuda") is True
+    # H3 video keeps its gfx1151-only gate
+    assert R.rdna_card_ready("cuda:0", torch.bfloat16, probe = False) is False
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_the_gfx1201_kill_switch_restores_the_fit_pick(monkeypatch, stubbed):
+    calls = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_GFX1201_ENV, "0")
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 33.8, hosted_int8 = True)
+    assert why != R.RDNA_H3_IMAGE_AUTO_REASON
+    assert got == (None if stubbed else "int8")
+    assert h3i._rdna_auto_may_apply(None, "cuda") is False
+    assert calls == []
+    # gfx1151 is unaffected by the switch
+    _fake_rocm(monkeypatch, arch = "gfx1151")
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
 
 
 def test_a_failed_kernel_probe_an_fp16_load_or_a_cpu_target_has_no_reason(monkeypatch):
@@ -242,7 +274,7 @@ def test_auto_follows_the_measured_flag(monkeypatch):
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1201", "gfx942", "gfx90a"])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1200", "gfx942", "gfx90a"])
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch, arch, stubbed):
     calls = []

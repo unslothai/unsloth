@@ -347,6 +347,15 @@ def _record_modelscope_repo_id(model, repo_id, local_dir):
                 module._unsloth_modelscope_snapshot = str(local_dir)
 
 
+def _record_hub_location(model, cache_dir, subfolder, variant):
+    if cache_dir is not None:
+        model._unsloth_hub_cache_dir = os.fspath(cache_dir)
+    if subfolder:
+        model._unsloth_hub_subfolder = str(subfolder)
+    if variant:
+        model._unsloth_hub_variant = str(variant)
+
+
 def _modelscope_snapshot_or_none(repo_id):
     """ModelScope snapshot of an adapter's base, or None to load it by repo id from the Hugging Face Hub as before: the base need not be mirrored on ModelScope."""
     from modelscope import snapshot_download
@@ -1641,6 +1650,89 @@ def _reattach_saved_mtp_head(
         )
 
 
+# lora_dtype unset: float32 adapters stay unless they are MoE expert LoRA whose float32 adapters and gradients would
+# take more than this share of the GPU memory left after get_peft_model (UNSLOTH_AUTO_BF16_LORA=0 keeps float32).
+_AUTO_BF16_LORA_FREE_SHARE = 0.25
+
+
+def _auto_bf16_lora_choice(
+    expert_bytes,
+    adapter_bytes,
+    free_bytes,
+    bf16_supported,
+    enabled = True,
+):
+    """True when unset lora_dtype should become bfloat16: routed-expert LoRA present, a bfloat16 GPU, and the float32
+    adapters plus their float32 gradients (2 x adapter_bytes) above _AUTO_BF16_LORA_FREE_SHARE of the free memory.
+    Inkling-2-Mini r 16 on a 24 GB card: 1.51 GiB of float32 adapters, 3.0 GiB with gradients, 8.4 GiB free -> 36%."""
+    if (
+        not enabled
+        or not bf16_supported
+        or expert_bytes <= 0
+        or free_bytes is None
+        or free_bytes <= 0
+    ):
+        return False
+    return 2 * adapter_bytes > _AUTO_BF16_LORA_FREE_SHARE * free_bytes
+
+
+def _auto_lora_dtype(model):
+    """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd a GPU, else None."""
+    enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    # Distributed ranks (DDP / FSDP / TP / EP) would each decide alone and could disagree; they pass lora_dtype.
+    if not enabled or not torch.cuda.is_available() or is_distributed():
+        return None
+    from ..optimizers.bf16_stochastic_rounding import (
+        _ADAPTER_KEYS,
+        _float16_frozen_weights,
+        bf16_stochastic_rounding_enabled,
+    )
+
+    # Without the rounding, bfloat16 adapters lose updates under their spacing; a float16 model keeps float32 ones.
+    if not bf16_stochastic_rounding_enabled() or _float16_frozen_weights(model):
+        return None
+    # Per device: under a device_map spread each GPU holds only its share of the adapters.
+    per_device = {}
+    for name, p in model.named_parameters():
+        if (
+            p.requires_grad
+            and p.dtype == torch.float32
+            and p.is_cuda
+            and any(k in name for k in _ADAPTER_KEYS)
+        ):
+            sizes = per_device.setdefault(p.device, [0, 0])
+            sizes[1] += p.numel() * p.element_size()
+            if ".experts." in name:
+                sizes[0] += p.numel() * p.element_size()
+    if not any(expert_bytes for expert_bytes, _ in per_device.values()):
+        return None
+    try:
+        bf16_supported = torch.cuda.is_bf16_supported()
+        crowded = None
+        for device, (expert_bytes, adapter_bytes) in per_device.items():
+            free_bytes = torch.cuda.mem_get_info(device)[0]
+            if _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
+                crowded = (adapter_bytes, free_bytes)
+                break
+    except Exception:
+        return None
+    if crowded is None:
+        return None
+    adapter_bytes, free_bytes = crowded
+    print(
+        f"Unsloth: the float32 LoRA adapters on the MoE experts ({adapter_bytes / 2**30:.2f} GiB, twice that with "
+        f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so Unsloth's "
+        "trainer steps them in bfloat16 with stochastic rounding. Pass lora_dtype = torch.float32 (or set UNSLOTH_AUTO_BF16_LORA=0) to "
+        "keep float32."
+    )
+    return torch.bfloat16
+
+
 def _lora_dtype_peft(fn):
     """get_peft_model(..., lora_dtype = torch.bfloat16): keep the LoRA / DoRA adapters in bfloat16 instead of
     Unsloth's float32. The trainer then steps them with stochastic rounding (optimizers/bf16_stochastic_rounding.py),
@@ -1659,6 +1751,17 @@ def _lora_dtype_peft(fn):
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
         out = fn(model, *args, **kwargs)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
+        if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
+            # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
+            if _auto_lora_dtype(model_out) is not None:
+                from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
+                for name, p in model_out.named_parameters():
+                    if (
+                        p.requires_grad
+                        and p.dtype == torch.float32
+                        and any(k in name for k in _ADAPTER_KEYS)
+                    ):
+                        p._unsloth_auto_bf16_lora = True
         if dtype is not None and isinstance(model_out, torch.nn.Module):
             cast_lora_adapters_(model_out, dtype)
         return out
@@ -2735,6 +2838,9 @@ class FastLanguageModel(FastLlamaModel):
             **kwargs,
         )
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
+        _record_hub_location(
+            model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
+        )
         # Also a caller's FineGrainedFP8Config(dequantize = True) and transformers' own pre-sm89 / CPU
         # dequantize; a no-op unless the load kept Fp8Dequantize conversions.
         _drop_fp8_dequantize_conversions(model)
@@ -4460,6 +4566,9 @@ class FastModel(FastBaseModel):
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
+        _record_hub_location(
+            model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
+        )
 
         if resize_model_vocab is not None:
             _resize_vocab(model, resize_model_vocab)

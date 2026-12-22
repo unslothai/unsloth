@@ -8,7 +8,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { readIncompleteInfo, restoredAssistantStatus } = await import(
+const { isInterruptedGeneration, readIncompleteInfo, restoredAssistantStatus } = await import(
   "../src/features/chat/utils/continuation.ts"
 );
 const {
@@ -299,6 +299,50 @@ test("terminal recovery restores final local usage and timing metadata", () => {
     cancelId: "run-1",
     toolCalls: [],
   });
+});
+
+test("recovery distinguishes interrupted runs from generic failures without hiding explicit errors", () => {
+  const recover = (finishReason: string | null) => {
+    const current = generationRecoveryMetadata({
+      current: {},
+      runId: "run-1",
+      status: "failed",
+      cursor: 4,
+      lastEventSeq: 4,
+      lengthLimited: false,
+    });
+    const custom = recoveredGenerationFinalMetadata({
+      current,
+      run: {
+        id: "run-1",
+        requestPayload: { model: "local/model" },
+        createdAt: 100,
+        startedAt: 120,
+        completedAt: 1120,
+        finishReason,
+      },
+      totalChunks: 2,
+      markers: MARKERS,
+    });
+    return { custom };
+  };
+  const restart = recover("interrupted");
+  const status = restoredAssistantStatus(restart);
+  assert.equal(isInterruptedGeneration(restart, status), true);
+  assert.equal(isInterruptedGeneration(restart, { type: "running" }), false);
+  assert.equal(
+    isInterruptedGeneration(restart, {
+      type: "incomplete",
+      reason: "error",
+      error: "Model failed to load",
+    }),
+    false,
+  );
+
+  // Both cases carry the same incomplete reason. Only the run distinguishes them.
+  const failure = recover(null);
+  assert.deepEqual(failure.custom.incomplete, restart.custom.incomplete);
+  assert.equal(isInterruptedGeneration(failure, restoredAssistantStatus(failure)), false);
 });
 
 test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => {

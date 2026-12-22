@@ -2576,6 +2576,11 @@ def _select_probe_card(device: str) -> None:
 
 def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     """Probes every scheme even after one fails: verdicts are independent, and CUDA setup is paid once."""
+    try:
+        from . import diffusion_fp8_unit_scale
+        diffusion_fp8_unit_scale._PROBE_CHILD = True
+    except Exception:  # noqa: BLE001
+        pass
     _select_probe_card(device)
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:
