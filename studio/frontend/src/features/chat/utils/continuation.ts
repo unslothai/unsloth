@@ -293,6 +293,21 @@ export function isContinuableContent(
   return hasText || (thought && hasReasoning) || replay;
 }
 
+export type ContinueBlocker = "tools" | "sources";
+
+/** Why a finished reply cannot be continued. Tools come first: a web search reply has sources too. */
+export function continueBlocker(
+  content: readonly unknown[] | undefined,
+): ContinueBlocker | null {
+  const has = (type: string) =>
+    content?.some((part) => (part as { type?: string })?.type === type) ?? false;
+  if (has("tool-call")) {
+    return "tools";
+  }
+  // The sibling carries no citations, and a continuation restarts their [N] numbering.
+  return has("source") ? "sources" : null;
+}
+
 export function readContinuationSource(
   content: readonly unknown[] | undefined,
 ): { partial: string; reasoning: string } {

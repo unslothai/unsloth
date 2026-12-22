@@ -8206,6 +8206,8 @@ export const en = {
     edit: "Edit",
     editResponse: "Edit response",
     continueResponse: "Continue response",
+    continueBlockedByTools: "Not available for replies that used tools",
+    continueBlockedBySources: "Not available for replies with cited sources",
     refresh: "Refresh",
     readAloud: "Read aloud",
     stopReading: "Stop reading",

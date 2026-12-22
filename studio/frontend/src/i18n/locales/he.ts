@@ -8226,6 +8226,8 @@ export const he = {
     edit: "עריכה",
     editResponse: "ערוך תשובה",
     continueResponse: "המשך תשובה",
+    continueBlockedByTools: "לא זמין לתשובות שהשתמשו בכלים",
+    continueBlockedBySources: "לא זמין לתשובות עם מקורות מצוטטים",
     refresh: "רענון",
     readAloud: "הקראה קולית",
     stopReading: "עצור הקראה",

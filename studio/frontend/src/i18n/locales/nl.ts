@@ -8624,6 +8624,8 @@ export const nl = {
     edit: "Bewerken",
     editResponse: "Antwoord bewerken",
     continueResponse: "Antwoord voortzetten",
+    continueBlockedByTools: "Niet beschikbaar voor antwoorden die tools hebben gebruikt",
+    continueBlockedBySources: "Niet beschikbaar voor antwoorden met geciteerde bronnen",
     refresh: "Vernieuwen",
     readAloud: "Voorlezen",
     stopReading: "Voorlezen stoppen",

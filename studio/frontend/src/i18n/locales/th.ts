@@ -8260,6 +8260,8 @@ export const th = {
     edit: "แก้ไข",
     editResponse: "แก้ไขคำตอบ",
     continueResponse: "เขียนคำตอบต่อ",
+    continueBlockedByTools: "ใช้ไม่ได้กับคำตอบที่ใช้เครื่องมือ",
+    continueBlockedBySources: "ใช้ไม่ได้กับคำตอบที่มีแหล่งอ้างอิง",
     refresh: "รีเฟรช",
     readAloud: "อ่านออกเสียง",
     stopReading: "หยุดอ่าน",
