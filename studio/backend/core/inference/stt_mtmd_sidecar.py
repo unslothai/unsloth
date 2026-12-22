@@ -47,7 +47,6 @@ from core.inference.stt_sidecar import (
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _resolve_hub_files,
     _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
@@ -411,6 +410,8 @@ class _MtmdDownloadState(_SttDownloadState):
     tuple downloads those files instead of its model and projector (the Images text-to-mask segmenter).
     """
 
+    _needs_size = False
+
     def __init__(
         self,
         specs: Optional[dict] = None,
@@ -466,7 +467,7 @@ class _MtmdDownloadState(_SttDownloadState):
                 pinned = None
             filenames = getattr(spec, "files", None) or (spec.model_file, spec.mmproj_file)
             try:
-                revision, files = _resolve_hub_files(spec.repo, filenames, hf_token, pinned)
+                revision, files = self._resolve_files(spec.repo, filenames, hf_token, pinned)
             except Exception as exc:
                 fallback = getattr(spec, "fallback", None)
                 if not fallback or not _hub_entry_missing(exc):

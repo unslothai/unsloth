@@ -420,6 +420,50 @@ def test_only_errors_written_for_the_user_reach_the_status(
     assert state.status()["error"] == expected
 
 
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS[1:])
+def test_an_unknown_file_size_never_reads_as_a_smaller_total(
+    module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
+):
+    """GGML and audio.cpp refuse before touching the cache; mtmd downloads without a total."""
+    import huggingface_hub
+
+    sizes = iter([80, None] if module is not ggml_mod else [None])
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda *a, **k: SimpleNamespace(size = next(sizes), etag = "e", commit_hash = "a" * 40),
+    )
+    prepared, totals = [], []
+    monkeypatch.setattr(module, "_claim_stt_repository", lambda repo: (None, None))
+    monkeypatch.setattr(module, "_prepare_stt_cache_for_http", lambda *a: prepared.append(a))
+    state = state_factory()
+    if module is mtmd_mod:
+        state._spec = lambda _id: SimpleNamespace(repo = "org/repo", files = ("a", "b"))
+    state._run_worker = lambda *a: totals.append(state._total_bytes)
+    state._run(model_id, None, hub_cache = tmp_path)
+
+    assert (len(prepared), totals) == ((1, [None]) if module is mtmd_mod else (0, []))
+
+
+@pytest.mark.parametrize("module, state_factory, model_id", _TRACKERS[2:])
+def test_a_cancel_stops_the_remaining_metadata_lookups(
+    module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
+):
+    import huggingface_hub
+
+    state, lookups = state_factory(), []
+
+    def lookup(*args, **kwargs):
+        lookups.append(args)
+        state._cancelled = True
+        return _FakeMeta()
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", lookup)
+    state._run(model_id, None, hub_cache = tmp_path)
+
+    assert (len(lookups), state.status()["error"]) == (1, None)
+
+
 def test_audio_progress_counts_every_file_of_the_model(monkeypatch, tmp_path, hub_metadata):
     """A model can ship its encoder as a second GGUF; the total must cover both files."""
     import huggingface_hub

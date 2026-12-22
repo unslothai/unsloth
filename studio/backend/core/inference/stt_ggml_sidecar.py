@@ -60,7 +60,6 @@ from core.inference.stt_sidecar import (
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _resolve_hub_files,
     _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
@@ -447,7 +446,7 @@ class _GgmlDownloadState(_SttDownloadState):
         hub_cache = self._cache_root(hub_cache)
         repo_id = GGML_STT_REPOS[model_id]
         try:
-            revision, files = _resolve_hub_files(repo_id, [GGML_STT_MODELS[model_id]], hf_token)
+            revision, files = self._resolve_files(repo_id, [GGML_STT_MODELS[model_id]], hf_token)
             with self._reserved(
                 repo_id, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
             ):

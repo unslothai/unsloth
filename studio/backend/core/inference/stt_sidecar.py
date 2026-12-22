@@ -761,32 +761,6 @@ def _remember_completed_download(
     return True
 
 
-def _resolve_hub_files(
-    repo: str,
-    filenames: Iterable[str],
-    hf_token: Optional[str],
-    revision: Optional[str] = None,
-) -> tuple[str, tuple[_SelectedHubFile, ...]]:
-    """Look up every file at one immutable commit: *revision*, else the newest one."""
-    from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-    selected: list[_SelectedHubFile] = []
-    for filename in filenames:
-        meta = get_hf_file_metadata(
-            hf_hub_url(repo, filename, revision = revision), token = normalize_token(hf_token)
-        )
-        if revision is None:
-            revision = meta.commit_hash
-            if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                raise RuntimeError(f"could not resolve an immutable revision of {repo}")
-        if meta.commit_hash != revision:
-            raise RuntimeError(f"could not pin the files of {repo} to one revision")
-        if not isinstance(meta.etag, str) or not meta.etag:
-            raise RuntimeError(f"could not resolve the blob identity of {filename}")
-        selected.append(_SelectedHubFile(filename, max(0, int(meta.size or 0)), meta.etag))
-    return revision, tuple(selected)
-
-
 class _SttDownloadCancelled(Exception):
     """Unwinds a run whose attempt is already marked cancelled."""
 
@@ -796,6 +770,8 @@ class _SttDownloadState:
 
     _label = "STT"
     _progress_after_completion = False
+    # Refuse a file of unknown size; an engine that accepts one reports no total.
+    _needs_size = True
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -934,6 +910,37 @@ class _SttDownloadState:
             if self._cancelled:
                 raise _SttDownloadCancelled
 
+    def _resolve_files(
+        self,
+        repo: str,
+        filenames: Iterable[str],
+        hf_token: Optional[str],
+        revision: Optional[str] = None,
+    ) -> tuple[str, tuple[_SelectedHubFile, ...]]:
+        """Look up every file at one immutable commit: *revision*, else the newest one."""
+        from huggingface_hub import get_hf_file_metadata, hf_hub_url
+
+        selected: list[_SelectedHubFile] = []
+        for filename in filenames:
+            # Each lookup can block for its whole timeout, so a cancel must not start another.
+            self._raise_if_cancelled()
+            meta = get_hf_file_metadata(
+                hf_hub_url(repo, filename, revision = revision), token = normalize_token(hf_token)
+            )
+            if revision is None:
+                revision = meta.commit_hash
+                if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
+                    raise RuntimeError(f"could not resolve an immutable revision of {repo}")
+            if meta.commit_hash != revision:
+                raise RuntimeError(f"could not pin the files of {repo} to one revision")
+            if not isinstance(meta.etag, str) or not meta.etag:
+                raise RuntimeError(f"could not resolve the blob identity of {filename}")
+            size = max(0, int(meta.size or 0))
+            if self._needs_size and not size:
+                raise RuntimeError(f"could not resolve the size of {filename}")
+            selected.append(_SelectedHubFile(filename, size, meta.etag))
+        return revision, tuple(selected)
+
     @contextlib.contextmanager
     def _reserved(self, repo: str, hub_cache: Path, claim, prepare):
         """Hold *repo* against the Model Hub, with its cache ready for HTTP."""
@@ -961,7 +968,8 @@ class _SttDownloadState:
             self._repo = repo
             self._revision = revision
             self._selected_files = selected_files
-            self._total_bytes = sum(selected.size for selected in selected_files) or None
+            sizes = [selected.size for selected in selected_files]
+            self._total_bytes = sum(sizes) if all(sizes) else None
         self._run_worker(
             repo, revision, [selected.path for selected in selected_files], hf_token, hub_cache
         )

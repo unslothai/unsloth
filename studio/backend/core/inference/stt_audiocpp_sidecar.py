@@ -59,7 +59,6 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _decode_audio_bounded,
     _prepare_stt_cache_for_http,
-    _resolve_hub_files,
     _SttDownloadState,
     _training_active,
     normalize_whisper_language,
@@ -420,7 +419,7 @@ class _AudioCppDownloadState(_SttDownloadState):
             repo = model.repo_id
             if not repo:
                 raise RuntimeError("a local model file has nothing to download")
-            revision, files = _resolve_hub_files(repo, model.files, hf_token)
+            revision, files = self._resolve_files(repo, model.files, hf_token)
             with self._reserved(
                 repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
             ):
