@@ -7300,7 +7300,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	--diff-add: #5baa50;
 	--diff-remove: #ee797e;
 }
-/* The number is generated text, so selecting and copying a row skips it. */
 [data-diff-row] {
 	--diff-edge: calc(5px * var(--ui-space-scale, 1));
 	padding-inline: calc(var(--diff-edge) + var(--diff-number) + var(--diff-indent, 0ch)) calc(var(--spacing) * 3);

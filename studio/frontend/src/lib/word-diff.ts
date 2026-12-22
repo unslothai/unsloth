@@ -71,7 +71,6 @@ export function changedWords(
 
 const MAX_LOOKAHEAD = 8;
 
-/** The changed words of a row, compared no further into its run of changes than that row. */
 export function wordRanges(
   rows: readonly DiffRow[],
 ): (index: number) => readonly WordRange[] | undefined {

@@ -27,7 +27,6 @@ const EVERY_MATCH = /, every match$/;
 const WIDE =
   /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\uff60\ud83c-\ud83e]/g;
 
-/** Chunk keys hold while a gap elsewhere opens, so only what moved is drawn again. */
 export function diffChunks(
   rows: readonly DiffRow[],
   split: boolean,
@@ -138,7 +137,6 @@ const columnsOf = (text: string) =>
   3 * (text.match(/\t/g)?.length ?? 0) +
   (text.match(WIDE)?.length ?? 0);
 
-/** The longest lines, by letters and by columns: either can be the widest in a given font. */
 export function widestLines(chunks: readonly DiffChunk[]): string {
   let [letters, wide] = ["", ""];
   let most = 0;
