@@ -4709,7 +4709,6 @@ html[data-chat-font] .aui-root {
 		background-color: rgb(255 255 255 / calc(0.1 * var(--contrast-wash-gain, 1)));
 	}
 
-	/* The composer's device and project menus: the plus menu's rows in a card whose corners follow them. */
 	.unsloth-plus-menu.workspace-picker-menu[data-slot] {
 		--pick-s: var(--ui-space-scale, 1);
 		--pick-pad: calc(6px * var(--pick-s));
@@ -4749,7 +4748,6 @@ html[data-chat-font] .aui-root {
 		height: var(--ui-icon-size);
 		flex-shrink: 0;
 	}
-	/* Kept on hover, over the rule that gives a whole row one colour. */
 	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] .workspace-picker-path {
 		color: var(--muted-foreground) !important;
 	}
@@ -4776,7 +4774,6 @@ html[data-chat-font] .aui-root {
 		min-height: 0;
 		overflow-y: auto;
 		padding-inline-end: var(--pick-pad);
-		/* Half a row past the last whole one shows there is more. */
 		max-height: calc(7.5 * var(--pick-row));
 	}
 
@@ -7296,7 +7293,7 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	}
 }
 
-/* Code diffs (diff-view.tsx): solid edge for added lines, hatched for removed, so colour isn't the only sign. */
+/* Solid edge for added lines, hatched for removed: colour isn't the only sign. */
 [data-diff-view] {
 	--diff-add: #2f9e44;
 	--diff-remove: #d6454c;
@@ -7324,7 +7321,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	background: color-mix(in srgb, var(--diff-remove) 24%, transparent);
 }
 
-/* A changed file's header (edits-panel.tsx). Opaque: its diff scrolls under it. */
 .edits-row {
 	background: color-mix(in srgb, var(--foreground) 4%, var(--background));
 }

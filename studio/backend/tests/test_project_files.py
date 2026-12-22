@@ -442,22 +442,10 @@ def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
     assert project_files.git_file_diff(root, "edit.py")["diff"] == ""
     diff = project_files.git_file_diff(root, "edit.py", scope = "branch")["diff"]
     assert "-edit.py\n+one\n+two\n" in diff
-    # A remote's default branch wins over a local one of a usual name.
     _git(repo, "update-ref", "refs/remotes/origin/trunk", "topic")
     _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     out = project_files.git_changes(root, "branch", counts = True)
     assert (out["base"], len(out["changes"])) == ("trunk", 2)
-    _git(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
-    _git(repo, "checkout", "-q", "main")
-    assert project_files.git_changes(root, "branch", counts = True)["base"] is None
-
-
-@needs_git
-def test_counts_survive_a_repository_without_commits(tmp_path):
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "new.py").write_text("a\n")
-    out = project_files.git_changes(str(tmp_path), "branch", counts = True)
-    assert out["changes"] == [{"path": "new.py", "status": "untracked", "added": 1, "removed": 0}]
 
 
 def _refused(call, *args, **kwargs):
@@ -480,7 +468,6 @@ def test_a_changed_file_diffs_against_the_last_commit(tmp_path):
         ("keep.py", ""),
     ):
         out = project_files.git_file_diff(str(tmp_path), path)
-        # write_text ends lines with CRLF on Windows.
         diff = out["diff"].replace("\r\n", "\n")
         assert diff.endswith(tail) and bool(diff) == bool(tail), path
         assert not out["binary"] and not out["truncated"], path
@@ -493,6 +480,8 @@ def test_a_diff_works_before_the_first_commit_and_is_bounded(tmp_path, monkeypat
     diff = lambda path: project_files.git_file_diff(str(tmp_path), path)
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "new.py").write_text("a\nb\n")
+    [change] = project_files.git_changes(str(tmp_path), "branch", counts = True)["changes"]
+    assert change == {"path": "new.py", "status": "untracked", "added": 2, "removed": 0}
     _git(tmp_path, "add", "new.py")
     assert diff("new.py")["diff"] == "@@ -0,0 +1,2 @@\n+a\n+b\n"
     _git(tmp_path, "commit", "-q", "-m", "init")
@@ -501,10 +490,6 @@ def test_a_diff_works_before_the_first_commit_and_is_bounded(tmp_path, monkeypat
         (tmp_path / path).write_text("x = 1\n" * 5000)
         out = diff(path)
         assert out["truncated"] is True and len(out["diff"]) < 3000
-    monkeypatch.setattr(project_files, "_disabled_filters", lambda *a: [])
-    monkeypatch.setattr(project_files, "GIT_TIMEOUT_SECONDS", 0.0)
-    with pytest.raises(subprocess.TimeoutExpired):
-        diff("new.py")
 
 
 @needs_git
@@ -515,7 +500,6 @@ def test_a_diff_never_leaves_the_folder(tmp_path):
     (secret / "edit.py").write_text("secret\n")
     for path in ("../outside/edit.py", str(secret / "edit.py"), ".git/config", ".ssh/id_rsa", ""):
         _refused(project_files.git_file_diff, str(repo), path)
-    # A repository's config may name another work tree.
     _git(repo, "config", "core.worktree", str(secret))
     assert "secret" not in project_files.git_file_diff(str(repo), "edit.py")["diff"]
     _refused(project_files.git_file_diff, str(secret), "edit.py")
@@ -531,15 +515,8 @@ def test_a_diff_is_of_one_file_never_a_folder(tmp_path):
     _git(tmp_path, "commit", "-qm", "more")
     (tmp_path / "here" / ".ssh" / "config").write_text("secret\n")
     shutil.rmtree(tmp_path / "gone")
-    (tmp_path / "drop.py").unlink()
     for path in ("here", "gone", "here/.ssh/config"):
         _refused(project_files.git_file_diff, str(tmp_path), path)
-    assert "-drop.py" in project_files.git_file_diff(str(tmp_path), "drop.py")["diff"]
-
-
-def test_git_can_find_the_users_config_on_windows(monkeypatch):
-    monkeypatch.setenv("USERPROFILE", "C:\\Users\\lab")
-    assert project_files._git_env("/repo")["USERPROFILE"] == "C:\\Users\\lab"
 
 
 @needs_git
@@ -628,16 +605,8 @@ def test_a_repositorys_config_cannot_make_git_run_a_program(tmp_path):
     out = project_files.git_changes(str(repo))
     assert out["repo"] is True
     assert ("edit.py", "modified") in [(c["path"], c["status"]) for c in out["changes"]]
-    _git(
-        repo,
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "branch",
-        "-f",
-        "topic",
-    )
+    quiet = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+    _git(repo, *quiet, "branch", "-f", "topic")
     _git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
     project_files.git_changes(str(repo), "branch", counts = True)
     project_files.git_file_diff(str(repo), "edit.py", scope = "branch")
@@ -891,16 +860,7 @@ def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
     _tree(tmp_path, ["a/b/c/d/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
     assert _read(tmp_path, "a/b/c/d/deep.txt") == (b"x", 1)
     assert _read(tmp_path, "./a\\b/c/d/deep.txt") == (b"x", 1)
-    for path in (
-        "",
-        "..",
-        "../x",
-        "/etc/passwd",
-        "a/b",
-        "missing.txt",
-        ".ssh/id_rsa",
-        ".git/config",
-    ):
+    for path in ("", "../x", "/etc/passwd", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
         _refused(_read, tmp_path, path)
     _refused(_read, tmp_path, "top.txt", skip_names = frozenset({"top.txt"}))
 

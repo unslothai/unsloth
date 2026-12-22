@@ -170,7 +170,6 @@ function EditTile({
       onDragLeave={() => setOver(false)}
       onDrop={(event) => {
         event.preventDefault();
-        // Or the grid's own drop, which places it last, runs next.
         event.stopPropagation();
         setOver(false);
         onDrop();

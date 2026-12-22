@@ -103,7 +103,6 @@ function LineText({
   );
 }
 
-/** Wrapped lines hang at their own indent. */
 function hanging(text: string) {
   const spaces = /^[ \t]*/.exec(text)?.[0].replace(/\t/g, "    ").length ?? 0;
   const indent = `${Math.min(spaces, MAX_INDENT)}ch`;
@@ -165,12 +164,9 @@ export function DiffView({
 }: {
   diff: string;
   name: string;
-  /** The changed file, so the lines a diff leaves out can be opened. */
   source?: string;
-  /** Fetches `source` when a gap is first opened. */
   onSource?: () => void;
   wrap?: boolean;
-  /** Old and new beside each other. Always wraps: the halves share one width. */
   split?: boolean;
   hideWhitespace?: boolean;
   maxRows?: number;
@@ -189,7 +185,6 @@ export function DiffView({
   const huge = rows.length > MAX_ROWS;
   const language = huge ? null : attachmentTextLanguage(name, null);
   const lines = useMemo(() => sourceLines(all, source), [all, source]);
-  // The whole file colours the lines a gap opens as well.
   const whole = lines && lines.length <= MAX_ROWS ? lines : null;
   const before = useMemo(() => side(rows, "remove"), [rows]);
   const after = useMemo(
@@ -332,7 +327,6 @@ export function DiffView({
       />
     );
   };
-  // Where each side stands after the last row.
   let [nextBefore, nextAfter] = [1, 1];
   for (const row of rows) {
     if (row.kind === "note") continue;

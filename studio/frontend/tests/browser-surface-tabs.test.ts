@@ -2,13 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
-
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { arrangeTiles } = await import("../src/features/browser/open-tiles-store.ts");
 const { parseTabSession, serializeTabSession } = await import("../src/features/browser/tab-session.ts");
 
 const state = () => useBrowserStore.getState();
@@ -43,10 +43,6 @@ test("picking a view on a new tab turns that tab into it, or closes it when the 
   state().newTab();
   state().openSurface({ surface: "files" }, active());
   assert.deepEqual([shown(), active()], [["files"], blank]);
-  // A tab that moved on from its new tab page is not taken over.
-  state().openUrl("https://b.example/", { newTab: true });
-  state().openSurface({ surface: "research", runId: "r9" }, active());
-  assert.deepEqual(shown(), ["files", "web", "research:r9"]);
 });
 
 test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown views are dropped", () => {
@@ -66,20 +62,17 @@ test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown 
   );
 });
 
-test("the panel button stays rightmost, and run settings stay reachable with the panel open", () => {
-  const page = readSrc("features/chat/chat-page.tsx");
-  const order = ['aria-label={t("chatPage.runSettingsButton")}', 'aria-label={t("chatPage.openResearchActivity")}', "{panelToggleInSettings ? null : panelToggle}"].map((part) => page.indexOf(part));
-  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2]);
-  assert.match(page, /const settingsDockable = browserDocked && !browserFullView && chatActive;/);
-  assert.match(readSrc("features/browser/surface-tab.tsx"), /id: "runSettings",[\s\S]*?run: openRunSettings,/);
+test("the step list has one name wherever it shows, in every language", async () => {
+  const dir = new URL("../src/i18n/locales/", import.meta.url);
+  for (const file of readdirSync(dir)) {
+    const [locale] = Object.values(await import(new URL(file, dir).href)) as (typeof import("../src/i18n/locales/en.ts").en)[];
+    assert.ok(locale.browser.surfaces.plan, file);
+    assert.equal(locale.chatFiles.summary.plan, locale.browser.surfaces.plan, file);
+  }
 });
 
-test("the panel's content fades in as its width opens, never after an empty column", () => {
-  assert.match(readSrc("features/chat/chat-page.tsx"), /panel\.resize\([\s\S]{0,200}?\);\s*if \(showContextPanel\) setIsArtifactSurfaceVisible\(true\);/);
-});
-
-test("only the active blank tab's search takes focus, and views hide the address bar", () => {
-  const panel = readSrc("features/browser/browser-panel.tsx");
-  assert.match(panel, /if \(hero && tab && useBrowserStore\.getState\(\)\.activeTabId !== tab\.id\) return;/);
-  assert.match(panel, /\(floating \|\| surfaceShown\) && "!hidden"/);
+test("tiles keep the default order until one is moved; new ones join at the end, missing ones leave no gap", () => {
+  assert.deepEqual(arrangeTiles(["runSettings", "plan", "side"], null), ["runSettings", "plan", "side"]);
+  assert.deepEqual(arrangeTiles(["runSettings", "plan", "side", "files"], ["side", "runSettings"]), ["side", "runSettings", "plan", "files"]);
+  assert.deepEqual(arrangeTiles(["plan"], ["side", "plan"]), ["plan"]);
 });

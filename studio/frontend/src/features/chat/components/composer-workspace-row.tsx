@@ -69,7 +69,6 @@ const ROW_LABEL =
   "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 px-1.5";
 const PICKER = "unsloth-plus-menu workspace-picker-menu";
 const PICKER_ICON = "workspace-picker-icon";
-// Fewer than this are quicker to read than to search.
 const SEARCH_FROM = 6;
 const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
 const DEVICE_NAME =
@@ -99,7 +98,7 @@ export async function projectForFolder(
       selection.serverPath,
     );
   } catch (error) {
-    // Refused (an Unsloth folder, read-only, remote access on): the empty project and its managed folder go too.
+    // Refused: the empty project and its managed folder go too.
     await deleteChatProject(project.id, { deleteFiles: true }).catch(
       () => undefined,
     );
@@ -132,7 +131,7 @@ function useStudioDevice(): StudioDevice | null {
 
 const HALF_STROKE = 0.5;
 
-/** Where an icon's drawing starts: its box has a margin of its own, and each icon a different one. */
+/** Where the drawing starts: each icon's box has its own margin. */
 function inkStart(svg: Element): number {
   const shapes = [...svg.children].map(
     (shape) => shape.getBoundingClientRect().left,
@@ -149,7 +148,6 @@ function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
       const glyph = shell.querySelector(".unsloth-composer-plus svg");
       const icon = row.querySelector("svg");
       if (!glyph || !icon) return;
-      // The device's upright edge is a stroke, half of it outside the shape; the plus's arm ends flush.
       const delta = inkStart(glyph) + HALF_STROKE - inkStart(icon);
       if (Math.abs(delta) < 0.2) return;
       const current =
@@ -400,7 +398,6 @@ export function ComposerWorkspaceRow() {
     .filter((entry) => matches(entry.name, projectQuery))
     .sort((x, y) => y.updatedAt - x.updatedAt);
   const searching = projectQuery.trim() !== "";
-  // Two of one name in different folders are told apart by the folder's own name.
   const folderHint = (entry: ProjectRecord) => {
     const folder = folderLabel(entry, managed);
     const twin = projects.some(
@@ -598,7 +595,6 @@ export function ComposerWorkspaceRow() {
       data-composer-workspace=""
       className={cn(
         "relative z-20 flex min-w-0 items-center gap-1 px-[calc(6px*var(--ui-space-scale,1))] text-ui-13 text-muted-foreground",
-        // Under a started chat it sits at the window's foot, where room is short.
         isNew
           ? "mt-[calc(12px*var(--ui-space-scale,1))]"
           : "mt-[calc(6px*var(--ui-space-scale,1))] mb-[calc(-8px*var(--ui-space-scale,1))]",

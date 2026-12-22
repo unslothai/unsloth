@@ -133,7 +133,6 @@ test("a desktop research run opens as a side panel tab beside the chat's pages, 
     page,
     /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !chatActive\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
   );
-  // Phones keep the sheet, which the desktop hand-off above never leaves open.
   assert.match(page, /<ResearchActivitySheet\s+runId=\{openResearchRunId\}\s+open=\{chatActive && isMobile\}/);
 });
 

@@ -1471,7 +1471,6 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  /** The default branch, with `counts` and when another one is checked out. */
   base?: string | null;
   changes: {
     path: string;
@@ -1531,7 +1530,6 @@ export async function readProjectFile(
   return response.blob();
 }
 
-/** Since the last commit, or since this branch left the default one. */
 export type ProjectChangeScope = "uncommitted" | "branch";
 
 export async function getProjectChanges(

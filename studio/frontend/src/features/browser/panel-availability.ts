@@ -17,7 +17,6 @@ export function browserPanelAvailable(): boolean {
   return panelAvailable;
 }
 
-// Unsloth's own views also open over a narrow window's chat; links, files and Browser use don't.
 let viewsAvailable = false;
 
 export function setPanelViewsAvailable(available: boolean): void {

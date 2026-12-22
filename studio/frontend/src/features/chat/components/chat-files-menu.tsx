@@ -981,7 +981,6 @@ const useFilesProject = create<{
   turns: number;
 }>(() => ({ projectId: null, turns: 0 }));
 
-/** Counts the chat's finished replies: each may have changed the folder. */
 export function useFilesProjectTurns(): number {
   return useFilesProject((state) => state.turns);
 }

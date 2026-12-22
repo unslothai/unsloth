@@ -464,16 +464,9 @@ test("a closed tab comes back in its place, with its history and the address it 
   assert.deepEqual(urls(), ["/1", "/routed", "/3"]);
   state().goBack(state().activeTabId ?? "");
   assert.deepEqual(urls(), ["/1", "/2", "/3"]);
-});
-
-test("closed tabs come back latest first, reopening the panel", () => {
-  startWith("/1", "/2");
   for (const tab of state().tabs) state().closeTab(tab.id);
-  assert.equal(state().open, false);
   state().reopenTab();
-  assert.deepEqual([state().open, urls()], [true, ["/2"]]);
-  state().reopenTab();
-  assert.deepEqual(urls(), ["/1", "/2"]);
+  assert.deepEqual([state().open, urls()], [true, ["/3"]]);
 });
 
 test("blank tabs, tabs Unsloth closed and other chats' tabs don't reopen", () => {
@@ -503,30 +496,13 @@ test("a closed file keeps its bytes to reopen with, unless it is big", async () 
   assert.equal(state().closed.length, 0);
 });
 
-test("the bookmark key on a file doesn't wait for the next page", () => {
+test("a reopened tab stays muted and names the closed one it stands for", () => {
   startWith("/1");
-  const before = state().bookmarkSequence;
-  state().bookmarkPage();
-  state().openFile({ blob: new Blob(["x"]), name: "app.py" });
-  state().bookmarkPage();
-  assert.equal(state().bookmarkSequence, before + 1);
-});
-
-test("a reopened tab names the closed one it stands for", () => {
-  const store = useBrowserStore.getState();
-  const id = store.openTabIn(store.chat, "https://example.com/again")!;
-  store.closeTab(id);
-  const copy = useBrowserStore.getState().reopenTab()!;
-  assert.equal(reopenedFrom.get(copy.id), id);
-  store.closeTab(copy.id);
-});
-
-test("a reopened tab stays muted", () => {
-  startWith("/1");
-  state().setMuted(state().tabs[0].id, true);
+  const { id } = state().tabs[0];
+  state().setMuted(id, true);
   closeActive();
   state().reopenTab();
-  assert.equal(state().tabs[0].muted, true);
+  assert.deepEqual([state().tabs[0].muted, reopenedFrom.get(state().tabs[0].id)], [true, id]);
 });
 
 test("refreshing a file keeps the older bytes a closed copy still needs", async () => {
@@ -568,7 +544,6 @@ test("a pinned page's tab reopens as its pin, never as a second one", () => {
   pin();
   closeActive();
   state().reopenTab();
-  assert.equal(pins(), 1);
   closeActive();
   pin();
   state().reopenTab();

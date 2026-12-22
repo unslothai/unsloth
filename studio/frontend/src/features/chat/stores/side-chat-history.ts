@@ -24,9 +24,7 @@ type State = {
 
 const MAX_PER_CHAT = 10;
 const MAX_SESSIONS = 200;
-// A side chat with large attachments stays in memory only; one entry must not fill localStorage.
 const MAX_SAVED_CHARS = 1_000_000;
-// All of them, newest first: localStorage holds about 5M for the whole app.
 const MAX_TOTAL_CHARS = 2_000_000;
 
 export function storedSideChats(
@@ -44,7 +42,6 @@ export function storedSideChats(
   };
 }
 
-/** What another window saved or deleted, with this one's unsaved side chats kept. */
 export function mergeSideChats(
   saved: readonly SideChatSession[],
   mine: SideChatSession[],
@@ -120,7 +117,6 @@ useSideChatHistory.subscribe((state, previous) => {
   try {
     sessionStore()?.setItem(OPEN_KEY, JSON.stringify(state.open));
   } catch {
-    // Storage full or blocked: the binding only lasts this page.
   }
 });
 
@@ -128,7 +124,6 @@ export function newSideChatId(): string {
   return `side-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** The side chat a tab shows was asked while its chat was temporary. */
 export function tabSideChatTemporary(tabId: string): boolean {
   const { open, sessions } = useSideChatHistory.getState();
   return sessions.some(
@@ -139,7 +134,6 @@ export function tabSideChatTemporary(tabId: string): boolean {
 export function saveSideChat(given: SideChatSession): void {
   useSideChatHistory.setState((state) => {
     const before = state.sessions.find((entry) => entry.id === given.id);
-    // For good: reopened later, it must not reach storage.
     const session = before?.temporary ? { ...given, temporary: true } : given;
     const others = state.sessions.filter((entry) => entry.id !== session.id);
     const sessions = [session, ...others];
@@ -162,7 +156,6 @@ export function bindSideChatTab(tabId: string, sessionId: string | null): void {
 
 const lastShown = new Map<string, string>();
 
-/** Its tab is going: the side chat is free to reopen elsewhere, or here if the tab comes back. */
 export function releaseSideChatTab(tabId: string): void {
   const sessionId = useSideChatHistory.getState().open[tabId];
   if (sessionId) lastShown.set(tabId, sessionId);
@@ -170,7 +163,6 @@ export function releaseSideChatTab(tabId: string): void {
   bindSideChatTab(tabId, null);
 }
 
-/** A reopened tab takes back the side chat it was closed on, unless another tab shows it by now. */
 export function restoreSideChatTab(tabId: string, from: string | undefined): void {
   const sessionId = from && lastShown.get(from);
   const { open } = useSideChatHistory.getState();

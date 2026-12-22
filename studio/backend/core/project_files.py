@@ -338,7 +338,7 @@ def _account_confinement():
 
 
 def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
-    """Up to max_bytes + 1 of the output, so the caller can tell a cut one; git is stopped there."""
+    """max_bytes + 1 of the output: the extra byte tells the caller it was cut."""
     process = subprocess.Popen(argv, **options)
     timed_out = threading.Event()
 
@@ -485,7 +485,6 @@ def _worktree_args(root: str) -> list[str]:
 
 
 def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Optional[tuple]:
-    """The default branch and the commit this branch left it at; None on the default branch itself."""
     from utils.paths.folder_info import git_head_branch
 
     def ask(*args: str) -> str:
@@ -509,7 +508,6 @@ def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Op
 
 
 def _line_counts(root: str, numstat: bytes, changes: list[dict]) -> None:
-    """Adds each change's added and removed lines; neither for a binary file or past the budget."""
     counts = {}
     for record in numstat.split(b"\0"):
         fields = record.split(b"\t", 2)
@@ -553,7 +551,6 @@ def _changes_since(git: str, root: str, commit: str, filters: list[str], deadlin
         deadline,
     )
     fields = out.decode("utf-8", "replace").split("\0")
-    # An unmerged file is listed twice.
     found = {}
     for letter, path in zip(fields[::2], fields[1::2]):
         found.setdefault(path, change_status(f"{letter[:1]} ") or "modified")
@@ -565,8 +562,6 @@ def git_changes(
     scope: str = "uncommitted",
     counts: bool = False,
 ) -> dict:
-    """Changed files since the last commit, or with scope "branch" since the default branch.
-    `counts` adds each file's lines and names the default branch."""
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -629,7 +624,7 @@ def git_changes(
                 deadline,
             )
         except (OSError, subprocess.SubprocessError):
-            numstat = b""  # No commit yet, or too slow: the list still shows.
+            numstat = b""
         _line_counts(root, numstat, changes[:CHANGES_MAX])
     return {
         "repo": True,
@@ -648,7 +643,6 @@ def _capped_text(data: bytes) -> tuple[str, bool]:
 
 
 def _added_diff(root: str, path: str) -> dict:
-    """A file git has no earlier version of, as all added lines."""
     handle, _ = open_file(root, path)
     with os.fdopen(handle, "rb") as opened:
         data = opened.read(DIFF_MAX_BYTES + 1)
@@ -670,7 +664,7 @@ def git_file_diff(
     skip_names: frozenset = frozenset(),
     scope: str = "uncommitted",
 ) -> dict:
-    """One changed file against the last commit, or the default branch. Same path rules as the listing; a deleted file still has a diff."""
+    """One changed file's diff. Same path rules as the listing."""
     parts = relative_parts(path)
     root = os.path.realpath(root)
     git = shutil.which("git")

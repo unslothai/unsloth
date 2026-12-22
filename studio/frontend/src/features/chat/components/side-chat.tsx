@@ -136,7 +136,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   chatRef.current = chat;
   useEffect(() => {
     restoreSideChatTab(tabId, reopenedFrom.get(tabId));
-    // Asked from a temporary chat: kept for this page only, never written to storage.
     const shown = () => useBrowserStore.getState().chat === chatRef.current;
     let temporary = useChatRuntimeStore.getState().incognito && shown();
     const bound = () => {
@@ -144,7 +143,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       return sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
     };
     let restores = 0;
-    // Again if it empties: the thread's own blank history can land after the first import and clear it.
+    // The thread's own blank history can land after the first import and clear it.
     const restore = () => {
       const thread = aui.thread().getState();
       const saved = thread.messages.length === 0 && !thread.isLoading && restores < MAX_RESTORES ? bound() : undefined;
@@ -189,7 +188,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
-    // One way only: what was asked while temporary stays unsaved.
     const stopTemporary = useChatRuntimeStore.subscribe((state) => {
       if (temporary || !state.incognito || !shown() || mainThreadMessages().length > 0) return;
       temporary = true;
@@ -376,7 +374,7 @@ export function SideChatPanel() {
 
 function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string; chat: string }) {
   const aui = useAui();
-  // Desktop drops are window-wide: without its own target, a file dropped here joins the main chat's draft.
+  // Desktop drops are window-wide: without this, a file joins the main chat's draft.
   const { ref: nativeDrop } = useNativeFileDrop({
     onFiles: async (files) => {
       await Promise.all(files.map((file) => aui.composer().addAttachment(file)));
@@ -413,7 +411,6 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   const chatRef = useRef(chat);
   chatRef.current = chat;
-  // Bound to its own chat: only that chat's messages are context, never whichever chat is shown.
   const readContext = useCallback(
     () =>
       useBrowserStore.getState().chat === chatRef.current

@@ -120,7 +120,6 @@ const firstSeen = new Map<string, number>();
 
 export function ActivityBridge() {
   const aui = useAui();
-  // A string, so streamed text that adds no call does not re-render.
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(chatToolActivity(thread.messages, live));

@@ -66,7 +66,6 @@ const chatHost: SurfaceHost = {
     const edited = useHasChatEdits();
     const projectId = useFilesProjectId();
     const { projects } = useChatProjects();
-    // A repository has its own changes to show, whoever made them.
     return (
       projects.some(({ id, workingFolderBranch }) => id === projectId && Boolean(workingFolderBranch)) || edited
     );

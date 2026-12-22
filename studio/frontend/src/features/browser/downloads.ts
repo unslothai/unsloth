@@ -205,7 +205,7 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
-/** A saved page never runs: scripts and handlers go, and its own policy blocks what is left, such as `javascript:` links. */
+/** A saved page never runs: its own policy blocks what is left, such as `javascript:` links. */
 function withoutScripts(html: string): string {
   const page = new DOMParser().parseFromString(html, "text/html");
   for (const node of page.querySelectorAll("script")) node.remove();
@@ -220,7 +220,6 @@ function withoutScripts(html: string): string {
   return `<!doctype html>${page.documentElement.outerHTML}`;
 }
 
-/** `base`: what the page's relative links resolve against; a site can name another than its address. */
 export async function savePage(source: string, url: string, title: string, temporary?: boolean, base = url): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
   const html = withoutScripts(source);

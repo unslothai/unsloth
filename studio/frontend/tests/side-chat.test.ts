@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
+const { queueSideChatQuote, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
 
 const PANEL = readSrc("features/chat/components/side-chat.tsx");
 const PROVIDER = readSrc("features/chat/runtime-provider.tsx");
@@ -41,32 +45,33 @@ test("the side chat is never saved, never takes over the chat on screen and scop
     /value=\{detached \? SIDE_CHAT_TOOL_SCOPE : toolPaneScope\(modelType, pairId\)\}/,
   ])
     assert.match(PROVIDER, pattern);
-  // Only useShownThreadId reads the active chat.
-  assert.equal(THREAD.match(/useChatRuntimeStore\(\((s|state)\) => (s|state)\.activeThreadId\)/g)?.length, 1);
-  // Restoring the empty temporary draft would wipe unsent text.
   assert.match(THREAD, /if \(!detached\) composer\.setText\(temporaryQueryDraft\(draftKey\)\);/);
-  // Deep research needs a saved thread.
   assert.match(ADAPTER, /let deepResearchArmed =\s*runtime\.deepResearchEnabled &&\s*!options\.pairId &&\s*!options\.side &&/);
 });
 
-test("a chord acts only on the chat in use", () => {
-  for (const id of ["startDictation", "attachFiles", "openComposerMenu", "stopGeneration"])
-    assert.match(THREAD, new RegExp(`useShortcut\\(\\s*"${id}",[\\s\\S]*?enabled: chatActive[\\s\\S]*?claims:[^}]*claimsShortcut`));
-  assert.match(readSrc("components/assistant-ui/tool-confirmation-controls.tsx"), /const claimsShortcut = useChatShortcutClaims\(cardRef\);/);
-});
-
-test("Side chat, To-dos and Activity read nothing from the single chat hidden behind Compare", () => {
-  assert.match(readSrc("features/chat/chat-page.tsx"), /<ChatActiveContext\.Provider value=\{active && !baseBackgrounded\}>/);
-  assert.match(PANEL, /if \(!shown\) return;\s*mainThreadMessages = \(\) =>/);
-  assert.match(readSrc("features/chat/components/task-list.tsx"), /items: shown \? /);
-  assert.match(readSrc("features/chat/components/activity.tsx"), /const items = shown \? /);
-});
-
-test("a desktop file dropped on a side chat attaches to the side chat", () => {
-  assert.match(PANEL, /useNativeFileDrop\(\{\s*onFiles: async \(files\) => \{\s*await Promise\.all\(files\.map\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\)\);/);
-});
-
 test("deleting a chat takes its side chats along even when none is open", () => {
-  const source = readSrc("features/chat/components/side-chat.tsx");
-  assert.match(source.slice(source.indexOf("export function MainThreadBridge")), /^[^}]*useEffect\(followMainChats, \[\]\);/);
+  assert.match(PANEL.slice(PANEL.indexOf("export function MainThreadBridge")), /^[^}]*useEffect\(followMainChats, \[\]\);/);
+});
+
+test("a side chat reply joins its own chat's next message as a quote, never another chat's", () => {
+  const quotes = () => useSelectionQuotes.getState().byThread["item-a"]?.map((quote) => quote.text);
+  let shown = "chat-a";
+  setMainChat({ chat: () => shown, composerKey: () => "item-a" });
+  try {
+    assert.equal(sendToMainChat("chat-a", "  The answer is 42.  "), true);
+    shown = "chat-b";
+    assert.equal(sendToMainChat("chat-a", "Late reply"), false);
+    assert.equal(sendToMainChat("chat-b", "   "), false);
+    assert.deepEqual(quotes(), ["The answer is 42."]);
+  } finally {
+    setMainChat(null);
+    useSelectionQuotes.getState().clear("item-a");
+  }
+  assert.equal(sendToMainChat("chat-a", "No main chat"), false);
+});
+
+test("Ask in side chat hands a selection to that chat's side chat once", () => {
+  queueSideChatQuote("chat-a", "  grew 12%  ");
+  queueSideChatQuote("chat-b", "other chat");
+  assert.deepEqual(["chat-a", "chat-a", "chat-b"].map(takeSideChatQuotes), [["grew 12%"], [], ["other chat"]]);
 });

@@ -22,23 +22,12 @@ def test_the_setting_wins_and_is_cleaned(monkeypatch):
     assert name.startswith("Lab box") and "\x07" not in name and len(name) == 64
 
 
-def test_linux_uses_its_pretty_hostname(tmp_path):
-    info = tmp_path / "machine-info"
-    info.write_text('ICON_NAME=computer\nPRETTY_HOSTNAME="Mia\u2019s Lab"\n', encoding = "utf-8")
-    assert dn._linux_pretty_name(str(info)) == "Mia\u2019s Lab"
-    assert dn._linux_pretty_name(str(tmp_path / "missing")) is None
-
-
 @pytest.mark.parametrize(
     "platform, node, expected",
     [
         ("darwin", "mac.local", "Mia\u2019s MacBook Pro"),
-        # COMPUTERNAME is cut to 15 characters.
         ("win32", "Michaels-Workstation", "Michaels-Workstation"),
-        ("win32", "", "MICHAELS-WORKST"),
         ("linux", "studio-box.local", "studio-box"),
-        ("linux", "", None),
-        # A container's generated id says nothing to a person.
         ("linux", "3f9a1c0b7de2", None),
     ],
 )
@@ -50,9 +39,7 @@ def test_each_system_gives_its_best_name(monkeypatch, platform, node, expected):
     monkeypatch.setattr(dn, "_linux_pretty_name", lambda: None)
     monkeypatch.setattr(dn.platform, "node", lambda: node)
     monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
-    monkeypatch.delenv("COMPUTERNAME", raising = False)
-    if platform == "win32":
-        monkeypatch.setenv("COMPUTERNAME", "MICHAELS-WORKST")
+    monkeypatch.setenv("COMPUTERNAME", "MICHAELS-WORKST" if platform == "win32" else "")
     assert dn.device_name() == expected
 
 

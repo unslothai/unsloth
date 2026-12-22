@@ -69,7 +69,6 @@ import { Counts, RowAction } from "./edits";
 
 const MAX_INLINE_LINES = 400;
 const MAX_SOURCE_BYTES = 1024 * 1024;
-// Up to this many changed lines, the files start open.
 const OPEN_UP_TO_LINES = 300;
 const ROW_PX = 19;
 
@@ -83,9 +82,7 @@ type ChangedFile = {
   status: ProjectChangeStatus;
   added: number;
   removed: number;
-  /** The chat's own edits to it, when it made any. */
   edited?: EditedFile;
-  /** Known up front for the chat's edits; the folder's are fetched when shown. */
   diff?: string;
 };
 
@@ -144,7 +141,6 @@ function useFolderChanges(
       (data) => setState({ projectId, scope, data }),
       () => {
         if (controller.signal.aborted) return;
-        // What was listed stays; with nothing yet, there is no repository to offer.
         const data = {
           repo: false,
           branch: null,
@@ -670,7 +666,6 @@ export function EditsPanel() {
   const offered: Record<Scope, boolean> = {
     chat: edits.length > 0,
     latest: several,
-    // Not known to be gone until the folder answers.
     uncommitted: changes ? changes.repo : picked === "uncommitted",
     branch: changes ? Boolean(changes.base) : picked === "branch",
   };
@@ -717,7 +712,6 @@ export function EditsPanel() {
     const list = listRef.current;
     if (!list) return;
     setToggled({ ...toggled, [key(file)]: true });
-    // Too narrow for both, the list was covering the files.
     if (list.offsetParent === null) setPrefs({ fileList: false });
     holdInView(list, file.path);
   };

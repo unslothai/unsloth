@@ -1268,7 +1268,7 @@ export function ChatSettingsPanel({
   const settingsContent = (
     <>
       <div className="hint-on-hover flex h-full min-h-0 flex-col">
-      {/* Header outside the scroll area so the scrollbar never shifts the close button. Its 30px buttons land on the chat header's. */}
+      {/* Header outside the scroll area so the scrollbar never shifts the close button. */}
       <div className={cn("flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))] pt-[var(--studio-chat-header-padding-top,11px)]", dockSlot
         ? // A floating card reads cramped at the docked panel's 18px.
           "bg-transparent !pl-[calc(26px*var(--ui-space-scale,1))] !pr-[calc(26px*var(--ui-space-scale,1))] !pt-[calc(14px*var(--ui-space-scale,1))]"

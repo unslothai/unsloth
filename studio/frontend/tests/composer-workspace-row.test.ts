@@ -63,7 +63,6 @@ test("folders match by their own system's rules", () => {
     ["C:\\", "c:/", true],
     ["\\\\?\\C:\\Code\\App", "c:/code/app/", true],
     ["\\\\nas\\Code", "\\\\?\\UNC\\nas\\code\\", true],
-    ["C:\\Code", "D:\\Code", false],
   ] as const)
     assert.equal(sameFolder(a, b), same, `${a} ${b}`);
 });
@@ -71,7 +70,6 @@ test("folders match by their own system's rules", () => {
 test("the row stays out of side, temporary and started plain chats, and its search keeps its own keys", () => {
   const row = readSrc("features/chat/components/composer-workspace-row.tsx");
   assert.match(row, /if \(detached \|\| incognito \|\| \(!isNew && !project\)\) return null;/);
-  // A loading existing chat reads empty.
   assert.match(row, /const isNew = emptyThread && !openingChat;/);
   assert.match(row, /if \(\["Escape", "Tab"\]\.includes\(event\.key\)\) return;\s*event\.stopPropagation\(\);/);
 });

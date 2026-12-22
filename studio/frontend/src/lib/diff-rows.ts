@@ -5,11 +5,9 @@ export type DiffRow =
   | {
       kind: "hunk";
       text: string;
-      /** What git names after the hunk: the function it is in. */
       context: string;
       before: number | null;
       after: number | null;
-      /** Unmodified lines left out above it; null when the diff doesn't say. */
       skipped: number | null;
     }
   | { kind: "note"; text: string }
@@ -85,7 +83,6 @@ export function sourceLines(
 const MAX_CELLS = 250_000;
 const bare = (text: string) => text.replace(/\s+/g, "");
 
-/** The rows with every line that only changed its spacing shown as unchanged. */
 export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
   const out: DiffRow[] = [];
   for (let at = 0; at < rows.length; ) {
@@ -139,7 +136,6 @@ export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
         out.push(old);
         i++;
       } else if (now) {
-        // Added lines follow the removed ones of their own stretch.
         waiting.push(now);
         j++;
       }
@@ -149,7 +145,6 @@ export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
   return out;
 }
 
-/** Row indexes beside each other: old on the left, new on the right. A hunk or a note has neither. */
 export function sideBySide(
   rows: readonly DiffRow[],
 ): { left: number | null; right: number | null; full?: number }[] {

@@ -723,7 +723,6 @@ const IMMEDIATE_CONTEXT_PANEL =
   isWebKitGTK(navigator.platform, navigator.userAgent);
 
 const ARTIFACT_PANEL_DEFAULT_SIZE = "38%";
-// The default docked width: never more than half the chat or under the panel's 30% minimum.
 const BROWSER_PANEL_DEFAULT_PX = 540;
 
 function browserPanelDefaultSize(split: HTMLElement | null | undefined): string {
@@ -953,7 +952,6 @@ const SingleContent = memo(function SingleContent({
     };
     const resizeObserver = new ResizeObserver(() => {
       const size = Math.round(surface.getBoundingClientRect().width);
-      // Not open yet: only its border.
       const next = `${size > 1 ? size : 0}px`;
       if (next === width) return;
       width = next;

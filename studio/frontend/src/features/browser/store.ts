@@ -241,7 +241,6 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
 export const MAX_TAB_TITLE_CHARS = 120;
 
 // A copy of each entry, so the copy keeps its own cached pages and native view.
-/** The closed tab each reopened one stands for, so what is kept by tab id can follow it. */
 export const reopenedFrom = new Map<string, string>();
 
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
@@ -409,7 +408,6 @@ type BrowserState = {
   /** `forget`: Unsloth closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
-  /** The reopened tab; null when none, or its page was already open. */
   reopenTab: () => BrowserTab | null;
   forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;

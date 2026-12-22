@@ -50,7 +50,6 @@ function savesHistory(temporary: boolean): boolean {
   return useBrowserPrefsStore.getState().saveHistory && !temporary && !useChatRuntimeStore.getState().incognito;
 }
 
-/** Visits before this are past the kept period; 0 keeps them all. */
 function retentionCutoff(): number {
   const days = useBrowserPrefsStore.getState().historyRetentionDays;
   return days > 0 ? Date.now() - days * DAY_MS : 0;

@@ -40,7 +40,6 @@ const OPENING_MS = 100;
 let openedAt = Number.NEGATIVE_INFINITY;
 let watching = false;
 
-// Shared: Run settings' button opens the panel, then the header's takes its place mid-way.
 function watchOpening(): void {
   if (watching) return;
   watching = true;
@@ -57,7 +56,6 @@ export function BrowserToggleButton({
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
-  /** The panel shows two frames after it opens: stay until its own button is there. */
   holdWhileOpening?: boolean;
   layoutControls?: boolean;
 }) {
@@ -66,7 +64,7 @@ export function BrowserToggleButton({
   // The floating window leaves the header free, so the button stays there.
   const open = useBrowserStore(docked);
   const [settled, setSettled] = useState(() => open && performance.now() - openedAt > OPENING_MS);
-  // One that takes over mid-way has a frame less to wait.
+  // Run settings' button opened the panel and this one replaced it: a frame less to wait.
   const late = useRef(open);
   useEffect(watchOpening, []);
   useEffect(() => {

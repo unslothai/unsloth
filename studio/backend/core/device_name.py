@@ -13,7 +13,6 @@ from functools import lru_cache
 from typing import Optional
 
 _MAX_CHARS = 64
-# What Docker names a container that was given no --hostname.
 _CONTAINER_ID = re.compile(r"[0-9a-f]{12}")
 
 
@@ -38,7 +37,6 @@ def _mac_computer_name() -> Optional[str]:
 
 
 def _linux_pretty_name(path: str = "/etc/machine-info") -> Optional[str]:
-    """What hostnamectl and the desktop's settings call the machine."""
     try:
         with open(path, encoding = "utf-8", errors = "replace") as info:
             for line in info:
