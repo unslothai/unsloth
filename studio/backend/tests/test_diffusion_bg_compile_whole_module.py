@@ -27,7 +27,6 @@ def _idle_env(monkeypatch):
     for env in (
         bg.IDLE_ENV,
         bg.STARVED_ENV,
-        bg.BESIDE_ENV,
         bg.IDLE_GRACE_ENV,
         bg.FREEZE_ENV,
         bg.YIELD_ENV,
@@ -90,16 +89,11 @@ class _WholeModuleBg:
         self._freeze_ok = True
         self._frozen = True
         self._parked = True
-        self.beside = False
 
     def compiling(self):
         return True
 
-    def starved(
-        self,
-        warm = False,
-        beside = False,
-    ):
+    def starved(self, warm = False):
         return False
 
     def yields(self):
@@ -286,13 +280,14 @@ def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
     assert len(graphs) >= 1, "the job reported done after running every sample eager"
 
 
-def _starved_session(monkeypatch, fits):
-    """Back-to-back renders of a resident whole-module denoiser: (waits, ran beside, job)."""
+def test_a_starved_whole_module_compile_makes_one_render_wait_and_never_runs_beside_one(
+    monkeypatch,
+):
+    """Beside a render it would switch torch's process-wide SDPA backend flags under it, and the render under it."""
     from core.inference import diffusion as d
 
     monkeypatch.setenv(bg.STARVED_ENV, "0.2")
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "30")
-    monkeypatch.setattr(bg, "beside_fits", lambda device: fits)
     net = _net()
     job = bg.arm(net, logger = LOG)
     x = torch.randn(2, 8)
@@ -305,42 +300,19 @@ def _starved_session(monkeypatch, fits):
         offload_policy = "none",
         compile_cache_ctx = None,
     )
-    waits, beside, t_end = [], 0, time.time() + 120
+    eager, t_end = [], time.time() + 120
     while job.pending() and time.time() < t_end:
-        t0 = time.perf_counter()
         paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
-        waits.append(time.perf_counter() - t0)
-        beside += bool(job.beside and job.compiling())
+        assert paused is not None or not job.compiling()
+        eager.append(paused is not None)
         with torch.no_grad(), bg.force_eager():
             torch.testing.assert_close(net(x), want)
         time.sleep(0.05)
         if paused is not None:
             paused.resume()
     assert job.state == "done" and job.error is None
+    assert (
+        eager[0] is True and eager.count(False) == 1
+    )  # the last one waited, and then ran compiled
     with torch.no_grad():
         torch.testing.assert_close(net(x), want)
-    return waits, beside, job
-
-
-def test_a_starved_whole_module_compile_runs_beside_the_renders(monkeypatch):
-    before = sys.getswitchinterval()
-    waits, beside, job = _starved_session(monkeypatch, True)
-    assert beside >= 1 and job.describe()["beside"] is True
-    assert max(waits) < 1.0, waits  # no render sat the compile out
-    _wait_for(lambda: not job._thread.is_alive())
-    assert sys.getswitchinterval() == pytest.approx(before)
-
-
-@pytest.mark.parametrize("why", ["no room", "switched off"])
-def test_a_starved_compile_without_room_makes_one_render_wait(monkeypatch, why):
-    if why == "switched off":
-        monkeypatch.setenv(bg.BESIDE_ENV, "0")
-    waits, beside, job = _starved_session(monkeypatch, why == "switched off")
-    assert beside == 0 and job.beside is False
-    assert waits[-1] == max(waits)  # the last one waited, and then ran compiled
-
-
-def test_beside_fits_is_false_without_a_card():
-    if torch.cuda.is_available():
-        pytest.skip("needs a host without CUDA")
-    assert bg.beside_fits(None) is False

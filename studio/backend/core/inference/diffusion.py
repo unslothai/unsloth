@@ -5527,22 +5527,6 @@ def _progress_latch_enabled() -> bool:
     )
 
 
-def _run_bg_compile_beside(bg: Any, pipe: Any, resident: bool) -> bool:
-    """A starved whole-denoiser compile goes on while renders run. Per-block compiles (U-Nets) launch too many small
-    ops for that; they, and a card without the room, keep the one wait."""
-    if not resident or bg.yields() or not bg_compile.beside_enabled():
-        return False
-    device = getattr(getattr(pipe, "_execution_device", None), "index", None)
-    if not bg_compile.beside_fits(device) or not bg.run_beside():
-        return False
-    logger.info(
-        "diffusion.bg_compile: %.0f s of back-to-back renders left the background compile no idle time; it now runs "
-        "beside them",
-        bg.held_s,
-    )
-    return True
-
-
 def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
     """Wait for an in-flight bg compile, or (per-block) let it run one slice then park it; returns the paused
     compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace),
@@ -5562,11 +5546,8 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
     ):
         if getattr(bg, "idle", False):
             warm = bool(getattr(getattr(state, "compile_cache_ctx", None), "hit", False))
-            if bg.beside:
-                return None  # this render and the compile run together; it runs eager until the compile is done
-            if bg.starved(warm, beside = True) and _run_bg_compile_beside(bg, pipe, resident):
-                return None
             if bg.starved(warm):
+                # never beside a render: both threads switch torch's process-wide SDPA backend flags
                 logger.info(
                     "diffusion.bg_compile: %.0f s of back-to-back renders left the background compile no idle time; "
                     "this render waits for it once",
@@ -19973,9 +19954,7 @@ class DiffusionBackend:
             pending_bg = getattr(self._state, "bg_compile", None)
             bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
             paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
-            waited_for_bg = (
-                bg_was_compiling and paused_bg is None and not getattr(pending_bg, "beside", False)
-            )
+            waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
                     state = self._state

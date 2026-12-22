@@ -299,48 +299,18 @@ def idle_grace_seconds() -> float:
 
 STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
 # Eager render seconds beside a parked compile after which one render waits for it: about the compile's seconds over the
-# share of a render it saves. Whole denoiser 9-16 s (4-7 s from a saved bundle), SDXL per block 74-136 s.
-_STARVED_S = 60.0
+# share of a render it saves. Whole denoiser 8-16 s and 21-26% (4-7 s from a saved bundle), SDXL per block 74-136 s.
+_STARVED_S = 40.0
 _STARVED_WARM_S = 25.0
 _STARVED_BLOCKS_S = 1000.0
-# Beside the renders it only slows them for a while (4.4 s in all, then each image takes 21% less), so it starts sooner.
-_STARVED_BESIDE_S = 20.0
-
-
-BESIDE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_BESIDE"
-# The compile holds the GIL and the render needs it back once per op: 5 ms (Python's default) a time made renders
-# many times slower, at 50 us the ops a render queues ahead of the card cover it.
-_BESIDE_SWITCH_S = 5e-5
-_BESIDE_MIN_FREE = 2 << 30
-
-
-def beside_enabled() -> bool:
-    """A starved whole-denoiser compile runs beside the renders (default). ``=0``: one render waits for it instead."""
-    raw = (os.environ.get(BESIDE_ENV) or "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
-
-
-def beside_fits(device: Any) -> bool:
-    """Room for a second set of a step's tensors: the compile runs the denoiser once while a render does."""
-    try:
-        import torch
-
-        free, _total = torch.cuda.mem_get_info(device)
-        held = torch.cuda.memory_allocated(device)
-        spare = free + torch.cuda.memory_reserved(device) - held
-        return spare >= max(_BESIDE_MIN_FREE, torch.cuda.max_memory_allocated(device) - held)
-    except Exception:  # noqa: BLE001 - unknown: the render waits
-        return False
 
 
 def starved_limit_seconds(
     per_block: bool = False,
     warm: bool = False,
-    beside: bool = False,
     own_s: Optional[float] = None,
 ) -> float:
-    """STARVED_ENV (0 or less: never), else ``own_s`` (this model's), else the limit for this kind of compile;
-    ``beside``: it would not wait."""
+    """STARVED_ENV (0 or less: never), else ``own_s`` (this model's), else the limit for this kind of compile."""
     raw = (os.environ.get(STARVED_ENV) or "").strip()
     try:
         value = float(raw) if raw else None
@@ -351,8 +321,7 @@ def starved_limit_seconds(
             return float(own_s)
         if per_block:
             return _STARVED_BLOCKS_S
-        limit = _STARVED_WARM_S if warm else _STARVED_S
-        return min(limit, _STARVED_BESIDE_S) if beside else limit
+        return _STARVED_WARM_S if warm else _STARVED_S
     return value if value > 0 else float("inf")
 
 
@@ -1362,11 +1331,8 @@ class BackgroundCompile:
         self._release_at = 0.0
         # Render seconds this compile stood still for: back-to-back renders leave it no idle time.
         self.held_s = 0.0
-        self.beside = False
         # Seconds of back-to-back renders before this model's compile may cost one; None = the general limits.
         self.starved_s: Optional[float] = None
-        self._switch_s: Optional[float] = None
-        self._ended = False
         self._tid: Optional[int] = None
         self._freeze_ok = False
         self._frozen = False
@@ -1514,14 +1480,10 @@ class BackgroundCompile:
                     self._parked = False
             self._cv.notify_all()
 
-    def starved(
-        self,
-        warm: bool = False,
-        beside: bool = False,
-    ) -> bool:
+    def starved(self, warm: bool = False) -> bool:
         """Back-to-back renders have already run eager for longer than finishing this compile is worth."""
         return self.idle and self.held_s >= starved_limit_seconds(
-            self.yields(), warm, beside, self.starved_s
+            self.yields(), warm, self.starved_s
         )
 
     def finish(self, cancel: Any = None) -> float:
@@ -1531,18 +1493,6 @@ class BackgroundCompile:
                 self._release_at = 0.0
             self._cv.notify_all()
         return self.wait(cancel)
-
-    def run_beside(self) -> bool:
-        """Let the compile finish while renders run; returns whether this call started that."""
-        with self._cv:
-            if self.beside or self._ended or not self.compiling():
-                return False
-            self.beside = True
-            self._switch_s = sys.getswitchinterval()
-            sys.setswitchinterval(min(self._switch_s, _BESIDE_SWITCH_S))
-            self._release_at = 0.0
-            self._cv.notify_all()
-        return True
 
     def _log_unfrozen(self) -> None:
         if self.logger is None:
@@ -1948,10 +1898,6 @@ class BackgroundCompile:
             _NO_CAPTURE.reset(token)
             _ACTIVE.set(None)
             with self._cv:
-                self._ended = True
-                if self._switch_s is not None:
-                    sys.setswitchinterval(self._switch_s)
-                    self._switch_s = None
                 self._disarm_freeze()
                 self._cv.notify_all()
 
@@ -2021,7 +1967,6 @@ class BackgroundCompile:
             "float_seeds": self.float_seeds,
             "idle_only": self.idle,
             "held_s": round(self.held_s, 3),
-            "beside": self.beside,
             "freezes": self.freezes,
             "thaws": self.thaws,
             "pause_wait_s": round(self.pause_wait_s, 3),
