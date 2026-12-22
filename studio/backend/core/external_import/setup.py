@@ -25,14 +25,7 @@ except ImportError:  # Python < 3.11: Codex servers need tomli, else they are sk
     except ImportError:
         tomllib = None
 _MAX_CONFIG_BYTES = 4 << 20
-_ADDRESS_FIELDS = (
-    "url",
-    "httpUrl",
-    "serverUrl",
-    "env",
-    "environment",
-    "headers",
-)
+_REMOTE_FIELDS = ("url", "httpUrl", "serverUrl", "headers")
 _NAME = "[A-Za-z_][A-Za-z0-9_]*"
 _REFERENCE = re.compile(rf"\$\{{(?:env:)?{_NAME}(?::-[^}}]*)?\}}")
 _GEMINI_REFERENCE = re.compile(rf"\$(?:({_NAME})|\{{{_NAME}(?::-[^}}]*)?\}})")
@@ -86,10 +79,15 @@ def _spelled(match: re.Match) -> str:
     return match[0] if match[0].startswith("${") else f"${{{match[1]}}}"
 
 
+def _filled(match: re.Match) -> str:
+    from core.inference.mcp_config_import import _expand
+    return _expand(_spelled(match), os.environ)
+
+
 def _argument(match: re.Match) -> str:
-    from core.inference.mcp_config_import import _EDITOR_VARIABLES, _expand
+    from core.inference.mcp_config_import import _EDITOR_VARIABLES
     try:
-        return _expand(_spelled(match), os.environ)
+        return _filled(match)
     except ValueError:
         # An unset ${NAME} stays: the command itself may read it, as bash -c and mcp-remote do.
         if "env:" in match[0] or match[0][2:-1] in _EDITOR_VARIABLES:
@@ -111,12 +109,13 @@ def _server(name: str, spec: dict, reference: Optional[re.Pattern]) -> Optional[
 
     resolved = dict(spec)
     try:
-        for key in _ADDRESS_FIELDS if reference else ("headers",):
+        for key in _REMOTE_FIELDS if reference else ("headers",):
             if key in spec:
                 resolved[key] = _expand(_replace(spec[key], reference, _spelled), os.environ)
-        for key in ("command", "args"):
-            if key in spec:
-                resolved[key] = _replace(spec[key], reference, _argument)
+        for keys, fill in ((("env", "environment"), _filled), (("command", "args"), _argument)):
+            for key in keys:
+                if key in spec:
+                    resolved[key] = _replace(spec[key], reference, fill)
         allowed = _tool_names(resolved, "enabled_tools", "includeTools")
         disabled = _tool_names(resolved, "disabled_tools", "excludeTools") or []
     except ValueError as exc:

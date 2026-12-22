@@ -765,6 +765,27 @@ def test_setup_leaves_arguments_the_server_reads_itself(
     assert saved("opencode", "${AUTH}", "{env:REGION}") == ["${AUTH}", "eu"]
 
 
+def test_setup_fills_only_the_environment_references_of_the_source_app(
+    codex_home, cursor_home, monkeypatch, client
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("SHARED", "studio")
+    monkeypatch.delenv("AUTH", raising = False)
+    script = "echo ${AUTH} ${SHARED}"
+    env = {"SCRIPT": script, "REGION": "${env:SHARED}"}
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"cursor": {"command": "sh", "env": env}}}])
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        f"[mcp_servers.codex]\ncommand = 'sh'\nenv = {{ SCRIPT = '{script}' }}\n"
+    )
+    for source in ("cursor", "codex"):
+        request = {"chats": False, "mcpServers": [source]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 1
+    servers = _saved_servers()
+    assert json.loads(servers["cursor"]["headers_json"]) == {"SCRIPT": script, "REGION": "studio"}
+    assert json.loads(servers["codex"]["headers_json"]) == {"SCRIPT": script}
+
+
 @pytest.mark.parametrize("argument", ["${env:MISSING_PAT}", "${workspaceFolder}"])
 def test_setup_skips_an_argument_only_cursor_can_fill(cursor_home, client, monkeypatch, argument):
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
