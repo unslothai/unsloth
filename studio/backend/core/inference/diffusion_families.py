@@ -488,6 +488,10 @@ _FLUX2_KLEIN_TURING_AUTO_INT8 = (
     "T4: 9.71 -> 8.42 s/image against fp16 (1.15x), same placement and 13.4 GB peak, LPIPS 0.049"
 )
 _ZIMAGE_TURING_AUTO_INT8 = "T4: 29.4 -> 24.5 s/image against the streamed fp16 build (1.20x); resident int8 at 15.1 GB peak, LPIPS 0.076"
+_QWENIMAGE21_TURING_EAGER = "T4: 66 -> 60 s/image, first image 113 -> 98 s"
+_ZIMAGE_TURING_EAGER = "T4: @Z@"
+_FLUX2_KLEIN_TURING_EAGER = "T4: @F@"
+_FLUX3_KLEIN_TURING_EAGER = "T4: @K@"
 _FLUX3_KLEIN_TURING_AUTO_INT8 = (
     "T4: 42.6 -> 37.7 s/image against the fp16 build (1.13x), partly offloaded -> resident at 13.6 GB peak, "
     "LPIPS 0.011 (4 prompts)"
@@ -691,6 +695,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.2 Klein",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX2_KLEIN_TURING_AUTO_INT8,
+            turing_int8_auto_eager = _FLUX2_KLEIN_TURING_EAGER,
             # FP8 only: timestep conditioning and text projection stay bf16, the layers BFL's own fp8 file keeps
             # bf16. L4, 4B, 4 steps, 16 renders vs bf16: LPIPS mean 0.108 -> 0.081 (BFL fp8 0.082), max 0.314 -> 0.147.
             # The hosted fp8 file predates this: refused online (dense weights quantised instead), used offline; int8 unchanged.
@@ -884,6 +889,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.3 Klein",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX3_KLEIN_TURING_AUTO_INT8,
+            turing_int8_auto_eager = _FLUX3_KLEIN_TURING_EAGER,
             rdna_explicit_w8a8 = _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8,
             rdna_auto_w8a8 = _FLUX3_KLEIN_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
@@ -1242,6 +1248,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             auto_prefer = _GATED_AUTO_PREFER,
+            turing_int8_auto_eager = _QWENIMAGE21_TURING_EAGER,
             turing_auto_int8_variants = (
                 ("Qwen/Qwen-Image-2.1-Turbo", _QWENIMAGE21_TURBO_TURING_AUTO_INT8),
             ),
@@ -1373,6 +1380,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ),
             auto_prefer = _GATED_AUTO_PREFER,
             turing_auto_int8 = _ZIMAGE_TURING_AUTO_INT8,
+            turing_int8_auto_eager = _ZIMAGE_TURING_EAGER,
             rdna_explicit_w8a8 = _ZIMAGE_RDNA_EXPLICIT_W8A8,
             rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",

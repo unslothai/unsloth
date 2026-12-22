@@ -1639,6 +1639,11 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 )
 
 
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, str] = _profile_table(
+    "turing_int8_auto_eager", quant = True
+)
+
+
 def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
@@ -1659,6 +1664,15 @@ def turing_auto_int8_reason(
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
     return reason
+
+
+def turing_int8_auto_eager_reason(
+    target: Any, family: Optional[str], engaged: Optional[str]
+) -> Optional[str]:
+    """Why an int8 load whose speed is unset runs at `eager` on a Turing card, else None (it stays at `off`)."""
+    if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    return _FAMILY_TURING_INT8_AUTO_EAGER.get(str(family or "").strip().lower())
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
