@@ -9224,7 +9224,7 @@ export const it = {
       unmodified: "{count} righe non modificate",
       more: "Altre {count} righe. Apri il file per vedere tutto il diff.",
       openFile: "Apri file",
-      allEdits: "Tutte le modifiche",
+      allEdits: "Modifiche della chat",
       latestReply: "Ultima risposta",
       expandAll: "Espandi tutto",
       collapseAll: "Comprimi tutto",

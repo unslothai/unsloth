@@ -24,11 +24,11 @@ import {
   Attachment01Icon,
   CheckListIcon,
   Brain03Icon,
-  Edit03Icon,
   InternetIcon,
   McpServerIcon,
   SparklesIcon,
   MoreHorizontalIcon,
+  PlusMinusSquare01Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -423,7 +423,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {edits.length > 0 ? (
         <SummaryRow
           data="edits"
-          icon={summaryGlyph(Edit03Icon)}
+          icon={summaryGlyph(PlusMinusSquare01Icon)}
           label={t("browser.surfaces.edits")}
           meta={
             <Counts

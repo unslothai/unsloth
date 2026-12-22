@@ -9247,7 +9247,7 @@ export const fr = {
       unmodified: "{count} lignes non modifiées",
       more: "{count} lignes de plus. Ouvrez le fichier pour voir tout le diff.",
       openFile: "Ouvrir le fichier",
-      allEdits: "Toutes les modifications",
+      allEdits: "Modifications de la discussion",
       latestReply: "Dernière réponse",
       expandAll: "Tout développer",
       collapseAll: "Tout réduire",

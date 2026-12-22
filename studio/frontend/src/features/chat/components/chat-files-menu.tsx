@@ -1258,6 +1258,23 @@ function SummaryOutputs({
   );
 }
 
+/** The menu clips its rounded corners, so the list scrolls inside it under its own thumb. */
+function SummaryScroll({ children }: { children: ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  return (
+    <div className="relative flex min-h-0 flex-col">
+      <div
+        ref={list}
+        data-summary-scroll=""
+        className="chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]"
+      >
+        {children}
+      </div>
+      <ListScrollbar target={list} edge={true} inset={20} />
+    </div>
+  );
+}
+
 export function ChatFilesMenu() {
   const t = useT();
   const files = useChatFiles((state) => state.files);
@@ -1348,7 +1365,7 @@ export function ChatFilesMenu() {
           "chat-files-popover gap-0 ring-0",
           filesPage
             ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
-            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
+            : "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-hidden !p-0",
         )}
         style={
           filesPage
@@ -1367,20 +1384,22 @@ export function ChatFilesMenu() {
             onBack={() => setPage("summary")}
           />
         ) : (
-          <ChatSummaryPage
-            outputs={
-              files.some((file) => !isAttachmentCopy(file)) ? (
-                <SummaryOutputs
-                  files={files}
-                  onJump={jump}
-                  onOpened={() => setOpen(false)}
-                  onViewAll={() => setPage("files")}
-                />
-              ) : null
-            }
-            onJump={(messageId) => jump(messageId)}
-            onClose={() => setOpen(false)}
-          />
+          <SummaryScroll>
+            <ChatSummaryPage
+              outputs={
+                files.some((file) => !isAttachmentCopy(file)) ? (
+                  <SummaryOutputs
+                    files={files}
+                    onJump={jump}
+                    onOpened={() => setOpen(false)}
+                    onViewAll={() => setPage("files")}
+                  />
+                ) : null
+              }
+              onJump={(messageId) => jump(messageId)}
+              onClose={() => setOpen(false)}
+            />
+          </SummaryScroll>
         )}
       </PopoverContent>
     </Popover>

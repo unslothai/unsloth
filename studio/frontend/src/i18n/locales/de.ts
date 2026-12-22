@@ -9239,7 +9239,7 @@ export const de = {
       unmodified: "{count} unveränderte Zeilen",
       more: "{count} weitere Zeilen. Öffne die Datei, um den ganzen Diff zu sehen.",
       openFile: "Datei öffnen",
-      allEdits: "Alle Änderungen",
+      allEdits: "Änderungen im Chat",
       latestReply: "Letzte Antwort",
       expandAll: "Alle ausklappen",
       collapseAll: "Alle einklappen",

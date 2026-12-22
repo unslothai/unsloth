@@ -49,6 +49,7 @@ import {
   LayoutTwoColumnIcon,
   ListIcon,
   MessageCirclePlusIcon,
+  PlusMinusSquare01Icon,
   PlusSignIcon,
   Search01Icon,
   ViewIcon,
@@ -170,7 +171,7 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
   { icon: Activity01Icon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
-  { icon: Edit03Icon, label: "browser.surfaces.edits" },
+  { icon: PlusMinusSquare01Icon, label: "browser.surfaces.edits" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
 ];
 

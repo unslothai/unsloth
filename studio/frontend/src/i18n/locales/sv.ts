@@ -9390,7 +9390,7 @@ export const sv = {
       unmodified: "{count} oförändrade rader",
       more: "{count} rader till. Öppna filen för att se hela diffen.",
       openFile: "Öppna fil",
-      allEdits: "Alla ändringar",
+      allEdits: "Ändringar i chatten",
       latestReply: "Senaste svaret",
       expandAll: "Expandera alla",
       collapseAll: "Fäll ihop alla",
