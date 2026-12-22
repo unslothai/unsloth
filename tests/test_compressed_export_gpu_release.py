@@ -231,6 +231,83 @@ def test_no_cuda_is_noop_and_restore_none_is_noop():
     assert model.moved_to == []
 
 
+def _fake_torch_npu(available = True):
+    t = _fake_torch(cuda_available = False)
+    t.npu = types.SimpleNamespace(is_available = lambda: available)
+    return t
+
+
+def test_npu_single_device_is_offloaded_then_restored():
+    ns = _load_helpers(_fake_torch_npu(), _FakeLogger())
+    model = _FakeModel(devices = ("npu:1",))
+    token = ns["_offload_model_for_quantize_subprocess"](model)
+    assert token == ("device", "npu:1")
+    assert model.moved_to == ["cpu"]
+    ns["_restore_model_after_quantize_subprocess"](model, token)
+    assert model.moved_to == ["cpu", "npu:1"]
+
+
+@pytest.mark.parametrize("second", ["npu:1", "cpu"])
+def test_npu_device_map_is_offloaded_then_redispatched(_fake_accelerate, second):
+    ns = _load_helpers(_fake_torch_npu(), _FakeLogger())
+    device_map = {"model.embed": "npu:0", "model.layers.1": second}
+    model = _FakeModel(device_map = device_map, devices = ("npu:0", second))
+    token = ns["_offload_model_for_quantize_subprocess"](model)
+    assert token == ("dispatch", device_map)
+    assert _fake_accelerate["removed"] == [model]
+    assert model.moved_to == ["cpu"]
+    ns["_restore_model_after_quantize_subprocess"](model, token)
+    assert _fake_accelerate["dispatched"] == [(model, device_map)]
+
+
+@pytest.mark.parametrize("target", ["disk", "meta"])
+def test_npu_map_with_off_model_weights_is_left_alone(_fake_accelerate, target):
+    ns = _load_helpers(_fake_torch_npu(), _FakeLogger())
+    device_map = {"model.embed": "npu:0", "model.layers.1": target}
+    model = _FakeModel(device_map = device_map, devices = ("npu:0",))
+    assert ns["_offload_model_for_quantize_subprocess"](model) is None
+    assert _fake_accelerate["removed"] == []
+    assert model.moved_to == []
+
+
+def test_npu_single_device_move_failure_attempts_restore():
+    ns = _load_helpers(_fake_torch_npu(), _FakeLogger())
+
+    class _MoveFails(_FakeModel):
+        def to(self, target):
+            super().to(target)
+            if target == "cpu":
+                raise RuntimeError("move failed")
+            return self
+
+    model = _MoveFails(devices = ("npu:0",))
+    assert ns["_offload_model_for_quantize_subprocess"](model) is None
+    assert model.moved_to == ["cpu", "npu:0"]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "xpu"])
+def test_existing_accelerators_do_not_probe_npu(backend):
+    def unexpected_probe():
+        pytest.fail("Unexpected NPU availability check")
+
+    t = _fake_torch() if backend == "cuda" else _fake_torch_xpu()
+    t.npu = types.SimpleNamespace(is_available = unexpected_probe)
+    ns = _load_helpers(t, _FakeLogger())
+    device = f"{backend}:0"
+    model = _FakeModel(devices = (device,))
+    token = ns["_offload_model_for_quantize_subprocess"](model)
+    assert token == ("device", device)
+    ns["_restore_model_after_quantize_subprocess"](model, token)
+    assert model.moved_to == ["cpu", device]
+
+
+def test_registered_but_unavailable_npu_is_a_noop():
+    ns = _load_helpers(_fake_torch_npu(available = False), _FakeLogger())
+    model = _FakeModel(devices = ("npu:0",))
+    assert ns["_offload_model_for_quantize_subprocess"](model) is None
+    assert model.moved_to == []
+
+
 def test_restore_failure_warns_instead_of_raising(_fake_accelerate):
     fake_logger = _FakeLogger()
     ns = _load_helpers(_fake_torch(), fake_logger)
