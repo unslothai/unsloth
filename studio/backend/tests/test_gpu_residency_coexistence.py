@@ -17,6 +17,11 @@ from core.inference.diffusion import DiffusionBackend
 from core.inference.diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
 from utils.hardware import DeviceType
 
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 MIB = 1024 * 1024
 
 
@@ -53,7 +58,7 @@ def _video_request(model_path, gguf_filename, **kw):
 def _sparse(path: Path, mib: int) -> Path:
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as f:
-        f.truncate(mib * MIB)
+        extend_sparse(f, mib * MIB)
     return path
 
 
