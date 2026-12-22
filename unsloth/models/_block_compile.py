@@ -1282,6 +1282,17 @@ def _release_graph_pool():
     )
 
 
+def free_graph_pool(why):
+    """Between steps, when something else needs the memory now: turn the block CUDA graphs off and release their pool.
+    Later blocks run compiled without graphs. False when there is no pool or it cannot be released."""
+    state = _CUDAGRAPH_STATE
+    if state["off"] is not None or not state["managers"]:
+        return False
+    _graphs_off("memory", f"Unsloth: block CUDA graphs turned off: {why}.")
+    _release_graph_pool()
+    return state["release"] == "done"
+
+
 # Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
 # CUDA graphs: they run compiled without graphs and leave auto mode probing (forced mode on).
 _AUTO_QUIET = [0]

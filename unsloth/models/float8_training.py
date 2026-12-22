@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import gc
 import os
 import re
 import threading
@@ -2588,6 +2589,23 @@ def _int8_rollout_decode(bases) -> bool:
     return bool(bases)
 
 
+def _free_training_only_gpu_memory():
+    """The 16-bit weights come back at the end of training and ran out of memory: give back the pool of the block CUDA
+    graphs (1.44 GiB for Qwen3.5-2B on an 8 GB card) and the cache of decoded 4-bit weights."""
+    try:
+        from ..kernels.dequant_cache import clear_dequant_cache
+        clear_dequant_cache()
+    except Exception:
+        pass
+    try:
+        from ._block_compile import free_graph_pool
+        free_graph_pool("the 16-bit weights need its memory after training")
+    except Exception:
+        pass
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
     try:
@@ -2625,8 +2643,20 @@ def restore_fp8_lora_for_inference(model):
             codes_to = "host"
         else:
             codes_to = "drop"
+    retried = False
     for module in bases:
-        kernels.detach_fp8_lora_base(module, park = codes_to is not None, codes_to = codes_to or "drop")
+        how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
+        try:
+            kernels.detach_fp8_lora_base(module, **how)
+            continue
+        except torch.cuda.OutOfMemoryError:
+            if retried:
+                raise
+            retried = True
+        # Outside the handler. This layer still runs in int8 with its 16-bit weight in host RAM: free what training no
+        # longer needs and bring it back again. Training must not end on an error after its last step.
+        _free_training_only_gpu_memory()
+        kernels.detach_fp8_lora_base(module, **how)
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
 
 
