@@ -68,6 +68,9 @@ def test_family_lookup_is_case_insensitive_and_org_stripped():
         ("/data/qwen3/Muse-Glimmer-30B-GGUF/UD-Q4_K_XL/model.gguf", "muse-glimmer"),
         ("/data/Qwen3-8B-GGUF/model.gguf", "qwen3"),
         ("/data/qwen3/my-finetune.gguf", "qwen3"),
+        ("Muse-Glimmer-30B-GGUF\\model.gguf", "muse-glimmer"),
+        ("Muse-Glimmer-30B-GGUF/model.gguf", "muse-glimmer"),
+        ("Muse-Glimmer-30B\\checkpoint-500", "muse-glimmer"),
     ],
 )
 def test_the_file_name_outranks_the_folders_it_sits_in(model_id, family):
