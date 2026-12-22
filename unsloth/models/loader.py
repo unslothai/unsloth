@@ -719,6 +719,19 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _adapter_token_rows(adapter_name, **hub_kwargs):
+    """`trainable_token_indices` adapters save the trained rows only, so their highest token id sizes the table."""
+    from peft import PeftConfig
+
+    try:
+        indices = PeftConfig.from_pretrained(adapter_name, **hub_kwargs).trainable_token_indices
+    except Exception:
+        return None
+    if isinstance(indices, dict):
+        indices = [i for rows in indices.values() for i in rows]
+    return max(indices) + 1 if indices else None
+
+
 def _output_vocab_rows(output):
     """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
     if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
@@ -831,6 +844,9 @@ def _replay_added_rows(model, gguf_load = False):
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    trained_rows_only = rows is None
+    if trained_rows_only:
+        rows = _adapter_token_rows(adapter_name, **hub_kwargs)
     if rows is None:
         return False
     try:
@@ -843,6 +859,12 @@ def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
         return False
     if rows <= current:
         return False
+    if trained_rows_only:
+        from ._utils import saved_tokenizer
+
+        # Tokens added after the last trained one need a row too.
+        tokenizer = saved_tokenizer(model)
+        rows = max(rows, len(tokenizer) if hasattr(tokenizer, "__len__") else 0)
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
     return True
