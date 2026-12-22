@@ -135,6 +135,28 @@ PROFILES = {
         "avail_mib": 22600,
     },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
+    # An 80K context on one slot, on a build that reads LLAMA_SERVER_CACHE_HYBRID_KEEP and on one that does not.
+    "c80k": {"ctx": 81920, "n_parallel": 1, "hybrid_keep_lib": True},
+    "c80k_old": {"ctx": 81920, "n_parallel": 1},
+    "c80k_off": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "env": {"UNSLOTH_SERVER_CACHE_HYBRID_KEEP": "off"},
+    },
+    "c80k_user_cache": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--cache-ram", "900"],
+    },
+    "c80k_user_ckpt": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--ctx-checkpoints", "26"],
+    },
+    "c80k_np2": {"ctx": 81920, "n_parallel": 2, "hybrid_keep_lib": True},
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,
@@ -1995,6 +2017,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
+        _hk_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
