@@ -7195,11 +7195,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Textual-inversion embedding format the loaded model takes ('sdxl'), or null when "
         "it takes none. Embeddings are listed by GET /api/models/diffusion-embeddings.",
     )
-    # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
         description = "Per-control resolved value + provenance (source auto|explicit + reason), "
@@ -9068,11 +9068,11 @@ class VideoStatusResponse(BaseModel):
         description = "How the loaded model reads prompts, in one or two sentences; null when "
         "it has no tip.",
     )
-    # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
         description = "Per-control resolved value + provenance (source auto|explicit + reason), "
