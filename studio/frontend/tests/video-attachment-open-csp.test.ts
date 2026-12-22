@@ -96,9 +96,9 @@ for (const data of [CLIP_B64, `data:video/mp4;base64,${CLIP_B64}`]) {
 
 for (const [text, name] of [
   ["# Title\n\nprint(1)", "train.txt"],
-  ['{"cells": []}', "train.ipynb"],
+  [`{"cells": [${" ".repeat(300_000)}]}`, "train.ipynb"],
 ]) {
-  test(`a sent notebook kept only as text opens as ${name}`, async () => {
+  test(`a sent notebook kept only as text opens whole, as ${name}`, async () => {
     const { mod, opened, restore } = load();
     try {
       const element = mod.AttachmentBrowserOpenProvider({
