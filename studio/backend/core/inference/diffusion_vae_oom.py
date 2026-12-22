@@ -921,6 +921,7 @@ def install(
 
     def make_retry(inner: Callable, layer: Any) -> Callable:
         depth = [0]
+        too_big: set = set()  # batch shapes decoded one image at a time
 
         def _attempt(z: Any, args: tuple, kwargs: dict, tiled: bool) -> Any:
             prev = bool(getattr(vae, "use_tiling", False))
@@ -965,10 +966,13 @@ def install(
 
         def _one_by_one(z: Any, args: tuple, kwargs: dict) -> Any:
             """A batch that ran out of memory, one image at a time (the VAE's own slicing) with everything left on the
-            card; None when it is no batch or one image does not fit either."""
+            card; None when it is no batch or one image does not fit either. A batch shape that needed it once is not
+            tried whole again on this VAE."""
             if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
                 return None
-            _release_cache(z, vae)
+            shape = tuple(z.shape)
+            if shape not in too_big:
+                _release_cache(z, vae)
             try:
                 parts = [inner(one, *args, **kwargs) for one in z.split(1)]
             except Exception as exc:  # noqa: BLE001
@@ -976,9 +980,11 @@ def install(
                     raise
                 drop_tracebacks(exc)
                 stats["oom"] += 1
+                too_big.discard(shape)
                 return None
             import torch
 
+            too_big.add(shape)
             plain = isinstance(parts[0], tuple)
             images = torch.cat([part[0] if plain else part.sample for part in parts])
             stats["recovered"] += 1
@@ -1011,6 +1017,11 @@ def install(
                 steps = steps[start + 1 :]
             else:
                 gate_owned = False
+                if tuple(getattr(z, "shape", ())) in too_big:
+                    out = _one_by_one(z, args, kwargs)
+                    if out is not None:
+                        return out
+                    _release_cache(z, vae)
                 try:
                     return inner(z, *args, **kwargs)
                 except Exception as exc:  # noqa: BLE001

@@ -2763,6 +2763,23 @@ def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypa
     assert vae._unsloth_vae_oom_stats["recovered_by"] == "one_by_one"
 
 
+def test_a_batch_shape_that_ran_out_once_is_not_tried_whole_again():
+    vae, _pipe = _batch_setup(need = 1000, cap = 8192 + 4096 + 1500)
+    first = vae._decode(torch.ones(4, 4, 8, 8)).sample
+    vae.seen.clear()
+    assert torch.equal(vae._decode(torch.ones(4, 4, 8, 8)).sample, first)
+    assert vae.seen == [1, 1, 1, 1]
+    vae.seen.clear()
+    vae._decode(torch.ones(1, 4, 8, 8))
+    assert vae.seen == [1]  # other shapes are decoded as before
+    # one image no longer fits: the whole ladder is there again
+    vae.untiled_need = 2000
+    vae.budget.cap = 4096 + 8000
+    vae.seen.clear()
+    assert vae._decode(torch.ones(4, 4, 8, 8)).sample.shape[0] == 4
+    assert vae.seen == [1, 4, 1, 4] and vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
 def test_one_image_that_does_not_fit_still_frees_the_card():
     vae, pipe = _batch_setup(need = 2000, cap = 4096 + 8000)
     out = vae._decode(torch.ones(4, 4, 8, 8))
