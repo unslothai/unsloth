@@ -616,14 +616,16 @@ def _new_cudagraph_state():
 
 
 # What auto mode saw before its verdict. first: shape to the layer whose call starts a forward pass at that shape;
-# uses: passes per shape; seen: passes in all; blocks: most block calls in one pass (calls: in this one).
+# uses: passes per shape; seen: passes in all; layers: the block layers called; saved_per_token: bytes one block saves
+# for its backward per token; kept_layers: blocks that hold them all at once (no checkpoint recomputes them).
 def _new_shape_plan():
     return {
         "first": {},
         "uses": {},
         "seen": 0,
-        "calls": 0,
-        "blocks": 1,
+        "layers": weakref.WeakSet(),
+        "saved_per_token": 0.0,
+        "kept_layers": weakref.WeakSet(),
     }
 
 
@@ -2081,8 +2083,9 @@ _MEMORY_NOTE = (
 )
 
 
-def _graph_memory_ok(device):
-    """Room for one more batch shape's graphs: free plus idle reserved memory must cover the margin (non-CUDA passes)."""
+def _graph_memory_ok(device, growth = 0):
+    """Room for one more batch shape's graphs: free plus idle reserved memory, less what the pool grows by, must cover
+    the margin (non-CUDA passes). A capture hands idle memory back to the driver first."""
     if getattr(device, "type", None) != "cuda":
         return True
     try:
@@ -2090,7 +2093,7 @@ def _graph_memory_ok(device):
         idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
     except Exception:
         return True
-    return free + max(idle, 0) >= _graph_memory_need(total)
+    return free + max(idle, 0) - growth >= _graph_memory_need(total)
 
 
 def _graph_memory_need(total):
@@ -2099,23 +2102,66 @@ def _graph_memory_need(total):
     return max(_AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * total)
 
 
-# Recording one batch shape takes a second or more (every block's forward and backward, warmed up and captured), a
-# replay saves milliseconds per block: graphs go on once the forward passes the run still has pay for the graphs of
-# the shapes seen so far, _SHAPE_PAYBACK times over (once over when the run has one shape: nothing to guess), and for
-# compiling the graphed blocks. Then every shape is recorded: a shape left out would need plain memory next to the
-# graph pool. UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
+# The graph pool holds what the blocks save for backward: every kept layer's at once, one layer's under a checkpoint.
+# Shapes share the pool, so the largest one counts. Measured on the plain passes before the verdict.
+_POOL_MARGIN = 1.25
+
+
+def _measure_saved(layer, hidden_states, call):
+    """Runs a plain grad-mode block call and notes the bytes it leaves allocated for its backward."""
+    kept = torch._C._current_graph_task_id() == -1
+    if (
+        _CUDAGRAPH_STATE["auto"]["phase"] != "probe"
+        or _IN_TRIAL[0]
+        or not torch.is_grad_enabled()
+        or not hidden_states.is_cuda
+        or hidden_states.dim() != 3
+        # A non-reentrant checkpoint drops what its first forward saves.
+        or (kept and _in_nonreentrant_checkpoint())
+    ):
+        return call()
+    plan, device = _CUDAGRAPH_STATE["plan"], hidden_states.device
+    before = torch.cuda.memory_allocated(device)
+    try:
+        return call()
+    finally:
+        # Also when a checkpoint ends its recompute by raising.
+        saved = torch.cuda.memory_allocated(device) - before
+        tokens = max(1, hidden_states.shape[0] * hidden_states.shape[1])
+        plan["saved_per_token"] = max(plan["saved_per_token"], saved / tokens)
+        if kept:
+            plan["kept_layers"].add(layer)
+
+
+def _graph_pool_bytes(shapes):
+    """Estimated graph pool for these batch shapes (0: no block call was measured)."""
+    plan = _CUDAGRAPH_STATE["plan"]
+    if not shapes or plan["saved_per_token"] <= 0:
+        return 0
+    tokens, hidden = max((shape[0] * shape[1], shape[2]) for shape in shapes)
+    outputs = 4 * hidden * len(plan["layers"])
+    saved = plan["saved_per_token"] * max(1, len(plan["kept_layers"]))
+    return _POOL_MARGIN * tokens * (saved + outputs)
+
+
+# One verdict for the whole run, dense and MoE blocks alike. Recording one batch shape takes a second or more (every
+# block's forward and backward, warmed up and captured), a replay saves milliseconds per block: graphs go on when the
+# forward passes the run still has save _SHAPE_PAYBACK times what recording the shapes seen so far and compiling the
+# graphed blocks cost, and the pool fits. Then every shape is recorded: a shape run without graphs needs its plain
+# memory next to the pool (1.1 to 1.7 GB more reserved, Qwen3-0.6B). A pool that no longer fits turns graphs off.
+# UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK=0 turns graphs on whatever the run's length.
 try:
     _SHAPE_PAYBACK = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK"]))
 except (KeyError, ValueError):
-    _SHAPE_PAYBACK = 1.5
+    _SHAPE_PAYBACK = 1.3
 # Seconds a replayed block saves per pass (forward and backward) for each second its launches outlast the GPU.
-# Measured 1.2 to 1.8 on an RTX 4090 (Qwen3-0.6B, LoRA and QLoRA, padded and packed).
+# Measured on an RTX 4090: 1.2 to 1.8 (Qwen3-0.6B, LoRA and QLoRA, padded and packed), 1.4 (Qwen3 MoE LoRA, packed).
 _SAVING_PER_LAUNCH = 1.2
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
-# Compiling the graphed blocks takes 0.5 (LoRA) to 0.6 (QLoRA) of the seconds compiled so far on an RTX 4090. Several
-# shapes must clear twice that: their shares are guessed from a few passes.
-_GRAPH_COMPILE_SHARE = 0.5
+_MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
+# Compiling the graphed blocks takes 0.5 (LoRA) to 0.6 (QLoRA) of the seconds compiled so far on an RTX 4090.
+_GRAPH_COMPILE_SHARE = 0.6
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
 _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
 _FORWARDS_UNKNOWN = (
@@ -2280,15 +2326,19 @@ def _note_shape_use(layer, shape):
         return
     plan = _CUDAGRAPH_STATE["plan"]
     first = plan["first"].get(shape)
+    # Distinct layers, not calls between two starts: while the kept layers are planned a shape can start at the last one.
+    plan["layers"].add(layer)
     if first is None or first() is None:
         plan["first"][shape] = weakref.ref(layer)
     elif first() is not layer:
-        plan["calls"] += 1
-        plan["blocks"] = max(plan["blocks"], plan["calls"])
         return
-    plan["calls"] = 1
     plan["seen"] += 1
     plan["uses"][shape] = plan["uses"].get(shape, 0) + 1
+
+
+def _graphs_per_block(layer):
+    """A forward and a backward; the host-side routing op splits a MoE block's forward."""
+    return 3 if _moe_layer(layer) else 2
 
 
 def _shape_gain(shape):
@@ -2297,23 +2347,20 @@ def _shape_gain(shape):
     left = _forwards_left()
     if left is None:
         left = max(_FORWARDS_UNKNOWN, plan["seen"])
-    blocks = plan["blocks"]
+    blocks, layer = len(plan["layers"]), plan["first"][shape]()
+    moe = layer is not None and _moe_layer(layer)
     uses = plan["uses"].get(shape, 0)
     if len(plan["uses"]) > 1:
         # A few passes overrate the shapes they happen to hold, and one seen once may never come back.
         uses = uses - 0.5 if uses > 1 else 0
     uses = left * uses / max(1, plan["seen"])
-    graphs = _GRAPH_COSTS["graphs"]
-    each = (
-        _GRAPH_COSTS["seconds"] / graphs if graphs >= 2 * blocks else _GRAPH_SECONDS[_FAST_RECORD]
-    )
+    if _GRAPH_COSTS["graphs"] >= 2 * blocks:
+        each = _GRAPH_COSTS["seconds"] / _GRAPH_COSTS["graphs"]
+    else:
+        each = _MOE_GRAPH_SECONDS if moe else _GRAPH_SECONDS[_FAST_RECORD]
     # Two of the uses are the warmup and the capture.
     gain = max(0.0, uses - 2) * blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
-    return gain, 2 * blocks * each * _ranks_waiting()
-
-
-def _payback():
-    return _SHAPE_PAYBACK if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else min(1.0, _SHAPE_PAYBACK)
+    return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
 
 
 def _ranks_waiting():
@@ -2322,15 +2369,12 @@ def _ranks_waiting():
 
 
 def _run_pays_for_graphs():
-    """Whether the shapes seen while probing pay for compiling the graphed blocks."""
+    """Whether the passes left save _SHAPE_PAYBACK times what recording and compiling the graphed blocks cost."""
     if _SHAPE_PAYBACK <= 0:
         return True
-    net = 0.0
-    for shape in _CUDAGRAPH_STATE["plan"]["uses"]:
-        gain, cost = _shape_gain(shape)
-        net += gain - _payback() * cost
-    share = _GRAPH_COMPILE_SHARE * (2 if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1)
-    return net > share * _GRAPH_COSTS["compile"] * _ranks_waiting()
+    gains, costs = zip(*map(_shape_gain, _CUDAGRAPH_STATE["plan"]["uses"]))
+    compiling = _GRAPH_COMPILE_SHARE * _GRAPH_COSTS["compile"] * _ranks_waiting()
+    return sum(gains) > _SHAPE_PAYBACK * (sum(costs) + compiling)
 
 
 def _auto_note(message):
@@ -3123,6 +3167,10 @@ def _auto_settle(auto):
     if not _run_pays_for_graphs():
         if (len(plan["uses"]) == 1 or plan["seen"] >= _SHORT_RUN_PASSES) and _forwards_left():
             _auto_off(auto, _SHORT_RUN_WHY)
+        return
+    pool = _graph_pool_bytes(plan["uses"])
+    if not _graph_memory_ok(auto["device"], pool):
+        _auto_off(auto, f"no room for a graph pool of about {pool / 2**30:.1f} GiB")
         return
     auto["decision"] = "on"
     auto["note"] = (
@@ -5564,7 +5612,12 @@ def _wrap(
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
                     if verdict == "measure":
                         return _auto_measure(
-                            lambda: compiled(self, hidden_states, *args, **kwargs), hidden_states
+                            lambda: _measure_saved(
+                                self,
+                                hidden_states,
+                                lambda: compiled(self, hidden_states, *args, **kwargs),
+                            ),
+                            hidden_states,
                         )
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
@@ -5576,7 +5629,11 @@ def _wrap(
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
-                        elif graph_shapes and not _graph_memory_ok(hidden_states.device):
+                        elif graph_shapes and not _graph_memory_ok(
+                            hidden_states.device,
+                            _graph_pool_bytes({*graph_shapes, shape})
+                            - _graph_pool_bytes(graph_shapes),
+                        ):
                             # Each new shape records more graphs into the pool: never let it run the card short.
                             _graphs_off("memory", _MEMORY_NOTE)
                         else:
@@ -5636,6 +5693,12 @@ def _wrap(
                             "Unsloth: block CUDA graph compile failed; blocks run without CUDA graphs.",
                         )
                         return plain(self, hidden_states, *args, **kwargs)
+                if auto:
+                    return _measure_saved(
+                        self,
+                        hidden_states,
+                        lambda: fast(kwargs)(self, hidden_states, *args, **kwargs),
+                    )
                 return fast(kwargs)(self, hidden_states, *args, **kwargs)
         finally:
             inline_flag[0] = previous

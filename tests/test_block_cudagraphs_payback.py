@@ -30,7 +30,7 @@ def _clean(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
     # raising = False: on a tree without the verdict the tests fail on what auto mode does, not on a missing name.
-    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.5, raising = False)
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.3, raising = False)
     monkeypatch.setattr(bc, "_TRAINER", [None], raising = False)
     costs = {"compile": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
     monkeypatch.setattr(bc, "_GRAPH_COSTS", costs, raising = False)
@@ -138,14 +138,108 @@ def test_every_shape_is_recorded_once_graphs_are_on(monkeypatch):
     assert bc._CUDAGRAPH_STATE["off"] is None
 
 
+def _plan(
+    monkeypatch,
+    uses,
+    blocks,
+    saving,
+    passes_left,
+    compile_s = 0.0,
+    moe = False,
+):
+    layers = [torch.nn.Linear(1, 1) for _ in range(blocks)]
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    plan["layers"].update(layers)
+    plan.update(seen = sum(uses.values()), uses = dict(uses))
+    plan["first"] = {shape: (lambda: layers[0]) for shape in uses}
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: moe)
+    monkeypatch.setattr(bc, "_forwards_left", lambda: passes_left)
+    bc._GRAPH_COSTS["compile"] = compile_s
+    bc._CUDAGRAPH_STATE["auto"].update(saving = saving, device = torch.device("cuda:0"))
+    return plan, layers
+
+
 def test_shapes_seen_once_count_as_cost(monkeypatch):
-    plan, auto = bc._CUDAGRAPH_STATE["plan"], bc._CUDAGRAPH_STATE["auto"]
-    auto["saving"] = 1e-3
-    # 240 passes left: the common shape gains about 0.4 s, each shape costs 1.5 x 0.048 s.
-    plan.update(blocks = 2, seen = 20, uses = {(2, 128, 8): 18, (2, 192, 8): 1, (2, 160, 8): 1})
+    # 240 passes left: the common shape gains about 0.4 s, each shape costs 1.3 x 0.048 s.
+    uses = {(2, 128, 8): 18, (2, 192, 8): 1, (2, 160, 8): 1}
+    _plan(monkeypatch, uses, 2, 1e-3, 240)
     assert bc._run_pays_for_graphs()
-    plan["uses"].update({(2, 224 + 32 * i, 8): 1 for i in range(6)})
+    _plan(monkeypatch, {**uses, **{(2, 224 + 32 * i, 8): 1 for i in range(8)}}, 2, 1e-3, 240)
     assert not bc._run_pays_for_graphs()
+
+
+# Shapes, launch minus GPU time and compile seconds of measured RTX 4090 runs with 4 micro batches per step.
+_DENSE = dict(blocks = 28, saving = 1.4e-3, compile_s = 11.4)
+_MOE = dict(blocks = 24, saving = 1.2 * 5.1e-3, compile_s = 40.7, moe = True)
+
+
+@pytest.mark.parametrize(
+    "uses, run",
+    [
+        ([7, 6, 5, 4, 3, 3, 2, 1, 1], _DENSE),
+        ([121, 56, 37, 17, 8], _MOE),
+        ([36, 32, 29, 26, 25, 17, 17, 13, 13, 11, 9, 8, 4], _MOE),
+    ],
+)
+@pytest.mark.parametrize("steps, on", [(60, False), (400, True)])
+def test_one_rule_decides_dense_and_moe_runs_as_measured(monkeypatch, uses, run, steps, on):
+    shapes = {(1, 64 * (i + 1), 1024, 5): n for i, n in enumerate(uses)}
+    _plan(monkeypatch, shapes, passes_left = 4 * (steps - 3), **run)
+    assert bc._run_pays_for_graphs() is on
+
+
+@pytest.mark.parametrize("moe", [False, True])
+def test_graphs_need_room_for_the_pool_and_the_margin(monkeypatch, moe):
+    gb = 2**30
+    small, large = (1, 512, 1024, 5), (1, 1024, 1024, 5)
+    plan, layers = _plan(monkeypatch, {small: 9, large: 9}, 24, 1.0, 10000, moe = moe)
+    plan["saved_per_token"] = 60_000
+    plan["kept_layers"].update(layers)
+    pool = bc._graph_pool_bytes({small, large})
+    assert pool == bc._graph_pool_bytes({large}) == 2 * bc._graph_pool_bytes({small})
+    assert 1.2 * gb < pool < 2.2 * gb
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    for free, phase in (
+        (3, "off"),
+        (8, "probe"),
+    ):  # the margin is 2.4 GiB: 3 GiB cover it only without the pool
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free * gb, 24 * gb))
+        auto.update(phase = "probe", why = None, decision = None, detail = "")
+        bc._auto_settle(auto)
+        assert auto["phase"] == phase
+        assert auto["decision"] == (None if phase == "off" else "on")
+    plan["kept_layers"].clear()  # every layer checkpointed: one layer's saved tensors at a time
+    assert bc._graph_pool_bytes({large}) < pool / 5
+
+
+def test_saved_bytes_are_measured_on_plain_grad_calls_only(monkeypatch):
+    allocated = [0]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated[0])
+    plan, layer = bc._CUDAGRAPH_STATE["plan"], torch.nn.Linear(1, 1)
+    x = types.SimpleNamespace(
+        is_cuda = True, device = torch.device("cuda:0"), shape = (2, 8, 4), dim = lambda: 3
+    )
+
+    def call():
+        allocated[0] += 1600
+
+    with torch.no_grad():
+        bc._measure_saved(layer, x, call)
+    assert plan["saved_per_token"] == 0
+    bc._measure_saved(layer, x, call)
+    assert plan["saved_per_token"] == 100 and layer in plan["kept_layers"]
+
+
+def test_blocks_are_counted_as_layers_when_a_shape_starts_at_the_last_layer():
+    layers = [torch.nn.Linear(1, 1) for _ in range(4)]
+    # Kept layers are planned from the end: at first only the last layer runs outside a checkpoint.
+    bc._note_shape_use(layers[-1], "a")
+    for shape in ("b", "a", "a", "b"):
+        for layer in layers:
+            bc._note_shape_use(layer, shape)
+    assert len(bc._CUDAGRAPH_STATE["plan"]["layers"]) == 4
 
 
 def test_payback_zero_records_every_shape(monkeypatch):
@@ -157,21 +251,28 @@ def test_payback_zero_records_every_shape(monkeypatch):
     assert out == {"graphs"}
 
 
+def test_a_freed_block_does_not_break_the_estimate(monkeypatch):
+    shape = (2, 128, 8)
+    plan, _ = _plan(monkeypatch, {shape: 10}, 2, 1e-3, 240, moe = True)
+    plan["first"][shape] = lambda: None
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * bc._GRAPH_SECONDS[bc._FAST_RECORD])
+
+
 def test_measured_capture_time_replaces_the_prior(monkeypatch):
-    plan = bc._CUDAGRAPH_STATE["plan"]
-    plan.update(blocks = 2, seen = 10, uses = {(2, 128, 8): 10})
-    bc._CUDAGRAPH_STATE["auto"]["saving"] = 1e-3
+    shape, other = (2, 128, 8), (2, 192, 8)
+    _plan(monkeypatch, {shape: 10}, 2, 1e-3, 240)
     prior = bc._GRAPH_SECONDS[bc._FAST_RECORD]
-    assert bc._shape_gain((2, 128, 8)) == pytest.approx((238 * 2e-3, 4 * prior))
+    assert bc._shape_gain(shape) == pytest.approx((238 * 2e-3, 4 * prior))
     bc._GRAPH_COSTS.update(graphs = 10, seconds = 0.5)
-    assert bc._shape_gain((2, 128, 8))[1] == pytest.approx(4 * 0.05)
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * 0.05)
     monkeypatch.setattr(bc, "_auto_world", lambda: 2)
-    assert bc._shape_gain((2, 128, 8))[1] == pytest.approx(
-        4 * 0.05
-    )  # one shape: ranks record together
-    plan["uses"][(2, 192, 8)] = 1
-    assert bc._shape_gain((2, 128, 8))[1] == pytest.approx(2 * 4 * 0.05)
-    assert bc._shape_gain((2, 192, 8))[0] == 0  # seen once: may never come back
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * 0.05)  # one shape: ranks record together
+    layers = _plan(monkeypatch, {shape: 10, other: 1}, 2, 1e-3, 240)[1]
+    assert bc._shape_gain(shape)[1] == pytest.approx(2 * 4 * 0.05)
+    assert bc._shape_gain(other)[0] == 0  # seen once: may never come back
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: True)
+    layers[0].gradient_checkpointing = True  # a recomputed MoE block takes three graphs
+    assert bc._shape_gain(shape)[1] == pytest.approx(2 * 6 * 0.05)
 
 
 def test_compile_seconds_come_from_dynamo_callbacks(monkeypatch):

@@ -285,7 +285,7 @@ def test_new_graph_shape_needs_free_memory(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
     room = [True]
-    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device: room[0])
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: room[0])
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
     room[0] = False
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
