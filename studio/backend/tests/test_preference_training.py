@@ -10,6 +10,7 @@ import ast
 import asyncio
 import dataclasses
 import importlib.util
+import json
 import sys
 import time
 from pathlib import Path
@@ -291,6 +292,27 @@ def test_preference_retains_assistant_reasoning():
     plain = {"chosen": [user, final], "rejected": [user, dict(final, content = "No")]}
     rows = build(_dataset([plain] * 1000 + [paired]), "kto")[0]
     assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]
+
+
+def test_preference_reads_late_reasoning_from_json(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    user = {"role": "user", "content": "2+2?"}
+    good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
+    plain = {"role": "assistant", "content": "4"}
+    bad = {"role": "assistant", "content": "5"}
+    rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
+    rows.append({"chosen": [user, good], "rejected": [user, bad]})
+    path = tmp_path / "pairs.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+    dataset = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    kto = _pref().build_preference_dataset(dataset, "kto")[0]
+    assert kto[-2]["completion"] == [good]
+    dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
+    assert dpo[-1]["chosen"] == [good]
+    # TRL overwrites these columns with token ids, which a Json column does not hold.
+    assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 
 def test_sharegpt_turns_are_normalised():

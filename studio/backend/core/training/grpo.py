@@ -501,7 +501,10 @@ def _reasoning_message_features(dataset, columns):
         turn = (
             column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
         )
-        if isinstance(turn, dict) and "reasoning_content" in turn:
+        # datasets 4.7+ reads JSON turns whose keys differ as Json, which names no fields.
+        # TRL cannot tokenize Json columns, so declare plain text there too.
+        untyped = "Json" in (type(column).__name__, type(turn).__name__)
+        if untyped or (isinstance(turn, dict) and "reasoning_content" in turn):
             from datasets import Value
             return [
                 {
