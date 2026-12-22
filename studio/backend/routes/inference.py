@@ -193,6 +193,7 @@ from core.inference import model_slots
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
+    _default_engram_precision,
     _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
@@ -24330,15 +24331,20 @@ async def estimate_memory(
             pinned_gpu_ids, _cached_inference_devices(), tensor_parallel = tensor_split
         )
         engram_table_bytes = None
-        if request.engram_precision:
+        config_repo = getattr(config, "gguf_hf_repo", None) or getattr(
+            config, "gguf_cache_repo", None
+        )
+        # Priced as the launch resolves it: a quant with no table shard reads its own by default.
+        engram_precision = request.engram_precision or _default_engram_precision(
+            config_repo,
+            request.gguf_variant or getattr(config, "gguf_variant", None),
+            gguf_path,
+        )
+        if engram_precision:
             from core.inference.engram_tables import estimate_table_bytes
 
-            repo = (
-                getattr(config, "gguf_hf_repo", None)
-                or getattr(config, "gguf_cache_repo", None)
-                or _snapshot_repo_or_self(model_identifier, require_cache = True)
-            )
-            engram_table_bytes = estimate_table_bytes(repo, request.engram_precision)
+            repo = config_repo or _snapshot_repo_or_self(model_identifier, require_cache = True)
+            engram_table_bytes = estimate_table_bytes(repo, engram_precision)
             if engram_table_bytes is None:
                 return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(
