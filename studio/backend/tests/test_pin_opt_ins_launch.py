@@ -40,6 +40,7 @@ CELLS = {
     "ink_cpu_off": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|pin_oi_lib_fp4_off",
     "ink_cpu_stock": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|auto",
     "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
+    "g_cpu16": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r16|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
     "ink12": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib",
     "ink16": "cuda-linux|inkling2_mini_q4kxl|v16|g4|r64|pin_oi_lib",
@@ -258,6 +259,12 @@ def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
 def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
     assert _env(plans["g_cpu"], FA_TILES) == "1"
     assert _env(plans["g_cpu"], FA_PACK8) == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_FA_DECODE_ROWS") == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_FA_V4") == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_REPACK_Q51") == "1"
+    # 16 GB: the packed experts would not be pageable
+    assert _env(plans["g_cpu16"], "GGML_CPU_FA_DECODE_ROWS") == "1"
+    assert _env(plans["g_cpu16"], "GGML_CPU_REPACK_Q51") is None
     for key in (
         "g12",
         "g12_ot",
@@ -270,6 +277,9 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
     ):
         assert _env(plans[key], FA_TILES) is None, key
         assert _env(plans[key], FA_PACK8) is None, key
+        assert _env(plans[key], "GGML_CPU_FA_DECODE_ROWS") is None, key
+        assert _env(plans[key], "GGML_CPU_FA_V4") is None, key
+        assert _env(plans[key], "GGML_CPU_REPACK_Q51") is None, key
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
