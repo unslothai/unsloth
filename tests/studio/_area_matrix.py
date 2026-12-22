@@ -867,10 +867,13 @@ class _SpaHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+class AppServer(http.server.ThreadingHTTPServer):
+    # The default of 5 is fewer than a page asks for at once; Windows refuses the rest and the page stays blank.
+    request_queue_size = 128
+
+
 def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist))
-    )
+    server = AppServer(("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist)))
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
