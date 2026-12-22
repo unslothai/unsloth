@@ -4,7 +4,7 @@
 """`studio update` torch repairs on the cu130 torch 2.13 route keep the resident release.
 
 install.sh and install.ps1 give new Linux x86_64 and Windows x64 cu130 Python 3.13 installs
-torch 2.13; a repair on that route must not move an existing install to another torch, and every
+torch 2.14; a repair on that route must not move an existing install to another torch, and every
 other route must get exactly the specs it got before.
 """
 

@@ -3981,7 +3981,9 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
     client._ready = True
     closed = []
     monkeypatch.setattr(
-        client, "close", lambda: closed.append(True) or setattr(client, "_inflight", None)
+        client,
+        "close",
+        lambda wait = 10: closed.append(True) or setattr(client, "_inflight", None),
     )
     cancel = threading.Event()
     cancel.set()
