@@ -45,6 +45,7 @@ ALL = (
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
     "GGML_CPU_REPACK_MMID_GEMM",
+    "GGML_VK_FA_DIRECT_512",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -213,6 +214,56 @@ def test_kill_switch_and_force(tmp_path, monkeypatch):
     assert done == ["GGML_CUDA_FA_SERIAL_KV"]
     done, _ = _run(binary, CACHE, arch = "qwen4exp", backend = "cuda")
     assert done == []
+
+
+VK_512 = "GGML_VK_FA_DIRECT_512"
+
+
+@pytest.fixture
+def vk_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    return _build(tmp_path, {"ggml-vulkan.dll": (VK_512,)})
+
+
+def test_vk_direct_512_on_windows_vulkan_gemma4(vk_build):
+    assert _run(vk_build, [], backend = "vulkan") == ([VK_512], {VK_512: "1"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"backend": "rocm"},
+        {"backend": "cuda"},
+        {"backend": "vulkan", "arch": "qwen35"},
+        {"backend": "vulkan", "n_gpus": 2},
+    ],
+)
+def test_vk_direct_512_only_where_measured(vk_build, kwargs):
+    assert _run(vk_build, [], **kwargs) == ([], {})
+
+
+def test_vk_direct_512_needs_windows_and_the_marker(tmp_path, monkeypatch):
+    # The name with a suffix is another switch: a build without this one is left alone.
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old_build = _build(old, {"ggml-vulkan.dll": (VK_512 + "X",)})
+    new_build = _build(new, {"ggml-vulkan.dll": (VK_512,), "libggml-vulkan.so": (VK_512,)})
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(old_build, [], backend = "vulkan") == ([], {})
+    assert _run(new_build, [], backend = "vulkan")[0] == [VK_512]
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert _run(new_build, [], backend = "vulkan") == ([], {})
+    # =on lifts the backend and GPU-count gates, never the host gate.
+    monkeypatch.setenv("UNSLOTH_VK_FA_DIRECT_512", "on")
+    assert _run(new_build, [], backend = "vulkan") == ([], {})
+
+
+def test_vk_direct_512_user_and_kill_switch(vk_build, monkeypatch):
+    assert _run(vk_build, [], env = {VK_512: "0"}, backend = "vulkan") == ([], {VK_512: "0"})
+    monkeypatch.setenv("UNSLOTH_VK_FA_DIRECT_512", "0")
+    assert _run(vk_build, [], backend = "vulkan") == ([], {})
 
 
 def test_rows_are_the_audited_switches():

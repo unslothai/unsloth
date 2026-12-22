@@ -15101,6 +15101,16 @@ _PIN_OPT_INS = (
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_MXFP4}),
     ),
+    # Direct head-512 attention shader for AMD's Windows driver (32 KiB of workgroup memory); the library checks the
+    # driver and the limit itself. Radeon 8060S, Gemma-4-26B-A4B, F16 KV: prompt +6% at 2K, +24% at 8K, +52% at 16K.
+    _PinOptIn(
+        "GGML_VK_FA_DIRECT_512",
+        "UNSLOTH_VK_FA_DIRECT_512",
+        ("ggml-vulkan.dll",),
+        _GEMMA4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        host = lambda: sys.platform == "win32",
+    ),
 )
 
 
