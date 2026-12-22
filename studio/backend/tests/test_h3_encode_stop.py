@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 torch = pytest.importorskip("torch")
-diffusers = pytest.importorskip("diffusers")
+diffusers = pytest.importorskip("diffusers", minversion = "0.42")
 
 from core.inference import video as video_mod  # noqa: E402
 from core.inference import video_minimax_h3_ref_cache as ref_cache  # noqa: E402
@@ -25,11 +25,8 @@ def _few_threads():
 
 
 def _vae():
-    cls = getattr(diffusers, "AutoencoderKLMiniMaxH3", None)
-    if cls is None:
-        pytest.skip("diffusers without AutoencoderKLMiniMaxH3")
     torch.manual_seed(0)
-    vae = cls(
+    vae = diffusers.AutoencoderKLMiniMaxH3(
         block_out_channels = (16, 32),
         layers_per_block = 1,
         spatial_downsample_factors = (2, 2),

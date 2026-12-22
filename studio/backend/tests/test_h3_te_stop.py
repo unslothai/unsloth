@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("diffusers")
+pytest.importorskip("diffusers", minversion = "0.42")
 
 
 @pytest.fixture(autouse = True)
