@@ -341,3 +341,58 @@ def test_on_a_card_two_threads_match_diffusers_alone(name):
     assert _two_threads(call, calls = 300) == []
     assert not wrong
     assert _setting() == before
+
+
+def test_a_compile_never_holds_the_lock(monkeypatch):
+    """The lock covers one attention call. A trace does not take it, so a render never waits for a compile here."""
+    monkeypatch.setitem(pin._KNOWN, pin.MATH, False)
+    q = torch.randn(1, 2, 8, 16)
+    done = []
+
+    def compile_one():
+        fn = torch.compile(
+            lambda x: pin.pinned_sdpa(pin.MATH, x, x, x), backend = lambda gm, _: done.append(1) or gm
+        )
+        torch._dynamo.reset()
+        try:
+            fn(q)
+        except Exception as exc:  # noqa: BLE001
+            done.append(exc)
+
+    with pin._SWITCH_LOCK:
+        thread = threading.Thread(target = compile_one, daemon = True)
+        thread.start()
+        thread.join(60)
+        assert done == [1]
+    thread.join(60)
+    assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("where", ["_switched", "_torch_takes"])
+def test_a_compile_is_not_frozen_while_it_holds_the_lock(monkeypatch, where):
+    """A render freezes the background compile at a Python call; frozen inside this lock it would hang the render."""
+    import sys
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_bg_compile as bg
+
+    refused = []
+
+    def probe(*args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_globals.get("__name__") != pin.__name__:
+            frame = frame.f_back
+        refused.append(bg._frame_refusal(frame))
+        return args[1] if where == "_switched" else False
+
+    q = torch.randn(1, 2, 8, 16)
+    if where == "_switched":
+        monkeypatch.setattr(pin, "_switched", probe)
+        monkeypatch.setitem(pin._KNOWN, pin.MATH, False)
+        pin.pinned_sdpa(pin.MATH, q, q, q)
+        assert refused and all(refused)
+    else:
+        monkeypatch.setattr(torch.backends.cuda, "SDPAParams", lambda *a: SimpleNamespace())
+        monkeypatch.setattr(torch.backends.cuda, "can_use_cudnn_attention", probe)
+        pin._torch_takes(pin.CUDNN, q, q, q, None, False)
+        assert refused[0] is None and refused[1]
