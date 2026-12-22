@@ -253,7 +253,7 @@ def test_spawn_env_is_a_copy(tmp_path):
     assert backend._pin_opt_in_spawn_env(cmd, base, (0,)) is None
 
 
-NVFP4, MXFP4, Q4_K, Q8_0, F32 = 40, 39, 12, 8, 0
+NVFP4, MXFP4, Q4_K, Q5_K, Q6_K, IQ3_XXS, Q8_0, F32 = 40, 39, 12, 13, 14, 23, 8, 0
 FP4 = "GGML_CPU_FP4_ROWS4"
 EXPERTS_NVFP4 = (
     ("token_embd.weight", Q8_0),
@@ -795,41 +795,92 @@ FA_PACK8 = "GGML_CPU_FA_PACK_K8"
 REPACK_MMID = "GGML_CPU_REPACK_MMID_GEMM"
 
 
+def _experts(
+    up,
+    gate,
+    down,
+    block = 0,
+):
+    return tuple(
+        (f"blk.{block}.ffn_{role}_exps.weight", t)
+        for role, t in (("up", up), ("gate", gate), ("down", down))
+    )
+
+
 def test_hip_prompt_down_dma_rocm_qwen4_spilled_only(tmp_path, monkeypatch):
     binary = _build(tmp_path, {"libllama.so.1.1.1": (HIP_DOWN_DMA,)})
-    assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm") == (
+    model = _gguf(tmp_path / "q4.gguf", _experts(Q4_K, Q4_K, Q6_K))
+    cache = [*CACHE, "-m", model]
+    assert _run(binary, cache, arch = "qwen4exp", backend = "rocm") == (
         [HIP_DOWN_DMA],
         {HIP_DOWN_DMA: "1"},
     )
     assert _run(
         binary,
-        [],
+        ["-m", model],
         env = {"LLAMA_ARG_MOE_CACHE_MIB": "6873"},
         arch = "qwen4exp",
         backend = "rocm",
     )[0] == [HIP_DOWN_DMA]
     for args, extra_env in (
-        ([], {}),
-        (["--moe-cache-mib", "0"], {}),
-        ([*CACHE, "--load-mode", "dio"], {}),
-        (CACHE, {"LLAMA_ARG_LOAD_MODE": "dio"}),
-        (CACHE, {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}),
+        (["-m", model], {}),
+        (["-m", model, "--moe-cache-mib", "0"], {}),
+        ([*cache, "--load-mode", "dio"], {}),
+        (cache, {"LLAMA_ARG_LOAD_MODE": "dio"}),
+        (cache, {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}),
     ):
         assert _run(binary, args, env = dict(extra_env), arch = "qwen4exp", backend = "rocm")[0] == []
     for arch in ("gemma4", "inkling2", "nemochonk"):
-        assert _run(binary, CACHE, arch = arch, backend = "rocm") == ([], {})
+        assert _run(binary, cache, arch = arch, backend = "rocm") == ([], {})
     for backend in ("cuda", "vulkan", "metal", "cpu"):
-        assert _run(binary, CACHE, arch = "qwen4exp", backend = backend) == ([], {})
-    assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm", n_gpus = 2) == ([], {})
+        assert _run(binary, cache, arch = "qwen4exp", backend = backend) == ([], {})
+    assert _run(binary, cache, arch = "qwen4exp", backend = "rocm", n_gpus = 2) == ([], {})
     for value in ("0", "", "1"):
-        assert _run(binary, CACHE, env = {HIP_DOWN_DMA: value}, arch = "qwen4exp", backend = "rocm") == (
+        assert _run(binary, cache, env = {HIP_DOWN_DMA: value}, arch = "qwen4exp", backend = "rocm") == (
             [],
             {HIP_DOWN_DMA: value},
         )
     monkeypatch.setenv("UNSLOTH_HIP_PROMPT_DOWN_DMA", "off")
-    assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm") == ([], {})
+    assert _run(binary, cache, arch = "qwen4exp", backend = "rocm") == ([], {})
     monkeypatch.setenv("UNSLOTH_HIP_PROMPT_DOWN_DMA", "on")
-    assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm", n_gpus = 2)[0] == [HIP_DOWN_DMA]
+    assert _run(binary, cache, arch = "qwen4exp", backend = "rocm", n_gpus = 2)[0] == [HIP_DOWN_DMA]
+
+
+def test_hip_prompt_down_dma_needs_a_layer_of_supported_expert_types(tmp_path, monkeypatch):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (HIP_DOWN_DMA,)})
+
+    def _set(name, tensors):
+        model = _gguf(tmp_path / name, tensors)
+        return _run(binary, [*CACHE, "-m", model], arch = "qwen4exp", backend = "rocm")[0] != []
+
+    dense = (("blk.0.ffn_up.weight", Q4_K), ("blk.0.ffn_down.weight", Q6_K))
+    for i, (types, want) in enumerate(
+        (
+            ((Q4_K, Q4_K, Q5_K), True),
+            ((Q5_K, Q4_K, Q6_K), True),
+            ((Q4_K, Q4_K, Q4_K), False),
+            ((Q6_K, Q4_K, Q6_K), False),
+            ((Q4_K, Q6_K, Q6_K), False),
+            ((IQ3_XXS, IQ3_XXS, Q5_K), False),
+            ((Q8_0, Q8_0, Q8_0), False),
+        )
+    ):
+        assert _set(f"{i}.gguf", (*_experts(*types), *dense)) is want, types
+    iq3 = _experts(IQ3_XXS, IQ3_XXS, IQ3_XXS)
+    assert _set("one_layer.gguf", (*iq3, *_experts(Q4_K, Q4_K, Q6_K, block = 1)))
+    # The three types spread over two layers never meet in one copy.
+    assert not _set(
+        "apart.gguf",
+        (*_experts(Q4_K, Q4_K, IQ3_XXS), *_experts(IQ3_XXS, IQ3_XXS, Q6_K, block = 1)),
+    )
+    # One layer split over two shards.
+    q4 = _experts(Q4_K, Q4_K, Q6_K)
+    _gguf(tmp_path / "S-00002-of-00002.gguf", q4[2:], arch = "")
+    assert _set("S-00001-of-00002.gguf", q4[:2])
+    (tmp_path / "S-00002-of-00002.gguf").unlink()
+    assert not _set("S-00001-of-00002.gguf", q4[:2])
+    monkeypatch.setenv("UNSLOTH_HIP_PROMPT_DOWN_DMA", "on")
+    assert not _set("on.gguf", iq3)
 
 
 HIP_MULTI = "GGML_HIP_MMVQ_MULTI"

@@ -31,6 +31,7 @@ CELLS = {
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_rocm16_nomark": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "q4_rdna4": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|hip_cpu_miss_lib",
+    "iq3_rdna4": "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r64|hip_cpu_miss_lib",
     "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
@@ -231,6 +232,13 @@ def test_hip_prompt_down_dma_reaches_spilled_rocm_qwen4_launches_only(plans):
         "g12_stock",
     ):
         assert _env(plans[key], HIP_DOWN_DMA) is None, key
+
+
+def test_hip_prompt_down_dma_skips_iq3_experts(plans):
+    assert _env(plans["q4_rdna4"], HIP_DOWN_DMA) == "1"
+    for key in ("q4_rdna4", "iq3_rdna4"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+    assert _env(plans["iq3_rdna4"], HIP_DOWN_DMA) is None
 
 
 def test_hip_mmvq_dense_reaches_mtp_launches_on_gfx1201_only(plans):
