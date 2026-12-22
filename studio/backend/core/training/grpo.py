@@ -190,6 +190,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 
 def _trailing_power_of_ten(text: str):
+    """The match whose exponent is the last number, else None."""
     text = text.replace("\N{MINUS SIGN}", "-")
     number_end = None
     for last in _NUMBER.finditer(text):
