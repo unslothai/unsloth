@@ -27,7 +27,6 @@ from typing import Any, Optional
 # (held twice while it is copied, image prompts only).
 H3_TE_FILE_STREAM_GB = 3.0
 
-# Host buffers: one being filled while the other is copied to the device.
 _RING = 2
 _READERS = 8
 _PIECE = 16 << 20
@@ -306,8 +305,6 @@ class H3TeFileStream:
         import torch
         self._device = torch.device(device)
 
-    # -- one encode ---------------------------------------------------------------------------------------------------
-
     def _start(self, vision: bool) -> None:
         import torch
 
@@ -448,7 +445,6 @@ class UnmappedSafetensors:
         try:
             total = os.fstat(self._handle.fileno()).st_size
             (size,) = struct.unpack("<Q", self._handle.read(8))
-            # The length is file-supplied: bound it before reading.
             if size > MAX_HEADER_BYTES or 8 + size > total:
                 raise ValueError(f"{path}: safetensors header length {size} is out of range")
             header = json.loads(self._handle.read(size))

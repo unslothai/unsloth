@@ -2622,7 +2622,7 @@ class _VideoLoadState:
     denoiser_host_copy: bool = False
     # MiniMax-H3: conditioner streamed leaf by leaf (VRAM floor counts its streamed footprint).
     te_streamed: bool = False
-    # Unified memory too small for the whole set: the conditioner is read from its file for each new prompt.
+    # Unified memory too small for the whole set: conditioner read from its file per prompt.
     te_from_file: bool = False
     # MiniMax-H3: video_minimax_h3_residency.H3Residency of a streamed denoiser, re-fitted per request.
     h3_residency: Any = None
@@ -16053,8 +16053,7 @@ class VideoBackend:
                     logger = logger,
                 )
                 if te_from_file:
-                    # One memory pool: a rotation or a streamed denoiser would only copy it onto itself, and the load
-                    # guard has already priced the denoiser and the VAEs beside one conditioner layer.
+                    # One memory pool: a rotation would only copy it onto itself, and the load guard priced this set.
                     from .video_minimax_h3_te_file import h3_te_file_stream
                     h3_te_file_stream(pipe.text_encoder).place(device)
                     te_streamed = "file"
