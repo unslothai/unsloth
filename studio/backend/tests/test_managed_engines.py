@@ -648,7 +648,9 @@ def test_rocm_directories_reach_the_loader_only_under_wsl_dxg(monkeypatch, tmp_p
     for folder in (site / "_rocm_sdk_core" / "lib", site / "_rocm_sdk_devel" / "lib", bridge):
         folder.mkdir(parents = True)
     (bridge / "librocdxg.so").write_bytes(b"")
-    monkeypatch.setattr(install.sys, "path", ["", str(site)])
+    # A venv's lib64 is often a symlink to lib, so the same wheel sits on sys.path twice.
+    (tmp_path / "site64").symlink_to(site)
+    monkeypatch.setattr(install.sys, "path", ["", str(site), str(tmp_path / "site64")])
     env = {"LD_LIBRARY_PATH": str(bridge)}
     core, devel = str(site / "_rocm_sdk_core" / "lib"), str(site / "_rocm_sdk_devel" / "lib")
     monkeypatch.setattr(install, "_wsl_dxg", lambda: True)

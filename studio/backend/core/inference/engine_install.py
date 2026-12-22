@@ -1410,12 +1410,14 @@ def rocm_library_path(env: dict[str, str]) -> list[str]:
             for name in ("libhsa-runtime64.so.1", "librocdxg.so.1", "librocdxg.so")
         )
     ]
+    seen = {os.path.realpath(entry) for entry in kept}
     for entry in sys.path:
         if not entry:
             continue
         for package in ("_rocm_sdk_core", "_rocm_sdk_devel"):
             candidate = os.path.join(entry, package, "lib")
-            if os.path.isdir(candidate) and candidate not in kept:
+            if os.path.isdir(candidate) and os.path.realpath(candidate) not in seen:
+                seen.add(os.path.realpath(candidate))
                 kept.append(candidate)
     return kept
 
@@ -1423,10 +1425,15 @@ def rocm_library_path(env: dict[str, str]) -> list[str]:
 def loader_library_path(env: dict[str, str]) -> str | None:
     """The engine's LD_LIBRARY_PATH: the driver directories first, then ROCm's. Both read the same
     inherited variable, so a host that puts them side by side lists a directory twice; the first
-    listing wins, which keeps the loader's own precedence."""
-    merged = []
+    listing wins, which keeps the loader's own precedence. Duplicates compare by real path, since a
+    venv's lib64 is often a symlink to lib and both sit on sys.path."""
+    merged, seen = [], set()
     for entry in (*driver_library_path(env), *rocm_library_path(env)):
-        if entry and entry not in merged:
+        if not entry:
+            continue
+        key = os.path.realpath(entry)
+        if key not in seen:
+            seen.add(key)
             merged.append(entry)
     return os.pathsep.join(merged) or None
 
