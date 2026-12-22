@@ -30,6 +30,8 @@ CELLS = {
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_rocm16_nomark": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "q4_rdna4": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|hip_cpu_miss_lib",
+    "iq3_rdna4": "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r64|hip_cpu_miss_lib",
     "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
@@ -58,6 +60,8 @@ TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
+HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
+HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
 EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
 FA_TILES = "GGML_CPU_FA_QUERY_TILES"
@@ -236,6 +240,24 @@ def test_hip_prompt_down_dma_reaches_spilled_rocm_qwen4_launches_only(plans):
         assert _env(plans[key], HIP_DOWN_DMA) is None, key
 
 
+def test_hip_prompt_down_dma_skips_iq3_experts(plans):
+    assert _env(plans["q4_rdna4"], HIP_DOWN_DMA) == "1"
+    for key in ("q4_rdna4", "iq3_rdna4"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+    assert _env(plans["iq3_rdna4"], HIP_DOWN_DMA) is None
+
+
+def test_hip_mmvq_dense_reaches_mtp_launches_on_gfx1201_only(plans):
+    for key in ("q4_rdna4", "q4_rocm16", "g16_rocm", "g16_rocm_hip"):
+        argv = plans[key]["argv"]
+        assert argv[argv.index("--spec-type") + 1] == "draft-mtp"
+        assert _env(plans[key], HIP_MULTI) == "1", key
+        assert _env(plans[key], HIP_UNROLL) == "8", key
+    for key in ("g16_rocm_hip_stock", "q4", "q4_16", "g12", "g_cpu", "g12_stock"):
+        assert _env(plans[key], HIP_MULTI) is None, key
+        assert _env(plans[key], HIP_UNROLL) is None, key
+
+
 def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
     for key in ("g12", "g16"):
         assert "--moe-cache-mib" in plans[key]["argv"], key
@@ -283,7 +305,7 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
-    lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16")
+    lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == "20480", key
@@ -322,7 +344,8 @@ def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
     opted = {
         k: v
         for k, v in plans["g16_rocm_hip"]["env_added"].items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, share)
+        if k
+        not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, HIP_MULTI, HIP_UNROLL, share)
     }
     assert opted == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
