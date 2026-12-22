@@ -2550,7 +2550,6 @@ try:
 except Exception:
     pass
 
-# Large vocabularies make datasets and dill spend seconds per map on the tokenizer alone.
 try:
     from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
     _fix_tokenizer_pickling()

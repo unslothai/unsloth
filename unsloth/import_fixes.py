@@ -15299,17 +15299,15 @@ def _compact_reduce(plain, rebuild_args):
     try:
         # Format 2 writes no references, so equal content gives equal bytes: a dataset fingerprint needs that.
         return marshal.loads, (marshal.dumps(plain, 2),)
-    except ValueError:  # an entry marshal cannot write
+    except ValueError:
         return type(plain), rebuild_args
 
 
 class _CompactDict(dict):
-    """A dict that pickles as one bytes object and unpickles as a plain dict."""
-
     def __reduce_ex__(self, protocol):
         items = list(self.items())
         try:
-            # get_vocab() has a random order in each process: datasets ignores the order of a dict, so must this.
+            # get_vocab() order varies per process; datasets ignores dict order, so this must too.
             items = sorted(items, key = lambda item: (item[1], item[0]))
         except TypeError:
             pass
@@ -15321,8 +15319,6 @@ class _CompactDict(dict):
 
 
 class _CompactList(list):
-    """A list that pickles as one bytes object and unpickles as a plain list."""
-
     def __reduce_ex__(self, protocol):
         return _compact_reduce(list(self), (tuple(self),))
 
@@ -15330,14 +15326,9 @@ class _CompactList(list):
 
 
 def fix_slow_tokenizer_pickling():
-    """Pickle a tokenizer's `_vocab` and `_merges` as bytes instead of entry by entry.
-
-    transformers 5 tokenizer classes (Gemma, Qwen, GPT-2, ...) keep both as Python objects, 777,000 of them for
-    Gemma. datasets and dill walk them in Python for every fingerprint and once more for every num_proc worker.
-    """
     try:
         from transformers.tokenization_utils_tokenizers import TokenizersBackend
-    except Exception:  # transformers 4 keeps neither
+    except Exception:
         return False
     original = TokenizersBackend.__init__
     if getattr(original, "_unsloth_compact_vocab", False):

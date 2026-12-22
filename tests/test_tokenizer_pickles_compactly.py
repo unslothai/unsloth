@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A tokenizer's Python vocabulary must not make every dataset map slow.
-
-transformers 5 keeps `_vocab` and `_merges` on the tokenizer. datasets walked them entry by entry in Python for each
-fingerprint and for each num_proc worker: 4 to 5 s each time for Gemma. The work must not grow with the vocabulary.
-"""
 
 import copy
 import pickle
@@ -68,7 +63,6 @@ def test_the_fingerprint_follows_the_content():
 
 
 def test_the_fingerprint_ignores_the_order_of_the_vocabulary():
-    # A vocabulary taken from another tokenizer's get_vocab() has a new order in every process.
     vocab = {token: i for i, token in enumerate("abcdef")}
     other = dict(reversed(vocab.items()))
     first = datasets_dill.dumps(Qwen2Tokenizer(vocab = vocab, merges = []))
