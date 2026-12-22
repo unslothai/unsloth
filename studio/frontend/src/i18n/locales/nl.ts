@@ -980,11 +980,17 @@ export const nl = {
     dragTooltip: "Slepen om volgorde te wijzigen",
     reorderLabel:
       "Volgorde wijzigen van prompt {position} van {total} in wachtrij",
+    count: "{count} in wachtrij",
+    clearAll: "Alles wissen",
+    clearConfirm: "Alle prompts in de wachtrij wissen?",
     paused: "Gepauzeerd",
     steer: "Bijsturen",
     steerTooltip:
       "Het antwoord onderbreken en deze prompt als volgende versturen",
     steerLabel: "Bijsturen met prompt {position} in wachtrij",
+    sendNow: "Nu verzenden",
+    sendNowTooltip: "Deze prompt nu verzenden. Gepauzeerde prompts blijven wachten.",
+    sendNowLabel: "Prompt {position} in wachtrij nu verzenden",
     removeTooltip: "Verwijderen uit wachtrij",
     removeLabel: "Prompt {position} uit wachtrij verwijderen",
     moreTooltip: "Meer opties",
@@ -1006,6 +1012,7 @@ export const nl = {
     announceEditFailed:
       "Deze prompt kan niet meer worden bewerkt omdat de wachtrij is gewijzigd.",
     announceRemoved: "Prompt uit wachtrij verwijderd.",
+    announceSentNow: "Prompt verzonden.",
     announceSteered: "Deze prompt stuurt het antwoord als volgende bij.",
     announceSteerFailed:
       "Deze prompt kan het antwoord niet bijsturen. Controleer de wachtrij en probeer het opnieuw.",
@@ -1359,6 +1366,8 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
+      chatQueuePaused: "Wachtrij gepauzeerd",
+      chatQueued: "In wachtrij",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatRecording: "Opname in deze chat",
@@ -8298,6 +8307,10 @@ export const nl = {
       queueStoppedDescription:
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Wachtrij gepauzeerd",
+      queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotQueued: "Bericht is niet in de wachtrij gezet",
+      messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
       tryAgain: "Probeer het opnieuw.",
       followUpQueued: "Je vervolgbericht staat als volgende in de wachtrij",

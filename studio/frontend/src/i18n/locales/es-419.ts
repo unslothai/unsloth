@@ -977,11 +977,17 @@ export const es419 = {
       "Arrastra el control de arrastre para reordenar. Con el control enfocado, usa Arriba o Abajo para moverlo una posición, o Inicio o Fin para moverlo al principio o al final.",
     dragTooltip: "Arrastra para reordenar",
     reorderLabel: "Reordenar el mensaje en cola {position} de {total}",
+    count: "{count} en cola",
+    clearAll: "Borrar todo",
+    clearConfirm: "¿Borrar todos los mensajes en cola?",
     paused: "En pausa",
     steer: "Redirigir",
     steerTooltip:
       "Interrumpir la respuesta y enviar este mensaje a continuación",
     steerLabel: "Redirigir con el mensaje en cola {position}",
+    sendNow: "Enviar ahora",
+    sendNowTooltip: "Enviar este mensaje ahora. Los mensajes en pausa siguen esperando.",
+    sendNowLabel: "Enviar ahora el mensaje en cola {position}",
     removeTooltip: "Quitar de la cola",
     removeLabel: "Quitar el mensaje en cola {position}",
     moreTooltip: "Más opciones",
@@ -1003,6 +1009,7 @@ export const es419 = {
     announceEditFailed:
       "Este mensaje ya no se puede editar porque la cola cambió.",
     announceRemoved: "Mensaje quitado de la cola.",
+    announceSentNow: "Mensaje enviado.",
     announceSteered: "Este mensaje redirigirá la respuesta a continuación.",
     announceSteerFailed:
       "Este mensaje no pudo redirigir la respuesta. Revisa la cola e inténtalo de nuevo.",
@@ -1354,6 +1361,8 @@ export const es419 = {
     },
     navigation: {
       newChat: "Nuevo chat",
+      chatQueuePaused: "Cola en pausa",
+      chatQueued: "En cola",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatRecording: "Grabando en este chat",
@@ -8334,6 +8343,10 @@ export const es419 = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
+      queuePaused: "Cola en pausa",
+      queuePausedDescription: "No se pudo enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
+      messageNotQueued: "El mensaje no se agregó a la cola",
+      messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
       tryAgain: "Inténtalo de nuevo.",
       followUpQueued: "Tu mensaje de seguimiento es el siguiente en la cola",
