@@ -2558,6 +2558,10 @@ def pipeline_host_mib(pipe: Any) -> int:
         for module in components.values():
             if hasattr(module, "parameters"):
                 total += _module_host_mib_on_cpu(module)
+        # MemAvailable already counts file-mapped weights as free: crediting them again promised RAM twice.
+        from .video_load_host_ram import mapped_host_mib
+
+        total = max(0, total - mapped_host_mib(components))
     except Exception:  # noqa: BLE001 - unsizeable: credit nothing
         return 0
     return total
