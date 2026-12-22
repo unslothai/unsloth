@@ -14597,36 +14597,28 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
-# fit omits later allocations such as recorded CUDA graphs. Long prompts still fill VRAM to a fixed 128 MiB floor at any target.
-_MOE_CACHE_BORROW_MARKER = b"to the compute buffer, %d slots"
-_CACHE_FIT_TARGET_EXTRA_MIB = 160
-
-
+# Each new kind of request takes VRAM for CUDA graphs that fit cannot count: at 512 a 12 GB Qwen4 MTP plan fell to 29 MiB free.
+# Plans that keep room for prompt groups gained nothing from more.
 def _cache_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], binary: str, arch: Optional[str]
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
     except ValueError:
         return None
-    lends = str(env.get("LLAMA_KV_LEND") or "0").strip() != "0"
-    qwen4_mtp = (
-        arch in _QWEN4_ARCHS
-        and have <= _VRAM_FLOOR_RESERVE_MIB
-        and "draft-mtp" in _accumulated_spec_types(cmd, env)
-    )
-    want = min(have + _CACHE_FIT_TARGET_EXTRA_MIB, int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
     if (
-        not 0 < have < want
-        or not (lends or qwen4_mtp)
+        arch not in _QWEN4_ARCHS
+        or not 0 < have <= _VRAM_FLOOR_RESERVE_MIB
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB" in env
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
-        or not _lib_has_bytes(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_BORROW_MARKER)
     ):
         return None
     out = list(cmd)
-    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(want)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
     return out
 
 
@@ -38923,13 +38915,13 @@ class LlamaCppBackend:
             or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
         ):
             return cmd
-        raised = _cache_fit_target_argv(cmd, env, cmd[0], getattr(self, "_architecture", None))
+        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
         if raised is None:
             return cmd
         logger.info(
-            "--fit-target raised by up to %d MiB: beside the expert cache this launch "
+            "--fit-target raised to %s MiB: beside the expert cache this launch "
             "needs more free memory than llama.cpp's fit counts.",
-            _CACHE_FIT_TARGET_EXTRA_MIB,
+            _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
         )
         return raised
 
