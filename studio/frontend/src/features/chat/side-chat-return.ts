@@ -3,6 +3,7 @@
 
 import { createContext } from "react";
 import { create } from "zustand";
+import { useBrowserStore } from "@/features/browser/store";
 import { useSelectionQuotes } from "./quotes/selection-quotes-store";
 
 export const SideChatOriginContext = createContext<() => string>(() => "");
@@ -24,22 +25,25 @@ export function sendToMainChat(origin: string, text: string): boolean {
   return true;
 }
 
-export const useSideChatInbox = create<{ byChat: Record<string, string[]> }>(() => ({ byChat: {} }));
+export const useSideChatInbox = create<{ byTab: Record<string, string[]> }>(() => ({ byTab: {} }));
 
-export function queueSideChatQuote(chat: string, text: string): void {
+export function askInSideChat(text: string): void {
+  useBrowserStore.getState().openSurface({ surface: "side" });
+  // For the tab just shown: a chat can have several side chats, and each reads its own.
+  const tabId = useBrowserStore.getState().activeTabId;
   const body = text.trim();
-  if (!chat || !body) return;
+  if (!tabId || !body) return;
   useSideChatInbox.setState((state) => ({
-    byChat: { ...state.byChat, [chat]: [...(state.byChat[chat] ?? []), body] },
+    byTab: { ...state.byTab, [tabId]: [...(state.byTab[tabId] ?? []), body] },
   }));
 }
 
-export function takeSideChatQuotes(chat: string): string[] {
-  const waiting = useSideChatInbox.getState().byChat[chat] ?? [];
+export function takeSideChatQuotes(tabId: string): string[] {
+  const waiting = useSideChatInbox.getState().byTab[tabId] ?? [];
   if (waiting.length === 0) return waiting;
   useSideChatInbox.setState((state) => {
-    const { [chat]: _taken, ...byChat } = state.byChat;
-    return { byChat };
+    const { [tabId]: _taken, ...byTab } = state.byTab;
+    return { byTab };
   });
   return waiting;
 }
