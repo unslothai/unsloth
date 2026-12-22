@@ -417,7 +417,7 @@ def run(base_url: str, pw) -> dict:
         p.append("15: the hand-set expansion did not survive a remount")
 
     # --- 16 wrapping into a group inherits hand-opened cards ------------------
-    fresh(page, base_url, True, query="&only=wrap")
+    fresh(page, base_url, True, query = "&only=wrap")
     page.evaluate("() => window.__setWrapCount(1)")
     settle(page)
     click_open(page, "wrap-card-0")
