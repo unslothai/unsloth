@@ -15433,6 +15433,15 @@ class DiffusionBackend:
                         getattr(target, "dtype", None),
                         logger = logger,
                     )
+                    from .diffusion_fp16_attention import install_image as install_fp16_attention
+
+                    install_fp16_attention(
+                        pipe,
+                        target.torch_device,
+                        logger = logger,
+                        explicit_off = speed_mode is not None
+                        and normalize_speed_mode(speed_mode) == SPEED_OFF,
+                    )
                     # After quantization, so int8 weight-only layers keep their storage.
                     from .diffusion_mps_fp16 import install_mps_fp16
 

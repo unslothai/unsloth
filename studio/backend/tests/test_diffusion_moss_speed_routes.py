@@ -176,6 +176,18 @@ def test_moss_races_the_kernel_with_the_switch_unset_on_quantized_weights(card, 
     assert D.install(pipe, _TARGET) == 0 and D.routed_count(pipe) == 0
 
 
+def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, monkeypatch):
+    """A T4 reads the hosted ConvRot file into Studio's own Linear class, which is no ``nn.Linear``."""
+    from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
+
+    _fake_cuda(monkeypatch)
+    dit = _tiny()
+    proj = fused._blocks(dit)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_INT8, act_int8 = True)
+    assert D.quantized_weights(dit)
+    assert D.install(_Pipe(dit), _TARGET, speed_unset_only = True) == 5
+
+
 def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     _fake_cuda(monkeypatch)
     pipe = _Pipe(_tiny())
