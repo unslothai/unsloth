@@ -6987,14 +6987,12 @@ def _live_base_config_dir(model):
 
 
 def _with_mtp_layer_count(base, temp_dir):
-    """`(base, temp_dir)` for the converter's --base, with an MTP layer count in the config. llama.cpp's Qwen converters
-    assert one, which Qwen3-Next and merged or GGUF-read configs lack; an adapter has no MTP tensors."""
+    """Return (base, temp_dir) for --base with a placeholder MTP layer count on Qwen configs: llama.cpp's Qwen converters assert one, and an adapter has no MTP tensors."""
     import json
     import tempfile
 
     with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
-    # The converter lifts text_config over the root.
     text = config.get("text_config")
     text = text if isinstance(text, dict) else config
     if not str(text.get("model_type") or config.get("model_type")).startswith(
@@ -7002,7 +7000,6 @@ def _with_mtp_layer_count(base, temp_dir):
     ) or {**config, **text}.get("mtp_num_hidden_layers"):
         return base, temp_dir
     text["mtp_num_hidden_layers"] = 1
-    # Never edit the user's checkpoint folder.
     temp_dir = temp_dir or tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(temp_dir, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False)

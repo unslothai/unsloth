@@ -284,7 +284,6 @@ def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
     ids = ("qwen3_next", "qwen3_5_moe"),
 )
 def test_a_qwen_config_without_an_mtp_layer_count_gets_one(tmp_path, source, config):
-    # convert_lora_to_gguf.py stopped with a bare AssertionError on these bases.
     import json
 
     folder = tmp_path / "base"
@@ -301,7 +300,6 @@ def test_a_qwen_config_without_an_mtp_layer_count_gets_one(tmp_path, source, con
         _GgufPeft(json.loads(original), config["architectures"][0]), None, str(tmp_path / "out")
     )
     seen = json.loads(pathlib.Path(out).read_text(encoding = "utf-8"))
-    # llama.cpp reads the text_config over the root.
     assert {**seen["config"], **seen["config"].get("text_config", {})}["mtp_num_hidden_layers"] == 1
     assert not os.path.exists(seen["base"])
     assert (folder / "config.json").read_text(encoding = "utf-8") == original
