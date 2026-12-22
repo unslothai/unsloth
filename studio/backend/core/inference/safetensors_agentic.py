@@ -605,6 +605,19 @@ def _spent_prompt_tokens(
     return _dense_message_tokens(conversation) + _dense_message_tokens(tools or [])
 
 
+# Tools whose results the next fit can trade for older ones, as on llama-server.
+_RESULTS_THAT_MAKE_ROOM = frozenset(
+    {
+        "terminal",
+        "python",
+        "edit_file",
+        "web_search",
+        "search_conversation",
+        "search_knowledge_base",
+    }
+)
+
+
 def run_safetensors_tool_loop(
     *,
     single_turn: Callable[[list], Generator[str, None, None]],
@@ -858,6 +871,8 @@ def run_safetensors_tool_loop(
                 conversation, active_tools, _extend_live_branch(conversation)
             )
             conversation = list(fit_result.get("messages") or conversation)
+            # What stands in for dropped results is no message of the conversation.
+            _live_branch_ids.update(map(id, fit_result.get("stand_ins") or ()))
             for gone in reversed(fit_result.get("dropped_images") or ()):
                 del images_sink[gone]
                 caller_images = tuple(i - (i > gone) for i in caller_images if i != gone)
@@ -1920,8 +1935,7 @@ def run_safetensors_tool_loop(
                         ) // (len(pending) + 1)
                         if (
                             reset_preview is not None
-                            and _host is not None
-                            and not pending_args
+                            and _decision.tool_name in _RESULTS_THAT_MAKE_ROOM
                             and not batch_mcp_images
                             and not deferred_noop_msgs
                             and not _forced
@@ -1937,7 +1951,12 @@ def run_safetensors_tool_loop(
                             if after is not None:
                                 kwargs["result_budget_tokens"] = max(
                                     kwargs["result_budget_tokens"],
-                                    tool_result_budget(int(context_length), max_tokens, after),
+                                    tool_result_budget(
+                                        int(context_length),
+                                        max_tokens,
+                                        after + 2 * _dense_tokens(pending_args),
+                                    )
+                                    // (len(pending) + 1),
                                 )
                     if _accepts_output_callback(execute_tool):
                         kwargs["output_callback"] = _output_callback

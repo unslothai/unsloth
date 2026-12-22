@@ -1633,6 +1633,11 @@ class InferenceBackend:
 
             self._resolve_chat_eos(model_name)
             self._load_chat_template_info(model_name)
+            loaded = self.models[model_name]
+            loaded["truncates_past_window"] = _truncates_past_window(loaded["model"])
+            loaded["counts_prompts"] = not (
+                loaded.get("diffusion_lm_profile") or is_deepseek_ocr(loaded["model"])
+            )
 
             self.active_model_name = model_name
             self.loading_models.discard(model_name)
@@ -2173,7 +2178,83 @@ class InferenceBackend:
                 messages = _without_image_parts(messages)
 
         # Text path: messages are already in ChatML format from eval.py.
+        _, formatted_prompt, markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+            continue_final_message = continue_final_message,
+        )
+        reasoning_channel_markers, reasoning_channel_markers_resolved = markers
+        yield from self.generate_stream(
+            formatted_prompt,
+            temperature,
+            top_p,
+            top_k,
+            min_p,
+            max_new_tokens,
+            repetition_penalty,
+            cancel_event = cancel_event,
+            _adapter_state = _adapter_state,
+            presence_penalty = presence_penalty,
+            reasoning_channel_markers = reasoning_channel_markers,
+            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
+            continued = bool(continue_final_message and trailing_assistant_text(messages)),
+            preserve_tool_tokens = bool(tools)
+            if tool_protocol_active is None
+            else tool_protocol_active,
+            add_special_tokens = bos_probe is None,
+            stop = stop,
+            _bos_probe = bos_probe,
+        )
 
+    def count_chat_tokens(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        images: Optional[list] = None,
+        audios: Optional[list] = None,
+        **_unused,
+    ) -> int:
+        """Prompt tokens of a text chat, rendered and tokenized as generation does."""
+        if not (self.models.get(self.active_model_name) or {}).get("counts_prompts"):
+            raise RuntimeError("The loaded model's prompts cannot be counted.")
+        if images or audios:
+            raise RuntimeError("Pictures and audio of this model cannot be counted.")
+        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+        )
+        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
+        return int(inputs["input_ids"].shape[1])
+
+    def _render_text_prompt(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        continue_final_message: bool = False,
+    ) -> tuple:
+        """The tokenizer, the prompt, its reasoning markers with whether they are resolved, and the
+        BOS probe."""
+        model_info = self.models[self.active_model_name]
+        tokenizer = model_info.get("tokenizer") or model_info.get("processor")
+        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         try:
             from utils.datasets import (
                 MODEL_TO_TEMPLATE_MAPPER,
@@ -2288,28 +2369,11 @@ class InferenceBackend:
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
         bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-        add_special_tokens = bos_probe is None
-
-        yield from self.generate_stream(
+        return (
+            tokenizer,
             formatted_prompt,
-            temperature,
-            top_p,
-            top_k,
-            min_p,
-            max_new_tokens,
-            repetition_penalty,
-            cancel_event = cancel_event,
-            _adapter_state = _adapter_state,
-            presence_penalty = presence_penalty,
-            reasoning_channel_markers = reasoning_channel_markers,
-            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
-            continued = bool(continue_final_message and trailing_assistant_text(template_messages)),
-            preserve_tool_tokens = bool(tools)
-            if tool_protocol_active is None
-            else tool_protocol_active,
-            add_special_tokens = add_special_tokens,
-            stop = stop,
-            _bos_probe = bos_probe,
+            (reasoning_channel_markers, reasoning_channel_markers_resolved),
+            bos_probe,
         )
 
     def _generate_deepseek_ocr_response(

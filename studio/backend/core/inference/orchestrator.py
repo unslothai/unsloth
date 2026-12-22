@@ -453,6 +453,17 @@ def _encoded_images(images, to_base64) -> list:
     return [one if isinstance(one, str) else to_base64(one) for one in images or ()]
 
 
+def fits_prompts(model_info: dict, *, tool_loop: bool = False) -> bool:
+    """Whether the loaded model's prompts are fitted to its window. A transformers model reads on
+    past the window it was loaded with unless its forward cuts there, so its chats are only fitted
+    in that case; a tool loop always is, as its results are cut to that window."""
+    if model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")):
+        return True
+    return bool(
+        model_info.get("counts_prompts") and (tool_loop or model_info.get("truncates_past_window"))
+    )
+
+
 def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
@@ -473,6 +484,8 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "max_context_length": model_info.get("max_context_length"),
         "requested_context_length": model_info.get("requested_context_length"),
         "context_length_enforced": model_info.get("context_length_enforced"),
+        "counts_prompts": model_info.get("counts_prompts", False),
+        "truncates_past_window": model_info.get("truncates_past_window", False),
         "context_length_fitted": model_info.get("context_length_fitted"),
         "context_unbounded_when_batched": model_info.get("context_unbounded_when_batched"),
         "mlx_context_budget": model_info.get("mlx_context_budget"),
@@ -3309,13 +3322,18 @@ class InferenceOrchestrator:
         images: Optional[list] = None,
         on_compacting: Optional[Callable[[], None]] = None,
         audios: Optional[list] = None,
+        turn_record = None,
+        recalled_message_ids: Optional[set[int]] = None,
+        recall_limited: bool = False,
     ) -> dict:
-        """Fit one MLX or managed-engine prompt into the served window under the policy GGUF uses.
+        """Fit one prompt of a model `fits_prompts` names into the served window, as GGUF does.
 
         A ``tool_loop`` turn carrying tools may reset the epoch; a plain turn only when a later
         one can search (``recall_reachable``). ``request_branch`` is the client's transcript and
         ``live_branch`` that plus the loop's replies and tool results; both default to the prompt.
         ``on_compacting`` is called once if the fit starts dropping turns, as on GGUF.
+        A tool loop hands over its ``turn_record`` and the ids of what recall has put into the
+        prompt: a reset lets go of those and may recall again, within the record's share.
         Never raises: a failed fit returns the request unchanged.
         """
         unchanged = {
@@ -3329,7 +3347,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")))
+            or not fits_prompts(model_info, tool_loop = tool_loop)
             or context_length <= 1
         ):
             return unchanged
@@ -3342,7 +3360,9 @@ class InferenceOrchestrator:
         try:
             from core.inference.chat_template_helpers import trailing_assistant_resume_kind
             from core.inference.context_window import (
+                estimate_message_tokens,
                 messages_without_unpriced_media,
+                prompt_budget,
                 retrieval_budget,
                 truncate_oldest_messages,
             )
@@ -3467,6 +3487,9 @@ class InferenceOrchestrator:
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
                 recovering_thought = recovering_thought,
+                recalled_message_ids = recalled_message_ids,
+                turn_record = turn_record,
+                estimate_message = estimate_message_tokens,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
                 ),
@@ -3497,23 +3520,37 @@ class InferenceOrchestrator:
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
 
+            released = bool(
+                truncation.get("checkpoint_started")
+                and set(recalled_message_ids or ()).difference(map(id, fitted))
+            )
+            recall_budget = retrieval_budget(
+                context_length,
+                fit_max_tokens,
+                truncation.get("prompt_tokens_after") or 0,
+                reply_returns = calls_tools,
+            )
+            if released or recall_limited:
+                from core.inference.turn_record import token_budget
+
+                # The first reset recalls in full. The same passages again at each later one would
+                # fill the room it made and bring on the next.
+                recall_budget = min(
+                    recall_budget, token_budget(prompt_budget(context_length, fit_max_tokens))
+                )
             recall = _archive_and_recall(
                 fitted,
                 conversation,
                 branch_messages = live_branch or conversation,
                 query_messages = request_branch,
+                turn_record = turn_record,
                 thread_id = thread_id,
                 # A forged tool exchange is only safe when the request advertises the tool.
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
                 # A rescued refusal may evict messages; archive them without recall.
-                recall_done = recall_done or not truncation["fits"],
-                recall_budget_tokens = retrieval_budget(
-                    context_length,
-                    fit_max_tokens,
-                    truncation.get("prompt_tokens_after") or 0,
-                    reply_returns = calls_tools,
-                ),
+                recall_done = (recall_done and not released) or not truncation["fits"],
+                recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
             )
@@ -3531,6 +3568,7 @@ class InferenceOrchestrator:
                 "events": [*recall["events"], {"type": "context_truncated", **truncation}],
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
+                "released": released,
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
                 "dropped_audio": sorted(
@@ -3929,6 +3967,7 @@ class InferenceOrchestrator:
         from core.inference.llama_cpp import _compaction_reporter
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
+        from core.inference.turn_record import TurnRecord
 
         # None lets the backend size an unset limit once it has counted the prompt.
         max_new_tokens = max_tokens if max_tokens and max_tokens > 0 else None
@@ -4045,7 +4084,19 @@ class InferenceOrchestrator:
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
         _sticky_boundary_applied = False
-        _conversation_recall_done = False
+        _conversation_recall_done = _recall_released = False
+        _epoch_recall_ids: set[int] = set()
+        _live: list = initial
+        _current: list = initial
+
+        def _whole_turn() -> list:
+            known = {id(message) for message in _live}
+            return [
+                *_live,
+                *(m for m in _current if id(m) not in known and m.get("role") != "user"),
+            ]
+
+        _turn_record = TurnRecord(_whole_turn)
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
         _loop_cut = False
         # Loop notices are user turns, so the fit stops protecting the question as the newest user turn.
@@ -4057,6 +4108,8 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
+            nonlocal _live, _current, _recall_released
+            _live, _current = live_branch, conversation
             # Pin the newest tool result and its user turn for this fit only, or results fill the window.
             pinned = _rolling_anchor_ids
             for index in range(len(conversation) - 1, -1, -1):
@@ -4088,6 +4141,9 @@ class InferenceOrchestrator:
                 request_branch = _request_branch,
                 live_branch = live_branch,
                 keeps_boundary = _loop_cut,
+                turn_record = _turn_record,
+                recalled_message_ids = _epoch_recall_ids,
+                recall_limited = _recall_released,
                 images = loop_images,
                 on_compacting = _compaction_reporter(perf_callback),
                 audios = loop_audios,
@@ -4100,18 +4156,32 @@ class InferenceOrchestrator:
             # The saved boundary applies once, in the first fit that runs (not resumed or failed).
             if result.get("boundary_applied"):
                 _sticky_boundary_applied = True
+            if result.get("released"):
+                gone = _epoch_recall_ids.difference(map(id, result["messages"]))
+                _epoch_recall_ids.difference_update(gone)
+                _rolling_anchor_ids.difference_update(gone)
+                _conversation_recall_done, _recall_released = False, True
             if result.get("recalled"):
                 _conversation_recall_done = True
                 for message in result.get("anchored") or ():
                     _rolling_anchor_ids.add(id(message))
+                    # Inline recall rewrites the user's own turn, which no reset may drop.
+                    if message.get("role") != "user":
+                        _epoch_recall_ids.add(id(message))
+            result["stand_ins"] = [m for m in result["messages"] if _turn_record.owns(m)]
             return result
 
         def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
+            nonlocal _current
             from core.inference.checkpoint import fit_checkpoint_context
-            from core.inference.context_window import messages_without_unpriced_media
+            from core.inference.context_window import (
+                estimate_message_tokens,
+                messages_without_unpriced_media,
+            )
             from core.inference.llama_cpp import (
                 _archive_is_degraded,
                 _can_reset_epoch,
+                _fit_without_reset,
                 _memory_tool_withheld,
                 _request_uses_checkpoint,
             )
@@ -4123,42 +4193,58 @@ class InferenceOrchestrator:
             if (
                 len(markers) != len(pictures)
                 or messages_without_unpriced_media(conversation) is not conversation
-                or not _request_uses_checkpoint(context_policy)
-                or not _can_reset_epoch(
-                    thread_id,
-                    True,
-                    tools_withheld = _memory_tool_withheld(thread_id, active_tools),
-                )
             ):
                 return None
+            _current = conversation
 
             def _shown(fitted):
                 kept = {id(part) for part in image_marker_parts(fitted)}
                 return [picture for picture, marker in zip(pictures, markers) if id(marker) in kept]
 
+            limits = dict(
+                context_length = int(_model_info.get("context_length") or 0),
+                max_tokens = max_new_tokens,
+                count_tokens = lambda fitted: self.count_chat_tokens(
+                    fitted,
+                    "",
+                    images = _shown(fitted),
+                    tools = active_tools,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                )[0],
+                protected_message_ids = _rolling_anchor_ids,
+                headroom_ratio = compaction_headroom_ratio,
+                estimate_message = estimate_message_tokens,
+            )
             try:
+                if not _request_uses_checkpoint(context_policy) or not _can_reset_epoch(
+                    thread_id,
+                    True,
+                    tools_withheld = _memory_tool_withheld(thread_id, active_tools),
+                ):
+                    # Nothing here may reset, so the next fit drops the oldest results.
+                    fitted = _fit_without_reset(
+                        conversation,
+                        _turn_record.preview(),
+                        source = _request_branch,
+                        force = True,
+                        **limits,
+                    )
+                    return (fitted[1] or {}).get("prompt_tokens_after") if fitted else None
                 _, preview = fit_checkpoint_context(
                     conversation,
-                    context_length = int(_model_info.get("context_length") or 0),
-                    max_tokens = max_new_tokens,
-                    count_tokens = lambda fitted: self.count_chat_tokens(
-                        fitted,
-                        "",
-                        images = _shown(fitted),
-                        tools = active_tools,
-                        enable_thinking = enable_thinking,
-                        reasoning_effort = reasoning_effort,
-                        preserve_thinking = preserve_thinking,
-                    )[0],
-                    protected_message_ids = _rolling_anchor_ids,
+                    **limits,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record.preview(),
+                    checkpoint_source = _request_branch,
                     can_reset = lambda: not _archive_is_degraded(),
                     searchable = "search_conversation"
                     in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
-                    headroom_ratio = compaction_headroom_ratio,
                     force_reset = True,
                 )
             except Exception:
-                logger.debug("Web result checkpoint preview failed", exc_info = True)
+                logger.debug("Tool result checkpoint preview failed", exc_info = True)
                 return None
             if preview and preview.get("checkpoint_started"):
                 return preview["prompt_tokens_after"]
@@ -4209,9 +4295,9 @@ class InferenceOrchestrator:
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
-            # Only the MLX fit resets, so only there can a page take the room it frees.
+            # Only a fit that drops old results gives a new one their room.
             reset_preview = _reset_preview
-            if context_overflow == "truncate_oldest" and _model_info.get("is_mlx")
+            if context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
             else None,
         )
 
