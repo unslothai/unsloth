@@ -89,7 +89,6 @@ test("a small file longer than 30 minutes is refused before it is sent", () =>
     await assert.rejects(adapter.add({ file: audio(10 * 1024 * 1024) }), /longer than 30 minutes/);
     assert.ok(toasts[0].options.action);
     await assert.rejects(adapter.add({ file: audio(1_500_000) }), /longer than 30 minutes/);
-    // The refused clip no longer counts toward the message's shared limit.
     const next = await withShort(() => adapter.add({ file: audio(24 * 1024 * 1024) }));
     assert.equal(next.name, "meeting.mp3");
     release();

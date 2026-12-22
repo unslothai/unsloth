@@ -6,7 +6,6 @@ export interface RecordingProgress {
   minutesLeft: number | null;
 }
 
-/** Share done and time left, from the audio seconds an engine reports; null when it reports none. */
 export function recordingProgress(
   update: { processed_seconds?: number; duration?: number },
   elapsedMs: number,
@@ -30,7 +29,6 @@ export function transcriptFileName(recordingName: string): string {
 type OpenRecording = (file: File) => void;
 let openRecording: OpenRecording | null = null;
 
-/** The open composer registers here so the attachment adapter can hand it a refused recording. */
 export function setRecordingTranscriptTarget(open: OpenRecording): () => void {
   openRecording = open;
   return () => {

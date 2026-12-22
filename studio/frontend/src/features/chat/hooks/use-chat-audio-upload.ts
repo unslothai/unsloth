@@ -59,7 +59,6 @@ export interface UseChatAudioUploadOptions {
   readDraft: () => string;
   writeDraft: (value: string) => void;
   focusDraft?: () => void;
-  /** Takes the transcript of a recording opened with openRecording, as a text file. */
   attachTranscript?: (file: File) => Promise<unknown>;
 }
 
@@ -129,7 +128,7 @@ export function useChatAudioUpload({
   const writeDraftRef = useRef(writeDraft);
   const focusDraftRef = useRef(focusDraft);
   const attachTranscriptRef = useRef(attachTranscript);
-  // A long recording outlives a page change and a sent message; a dictation does not.
+  // A long recording survives `disabled` and a sent message; a dictation does not.
   const recordingRunRef = useRef(false);
 
   const invalidateRefs = useCallback(() => {

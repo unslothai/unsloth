@@ -31167,7 +31167,6 @@ def _refuse_long_source(
 
 
 async def _transcribe_parts(path: Path, transcribe, on_progress) -> dict:
-    """Transcribe a long prepared WAV piece by piece, reporting the share of the audio done."""
     from core.inference import audio_metrics, stt_parts
 
     duration = await asyncio.to_thread(audio_metrics.wav_seconds, path)

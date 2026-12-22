@@ -360,7 +360,6 @@ def test_another_engine_transcribes_a_long_source_in_parts_with_progress(
 ):
     from core.inference import stt_parts, transcript_stream
 
-    # A second between updates: the stream drops ones closer than 0.25 s.
     clock = types.SimpleNamespace(monotonic = itertools.count(1).__next__)
     monkeypatch.setattr(transcript_stream, "time", clock)
     monkeypatch.setattr(stt_parts.wav_parts, "__defaults__", (4,))

@@ -10,7 +10,6 @@ import { toTxt } from "./transcript-export";
 import { detailsFrom } from "./transcript-model";
 import type { TranscriptProgress } from "./transcript-stream";
 
-/** Transcribes a file of any length the server takes, naming speakers when the model can. */
 export async function transcribeRecording(
   file: File,
   options: {

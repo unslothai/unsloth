@@ -32,7 +32,6 @@ export function newAttachmentId(): string {
 
 const AUDIO_ADD_TOAST_ID = "audio-attachment-limit";
 
-/** Says why the model cannot hear this file and offers its transcript instead. */
 function refuseWithTranscript(reason: string, file: File): never {
   const open = recordingTranscriptTarget();
   toast.error(reason, {
