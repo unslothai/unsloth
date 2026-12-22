@@ -91,8 +91,13 @@ PROFILES = {
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
-    # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
+    # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
+    "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
+    "pin_oi_lib_loop_off": {
+        "pin_oi_lib": True,
+        "env": {"UNSLOTH_INKLING_CACHE_REFILL_GUARD": "off"},
+    },
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -188,18 +193,18 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
-    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
-    "hip_cpu_miss_lib_nofix": {
+    "hip_cpu_miss_lib_on_nofix": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": "nofix",
         "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    "hip_cpu_miss_lib_off": {
+    "hip_cpu_miss_lib_on": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": True,
         "rocm_torch": "gfx1201",
-        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
@@ -506,18 +511,31 @@ def cells(full = None):
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
-    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_on_nofix", "hip_cpu_miss_lib_on"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_loop_fix", "pin_oi_lib_loop_off"):
+        add("cuda-linux", "inkling2_mini_iq2xxs", 8, 4, 32, profile)
+    for group, vram in (("cuda-win", 8), ("rocm-linux", 8), ("cuda-linux", 24)):
+        add(group, "inkling2_mini_iq2xxs", vram, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 32, "pin_oi_lib")
     add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")
-    for vram, profile in ((12, "pin_oi_lib_ot"), (12, "pin_oi_lib"), (24, "pin_oi_lib")):
+    for vram, profile in (
+        (12, "pin_oi_lib_ot"),
+        (12, "pin_oi_lib"),
+        (16, "pin_oi_lib"),
+        (24, "pin_oi_lib"),
+    ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -755,6 +773,10 @@ def _parse_header(path):
     return mod._parse(buf, tensors = True)
 
 
+# (block, bytes) of ggml types a released gguf package may not know yet: Q2_0.
+_NEW_QUANT_SIZES = {42: (64, 18)}
+
+
 def model_facts(models_dir, key):
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
@@ -771,7 +793,9 @@ def model_facts(models_dir, key):
             if ".ssm." in k or k.endswith(".full_attention_interval"):
                 recurrent = True
         for name, dims, ttype in tensors:
-            block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            block, size = (
+                _NEW_QUANT_SIZES.get(ttype) or GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            )
             n = 1
             for d in dims:
                 n *= d
@@ -1798,6 +1822,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if prof.get("pin_oi_no_markers")
                 else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
             )
+            if prof.get("pin_oi_loop_fix"):
+                _oi_marks |= {m for row in L._PIN_OPT_INS for m in getattr(row, "absent", ())}
             L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
@@ -1823,6 +1849,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             }
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no
+    # drafter reserve to --fit-target.
+    if os.environ.get("LAUNCH_PLAN_FIT_LADDER") == "1":
+        _ladder_real = L._fitter_has_marker
+        L._fitter_has_marker = lambda b, m: m == L._FIT_LADDER_MARKERS or _ladder_real(b, m)
     # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
     if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
         _flip_real, _flip_calls = B._preempt_ram_for_launch, []
@@ -1876,8 +1907,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._amd_host_link_gbps = lambda *a, **k: 15.76
-        L._moe_cpu_miss_physical_cores = lambda: 6
+        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = (
@@ -2063,6 +2093,7 @@ _HARNESS_ENV = (
     "LAUNCH_PLAN_TEXTONLY_RETRY",
     "LAUNCH_PLAN_KVRES_STUB",
     "LAUNCH_PLAN_PREEMPT_FLIP",
+    "LAUNCH_PLAN_FIT_LADDER",
     "LAUNCH_PLAN_LOG_LEVEL",
 )
 

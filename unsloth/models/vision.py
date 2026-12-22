@@ -185,6 +185,27 @@ def _is_bare_feature_extractor(processor):
     return isinstance(processor, FeatureExtractionMixin)
 
 
+def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs):
+    """Left padding is for generate(). A BERT classifier reads the first token and counts positions from the left, so
+    a model that cannot generate keeps the side its tokenizer was published with, in training and in what is saved."""
+    from ..save import _never_generates
+
+    if _is_bare_feature_extractor(tokenizer) or not _never_generates(model):
+        return
+    from .sentence_transformer import _checkpoint_padding_side
+
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    side = _checkpoint_padding_side(text_tokenizer, tokenizer_name, **hub_kwargs)
+    if side in ("left", "right"):
+        tokenizer.padding_side = text_tokenizer.padding_side = side
+        text_tokenizer._unsloth_keep_padding_side = True
+
+
+def _set_padding_side(tokenizer, side):
+    if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
+        tokenizer.padding_side = side
+
+
 def _generation_padding_side(config):
     # BART / Marian encoder positions are absolute, so left padding would shift every real token.
     # Any encoder-decoder (Whisper, SeamlessM4T): left-padded labels put pads before the decoder's target.
@@ -6700,6 +6721,15 @@ class FastBaseModel:
         tokenizer.padding_side = "right" if _is_bare_feature_extractor(tokenizer) else _padding_side
         if hasattr(tokenizer, "tokenizer"):
             tokenizer.tokenizer.padding_side = _padding_side
+        _keep_classifier_padding_side(
+            model,
+            tokenizer,
+            tokenizer_name,
+            subfolder = kwargs.get("subfolder") or "",
+            cache_dir = kwargs.get("cache_dir"),
+            token = token,
+            revision = _tokenizer_revision,
+        )
         # Audio feature extractors must stay right padded: left (a text setting, forwarded by from_pretrained) shifts Whisper mels and desyncs Gemma 4 audio token counts, crashing on transformers < 5.10.
         # Granite Speech names its frontend audio_processor.
         for _audio_attr in ("feature_extractor", "audio_processor"):
@@ -7061,6 +7091,10 @@ class FastBaseModel:
             _moe_detect_target = _remapped_moe_targets
         # Auto regex is built after MXFP4 expert stacking, so it no longer names per-expert Linears.
         _auto_targets = target_modules is None or target_modules == "all-linear"
+        if _auto_targets:
+            # Not the regex: its leaves are the model's Linears, where an attention or router one can be the only
+            # gate_proj / down_proj (MuseSpark, Zaya) and would leave the other expert stack frozen.
+            _moe_detect_target = ["gate_proj", "up_proj", "down_proj"]
 
         # get_peft_regex drops these (no attention/MLP ancestor) and LoRA on them never trains, so redirect before scoping, matching FastLanguageModel.
         target_modules, modules_to_save, _moved = _redirect_embedding_targets(
@@ -7253,13 +7287,17 @@ class FastBaseModel:
                 model,
                 _moe_module_detect,
                 moe_module_targets = _moe_module_targets,
+                module_targets = target_modules if _auto_targets else None,
             )
             # Resolve on the core: wrapper config hides thinker experts; full paths stop PEFT hitting talker
             _core_name = getattr(model, "_unsloth_text_core", None)
             _core = getattr(model, _core_name, None) if isinstance(_core_name, str) else None
             if target_parameters is None and _core is not None:
                 _core_parameters = get_moe_target_parameters(
-                    _core, _moe_module_detect, path_prefix = f"{_core_name}."
+                    _core,
+                    _moe_module_detect,
+                    path_prefix = f"{_core_name}.",
+                    module_targets = target_modules if _auto_targets else None,
                 )
                 if _core_parameters:
                     target_parameters = [
@@ -7641,11 +7679,11 @@ class FastBaseModel:
         while hasattr(m, "model"):
             if hasattr(m, "_saved_temp_tokenizer"):
                 if hasattr(m._saved_temp_tokenizer, "tokenizer"):
-                    m._saved_temp_tokenizer.tokenizer.padding_side = _padding_side
+                    _set_padding_side(m._saved_temp_tokenizer.tokenizer, _padding_side)
             m = m.model
         if hasattr(m, "_saved_temp_tokenizer"):
             if hasattr(m._saved_temp_tokenizer, "tokenizer"):
-                m._saved_temp_tokenizer.tokenizer.padding_side = _padding_side
+                _set_padding_side(m._saved_temp_tokenizer.tokenizer, _padding_side)
         # Prevent Transformers Trainer from auto-wrapping Unsloth LoRA models in DP.
         _mark_unsloth_disable_data_parallel(model, disable = not full_finetuning)
 
@@ -7676,7 +7714,7 @@ class FastBaseModel:
                 "Unsloth: I think you're passing a tokenizer, not the model to for_inference!"
             )
         _tensor_parallel_for_inference(model)
-        restore_fp8_lora_for_inference(model)
+        restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
 
@@ -7688,8 +7726,8 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = _generation_padding_side(
-                    getattr(m, "config", None)
+                _set_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
                 )
             m._flag_for_generation = True
 
@@ -7747,7 +7785,7 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = "right"
+                _set_padding_side(m._saved_temp_tokenizer, "right")
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.
