@@ -3,6 +3,7 @@
 
 // The relative store import keeps this module loadable in node tests, which resolve
 // neither the @/ alias nor a component barrel.
+import { fileReadId } from "../../features/browser/file-read-order.ts";
 import {
   isLatestRefreshToken,
   nextRefreshToken,
@@ -36,10 +37,12 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
     // Same scope a manual Reload derives from the tab's openKey, so the two order together.
     const scope = `sandbox:${sessionId}:${file}`;
     const token = nextRefreshToken(scope);
-    loadSandboxFile(sessionId, file)
+    const request = loadSandboxFile(sessionId, file);
+    const readId = fileReadId(request) ?? token;
+    request
       .then((blob) => {
         if (!isLatestRefreshToken(scope, token)) return;
-        return Promise.all(keys.map((key) => useBrowserStore.getState().refreshFile(key, blob, token)));
+        return Promise.all(keys.map((key) => useBrowserStore.getState().refreshFile(key, blob, readId)));
       })
       .catch((error) => {
         // Gone or unreadable: keep the tab's last good bytes.

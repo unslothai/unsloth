@@ -155,13 +155,12 @@ test("Reload bumps the nonce even when the fetched bytes are unchanged", async (
   assert.equal(await shownText(tabId), "v1");
 });
 
-test("Reload waits for comparison without restarting the old HTML preview", async () => {
-  const key = "html:sandbox:slow-compare:page.html";
+function holdComparison(text: string) {
   let start!: () => void;
   let release!: () => void;
   const started = new Promise<void>((resolve) => { start = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const next = new Blob(["<p>v2</p>"]);
+  const next = new Blob([text]);
   const slice = next.slice.bind(next);
   next.slice = (...args) => {
     const chunk = slice(...args);
@@ -173,6 +172,12 @@ test("Reload waits for comparison without restarting the old HTML preview", asyn
     };
     return chunk;
   };
+  return { next, started, release };
+}
+
+test("Reload waits for comparison without restarting the old HTML preview", async () => {
+  const key = "html:sandbox:slow-compare:page.html";
+  const { next, started, release } = holdComparison("<p>v2</p>");
   const store = useBrowserStore.getState();
   store.openFile({ key, name: "page.html", blob: new Blob(["<p>v1</p>"]), refetch: async () => next });
   const before = tabFor("file:" + key)!;
@@ -996,6 +1001,56 @@ for (const via of ["tool", "reload"]) {
     });
   }
 }
+
+test("an older open sharing the Reload response during comparison still runs unchanged HTML once", async () => {
+  const store = useBrowserStore.getState();
+  const key = "html:sandbox:shared:page.html";
+  const name = "page.html";
+  const read = () => loadSandboxFile("shared", name);
+  const { next, started, release } = holdComparison("<p>v1</p>");
+  store.openFile({ key, name, blob: new Blob(["<p>v1</p>"]), refetch: read });
+  const tab = tabFor("file:" + key)!;
+  const held: ((response: Response) => void)[] = [];
+  globals.__authFetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const earlier = read();
+  const reload = store.reload(tab.id);
+  const response = new Response();
+  response.blob = async () => next;
+  held[1](response);
+  await started;
+  try {
+    held[0](new Response("older"));
+    const blob = await earlier;
+    assert.equal(blob, next);
+    store.openFile({ key, name, blob, refetch: read });
+  } finally {
+    release();
+  }
+  assert.equal(await reload, true);
+  await flush();
+  assert.equal(tabFor("file:" + key)?.reloadKey, tab.reloadKey + 1);
+  assert.equal(await shownText(tab.id), "<p>v1</p>");
+});
+
+test("a later open that supplies the Reload response does not run its new preview twice", async () => {
+  const store = useBrowserStore.getState();
+  const key = "html:sandbox:newer:page.html";
+  const name = "page.html";
+  const read = () => loadSandboxFile("newer", name);
+  store.openFile({ key, name, blob: new Blob(["v1"]), refetch: read });
+  const tab = tabFor("file:" + key)!;
+  const held: ((response: Response) => void)[] = [];
+  globals.__authFetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const reload = store.reload(tab.id);
+  const later = read();
+  held[1](new Response("v2"));
+  store.openFile({ key, name, blob: await later, refetch: read });
+  await flush();
+  held[0](new Response("v1"));
+  assert.equal(await reload, false);
+  assert.equal(tabFor("file:" + key)?.reloadKey, tab.reloadKey);
+  assert.equal(await shownText(tab.id), "v2");
+});
 
 test("a later read of identical bytes still supersedes a delayed re-click", async () => {
   const key = "sandbox:equal:log.md";

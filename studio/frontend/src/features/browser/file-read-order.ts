@@ -4,7 +4,7 @@
 // A link, tool refresh and Reload can all read the same file concurrently.
 // Keep the issue order on the returned blob, including reads shared by HTML cards.
 let sequence = 0;
-const reads = new WeakMap<Blob, number>();
+const reads = new WeakMap<Blob | Promise<Blob>, number>();
 
 export function nextFileReadId(): number {
   return ++sequence;
@@ -16,8 +16,16 @@ export function nextFileReadId(): number {
 type PendingReads = { count: number; latest?: { id: number; blob: Blob } };
 const pending = new Map<string, PendingReads>();
 
-export async function readFileBlob(fetchBlob: () => Promise<Blob>, path?: string): Promise<Blob> {
+export function readFileBlob(fetchBlob: () => Promise<Blob>, path?: string): Promise<Blob> {
   const id = nextFileReadId();
+  const request = readInOrder(id, fetchBlob, path);
+  // An older open may borrow a newer response. A refresh keeps its own place
+  // in the queue even when its result is shared with another request.
+  reads.set(request, id);
+  return request;
+}
+
+async function readInOrder(id: number, fetchBlob: () => Promise<Blob>, path?: string): Promise<Blob> {
   const group: PendingReads = (path && pending.get(path)) || { count: 0 };
   if (path) pending.set(path, group);
   group.count++;
@@ -33,6 +41,6 @@ export async function readFileBlob(fetchBlob: () => Promise<Blob>, path?: string
   }
 }
 
-export function fileReadId(blob: Blob): number | undefined {
-  return reads.get(blob);
+export function fileReadId(read: Blob | Promise<Blob>): number | undefined {
+  return reads.get(read);
 }

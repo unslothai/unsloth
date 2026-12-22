@@ -1071,12 +1071,14 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const siblingKey = siblingFileOpenKey(sourceKey);
         const keys = siblingKey ? [sourceKey, siblingKey] : [sourceKey];
         try {
-          const blob = await refetch();
+          const request = refetch();
+          const readId = fileReadId(request) ?? token;
+          const blob = await request;
           if (!isLatestRefreshToken(scope, token)) return false;
           // A navigation or edit in the pressed tab must not prevent its sibling from updating.
-          await Promise.all(keys.map((key) => get().refreshFile(key, blob, token, true)));
+          await Promise.all(keys.map((key) => get().refreshFile(key, blob, readId, true)));
           const current = get().tabs.find((candidate) => candidate.id === tabId);
-          if (current?.openKey !== sourceKey || lastFileRead.get(tabId) !== token) return false;
+          if (current?.openKey !== sourceKey || lastFileRead.get(tabId) !== readId) return false;
           pageCache.delete(shown);
           return true;
         } catch (error) {
