@@ -15,8 +15,11 @@ the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only t
 reads it where its own row picks W8A8 on the compiled tier (FLUX.3 Klein, Z-Image, Qwen-Image-2.1 / Turbo;
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0`` keeps Qwen-Image-2.1 on the at-load build); weight-only families keep the
 dense shards. Only the target card's measured archs take the route
-(``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
+(``ROCM_IMAGE_HOSTED_INT8_ARCHS`` gfx1151, plus ``ROCM_QWEN21_DISCRETE_ARCHS`` gfx1200 / gfx1201 for
+Qwen-Image-2.1 / Turbo, whose runtime build there is already W8A8 ConvRot g256;
+``UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8=0`` keeps Qwen-Image-2.1 on gfx1151 only): other RDNA3 / RDNA4 cards keep
+the at-load build. Kill switch ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old
+path. Torch-free at import."""
 
 from __future__ import annotations
 
@@ -26,9 +29,14 @@ from typing import Any, Optional
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
 # ``0`` keeps arch-free rdna_auto_w8a8 families (Qwen-Image-2.1 / Turbo) on the dense at-load AUTO build.
 ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
+# ``0`` keeps Qwen-Image-2.1 / Turbo on gfx1151 only (RDNA4 cards quantise dense shards at load).
+ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8"
 
-# Hosted W8A8 measured only on gfx1151; other gfx11xx/gfx12xx cards keep the at-load build.
+# Shared hosted W8A8 base arch (gfx1151); MiniMax-H3 video and FLUX.3 / Z-Image / Krea-2 read this directly.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
+# RDNA4 cards (RX 9060 XT, R9700) where Qwen-Image-2.1 / Turbo already builds and runs resident W8A8 ConvRot g256.
+ROCM_QWEN21_DISCRETE_ARCHS = frozenset({"gfx1200", "gfx1201"})
+_QWEN21_FAMILY_NAME = "qwen-image-2.1"
 
 
 def rocm_image_hosted_int8_enabled() -> bool:
@@ -41,16 +49,30 @@ def rocm_image_hosted_int8_auto_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def _target_arch_measured(target: Any) -> bool:
+def rocm_qwen21_discrete_hosted_int8_enabled() -> bool:
+    raw = (os.environ.get(ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_hosted_int8_archs_for(family_name: Optional[str] = None) -> frozenset[str]:
+    """Measured gfx archs that may read ``family_name``'s hosted INT8-ConvRot DiT."""
+    if (
+        str(family_name or "").strip().lower() == _QWEN21_FAMILY_NAME
+        and rocm_qwen21_discrete_hosted_int8_enabled()
+    ):
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS | ROCM_QWEN21_DISCRETE_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+
+def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
     """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return (
-            _device_gfx_arch(torch, getattr(target, "ordinal", None))
-            in ROCM_IMAGE_HOSTED_INT8_ARCHS
-        )
+        return _device_gfx_arch(
+            torch, getattr(target, "ordinal", None)
+        ) in rocm_hosted_int8_archs_for(family_name)
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the dense shards
         return False
 
@@ -169,7 +191,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
             compiled = rdna_explicit_int8_reason(target, name) is not None
         if not compiled and eager is None:
             return None
-        if not _target_arch_measured(target):
+        if not _target_arch_measured(target, name):
             return None
         if not compiled:
             return eager
