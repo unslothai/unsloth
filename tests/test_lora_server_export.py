@@ -102,7 +102,7 @@ def _trained(model, family):
             out[name] = delta
             continue
         if family == "gpt_oss":
-            delta = delta.transpose(1, 2)  # its experts are stored as in x out
+            delta = delta.transpose(1, 2)
         parts = {"down": delta}
         if parameter == "gate_up_proj":
             parts = dict(
@@ -153,7 +153,7 @@ def test_every_expert_gets_its_own_lora(family, setup, tmp_path, capsys):
 
     old = [k for k in main if re.search(r"\.experts\.(base_layer\.)?lora_", k)]
     assert bool(old) == vllm_stacked
-    if vllm_stacked:  # vLLM: experts x rank x in, and out x rank x experts
+    if vllm_stacked:
         experts = {}
         for prefix in {k.split(".lora_")[0] for k in old}:
             A, B = main.pop(f"{prefix}.lora_A.weight"), main.pop(f"{prefix}.lora_B.weight")
@@ -190,7 +190,7 @@ def test_every_expert_gets_its_own_lora(family, setup, tmp_path, capsys):
     for name, delta in trained.items():
         torch.testing.assert_close(served[name], delta, msg = name)
 
-    # SGLang: a list, read by each name's last part; gate_proj and up_proj are one layer there
+    # SGLang: a list read by last name part; gate_proj and up_proj are one layer.
     listed = {name.rsplit(".", 1)[-1] for name in config["target_modules"]}
     assert (
         isinstance(config["target_modules"], list) and {"q_proj", "v_proj", "down_proj"} <= listed
@@ -291,7 +291,7 @@ def test_counts_as_an_adapter_save():
 
 
 @pytest.mark.parametrize("rslora", [False, True])
-@pytest.mark.parametrize("snapshot", ["olora", "lora_ga"])  # LoRA-GA also converts the normal save
+@pytest.mark.parametrize("snapshot", ["olora", "lora_ga"])
 def test_rewritten_base_is_saved_for_the_original_one(snapshot, rslora, tmp_path):
     from unsloth.models._utils import snapshot_residual_lora_init
 

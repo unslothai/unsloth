@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""MoE expert LoRA as one LoRA per expert (experts.<i>.gate_proj): the layout stock vLLM and SGLang read."""
-
 import json
 import os
 import re
@@ -120,7 +118,6 @@ def warn_expert_lora_servers(model):
 
 
 def _expert_factors(wrapper, adapter, A, B, family):
-    """lora_A as experts x rank x in, lora_B as experts x out x rank."""
     from unsloth_zoo.temporary_patches.moe_utils import moe_lora_b_layout_for_wrapper
 
     experts = int(wrapper.num_experts)
@@ -131,8 +128,7 @@ def _expert_factors(wrapper, adapter, A, B, family):
         B = B.reshape(B.shape[0], -1, experts).permute(2, 0, 1)
     else:
         B = B.reshape(B.shape[0], experts, -1).permute(1, 0, 2)
-    # PEFT 0.18 / 0.19 / 0.20 disagree on which axis of a stack is the input. gpt-oss alone stores in x out, so a swap
-    # there, or none elsewhere, leaves lora_A on the output side.
+    # PEFT 0.18-0.20 disagree on a stack's input axis; gpt-oss alone stores in x out, so its swap check is inverted.
     if bool(getattr(wrapper, "_did_swap_in_out_features", False)) == (family == "gpt_oss"):
         A, B = B.transpose(1, 2), A.transpose(1, 2)
     return A, B
@@ -170,7 +166,7 @@ def _convert(
             f"Unsloth: save_method = 'lora_server' was not checked for LoRA on the experts of {family}. Use "
             "save_method = 'merged_16bit' and serve the merged model."
         )
-    # SGLang takes one r and lora_alpha, no patterns or rsLoRA: pad to the largest rank, fold scaling into lora_B.
+    # SGLang takes one r and lora_alpha, no patterns or rsLoRA: pad to the max rank, fold the scale into lora_B.
     served = {}
     for name, module in modules.items():
         r, scale = module.r[adapter], float(module.scaling[adapter])
@@ -207,7 +203,7 @@ def _convert(
         if family in _VLLM_STACKED:
             main[keys[0]] = A.reshape(-1, A.shape[-1])
             main[keys[1]] = B.permute(1, 2, 0).reshape(B.shape[1], -1)
-            # SGLang reads only the last part of each name; PEFT still loads these extra names.
+            # SGLang reads only each name's last part; PEFT still loads these extra names.
             leaves.add(
                 "gate_up_proj" if module.parameter_name == "gate_up_proj" else "experts.down_proj"
             )
@@ -222,7 +218,7 @@ def _convert(
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_A.weight"] = a[i]
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_B.weight"] = b[i]
     main.update(tensors)
-    # SGLang renames w1 / w3 / w2 first and refuses them in target_modules; vLLM does not read it
+    # SGLang refuses w1 / w3 / w2 in target_modules, so rename them.
     renamed = {"w1": "gate_proj", "w3": "up_proj", "w2": "down_proj"}
     leaves = {renamed.get(leaf, leaf) for leaf in leaves}
 
