@@ -808,13 +808,12 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     elif (
         name.startswith("yuv")
         and not name.startswith("yuvj")
-        and frame.color_range == 2  # AVCOL_RANGE_JPEG
-        and frame.colorspace
-        in (2, 5, 6, 7, 9, 10)  # unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
+        and frame.color_range == 2
+        # unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
+        and frame.colorspace in (2, 5, 6, 7, 9, 10)
         and os.environ.get("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", "1") != "0"
     ):
-        # PyAV 15.1 reads plain YUV as limited range whatever its tag. Naming the source range alone makes it set up
-        # swscale, with the tagged matrix.
+        # PyAV 15.1 reads plain YUV as limited whatever its tag; naming only the source range uses the tagged matrix.
         color = dict(src_color_range = "JPEG")
     if name in _H3_RGB24_FORMATS:
         image = frame.to_image(**color)

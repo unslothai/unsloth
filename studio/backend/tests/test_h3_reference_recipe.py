@@ -333,7 +333,6 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
 
 
 def _flat_yuv_clip(path, codec, options, fmt, matrix, color_range, codes, width):
-    """48 lossless frames: ``codes[0]`` (8-bit Y, Cb, Cr) for the first second, then ``codes[1]``."""
     scale = 4 if "10" in fmt else 1
     with av.open(str(path), "w") as out:
         stream = out.add_stream(codec, rate = 24, options = options)
@@ -369,7 +368,6 @@ _H264_10BIT = ("mp4", "libx264", {"qp": "0"}, "yuv420p10le")
     ],
 )
 def test_h3_reference_video_full_range(tmp_path, monkeypatch, clip, matrix, luma_weights, width):
-    """Full-range YUV outside BT.709 keeps its shadows, highlights and tagged matrix."""
     monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", raising = False)
     suffix, codec, options, fmt = clip
     path = tmp_path / f"full.{suffix}"
@@ -389,7 +387,6 @@ def test_h3_reference_video_full_range(tmp_path, monkeypatch, clip, matrix, luma
 
 @pytest.mark.parametrize("matrix,color_range", [(6, 1), (6, 0), (2, 1), (9, 1), (1, 1), (1, 2)])
 def test_h3_reference_video_full_range_leaves_other_clips(monkeypatch, matrix, color_range):
-    """Limited-range, untagged and BT.709 frames convert as with the switch off."""
     frame = av.VideoFrame(160, 96, "yuv420p")
     frame.colorspace, frame.color_range = matrix, color_range
     for plane, code in zip(frame.planes, (90, 110, 170)):
