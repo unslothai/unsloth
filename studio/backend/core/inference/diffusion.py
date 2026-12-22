@@ -5564,7 +5564,7 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
             warm = bool(getattr(getattr(state, "compile_cache_ctx", None), "hit", False))
             if bg.beside:
                 return None  # this render and the compile run together; it runs eager until the compile is done
-            if bg.starved(warm) and _run_bg_compile_beside(bg, pipe, resident):
+            if bg.starved(warm, beside = True) and _run_bg_compile_beside(bg, pipe, resident):
                 return None
             if bg.starved(warm):
                 logger.info(

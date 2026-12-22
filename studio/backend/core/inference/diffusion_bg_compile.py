@@ -303,6 +303,8 @@ STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
 _STARVED_S = 60.0
 _STARVED_WARM_S = 25.0
 _STARVED_BLOCKS_S = 1000.0
+# Beside the renders it only slows them for a while (4.4 s in all, then each image takes 21% less), so it starts sooner.
+_STARVED_BESIDE_S = 20.0
 
 
 BESIDE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_BESIDE"
@@ -331,15 +333,22 @@ def beside_fits(device: Any) -> bool:
         return False
 
 
-def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
-    """STARVED_ENV (0 or less: never wait), else the limit for this kind of compile."""
+def starved_limit_seconds(
+    per_block: bool = False,
+    warm: bool = False,
+    beside: bool = False,
+) -> float:
+    """STARVED_ENV (0 or less: never), else the limit for this kind of compile; ``beside``: it would not wait."""
     raw = (os.environ.get(STARVED_ENV) or "").strip()
     try:
         value = float(raw) if raw else None
     except ValueError:
         value = None
     if value is None or value != value:
-        return _STARVED_BLOCKS_S if per_block else _STARVED_WARM_S if warm else _STARVED_S
+        if per_block:
+            return _STARVED_BLOCKS_S
+        limit = _STARVED_WARM_S if warm else _STARVED_S
+        return min(limit, _STARVED_BESIDE_S) if beside else limit
     return value if value > 0 else float("inf")
 
 
@@ -1499,9 +1508,13 @@ class BackgroundCompile:
                     self._parked = False
             self._cv.notify_all()
 
-    def starved(self, warm: bool = False) -> bool:
+    def starved(
+        self,
+        warm: bool = False,
+        beside: bool = False,
+    ) -> bool:
         """Back-to-back renders have already run eager for longer than finishing this compile is worth."""
-        return self.idle and self.held_s >= starved_limit_seconds(self.yields(), warm)
+        return self.idle and self.held_s >= starved_limit_seconds(self.yields(), warm, beside)
 
     def finish(self, cancel: Any = None) -> float:
         """Skip the idle grace and wait for the compile; returns the seconds waited."""

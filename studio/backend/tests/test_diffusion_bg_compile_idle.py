@@ -385,7 +385,11 @@ class _FakeBg:
     def compiling(self):
         return True
 
-    def starved(self, warm = False):
+    def starved(
+        self,
+        warm = False,
+        beside = False,
+    ):
         return False
 
     def yields(self):
@@ -548,6 +552,9 @@ def test_starved_limits(monkeypatch):
     assert not whole.yields() and blocks.yields()
     whole.held_s = blocks.held_s = 30.0
     assert whole.starved(warm = True) and not whole.starved() and not blocks.starved(warm = True)
+    assert whole.starved(beside = True) and not blocks.starved(beside = True)
+    whole.held_s = 15.0
+    assert not whole.starved(beside = True)
     whole.held_s = blocks.held_s = 100.0
     assert whole.starved() and not blocks.starved()
     monkeypatch.setenv(bg.STARVED_ENV, "junk")
