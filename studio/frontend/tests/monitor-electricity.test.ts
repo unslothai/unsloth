@@ -652,3 +652,135 @@ test("a pending group survives a day checkpoint, a reload and deletion of the op
   restored.checkpoint(archived);
   assert.equal(energyStore(storage).read().history.days[day(mid)].sum.tokens,30);
 });
+
+test("CPU energy uses actual request boundaries, not polling fractions", () => {
+  const h=book(), plan={...initial,mode:"cpu" as const, rates:["10"]};
+  const stamps=[0,2000,6000];
+  const points=stamps.map((ms,i)=>({...sample(t+3000*i),cpuStamp:t+ms,cpuAge:3000*i-ms}));
+  const request=(at:number)=>({id:String(at),start:t+at,end:t+at+2000,tokens:50,done:true});
+  record(h,plan,points[0],points[1],"s",[request(500)]);
+  record(h,plan,points[1],points[2],"s",[request(3500)]);
+  assert.ok(Math.abs(h.generation.cpu-200/3600000)<1e-12);
+  const sum=total(h,"Today","s",t);
+  assert.equal(sum.tokens,100);
+  assert.equal(sum.pricedTokens,100);
+  assert.ok(Math.abs(sum.genCost-4000/3600000)<1e-12);
+  assert.ok(Math.abs(sum.kwh-600/3600000)<1e-12);
+});
+
+test("a late package sample cannot move energy across a tariff change",()=>{
+  const h=book();
+  const plan={...initial,mode:"cpu" as const,rates:["0","10"],
+    slots:[{start:"00:00",zone:0},{start:"07:00",zone:1}]};
+  const first={...sample(t-3000),cpuStamp:t-3000};
+  const late={...sample(t),cpuStamp:t-1000,cpuAge:1000};
+  const last={...sample(t+3000),cpuStamp:t+3000};
+  record(h,plan,first,late,"s",[]);
+  record(h,plan,late,last,"s",[]);
+  const s=total(h,"Today","s",t);
+  assert.ok(Math.abs(s.cost-3000/3600000)<1e-12);
+  assert.equal(s.seconds,6);
+});
+
+test("a fast response after a slow one retains the clipped sensor tail",()=>{
+  const h=book();
+  const rows=[0,3000,6000,9000].map((ms,i)=>({...sample(t+ms+(i?200:1000)),cpuStamp:t+ms,cpuAge:0}));
+  for(let i=1;i<rows.length;i++)record(h,p,rows[i-1],rows[i],"s",[]);
+  const s=total(h,"Today","s",t);
+  assert.equal(s.missing,0);
+  assert.ok(Math.abs(s.cpu-820/3600000)<1e-12);
+  assert.ok(Math.abs(s.gpu-1640/3600000)<1e-12);
+});
+
+test("deleting an opening day excludes only its spanning group after reload",()=>{
+  const {storage}=fixture(),db=energyStore(storage);
+  const mid=new Date(2026,1,1).getTime(), start=mid-3000;
+  const d=db.checkpoint({...db.read(),plan:p});
+  record(d.history,p,sample(start),sample(mid+3000),"s",[
+    {id:"a",start:start+10,end:mid-200,tokens:20,done:true},
+    {id:"b",start:start+600,end:mid+1300,tokens:30,done:true},
+    {id:"c",start:mid+1500,end:mid+2500,tokens:10,done:true},
+  ]);
+  db.append(d,start);
+  const next=energyStore(storage).read();
+  erase(next.history,day(start),day(start));
+  db.checkpoint(next);
+  const h=energyStore(storage).read().history;
+  for(const period of ["Today","Session","All time"]){
+    const s=total(h,period,"s",mid+3000);
+    assert.equal(s.tokens,40);
+    assert.equal(s.pricedTokens,10);
+    assert.equal(s.genSeconds,1);
+    assert.ok(Math.abs(s.genCost-600/3600000)<1e-12);
+  }
+  assert.equal(h.generation.tokens,10);
+});
+
+test("upgrade includes the open v1 day and isolates later writes by an older tab",()=>{
+  const {storage,m}=fixture(),v1="studio.electricity.v1";
+  const history=book();
+  const d={history,plan:p,revision:7};
+  m.set(v1,JSON.stringify(d));
+  record(history,p,sample(t),sample(t+3000),"s",[]);
+  m.set(v1+".current",JSON.stringify({revision:7,history}));
+  const db=energyStore(storage), next=db.read();
+  assert.equal(next.history.last,t+3000);
+  assert.equal(next.revision,7);
+  db.checkpoint(next);
+  const rollback=JSON.parse(m.get(v1)!);
+  assert.equal(rollback.plan.rates[2],"9,5");
+  m.set(v1,JSON.stringify({...rollback,revision:23,plan:initial}));
+  const reopened=energyStore(storage).read();
+  assert.deepEqual(reopened.plan,p);
+  assert.equal(reopened.history.last,t+3000);
+});
+
+test("a failed v2 upgrade leaves the old checkpoint available for retry",()=>{
+  const {storage,m}=fixture(),old="studio.electricity.v1";
+  const raw=JSON.stringify({plan:p,revision:5,history:book()});
+  m.set(old,raw);
+  const db=energyStore(storage);
+  const next=db.read();
+  const write=storage.setItem;
+  storage.setItem=(k,v)=>{if(k==="studio.electricity.v2") throw Error("quota");write(k,v)};
+  assert.throws(()=>db.checkpoint(next),/quota/);
+  assert.equal(m.get(old),raw);
+  storage.setItem=write;
+  assert.equal(energyStore(storage).read().revision,5);
+});
+
+test("an older reader sees a valid rollback snapshot without losing the v2 price",()=>{
+  const {storage,m}=fixture(),db=energyStore(storage);
+  const mid=new Date(2026,1,1).getTime(), start=mid-3000;
+  const d=db.checkpoint({...db.read(),plan:p});
+  record(d.history,p,sample(start),sample(mid+3000),"s",[
+    {id:"a",start:start+10,end:mid-200,tokens:20,done:true},
+    {id:"b",start:start+600,end:mid+1300,tokens:30,done:true},
+  ]);
+  db.append(d,start);
+  db.rollbackSnapshot(db.read());
+  const old=JSON.parse(m.get("studio.electricity.v1")!);
+  assert.equal(old.history.days[day(mid)].sum.tokens,30);
+  assert.equal(old.history.days[day(mid)].sum.pricedTokens,0);
+  assert.equal(old.history.days[day(mid)].sum.partialTokens,true);
+  assert.equal(energyStore(storage).read().history.days[day(mid)].sum.pricedTokens,50);
+});
+
+test("clearing an unrelated empty date preserves migrated token prices",()=>{
+  const h=book(), mid=new Date(2026,1,1).getTime();
+  record(h,p,sample(mid-3000),sample(mid+3000),"s",[
+    {id:"a",start:mid-2900,end:mid-200,tokens:20,done:true},
+    {id:"b",start:mid-1000,end:mid+1300,tokens:30,done:true},
+  ]);
+  for(const s of [h.days[day(mid)].sum,h.days[day(mid)].run]) delete s.crossing;
+  erase(h,"2020-01-01","2020-01-02");
+  assert.equal(total(h,"All time","s",mid).pricedTokens,50);
+});
+
+test("a token cannot be replayed into the ledger after deletion or a stale legacy response",()=>{
+  const h=book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"a",start:t-3000,end:t-2000,tokens:70,done:true,partial:true}
+  ]);
+  assert.equal(total(h,"Today","s",t).tokens,0);
+});

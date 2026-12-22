@@ -84,7 +84,7 @@ const poll=location.search.includes("sampler")?null:setInterval(()=>{
      for(const field of fields) await change(field,field.value.replaceAll("07:00","08:00"));
      const save=form.querySelector(":scope > button");
      await click(save);
-     const saved=()=>JSON.parse(localStorage.getItem("studio.electricity.v1"))?.plan.slots[1].start;
+     const saved=()=>JSON.parse(localStorage.getItem("studio.electricity.v2"))?.plan.slots[1].start;
      for(let i=0;i<60 && saved()!=="08:00";i++) await frame();
      if(saved()!=="08:00") throw Error("schedule did not save");
      await change(fields[0],"");

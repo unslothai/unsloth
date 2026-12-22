@@ -7,6 +7,7 @@ import {
   type Plan,
   type Disk,
   energyStore,
+  deferred,
   key,
   liveKey,
   day,
@@ -59,7 +60,7 @@ const changes: { revision: number; at: number; before: Plan }[] = [];
 function publish(d: Disk) {
   const s = usePower.getState();
   if (s.revision !== d.revision) {
-    if (!s.tracking || d.history.paused || s.revision + 1 !== d.revision) changes.length = 0;
+    if (!s.tracking || s.plan.enabled !== d.plan.enabled || s.revision + 1 !== d.revision) changes.length = 0;
     else if (d.changedAt != null) {
       changes.push({ revision: d.revision, at:d.changedAt, before:s.plan });
       if (changes.length > 16) changes.shift();
@@ -74,7 +75,10 @@ export async function changePlan(plan: Plan, expected: number) {
     if (d.revision !== expected) throw Error("revision");
     if (!valid(plan))
       throw Error("Check rates, efficiency and the order of your intervals.");
-    if (JSON.stringify(plan) === JSON.stringify(d.plan)) return;
+    if (JSON.stringify(plan) === JSON.stringify(d.plan)) {
+      db().rollbackSnapshot(d);
+      return;
+    }
     if (
       plan.currency !== d.plan.currency &&
       Object.values(d.history.days).some((row) => row.sum.cost > 0)
@@ -86,7 +90,9 @@ export async function changePlan(plan: Plan, expected: number) {
       d.history.pending = false;
       d.history.running = [];
     }
-    publish(db().checkpoint({ ...d, plan, changedAt: Date.now() }));
+    const saved = db().checkpoint({ ...d, plan, changedAt: Date.now() });
+    publish(saved);
+    db().rollbackSnapshot(saved);
     usePower.setState({ sample: null, busy: false });
   });
 }
@@ -94,9 +100,14 @@ export async function removeDays(from: string, to: string, expected: number) {
   await write(() => {
     const d = db().read();
     if (d.revision !== expected) throw Error("revision");
+    const now = Date.now();
+    const intersects = (at: number) => from <= day(at) && day(at) <= to;
+    const reset = intersects(now) || (!!d.history.last && intersects(d.history.last));
     erase(d.history, from, to);
-    d.history.paused = true;
-    publish(db().checkpoint(d));
+    if (reset) d.history.paused = true;
+    const saved = db().checkpoint({ ...d, changedAt: now, resetAt: reset ? now : d.resetAt });
+    publish(saved);
+    db().rollbackSnapshot(saved);
   });
 }
 function sensor(w: number | null | undefined) {
@@ -147,7 +158,9 @@ function collect() {
       let held: Sample | undefined;
       let tail: RequestWindow[] = [];
       let cursor: string | undefined;
+      let outageFrom: number | undefined;
       let legacy = false;
+      let pending: Disk["history"][typeof deferred];
       let previous: Sample | null = null,
         revision = -1;
       const tick = async () => {
@@ -194,6 +207,12 @@ function collect() {
           // Time spent awaiting the optional request monitor counts towards it.
           if (d.plan.mode !== "gpu" && sample.cpu != null && sample.cpuStamp != null)
             earliestCpuPoll = mono + 2500;
+          // A single missed metadata poll is recoverable. Keep the hardware
+          // point and ask for the same cursor before settling this interval.
+          if (!api && cursor && previous && !held && measured - previous.t <= 4000) {
+            held = sample;
+            return;
+          }
           const requests: RequestWindow[] = [];
           // Translation only. Stretching a server interval by the ratio of
           // polling delays changes the price of an otherwise identical request.
@@ -225,6 +244,7 @@ function collect() {
               : sample.t;
             include({
               id: e.id,
+              recovered: !api?.legacy && !!cursor && outageFrom != null && end > outageFrom,
               partial:
                 uncertain || !lastServer ||
                 serverNow <= serverBefore ||
@@ -256,7 +276,7 @@ function collect() {
               if (!previous) {
                 previous = sample;
                 revision = d.revision;
-                cursor = api?.cursor;
+                if (api) cursor = api.cursor;
                 legacy = !!api?.legacy;
                 lastServer = api && api.logging_enabled !== false ? serverNow : 0;
               }
@@ -268,7 +288,9 @@ function collect() {
             }
           }
           const edits = changes.filter(c => c.revision > revision && c.revision <= d.revision);
-          if (previous && (revision === d.revision || !d.history.paused)) {
+          const reset = previous && revision !== d.revision &&
+            d.resetAt != null && previous.t <= d.resetAt;
+          if (previous && !reset) {
             const unknownPlan = d.revision - revision !== edits.length;
 
             const before = unknownPlan ? {...previous, cpu:null, gpu:null} : previous;
@@ -276,15 +298,18 @@ function collect() {
             let retry = false;
             await write(() => {
               if (cancelled) return;
-              const latest = db().read(false, day(sample.t));
+              const recoveredDay = requests.some(q => q.recovered && day(q.end) !== day(sample.t));
+              const latest = recoveredDay ? db().read() : db().read(false, day(sample.t));
               if (latest.revision !== d.revision || !latest.plan.enabled) {
                 publish(latest);
                 retry = true;
                 return;
               }
               const h = latest.history;
+              const last = h.last || before.t;
+              if (pending && !unknownPlan && !h.paused) h[deferred] = pending;
               // Never mutate a published snapshot, even on quota failure.
-              for (const date of new Set([day(before.t), day(sample.t)])) {
+              for (const date of new Set([day(last), day(before.t), day(sample.t)])) {
                 const row = h.days[date];
                 if (row)
                   h.days[date] = {
@@ -308,8 +333,9 @@ function collect() {
                 retry = true;
                 return;
               }
-              if (h.last === sample.t) {
-                const updated = db().append(latest, before.t);
+              if (h.last === sample.t || h[deferred]?.through === sample.t) {
+                const updated = recoveredDay ? db().checkpoint(latest) : db().append(latest, last);
+                pending = h[deferred];
                 committedRevision = updated.revision;
                 publish(updated);
               }
@@ -322,10 +348,16 @@ function collect() {
               lastServer = 0;
               return;
             }
-          } else revision = d.revision;
+          } else {
+            revision = d.revision;
+            pending = undefined;
+          }
           // Acknowledge the sensor and completion cursor together only after a
           // successful write. A retry replays the same uncommitted interval.
-          cursor = api?.cursor;
+          if (api || reset) {
+            cursor = api?.cursor;
+            outageFrom = undefined;
+          } else if (cursor && previous) outageFrom ??= previous.t;
           legacy = !!api?.legacy;
           lastServer = api && api.logging_enabled !== false ? serverNow : 0;
           previous = sample;

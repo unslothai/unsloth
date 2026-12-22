@@ -11,3 +11,11 @@ export function clippedWh(a: number, b: number, x: number | null | undefined,
   const last = right === b ? y : x + (y - x) * ((right - a) / (b - a));
   return ((w + last) / 2) * (right - left) / 3600000;
 }
+
+// Anchor a sensor once. Response jitter changes the visible end of a chart,
+// never the distance between two hardware observations.
+export function sensorClock(now: number, stamp: number | null | undefined, age: number, prior?: number) {
+  if (stamp == null) return { time: now - age, offset: undefined };
+  const offset = prior ?? now - age - stamp;
+  return { time: stamp + offset, offset };
+}

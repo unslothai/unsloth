@@ -46,7 +46,8 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   }});
   t.mock.method(Date,"now",()=>now);
   t.mock.method(performance,"now",()=>now);
-  const stubs = `export const {useEffect,fetchSystemInfo,getApiMonitor,getEnergyMonitor}=globalThis.fixtures;`;
+  const stubs = `export const {useEffect,fetchSystemInfo,getApiMonitor}=globalThis.fixtures;
+    export const getEnergyMonitor=cursor=>globalThis.fixtures.getEnergyMonitor(cursor);`;
   const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
   const loader = `
@@ -60,7 +61,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       return next(id,c);
     }`;
   register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
-  const {EnergyCollector,usePower,changePlan} = await import("../src/features/monitor/energy-collector.ts");
+  const {EnergyCollector,usePower,changePlan,removeDays} = await import("../src/features/monitor/energy-collector.ts");
   const state=usePower.getState;
   const wait=()=>new Promise<void>(resolve=>setImmediate(resolve));
   async function begin() {
@@ -318,6 +319,14 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       stamp=now+3000;
       gpuCache.reading=100;
       await advance();
+      // The final 100 ms belong to the next package reading. They must be
+      // deferred exactly once and keep the original GPU triangle intact.
+      const partial=state().history.days[day(now)].sum;
+      assert.equal(partial.seconds,9.1);
+      assert.equal(partial.tokens,10);
+      entries=[];
+      stamp=now;
+      await advance();
       const s=state().history.days[day(now)].sum;
       assert.equal(s.missing,0);
       assert.equal(s.tokens,10);
@@ -326,5 +335,70 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       assert.equal(s.seconds,9.2);
       assert.ok(Math.abs(s.gpu-(3*100+2*3.1*200)/3600000)<1e-12);
     } finally {gpuCache=undefined;}
+  });
+  await t.test("recover buffered replies after an API timeout without duplicating them",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    const before=now, old=fixtures.getEnergyMonitor;
+    const queued=[{...reply,id:"before",started_at:(before+500)/1000,finished_at:(before+2500)/1000,completion_tokens:65},
+      {...reply,id:"after",started_at:(before+3500)/1000,finished_at:(before+5500)/1000,completion_tokens:45}];
+    let last:string|undefined, polls=0;
+    try {
+      fixtures.getEnergyMonitor=async (cursor?:string)=>{
+        if(!polls++){last=cursor;throw Error("timeout");}
+        return {...await old(),entries:cursor && cursor===last?queued:[]};
+      };
+      await advance();
+      await advance();
+      await advance();
+      const s=state().history.days[day(now)].sum;
+      assert.equal(s.tokens,110);
+      assert.equal(s.seconds,12);
+      assert.equal(s.missing,0);
+    } finally {fixtures.getEnergyMonitor=old;}
+  });
+  await t.test("deleting yesterday preserves the current interval and completion cursor",async()=>{
+    const mid=new Date(2026,1,6).getTime();
+    await reset(mid-5000,"gpu");
+    await advance(); await advance(); await advance();
+    now+=1000;
+    await removeDays(day(mid-1),day(mid-1),state().revision);
+    entries=[{...reply,id:"fresh",started_at:now/1000+0.1,finished_at:now/1000+2.1,completion_tokens:47}];
+    await advance(); entries=[]; await advance();
+    const h=state().history;
+    assert.equal(h.days[day(mid-1)],undefined);
+    assert.equal(h.days[day(now)].sum.seconds,11);
+    assert.equal(h.days[day(now)].sum.pricedTokens,47);
+  });
+  await t.test("the first rate edit after enabling does not discard the baseline",async()=>{
+    await reset(now,"gpu");
+    now+=1000;
+    await changePlan({...initial,rates:["20"],enabled:true},state().revision);
+    entries=[{...reply,id:"first",started_at:now/1000+0.1,finished_at:now/1000+2.1,completion_tokens:22}];
+    await advance(); entries=[]; await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.seconds,7);
+    assert.equal(s.tokens,22);
+    assert.ok(Math.abs(s.cost-100*(10+120)/3600000)<1e-12);
+  });
+  await t.test("a longer monitor outage recovers tokens without replaying the measured watts",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    const before=now, old=fixtures.getEnergyMonitor;
+    const queued=[{...reply,id:"older",started_at:(before+500)/1000,finished_at:(before+2500)/1000,completion_tokens:65}];
+    let last:string|undefined, polls=0;
+    try {
+      fixtures.getEnergyMonitor=async (cursor?:string)=>{
+        if(polls++<2){last??=cursor;throw Error("timeout");}
+        return {...await old(),entries:cursor && cursor===last?queued:[]};
+      };
+      for(let i=0;i<4;i++)await advance();
+      const s=state().history.days[day(now)].sum;
+      assert.equal(s.tokens,65);
+      assert.equal(s.pricedTokens,0);
+      assert.equal(s.partialTokens,true);
+      assert.equal(s.seconds,15);
+      assert.ok(Math.abs(s.kwh-1500/3600000)<1e-12);
+    } finally {fixtures.getEnergyMonitor=old;}
   });
 });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { clippedWh } from "./sensor-energy.ts";
+import { clippedWh, sensorClock } from "./sensor-energy.ts";
 
 export type Mode = "both" | "gpu" | "cpu";
 export type Slot = { start: string; zone: number };
@@ -177,6 +177,7 @@ export type RequestWindow = {
   done: boolean;
   id?: string;
   partial?: boolean;
+  recovered?: boolean;
 };
 export type Sum = {
   cpu: number;
@@ -190,6 +191,8 @@ export type Sum = {
   pricedTokens?: number;
   // Tokens completed on an earlier date but priced when this group closed.
   carriedTokens?: number;
+  // At most one connected group can span any given midnight.
+  crossing?: { first: string; seconds: number; cost: number; tokens: number; carried: number };
   genCost: number;
   genSeconds: number;
   incomplete: boolean;
@@ -211,6 +214,46 @@ export function empty() {
     incomplete: false,
   };
 }
+type PlanChange = { at: number; before: Plan };
+type Point = { at: number; watts: number | null };
+// This state belongs to the active sampler. Never serialize requests or rate
+// changes. A new sampler resumes at the last durable, fully measured boundary.
+export const deferred = Symbol("unsettled sensor interval");
+type Deferred = {
+  through: number;
+  cpu: Point[];
+  gpu: Point[];
+  requests: RequestWindow[];
+  edits: PlanChange[];
+};
+
+function integral(points: Point[], left: number, right: number) {
+  let wh = 0, cursor = left;
+  for (let i = 1; i < points.length && cursor < right; i++) {
+    const a = points[i-1], b = points[i];
+    if (b.at <= cursor) continue;
+    if (a.at > cursor) return null;
+    const value = clippedWh(a.at, b.at, a.watts, b.watts, cursor, right);
+    if (value == null) return null;
+    wh += value;
+    cursor = Math.min(right, b.at);
+  }
+  return cursor === right ? wh : null;
+}
+
+function tail(points: Point[], end: number) {
+  const i = points.findIndex(p => p.at > end);
+  return i < 0 ? [] : points.slice(Math.max(0, i - 1));
+}
+
+function joinPoints(prev: Point[] | undefined, points: Point[]) {
+  const all = prev?.slice() ?? [];
+  for (const point of points) {
+    if (!all.length || point.at > all[all.length-1].at) all.push(point);
+  }
+  return all;
+}
+
 export type Book = {
   days: Record<string, { sum: Sum; run: Sum; session: string }>;
   generation: Sum;
@@ -222,7 +265,7 @@ export type Book = {
   paused?: boolean;
   session?: string;
   legacy?: boolean;
-  cpuFloor?: number;
+  [deferred]?: Deferred;
   cpuOffset?: number;
   groupDay?: string;
   groupDayTokens?: number;
@@ -324,8 +367,30 @@ export function total(b: Book, period: string, session: string, t: number): Sum 
 export function erase(b: Book, from: string, to: string) {
   materialize(b);
   if (!from || !to || from > to) throw Error("Invalid date range");
-  for (const d of Object.keys(b.days))
-    if (d >= from && d <= to) delete b.days[d];
+  const removed = Object.keys(b.days).some(d => d >= from && d <= to);
+  for (const [date, row] of Object.entries(b.days)) {
+    if (date >= from && date <= to) {
+      delete b.days[date];
+      continue;
+    }
+    if (date <= to) continue;
+    for (const s of [row.sum, row.run]) {
+      const g = s.crossing;
+      if (g && g.first <= to) {
+        s.genSeconds = Math.max(0, s.genSeconds - g.seconds);
+        s.genCost = Math.max(0, s.genCost - g.cost);
+        s.pricedTokens = Math.max(0, (s.pricedTokens ?? 0) - g.tokens);
+        s.carriedTokens = Math.max(0, (s.carriedTokens ?? 0) - g.carried);
+        s.partialTokens = true;
+        delete s.crossing;
+      } else if (removed && !g && s.carriedTokens) {
+        // Old summaries lack a per-group breakdown. Their token price is
+        // no longer reliable after removing an earlier day.
+        s.pricedTokens = s.genSeconds = s.genCost = s.carriedTokens = 0;
+        s.partialTokens = true;
+      }
+    }
+  }
   if (!Object.keys(b.days).length) b.last = 0;
   if (day(b.start) <= to && day(b.end) >= from) {
     b.generation = empty();
@@ -352,8 +417,8 @@ export function record(
   edits: readonly { at: number; before: Plan }[] = [],
   held?: Sample,
 ) {
-  const dt = z.t - a.t;
-  const elapsed = a.mono != null && z.mono != null ? z.mono - a.mono : dt;
+  let dt = z.t - a.t;
+  let elapsed = a.mono != null && z.mono != null ? z.mono - a.mono : dt;
   if (a.t < b.last || elapsed <= 0) return;
   const sameEpoch = dt > 0 && Math.abs(dt - elapsed) <= 1000 && a.zone === z.zone;
   const freshCpu = z.cpuStamp == null || a.cpuStamp == null || z.cpuStamp > a.cpuStamp;
@@ -361,13 +426,54 @@ export function record(
   // is a real outage, not permission to extend the last known wattage.
   if (!freshCpu && !held && sameEpoch && elapsed <= 4000 && p.mode !== "gpu" &&
       a.cpu != null && z.cpu != null) return false;
-  const resetCpu = b.session !== session || b.paused || b.last !== a.t;
-  if (resetCpu || b.cpuFloor == null) b.cpuFloor = a.t;
+  const carry = b.session === session && !b.paused && b[deferred]?.through === a.t
+    ? b[deferred] : undefined;
+  const resetCpu = b.session !== session || b.paused || (!carry && b.last !== a.t);
+  const stamped = a.cpuStamp != null && z.cpuStamp != null;
+  const anchor = sensorClock(a.t, a.cpuStamp, a.cpuAge ?? 0, resetCpu ? undefined : b.cpuOffset);
+  const cpuFrom = stamped ? anchor.time : a.t;
+  const cpuTo = stamped ? z.cpuStamp! + anchor.offset! : z.t;
+  const from = carry ? b.last : a.t;
+  const observeCpu = (v: Sample): Point => ({
+    at: stamped && v.cpuStamp != null ? v.cpuStamp + anchor.offset! : v.t, watts: v.cpu,
+  });
+  const sequence = held && held.t > a.t && held.t < z.t ? [a, held, z] : [a, z];
+  const cpu = joinPoints(carry?.cpu, sequence.map(observeCpu));
+  const gpu = joinPoints(carry?.gpu, sequence.map(v => ({at: v.t, watts:v.gpu})));
+  if (carry) {
+    edits = [...carry.edits, ...edits];
+    const seen = new Set(requests.map(q => q.id));
+    requests = [...carry.requests.filter(q => !q.id || !seen.has(q.id)), ...requests];
+  }
+  const usesCpu = p.mode !== "gpu" || edits.some(e=>e.before.mode !== "gpu");
+  const validCpu = stamped && freshCpu && a.cpu != null && z.cpu != null &&
+    cpuTo - cpuFrom <= 15000 && cpuTo > from && cpuTo >= z.t - 8000;
+  // Wait for a real endpoint instead of stretching two seconds of package
+  // power across a three-second poll. Keep GPU bends and request boundaries.
+  const cut = validCpu && usesCpu && sameEpoch && dt <= 15000 && elapsed <= 15000
+    ? Math.min(cpuTo, z.t) : z.t;
+  delete b[deferred];
+  if (sameEpoch && dt <= 15000 && elapsed <= 15000) {
+    b.cpuOffset = stamped ? anchor.offset : undefined;
+    if (cut < z.t || (validCpu && cpuTo > cut)) {
+      b[deferred] = {
+        through: z.t, cpu: tail(cpu, cut), gpu: tail(gpu, cut),
+        requests: requests.filter(q => q.done && q.end > cut),
+        edits: edits.filter(edit => edit.at > cut),
+      };
+    }
+  }
+  if (from !== a.t || cut !== z.t) {
+    elapsed += a.t - from + cut - z.t;
+    a = {...a, t:from};
+    z = {...z, t:cut};
+    dt = cut - from;
+  }
   b.session = session;
   b.paused = false;
   // Do not assign power to a skipped or repeated wall-clock interval.
   if (!sameEpoch) {
-    b.cpuFloor = z.t;
+    delete b[deferred];
     b.cpuOffset = undefined;
     if (b.pending) b.generation.incomplete = true;
     b.pending = false;
@@ -382,7 +488,7 @@ export function record(
     return;
   }
   if (elapsed > 15000 || dt > 15000) {
-    b.cpuFloor = z.t;
+    delete b[deferred];
     // Only observed baselines can establish a gap. The collector seeds its first one.
     if (!b.last && !b.pending) return;
     if (b.pending) b.generation.incomplete = true;
@@ -410,20 +516,9 @@ export function record(
   if (b.pending && (!continuing || lost || !requests.length))
     b.generation.incomplete = true;
   const prior = new Set(continuing ? b.running : []);
-  b.running = requests.filter((q) => !q.done && q.id).map((q) => q.id!);
+  b.running = requests.filter((q) => (!q.done || q.end > z.t) && q.start < z.t && q.id).map((q) => q.id!);
   b.pending = false;
   b.last = z.t;
-  const stamped = a.cpuStamp != null && z.cpuStamp != null;
-  if (!stamped) b.cpuOffset = undefined;
-  else if (resetCpu || b.cpuOffset == null || Math.abs(a.cpuStamp! + b.cpuOffset - a.t) > 15000)
-    b.cpuOffset = a.t - (a.cpuAge ?? 0) - a.cpuStamp!;
-  const cpuFrom = stamped ? a.cpuStamp! + b.cpuOffset! : a.t;
-  const cpuTo = stamped ? cpuFrom + (z.cpuStamp! - a.cpuStamp!) : a.t + elapsed;
-  const floor = Math.max(cpuFrom, b.cpuFloor);
-  const ceiling = stamped ? Math.min(cpuTo, z.t) : cpuTo;
-  const cpuOk = freshCpu && ceiling > floor && cpuTo - cpuFrom <= 15000 &&
-    a.cpu != null && z.cpu != null;
-  if (!cpuOk) b.cpuFloor = z.t;
   function dayRow(at: number) {
     const row = b.days[day(at)] ??= { sum: empty(), run: empty(), session };
     if (row.session !== session) {
@@ -455,6 +550,15 @@ export function record(
     else map.set(at, [q]);
   }
   for (const q of requests) {
+    // After a prolonged metadata outage the backend may replay completions
+    // older than the measured interval. Keep known tokens out of its price.
+    if (q.done && q.recovered && q.end <= a.t && q.tokens > 0) {
+      const row = dayRow(q.end);
+      for (const target of [row.sum, row.run]) {
+        credit(target, q.tokens);
+        target.partialTokens = true;
+      }
+    }
     if (q.end <= a.t || q.start > z.t || q.end < q.start) continue;
     if (q.start === q.end && q.done) {
       const row = dayRow(q.end);
@@ -485,15 +589,10 @@ export function record(
     const plan = edits.find(edit => l < edit.at)?.before ?? p;
     const signature = meterKey(plan);
     const rate = price(plan, l);
-    // Allocate each independent sensor integral at tariff/request cuts.
-    const cpuAt = (at: number) => floor + (ceiling - floor) * ((at - a.t) / dt);
-    const cpuWh = cpuOk
-      ? clippedWh(cpuFrom, cpuTo, a.cpu, z.cpu, cpuAt(l), cpuAt(r)) : null;
-    const left = held && held.t <= l ? held : a;
-    const right = held && held.t >= r ? held : z;
-    const gpuWh = clippedWh(left.t,right.t,left.gpu,right.gpu,l,r);
+    const gpuWh = integral(gpu,l,r);
+    const cpuWh = freshCpu ? integral(cpu,l,r) : null;
     const gpuKwh = gpuWh == null ? null : gpuWh * (elapsed / dt) / 1000;
-    const cpuKwh = cpuWh == null ? null : cpuWh / 1000;
+    const cpuKwh = cpuWh == null ? null : cpuWh * (stamped ? 1 : elapsed / dt) / 1000;
     const kwh = (plan.mode !== "gpu" && cpuKwh == null) ||
         (plan.mode !== "cpu" && gpuKwh == null) ? null :
       ((plan.mode === "gpu" ? 0 : cpuKwh!) + (plan.mode === "cpu" ? 0 : gpuKwh!) +
@@ -540,7 +639,7 @@ export function record(
           if (q.done && q.end === r) {
             if (q.tokens > 0) {
               s.tokens += q.tokens;
-              if (q.start >= a.t || (q.id && prior.has(q.id))) {
+              if (q.recovered || q.start >= a.t || (q.id && prior.has(q.id))) {
                 const completed = dayRow(r);
                 credit(completed.sum, q.tokens);
                 credit(completed.run, q.tokens);
@@ -570,6 +669,10 @@ export function record(
         for (const target of [closed.sum, closed.run]) {
           target.pricedTokens ??= target.tokens - (g.tokens - carried);
           if (carried > 0) target.carriedTokens = (target.carriedTokens ?? 0) + carried;
+          if (day(b.start) !== day(r)) {
+            target.crossing = { first: day(b.start), seconds: g.genSeconds,
+              cost: g.genCost, tokens: g.tokens, carried };
+          }
           target.genSeconds += g.genSeconds;
           target.genCost += g.genCost;
           target.pricedTokens += g.tokens;
@@ -628,14 +731,21 @@ export function removeZone(p: Plan, index: number): Plan {
   };
 }
 
-export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number };
-export const key = "studio.electricity.v1";
+export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number; resetAt?: number };
+const previousKey = "studio.electricity.v1";
+export const key = "studio.electricity.v2";
 export const liveKey = key + ".current";
 function checkHistory(h: Book) {
   const sum = (s: Sum) =>
     s &&
     (s.meter === undefined || typeof s.meter === "string") &&
     (s.partialTokens === undefined || typeof s.partialTokens === "boolean") &&
+    (!s.crossing || (/^\d{4}-\d{2}-\d{2}$/.test(s.crossing.first) &&
+      Number.isSafeInteger(s.crossing.tokens) && s.crossing.tokens >= 0 &&
+      s.crossing.tokens <= (s.pricedTokens ?? 0) && Number.isSafeInteger(s.crossing.carried) &&
+      s.crossing.carried >= 0 && s.crossing.carried <= (s.carriedTokens ?? 0) &&
+      Number.isFinite(s.crossing.cost) && s.crossing.cost >= 0 && s.crossing.cost <= s.genCost &&
+      Number.isFinite(s.crossing.seconds) && s.crossing.seconds > 0 && s.crossing.seconds <= s.genSeconds)) &&
     (s.pricedTokens === undefined ||
       (Number.isSafeInteger(s.pricedTokens) &&
         s.pricedTokens >= 0 &&
@@ -684,6 +794,7 @@ export function energyStore(
   // missing marker, which always falls back to checking the full v1 record.
   const markerKey = key + ".revision";
   let marker: string | null = null;
+  let upgrading = false;
   function current() {
     const stored = storage.getItem(markerKey);
     return marker != null && stored === marker
@@ -703,7 +814,9 @@ export function energyStore(
   function read(refresh = true, openDate?: string): Disk {
     const stored = storage.getItem(markerKey);
     if (refresh || !cached || !stored || stored !== marker) {
-      const raw = storage.getItem(key);
+      const current = storage.getItem(key);
+      const raw = current ?? storage.getItem(previousKey);
+      upgrading = current === null && raw !== null;
       const d: Disk =
         raw === null
           ? { plan: initial, history: book(), revision: 0 }
@@ -712,11 +825,11 @@ export function energyStore(
         throw Error("Invalid energy settings");
       checkHistory(d.history);
       cached = d;
-      baseline = raw;
+      baseline = current;
       marker = stored;
     }
     const base = cached!;
-    const delta = storage.getItem(liveKey);
+    const delta = storage.getItem(upgrading ? previousKey + ".current" : liveKey);
     if (!delta)
       return {
         ...base,
@@ -748,6 +861,23 @@ export function energyStore(
     archive.set(result.history, base.history);
     return result;
   }
+  // An older build validates pricedTokens <= tokens for each day. Retain all
+  // energy and token totals, excluding only unrepresentable price aggregates.
+  function rollbackSnapshot(d: Disk) {
+    const raw = JSON.stringify(d, (_name, value) => {
+      if (!value || typeof value !== "object" || !(value.pricedTokens > value.tokens))
+        return value;
+      const { crossing, ...s } = value;
+      s.pricedTokens = crossing ? s.pricedTokens - crossing.tokens : 0;
+      s.genCost = crossing ? Math.max(0, s.genCost - crossing.cost) : 0;
+      s.genSeconds = crossing ? Math.max(0, s.genSeconds - crossing.seconds) : 0;
+      s.carriedTokens = 0;
+      s.partialTokens = true;
+      return s;
+    });
+    storage.setItem(previousKey, raw);
+    storage.removeItem(previousKey + ".current");
+  }
   function checkpoint(d: Disk) {
     materialize(d.history);
     const next = { ...d, revision: d.revision + 1 };
@@ -759,8 +889,11 @@ export function energyStore(
     storage.setItem(key, raw);
     cached = next;
     baseline = raw;
+    const migrated = upgrading;
+    upgrading = false;
     mark();
     storage.removeItem(liveKey);
+    if (migrated) rollbackSnapshot(next);
     return next;
   }
   function append(d: Disk, previous: number) {
@@ -774,6 +907,7 @@ export function energyStore(
       throw Error("revision");
     const old = storage.getItem(liveKey);
     if (
+      upgrading ||
       !h.days[date] ||
       date !== day(previous) ||
       (old && day(JSON.parse(old).history.last) !== date)
@@ -786,7 +920,7 @@ export function energyStore(
     if (!marker) mark();
     return d;
   }
-  return { read, checkpoint, append };
+  return { read, checkpoint, append, rollbackSnapshot };
 }
 
 /** A suspended page must not hold the sampler lock while another tab can run. */
