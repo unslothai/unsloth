@@ -446,6 +446,50 @@ def test_reasoning_fields_reach_the_chat_template(field, template):
         assert render(rows[-1], "completion").count("A guess") == 1
 
 
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_openai_gpt_oss_template_accepts_turns_without_reasoning(field):
+    pytest.importorskip("transformers")
+    from utils.datasets.chat_templates import allow_null_thinking
+
+    # The published gpt-oss template tests for the key, not for text.
+    tokenizer = _reasoning_tokenizer("gptoss_template")
+    tokenizer.chat_template = tokenizer.chat_template.replace(
+        "message.thinking is string", '"thinking" in message'
+    )
+    user = {"role": "user", "content": "2+2?"}
+    plain = {"role": "assistant", "content": "4"}
+    expected = tokenizer.apply_chat_template([user, plain], tokenize = False)
+    good = {**plain, field: "Two pairs make four"}
+    rows = [
+        {"prompt": [user], "chosen": [plain], "rejected": [plain]},
+        {"prompt": [user], "chosen": [good], "rejected": [plain]},
+    ]
+    rows = _pref().build_preference_dataset(_dataset(rows), "dpo")[0]
+    allow_null_thinking(tokenizer)
+
+    def render(row):
+        return tokenizer.apply_chat_template(row["prompt"] + row["chosen"], tokenize = False)
+
+    assert render(rows[0]) == expected
+    assert render(rows[1]).count("Two pairs make four") == 1
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_prompt_column_without_reasoning_still_matches_the_conversation(field):
+    user = {"role": "user", "content": "2+2?"}
+    asked = {"role": "assistant", "content": "Which base?"}
+    base = {"role": "user", "content": "Ten."}
+    history = [user, {**asked, field: "Ask first."}, base]
+    good = {"role": "assistant", "content": "4", field: "Two pairs make four"}
+    bad = {"role": "assistant", "content": "5", field: "A guess"}
+    row = {"prompt": [user, asked, base], "chosen": history + [good], "rejected": history + [bad]}
+    built = _pref().build_preference_dataset(_dataset([row]), "dpo")[0][0]
+    assert [turn["content"] for turn in built["prompt"]] == ["2+2?", "Which base?", "Ten."]
+    assert [turn["content"] for turn in built["chosen"]] == ["4"]
+    assert [turn["content"] for turn in built["rejected"]] == ["5"]
+    assert built["chosen"][0]["thinking"] == "Two pairs make four"
+
+
 def test_reasoning_is_read_once_and_only_from_text():
     messages = _pref()._messages
     inline = {"role": "assistant", "content": "<think>\nAdd them\n</think>\n\n4"}
@@ -925,6 +969,8 @@ def _preference_trainer_harness(
     experimental_orpo = False,
 ):
     """Runs UnslothTrainer._train_preference with TRL and Unsloth replaced by recorders."""
+    from utils.datasets.chat_templates import allow_null_thinking
+
     pref = _pref()
     recorded: dict = {}
     fields = trl_fields or {
@@ -1016,6 +1062,7 @@ def _preference_trainer_harness(
         "time": time,
         "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
         "get_training_chat_template": lambda tok, name, fmt: tok,
+        "allow_null_thinking": allow_null_thinking,
         "method_label": pref.method_label,
         "preference_config_kwargs": pref.preference_config_kwargs,
         "total_preference_steps": pref.total_preference_steps,
@@ -1101,11 +1148,13 @@ def test_train_preference_orpo_has_no_reference_and_finds_the_experimental_train
 
 def test_train_preference_kto_weights(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _preference_trainer_harness(monkeypatch)
+    host.tokenizer.chat_template = '{% if "thinking" in message %}'
     host._train_preference(
         dataset,
         preference = {"method": "kto", "desirable_weight": 1.33, "undesirable_weight": 1.0},
         output_dir = str(tmp_path),
     )
+    assert host.tokenizer.chat_template == "{% if message.thinking is string %}"
     assert recorded["config_cls"] == "KTOConfig"
     assert recorded["config"]["desirable_weight"] == 1.33
     assert recorded["trainer"]["ref_model"] is None
