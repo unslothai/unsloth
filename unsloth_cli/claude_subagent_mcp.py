@@ -95,7 +95,8 @@ class _WorkerResult(str):
         **evidence,
     ):
         value = super().__new__(cls, text)
-        value.evidence = {"status": "completed", "answer": text[:4000], **evidence}
+        # Claude Code and Codex show structuredContent instead of the text, so it needs the whole answer.
+        value.evidence = {"status": "completed", **evidence, "answer": _bounded(text)}
         if isinstance(usage, dict):
             value.evidence["usage"] = {
                 k: usage[k]
@@ -190,9 +191,12 @@ def _result_text(stdout: str) -> str:
         listed = "\n".join(
             f"- {tool}: {detail}" if detail else f"- {tool}" for tool, detail in denied[:8]
         )
+        note = (
+            "\n\nThe local agent was not allowed to run these tool calls, so they did "
+            f"not happen:\n{listed}\nRun them yourself."
+        )
         text = _WorkerResult(
-            f"{text[:4000]}\n\nThe local agent was not allowed to run these tool calls, so they did "
-            f"not happen:\n{listed}\nRun them yourself.",
+            text[: _MAX_RESULT_CHARACTERS - len(note)] + note,
             status = "denied",
             denied = denied[:8],
             **evidence,
@@ -458,7 +462,11 @@ def _response(
                 failed = getattr(exc, "evidence", getattr(exc.__cause__, "evidence", {}))
                 result = {
                     "content": [{"type": "text", "text": _bounded(str(exc))}],
-                    "structuredContent": {**failed, "status": "failed", "error": str(exc)[:4000]},
+                    "structuredContent": {
+                        **failed,
+                        "status": "failed",
+                        "error": _bounded(str(exc)),
+                    },
                     "isError": True,
                 }
     else:
