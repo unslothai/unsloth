@@ -13,6 +13,7 @@ from torch.nn.modules import module as nn_module
 
 from core.inference import video_ltx25 as v25
 from core.inference import video_ltx25_te_worker as worker
+from core.inference.video_families import VIDEO_CANCELLED_MSG
 
 _LAYERS = 24
 _LAYER_S = 0.1
@@ -173,18 +174,69 @@ def test_the_kill_switch_sends_the_worker_nothing(client, monkeypatch):
     assert client._inflight is not None and client.alive()
 
 
-def test_a_worker_that_does_not_see_the_stop_is_ended(client, monkeypatch):
+@pytest.mark.parametrize("lent", [True, False], ids = ["lent", "not_lent"])
+def test_a_worker_that_does_not_see_the_stop_is_ended_only_when_it_holds_lent_memory(
+    client, monkeypatch, lent
+):
     monkeypatch.setattr(v25, "_TE_STOP_WAIT_S", 0.3)
+    alive_at_restore = []
+    monkeypatch.setattr(
+        v25,
+        "lend_resident_dit_for_encode",
+        lambda _pipe, _client: (lambda: alive_at_restore.append(proc.is_alive())) if lent else None,
+    )
+    pipe = _pipe()
+    v25.install_remote_encode_prompt(pipe, client)
     client.encode(["kept"], 8)
     proc = client._proc
     client._stop_upto = SimpleNamespace(value = 0)  # never reaches the worker
-    cancel = threading.Event()
-    cancel.set()
+    client.cancel_event = threading.Event()
+    client.cancel_event.set()
     began = time.monotonic()
     with pytest.raises(RuntimeError):
+        pipe.encode_prompt(prompt = "stopped", do_classifier_free_guidance = False)
+    assert time.monotonic() - began < 2
+    assert proc.is_alive() is not lent
+    assert alive_at_restore == ([False] if lent else [])
+    client.cancel_event.clear()
+    client.encode(["next"], 8)
+    assert client.cached(["next"], 8) and (client._proc is proc) is not lent
+
+
+def test_a_worker_that_dies_during_the_stop_is_restarted(client):
+    client.encode(["kept"], 8)
+    proc = client._proc
+    client._stop_upto = SimpleNamespace(value = 0)
+    cancel = threading.Event()
+    cancel.set()
+    threading.Timer(2 * _LAYER_S, proc.kill).start()
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         client.encode(["stopped"], 8, cancel = cancel)
-    assert time.monotonic() - began < 2 and not proc.is_alive()
-    assert client._inflight is None and not client.alive()
+    assert time.monotonic() - began < 5 and client._inflight is None and not client.alive()
+    client.encode(["next"], 8)
+    assert client.alive() and client._proc is not proc and client._stop_upto.value == 0
+
+
+def test_close_waits_for_a_killed_worker_to_exit(client):
+    calls = []
+
+    class Stuck:
+        def is_alive(self):
+            return calls[-2:] != ["kill", "join"]
+
+        def join(self, timeout = None):
+            calls.append("join")
+
+        def terminate(self):
+            calls.append("terminate")
+
+        def kill(self):
+            calls.append("kill")
+
+    client._proc, client._cmd = Stuck(), SimpleNamespace(put = lambda _msg: None)
+    client.close(wait = 0)
+    assert calls == ["join", "terminate", "join", "kill", "join"]
 
 
 class _StopAtCheck:

@@ -1422,7 +1422,7 @@ class TextEncoderWorkerError(RuntimeError):
 
 # ``0``: a Stop during an encode sends the worker nothing (it runs to its end, or is killed when it holds lent memory).
 TE_STOP_ENV = "UNSLOTH_LTX25_TE_STOP"
-# A worker inside one long call (pinning its weights) may not see the Stop; it is then killed, as it was before.
+# A worker inside one long call (pinning its weights) may not see the Stop in time: it is ended only if it holds lent memory.
 _TE_STOP_WAIT_S = 10.0
 
 
@@ -1662,7 +1662,8 @@ class Ltx25TextEncoderClient:
 
     def _interrupt(self, seq: int) -> None:
         """Stop the encode a cancel abandoned and wait until the worker is idle with its card memory freed, so the next
-        request finds a warm worker. Runs under ``_lock``, before the cancelled request gives up its lent memory."""
+        request finds a warm worker. A worker that does not answer stays ``_inflight``, for ``stop_if_busy``. Runs under
+        ``_lock``, before the cancelled request gives up its lent memory."""
         if self._stop_upto is None:
             return
         began = time.monotonic()
@@ -1684,10 +1685,8 @@ class Ltx25TextEncoderClient:
                 )
                 return
         logger.warning(
-            "video.ltx25_te: the encoder worker did not stop within %.0f s; ending it",
-            _TE_STOP_WAIT_S,
+            "video.ltx25_te: the encoder worker did not stop within %.0f s", _TE_STOP_WAIT_S
         )
-        self.close(wait = 0)
 
     def wait_ready(self, cancel: Optional[threading.Event] = None) -> dict:
         if self._ready:
@@ -1729,6 +1728,8 @@ class Ltx25TextEncoderClient:
             proc.join(timeout = 5)
         if proc.is_alive():
             proc.kill()
+            # Its card memory is free only once it has exited.
+            proc.join(timeout = 5)
         logger.info("video.ltx25_te: encoder worker stopped")
 
     def stop_if_busy(self) -> bool:
@@ -1736,7 +1737,8 @@ class Ltx25TextEncoderClient:
         if self._inflight is None or not self.alive():
             return False
         logger.info("video.ltx25_te: stopping the encoder worker mid-encode (request cancelled)")
-        self.close()
+        # With a stop id it already had its time to answer.
+        self.close(wait = 10 if self._stop_upto is None else 0)
         return True
 
     def _row_store(self, key: tuple) -> tuple:
