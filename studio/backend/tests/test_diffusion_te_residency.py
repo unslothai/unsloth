@@ -704,3 +704,151 @@ def test_a_resident_load_whose_quantized_encoder_can_stream_renders_under_no_gra
     setattr(quantized, tr.ATTR, tr.EncoderResidency(quantized, "cpu", tr.KIND_PLAIN))
     state = SimpleNamespace(offload_policy = d.OFFLOAD_NONE, pipe = quantized)
     assert d._torchao_render_needs_no_grad(state) is True
+
+
+# Z-Image int8 measured on an RTX 5090 (Windows): 1482 MiB per image at 1024x1024.
+_ZIMAGE_ID = ("z-image", "torchao:Int8Tensor#t|te:dense|graphs:step", "default")
+_ZIMAGE_TE_MIB = 7_479
+_MEASURED_PER_IMAGE = 1_482
+
+
+def _zimage_pipe():
+    pipe = _pipe()
+    pipe._unsloth_peak_identity = _ZIMAGE_ID
+    pipe._unsloth_peak_expects_cfg = True
+    return pipe
+
+
+def _learned_store(per_image = _MEASURED_PER_IMAGE):
+    def lookup(
+        *,
+        family,
+        quant,
+        speed_mode,
+        width = None,
+        height = None,
+        batch_size = 1,
+        **_,
+    ):
+        if family != "z-image" or not str(quant).endswith("|cfg:off"):
+            return None
+        return per_image * max(1, int(batch_size or 1))
+
+    return patch("core.inference.diffusion_measured_peaks.lookup", side_effect = lookup)
+
+
+def _need(
+    batch,
+    cfg = False,
+    **kw,
+):
+    return tr.render_need_mib(
+        _zimage_pipe(), width = 1024, height = 1024, batch_size = batch, cfg = cfg, **kw
+    )
+
+
+def test_a_batch_is_priced_from_this_cards_measured_rows():
+    with _learned_store():
+        assert _need(1) == 3_072
+        assert _need(4) == 6_912  # 4 x 1482 MiB measured, 15% margin, 256 MiB steps
+        assert _need(4, cfg = None) == 12_288  # unknown guidance: no guidance-off peak is read
+        assert _need(4, cfg = True) == 12_288
+    assert _need(4) == 12_288
+
+
+def test_measured_rows_never_raise_the_price_nor_go_under_one_image(monkeypatch):
+    with _learned_store(per_image = 4_000):
+        assert _need(4) == 12_288
+    with _learned_store(per_image = 200):
+        assert _need(2) == 3_072
+    monkeypatch.setenv(tr.MEASURED_ROWS_ENV, "0")
+    with _learned_store():
+        assert _need(4) == 12_288
+
+
+def test_a_measured_batch_bucket_answers_as_is():
+    def lookup(
+        *,
+        family,
+        quant,
+        speed_mode,
+        width = None,
+        height = None,
+        batch_size = 1,
+        **_,
+    ):
+        return 5_000 if str(quant).endswith("|cfg:off") and batch_size == 4 else None
+
+    with patch("core.inference.diffusion_measured_peaks.lookup", side_effect = lookup):
+        assert _need(4) == 5_888
+
+
+def test_a_workflow_reads_its_own_learned_key():
+    seen = []
+
+    def lookup(
+        *,
+        family,
+        quant,
+        speed_mode,
+        width = None,
+        height = None,
+        batch_size = 1,
+        **_,
+    ):
+        seen.append(str(quant))
+        return None
+
+    with patch("core.inference.diffusion_measured_peaks.lookup", side_effect = lookup):
+        assert _need(4, workflow = "img2img") == 12_288
+    assert any(q.endswith("|cfg:off|wf:img2img") for q in seen)
+    assert not any(q.endswith("|cfg:off") for q in seen)
+
+
+# Fake cards: (total MiB, free MiB with the encoders resident, free MiB once they stream).
+_CARDS = {
+    "32GB": (32_607, 11_450, 18_988),
+    "16GB": (16_303, 1_900, 1_900 + _ZIMAGE_TE_MIB),
+    "12GB": (12_282, 300, 300 + _ZIMAGE_TE_MIB),
+}
+
+
+@pytest.mark.parametrize("card", sorted(_CARDS))
+def test_batch_residency_per_card(card):
+    total, free_resident, free_streamed = _CARDS[card]
+    with _learned_store():
+        batch_need, single_need = _need(4), _need(1)
+    r = _Recorder(mib = _ZIMAGE_TE_MIB)
+    with _live(free_resident, total):
+        after = r.after_encode(batch_need)
+    if card == "32GB":
+        assert after["action"] == "keep" and not r.streamed and r.moves == []
+        r.streamed, r.released_mib = True, _ZIMAGE_TE_MIB
+        with _live(free_streamed, total):
+            r.before_encode(batch_need)
+        assert not r.streamed and r.moves == [("restore",)]
+    else:
+        assert after["action"] == "release" and r.streamed
+        with _live(free_streamed, total):
+            assert r.before_encode(batch_need)["action"] == "stay_streamed"
+        assert r.streamed
+        with _live(free_streamed, total):
+            entry = r.before_encode(single_need)
+        fits = free_streamed >= _ZIMAGE_TE_MIB + single_need + r.restore_slack_mib(total)
+        assert (entry["action"] == "restore") == fits
+
+
+def test_the_seeded_batch_price_streams_the_encoders_on_a_32gb_card():
+    total, free_resident, free_streamed = _CARDS["32GB"]
+    r = _Recorder(mib = _ZIMAGE_TE_MIB)
+    with _live(free_resident, total):
+        assert r.after_encode(12_288)["action"] == "release"
+    with _live(free_streamed, total):
+        assert r.before_encode(12_288)["action"] == "stay_streamed"
+
+
+def test_generate_prices_the_residency_at_the_requests_guidance_and_workflow():
+    source = (_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
+    start = source.index("te_residency_need = te_residency.render_need_mib(")
+    call = source[start : source.index(")", source.index("tiled = verdict.action", start)) + 200]
+    assert "cfg = guard_cfg" in call and "workflow = _peak_workflow(fam, workflow)" in call

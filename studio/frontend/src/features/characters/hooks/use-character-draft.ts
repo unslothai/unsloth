@@ -12,16 +12,22 @@ import { useOpenCharacterChat } from "../actions";
 import { createCharacter, getCharacter, removeCharacterAvatar, updateCharacter, uploadCharacterAvatar } from "../api";
 import { applyAvatarChoice, type AvatarChoice } from "../avatar-upload";
 import { blankDraft, draftOf, toSavePayload } from "../draft";
+import { newAssistantSettings } from "../assistant-preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character, CharacterDraft } from "../types";
+
+function newDraft(kind: "character" | "assistant"): CharacterDraft {
+  const blank = blankDraft(kind);
+  return kind === "assistant" ? { ...blank, assistant: newAssistantSettings() } : blank;
+}
 
 /** Loads a character (or a blank one), tracks unsaved edits, and saves the fields and portrait together. */
 export function useCharacterDraft(characterId: string | null, newKind: "character" | "assistant" = "character") {
   const t = useT();
   const navigate = useNavigate();
   const [original, setOriginal] = useState<Character | null>(null);
-  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : blankDraft(newKind));
-  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(blankDraft(newKind)));
+  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : newDraft(newKind));
+  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(newDraft(newKind)));
   const [avatar, setAvatar] = useState<AvatarChoice>(null);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);

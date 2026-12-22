@@ -11,13 +11,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useT, type TranslationKey } from "@/i18n";
+import { useLocale, useT, type TranslationKey } from "@/i18n";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { toast } from "@/lib/toast";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useEffect, useState } from "react";
 import { composeChatInstructions } from "@/features/chat/utils/agents-md";
 import { prepareCharacterRun, type CharacterRun } from "../chat-runtime";
+import type { PromptSource } from "../prompt/build";
 import { textOf } from "../prompt/round";
 import { useAskBridge } from "./ask-bridge";
 
@@ -41,8 +42,40 @@ async function instructionParts(threadId: string): Promise<InstructionParts> {
   return characterInstructionParts(threadId);
 }
 
+type Section = { label: string; text: string; source?: PromptSource };
+
+function sourceText(source: PromptSource, t: ReturnType<typeof useT>, locale: string): string {
+  const card = (field: string) => `${t("characters.panel.sourceCard")} › ${field}`;
+  switch (source) {
+    case "builtIn":
+      return t("characters.panel.sourceBuiltIn");
+    case "cardInstructions":
+      return card(t("characters.editor.systemPrompt"));
+    case "card":
+      return card(
+        new Intl.ListFormat(locale, { type: "conjunction" }).format([
+          t("characters.editor.description"),
+          t("characters.editor.personality"),
+        ]),
+      );
+    case "assistantCard":
+      // An assistant's editor calls its description Instructions, in a group too.
+      return card(t("characters.assistants.instructions"));
+    case "lorebook":
+      return card(t("characters.editor.lorebookSection"));
+    case "persona":
+      return t("characters.tabs.personas");
+    case "chatScenario":
+      return `${t("characters.panel.sourceChat")} › ${t("characters.panel.scene")}`;
+    case "cardScenario":
+      return card(t("characters.editor.scenario"));
+    case "examples":
+      return card(t("characters.editor.examplesSection"));
+  }
+}
+
 /** Each block as the send composes it, under its own name: AGENTS.md is global as well as per project. */
-function instructionSections(parts: InstructionParts): { label: string; text: string }[] {
+function instructionSections(parts: InstructionParts): Section[] {
   const empty = { projectInstructions: "", systemPrompt: "" };
   return [
     { label: "Custom instructions", text: composeChatInstructions({ ...empty, agentsMd: parts.agentsMd }) },
@@ -54,6 +87,7 @@ function instructionSections(parts: InstructionParts): { label: string; text: st
 /** Shows what the next reply's model call carries: the system block by section, the tail of the chat, and active lore. */
 export function PromptInspectorDialog({ open, threadId, onClose }: { open: boolean; threadId: string; onClose: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const [inspected, setInspected] = useState<Inspected>({ status: "loading" });
   const { copied, copy } = useCopyFeedback();
 
@@ -82,7 +116,7 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
   const run = inspected.status === "ready" ? inspected.run : null;
   // The send puts AGENTS.md, the project's instructions and the global system prompt ahead of the character prompt.
   const parts = inspected.status === "ready" ? inspected.parts : NO_PARTS;
-  const sections = run ? [...instructionSections(parts), ...run.built.sections] : [];
+  const sections: Section[] = run ? [...instructionSections(parts), ...run.built.sections] : [];
 
   // The last few messages, reaching back far enough to show every note placed at a depth.
   const firstNoted = run ? run.messages.findIndex((message) => run.notedIds.has(message.id)) : -1;
@@ -107,6 +141,11 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
                     {t("characters.panel.approxTokens", { count: estimateTokenCount(section.text) ?? 0 })}
                   </span>
                 </h3>
+                {section.source ? (
+                  <p className="-mt-1 text-ui-12 text-muted-foreground">
+                    {sourceText(section.source, t, locale)}
+                  </p>
+                ) : null}
                 <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl bg-muted px-3.5 py-3 font-mono text-ui-12 leading-relaxed text-foreground/90 dark:bg-card">
                   {section.text}
                 </pre>

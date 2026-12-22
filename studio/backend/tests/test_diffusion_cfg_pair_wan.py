@@ -354,3 +354,42 @@ def test_a_lora_scale_keeps_an_expert_step_plain():
     pf = cp.PairedForward(model, expert = True)
     with pytest.raises(cp.NotPairable):
         pf.run(model, model.forward, None, ((), {"attention_kwargs": {"scale": 0.5}}), ((), {}))
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_unload_releases_cfg_experts(monkeypatch, dual):
+    import weakref
+
+    from core.inference import diffusion_prompt_cache, video
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE", "1")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_MB", "1")
+    backend = video.VideoBackend()
+
+    class Pipe(_Pipe):
+        def encode_prompt(self, prompt):
+            return prompt
+
+    def load():
+        repo = "Wan-AI/Wan2.2-T2V-A14B-Diffusers" if dual else "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+        models = [_offload(_tiny(i, layers = 1)) for i in range(2 if dual else 1)]
+        pipe = Pipe(*models)
+        backend._state = video._VideoLoadState(
+            pipe,
+            video.detect_video_family(repo),
+            repo,
+            repo,
+            "cpu",
+            "float32",
+            "pipeline",
+            offload_policy = "group",
+        )
+        assert diffusion_prompt_cache.install(pipe)
+        assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
+        assert cb.router_for(pipe).describe()["mode"] == ("expert" if dual else "pair")
+        return [weakref.ref(next(m.parameters())) for m in models]
+
+    weights = load()
+    assert all(ref() is not None for ref in weights)
+    assert not backend.unload()["loaded"]
+    assert all(ref() is None for ref in weights)

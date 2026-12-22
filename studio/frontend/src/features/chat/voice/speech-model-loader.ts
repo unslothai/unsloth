@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { chatModelReadsAloud } from "@/features/audio/audio-page-policy";
 import {
   AUDIO_DEVICE_KEY,
   TTS_MAX_TOKENS,
@@ -113,7 +114,7 @@ async function loadSpeechModel(
       },
       { runtime: "tts" },
     );
-    if (!res.is_audio)
+    if (!res.is_audio && !chatModelReadsAloud(res))
       throw new Error(`${label} is not a text-to-speech model.`);
     toast.success(`${label} is ready`, { id: toastId, description: undefined });
     return res.model || modelPath;

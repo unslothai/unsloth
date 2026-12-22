@@ -70,6 +70,7 @@ import {
   resolveMcpStdioUrl,
 } from "./mcp-server-form";
 import { McpImageMappings } from "./mcp-image-mappings";
+import { McpOauthSignins } from "./mcp-oauth-signins";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 
 type HeaderRow = { id: string; key: string; value: string };
@@ -990,6 +991,7 @@ export function ChatMcpServersDialog({
           onChange={onImportFile}
           disabled={importing || formPending}
         />
+        <McpOauthSignins active={open} servers={servers} />
 
         {showForm ? (
           <div className="flex flex-col gap-4">
@@ -1141,7 +1143,7 @@ export function ChatMcpServersDialog({
                   </Label>
                   <span className="text-xs text-muted-foreground">
                     For servers that require browser-based authentication
-                    (GitHub, Linear, etc.). A browser window will open on first
+                    (GitHub, Linear, etc.). A sign-in link appears here on first
                     connect.
                   </span>
                 </div>

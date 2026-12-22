@@ -2169,6 +2169,112 @@ jobs:
           PY
 
 
+  # ── Discord announcement once the desktop release is live ──
+  # Not on `release: published`: that fires before any desktop asset is attached.
+  discord-announce:
+    name: Announce release on Discord
+    needs: [prepare-version]
+    # Drafts upload nothing; forks have no webhook secret.
+    if: ${{ !inputs.draft && github.repository == 'unslothai/unsloth' }}
+    runs-on: ubuntu-latest
+    # No continue-on-error: a failed post must show so it gets re-announced by hand.
+    timeout-minutes: 135
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Wait for the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Publish desktop release')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 125 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the release was published" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to announce, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to announce without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "publish-release finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for publish-release" >&2
+              exit 1
+            fi
+            echo "publish-release still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+
+      - name: Check out the announce script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Post to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-version.outputs.desktop_release_tag }}
+          DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          python3 .github/scripts/discord_release_announce.py "$RUNNER_TEMP/release.json"
+
   # ── Advisory multi-engine scan of the bundles just uploaded ──
   # Advisory VirusTotal scan; Defender stays the fail-closed gate. Own job because the free
   # tier's 4 requests/minute would delay publish-release.

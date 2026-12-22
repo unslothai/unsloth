@@ -77,7 +77,7 @@ test("the Recents spinner, the approval mark and the unread dot share one centre
   );
   const unreadAnchor = grab(
     APP_SIDEBAR,
-    /\{hasUnreadActivity \? \([\s\S]{0,200}?className=\{cn\(\s*"([^"]*)"/,
+    /\{showUnreadDot \? \([\s\S]{0,200}?className=\{cn\(\s*"([^"]*)"/,
     "unread dot anchor",
   );
 
@@ -90,7 +90,8 @@ test("the Recents spinner, the approval mark and the unread dot share one centre
 test("every trailing mark yields to the row actions on hover, an open menu and keyboard focus", () => {
   const marks: [string, RegExp][] = [
     ["spinner", /\{showWorkSpinner \? \([\s\S]{0,1600}?\{awaitingApproval \? \(/],
-    ["unread dot", /\{hasUnreadActivity \? \([\s\S]{0,900}?aria-hidden/],
+    ["paused queue mark", /\{showPausedMark \? \([\s\S]{0,1000}?PauseIcon/],
+    ["unread dot", /\{showUnreadDot \? \([\s\S]{0,900}?aria-hidden/],
     ["fork mark", /\{showForkMark \? \([\s\S]{0,1600}?<GitBranchIcon/],
   ];
   for (const [name, pattern] of marks) {

@@ -10,7 +10,8 @@ import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { trackNewChatModelEject, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { generatorRepo, useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import {
   disposableTimeoutSignal,
   pollSignal,
@@ -188,6 +189,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     entry.label ?? entry.name,
   );
   if (!decision.proceed) return { status: "declined" };
+  const noteEjected = trackNewChatModelEject();
   const { unloadedAliases, stillResident, replacedBy } = await ejectChatModel(
     entry.name,
     {
@@ -219,6 +221,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   if (replacedBy) return { status: "replaced", resident: replacedBy };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
   // Only when the model is really gone: a reload during the run leaves it usable.
+  noteEjected(unloadedAliases);
   clearChatSelectionFor(unloadedAliases);
   return { status: "ejected" };
 }
@@ -231,6 +234,7 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     checkpoint,
   );
   if (!decision.proceed) return { status: "declined" };
+  const noteEjected = trackNewChatModelEject();
   // Unloading a twin drops the quant from the survivor's name, so list both forms.
   const servedCheckpoints = async () => {
     const status = await bounded(getInferenceStatus);
@@ -255,6 +259,7 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   });
   if (stillResident) return { status: "stillResident", model: stillResident };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
+  noteEjected([checkpoint, entry.name]);
   clearChatSelectionFor([checkpoint, entry.name]);
   return { status: "ejected" };
 }
@@ -268,6 +273,13 @@ function clearChatSelectionFor(aliases: string[]): void {
   if (aliases.some((alias) => modelIdsMatch(selected, alias))) {
     store.clearCheckpoint();
   }
+}
+
+/** As clearChatSelectionFor: Create image forgets the image model this eject released. */
+function clearCreateImageGeneratorFor(names: (string | undefined)[]): void {
+  const store = useCreateImageStore.getState();
+  const repo = store.generator ? generatorRepo(store.generator) : null;
+  if (repo && names.some((name) => name && modelIdsMatch(repo, name))) store.setGenerator(null);
 }
 
 /**
@@ -336,6 +348,8 @@ async function ejectMediaRow(
   }
   if (after?.unloaded !== true || after.outcome !== "unloaded") return { status: "unverified" };
   notifyModelEjected(source);
+  // The generator may name the display repo (a mirror or local snapshot loads under another id).
+  if (source === "image") clearCreateImageGeneratorFor([entry.name, entry.label]);
   return after.loaded
     ? { status: "stillResident", model: after.repo_id ?? entry.name }
     : { status: "ejected" };

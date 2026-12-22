@@ -621,14 +621,157 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
 
     src = textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))
     tree = ast.parse(src)
-    calls = [
-        node.lineno
+    line0 = inspect.getsourcelines(LlamaCppBackend.load_model)[1] - 1
+
+    helpers = [
+        node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_ubatch_for_slots"
+        if isinstance(node, ast.FunctionDef) and node.name == "_ubatch_for_slots"
     ]
-    assert len(calls) == 22, f"expected twenty-two re-derivations, found {len(calls)}"
+    assert len(helpers) == 1, "load_model must define _ubatch_for_slots exactly once"
+    assert "_emitted_n_batch(n_batch,slots)" in "".join(ast.unparse(helpers[0]).split())
+
+    # Each record site is checked alone: derive from launch slots, or restore a snapshot that did.
+    recorded = {"_effective_ubatch", "_launched_ubatch"}
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    local_defs = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+    def _names(target):
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return set().union(*(_names(e) for e in target.elts))
+        return set()
+
+    def _scope_nodes(scope):
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            yield node
+            if not isinstance(node, nested):
+                stack.extend(ast.iter_child_nodes(node))
+
+    parents = {}
+    for scope in [tree, *local_defs.values()]:
+        for node in _scope_nodes(scope):
+            parents[node] = scope
+
+    def _assignments(node):
+        if isinstance(node, ast.Assign):
+            return node.targets, node.value
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            return [node.target], node.value
+        if isinstance(node, ast.AugAssign):
+            return [node.target], None  # an in-place update never re-derives
+        return None
+
+    def _is_derive(call, slots_arg = None):
+        return (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "_ubatch_for_slots"
+            and (
+                slots_arg is None
+                or (
+                    len(call.args) == 1
+                    and not call.keywords
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id == slots_arg
+                )
+            )
+        )
+
+    def _func_derives(name, seen):
+        if name in seen or name not in local_defs:
+            return False
+        seen = seen | {name}
+        return any(
+            _is_derive(n)
+            or (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and _func_derives(n.func.id, seen)
+            )
+            for n in ast.walk(local_defs[name])
+        )
+
+    def _position(target, name):
+        if isinstance(target, ast.Name):
+            return () if target.id == name else None
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for i, e in enumerate(target.elts):
+                if (sub := _position(e, name)) is not None:
+                    return (i, *sub)
+        return None
+
+    def _bindings(name, scope):
+        while scope is not None:
+            found = [
+                (path, pair[1])
+                for node in _scope_nodes(scope)
+                if (pair := _assignments(node))
+                for target in pair[0]
+                if (path := _position(target, name)) is not None
+            ]
+            if found:
+                return found, scope
+            scope = parents.get(scope)
+        return [], None
+
+    def _value_ok(
+        value,
+        scope,
+        path = (),
+        seen = frozenset(),
+    ):
+        """True if ``value`` at ``path`` derives from launch slots; None for a cycle or a reused name."""
+        if value is None:
+            return False
+        if _is_derive(value):
+            return True
+        if isinstance(value, ast.Call):
+            return isinstance(value.func, ast.Name) and _func_derives(value.func.id, frozenset())
+        if isinstance(value, ast.Name) and value.id in recorded:
+            return True
+        if isinstance(value, ast.Tuple):
+            if not path:
+                return False
+            if path[0] >= len(value.elts):
+                return None
+            return _value_ok(value.elts[path[0]], scope, path[1:], seen)
+        if isinstance(value, (ast.Dict, ast.Set, ast.List, ast.ListComp, ast.Constant)) and path:
+            return None
+        if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
+            return _value_ok(value.value, scope, (value.slice.value, *path), seen)
+        if isinstance(value, ast.Name):
+            key = (value.id, id(scope), path)
+            if key in seen:
+                return None
+            seen = seen | {key}
+            found, owner = _bindings(value.id, scope)
+            verdicts = [_value_ok(v, owner, (*p, *path), seen) for p, v in found]
+            relevant = [v for v in verdicts if v is not None]
+            return all(relevant) if relevant else None
+        return False
+
+    sites, bad = [], []
+    for node in ast.walk(tree):
+        pair = _assignments(node)
+        if not pair or not set().union(*map(_names, pair[0])) & recorded:
+            continue
+        targets, value = pair
+        sites.append(node.lineno)
+        if isinstance(value, ast.Call) and _is_derive(value):
+            ok = _is_derive(value, "n_parallel")
+        else:
+            paths = [
+                p for t in targets for name in recorded if (p := _position(t, name)) is not None
+            ]
+            ok = bool(paths) and all(_value_ok(value, parents[node], p) is True for p in paths)
+        if not ok:
+            bad.append((line0 + node.lineno, ast.unparse(node)))
+    assert len(sites) >= 2, "no micro-batch record sites found; the invariant check is vacuous"
+    assert not bad, f"micro-batch recorded without deriving it from launched slots: {bad}"
     # the record must not reuse the sizing pass's value
     compact = "".join(src.split())
     assert "self._n_ubatch=max(0,int(self._DEFAULT_N_UBATCHif_launched_ubatchisNone" in compact

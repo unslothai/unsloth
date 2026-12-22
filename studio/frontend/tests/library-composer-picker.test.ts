@@ -34,6 +34,7 @@ function pickerHarness({
   let current: Instance;
   let cursor = 0;
   let effects: (() => void)[] = [];
+  const audioStops: string[] = [];
   const slot = () => current.slots[cursor++] ??= {};
   const memo = (make: () => unknown, deps?: unknown[]) => {
     const entry = slot();
@@ -66,6 +67,7 @@ function pickerHarness({
     useLayoutEffect: effect,
   };
   const aui = { composer: () => ({ getState: () => ({ isEditing: true }), addAttachment: add }) };
+  (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => "list", setItem: () => {} };
   const { LibraryAttachmentPicker } = loadWithStubs<{
     LibraryAttachmentPicker: (props: { onClose: () => void }) => StubElement;
   }>(new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url), {
@@ -82,17 +84,27 @@ function pickerHarness({
         sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 1 }] }),
       libraryItemFile: read,
       fileKind: () => "document",
-      KIND_ICONS: { document: "FileIcon" },
-      KIND_ICON_CLASS: {},
       LibraryFileTooLarge: class extends Error {},
     },
     "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
+    "@hugeicons/core-free-icons": { GridViewIcon: "GridViewIcon", LeftToRightListBulletIcon: "ListIcon" },
+    "@/features/library/components/library-cards": { ItemCard: "ItemCard", ItemTile: "ItemTile", Masonry: "Masonry" },
+    "@/features/library/audio-playback": {
+      stopLibraryAudio: () => { audioStops.push("all"); },
+      stopLibraryAudioUnlessShown: (shown: ReadonlySet<string>) => { audioStops.push([...shown].join(",")); },
+    },
+    "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
+    "./library-attachment-picker.css": {},
+    "@/components/ui/button": { Button: "Button" },
+    "@/features/library/components/card-selection": { CardSelectionContext: { Provider: "CardSelectionProvider" } },
+    "@/components/assistant-ui/composer-model-picker/list-scrollbar": { ListScrollbar: "ListScrollbar" },
     "@/lib/audio-utils": {},
     "@/lib/video-utils": {},
     "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
   });
   return {
+    audioStops,
     mount(): Instance {
       const instance: Instance = { slots: [], target: "single:existing", closes: 0,
         onClose: () => { instance.closes += 1; } };
@@ -110,6 +122,20 @@ function pickerHarness({
       for (const entry of instance.slots) entry.cleanup?.();
     },
   };
+}
+
+function findNode(tree: unknown, match: (node: StubElement) => boolean): StubElement | undefined {
+  if (Array.isArray(tree)) return tree.map((child) => findNode(child, match)).find(Boolean);
+  if (tree === null || typeof tree !== "object") return;
+  const node = tree as StubElement;
+  return match(node) ? node : findNode(node.props?.children, match);
+}
+
+function pickAndAdd(host: ReturnType<typeof pickerHarness>, instance: Parameters<ReturnType<typeof pickerHarness>["render"]>[0]) {
+  (selectedRow(host.render(instance)).props.onSelect as () => void)();
+  const add = findNode(host.render(instance), (node) => node.props?.["data-add-chosen"] === "");
+  assert.ok(add, "the footer must offer Add to chat");
+  (add.props.onClick as () => void)();
 }
 
 function selectedRow(tree: StubElement): StubElement {
@@ -131,7 +157,7 @@ test("leaving Chat while the picker reads a file cancels attachment and closes t
   const picker = host.mount();
   host.render(picker);
   await turn();
-  (selectedRow(host.render(picker)).props.onSelect as () => void)();
+  pickAndAdd(host, picker);
   picker.target = null;
   host.render(picker);
   read.resolve(file());
@@ -150,7 +176,7 @@ test("an old adapter finishing after the picker reopens does not close the repla
   old.onClose = () => { old.closes += 1; open = false; };
   host.render(old);
   await turn();
-  (selectedRow(host.render(old)).props.onSelect as () => void)();
+  pickAndAdd(host, old);
   await turn();
   assert.equal(starts, 1, "the actual attachment adapter must have started");
   host.unmount(old);
@@ -164,4 +190,61 @@ test("an old adapter finishing after the picker reopens does not close the repla
   assert.equal(replacement.closes, 0);
   assert.equal(open, true);
   host.unmount(replacement);
+});
+
+test("Enter on a grid card reaches the card instead of cmdk's root handler", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  const grid = src.slice(src.indexOf('view === "grid"'), src.indexOf("<ItemCard"));
+  assert.match(grid, /onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);/);
+});
+
+test("a file attached before a later failure leaves the selection, so a retry does not add it twice", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  const loop = src.slice(src.indexOf("for (const item of picked) {\n        current = item;\n        if (!(await"));
+  assert.match(
+    loop.slice(0, 400),
+    /await attach\.current\?\.\(item\)[\s\S]*setChosen\(\(ids\) => ids\.filter\(\(id\) => id !== item\.id\)\)/,
+  );
+});
+
+test("a clip started from the picker stops with its card and when the picker closes", () => {
+  const host = pickerHarness();
+  const instance = host.mount();
+  host.render(instance);
+  // List view (the stubbed storage): no card is shown, so any clip stops.
+  assert.ok(host.audioStops.includes("all"));
+  host.audioStops.length = 0;
+  host.unmount(instance);
+  assert.deepEqual(host.audioStops, ["all"]);
+});
+
+test("grid cards cannot change the selection while a batch attaches", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /const toggle = \(id: string\) => \{\s*if \(pending\) return;/);
+  assert.match(src, /toggle: \(key: string\) => toggle\(/);
+  assert.match(src, /openItem: \(item\) => toggle\(item\.id\)/);
+});
+
+test("Enter on the view toggle switches views instead of reaching cmdk's root handler", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    src,
+    /onClick=\{toggleView\}\s*onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);/,
+  );
 });

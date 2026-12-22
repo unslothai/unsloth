@@ -50,6 +50,12 @@ test("forgetting a memory that is not saved does not claim it was forgotten", ()
   }
 });
 
+test("looking up a saved fact never claims a write", () => {
+  const lookup = { ...saved, lookup: true, resultText: "Saved fact: editor" };
+  assert.equal(memoryToolFeedback(lookup).label, "Read saved memory");
+  assert.equal(memoryToolFeedback({ ...lookup, phase: "running" }).label, "Looking up memory…");
+});
+
 test("pending and cancelled updates do not claim success", () => {
   for (const phase of ["approval", "running", "cancelled"] as const) {
     const feedback = memoryToolFeedback({ ...saved, phase });

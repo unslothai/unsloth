@@ -219,7 +219,7 @@ def test_generate_wires_pairs_only_behind_rows_alone():
     import inspect
 
     src = inspect.getsource(D.DiffusionBackend.generate)
-    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)" in src
+    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)" in src
     assert "rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)" in src
     assert "flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2)" in src
 
@@ -336,6 +336,59 @@ def test_a_pair_splits_from_the_first_step_and_each_image_is_its_one_card_render
     assert router.stats["sequence_splits"] == 0
     assert len(built) == 1
     assert not router.rows_paired
+
+
+@needs_flux3
+@pytest.mark.parametrize(
+    "case", ["1536", "2048", "default", "off", "fits", "short", "lost", "unknown", "edit"]
+)
+def test_large_pair_reprices_one_row_after_the_encoder_loan(monkeypatch, case):
+    from core.inference import diffusion_vae_oom as recovery
+
+    pipe, model, router, built = _armed()
+    pipe.is_distilled = True
+    pipe.vae = torch.nn.Identity()
+    layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(32)])
+    pipe.text_encoder = torch.nn.Sequential(layers)
+    monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
+    if case == "default":
+        monkeypatch.delenv("UNSLOTH_FLUX3_PAIR_TE_LOAN", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_FLUX3_PAIR_TE_LOAN", "1")
+    monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
+    monkeypatch.setattr(recovery, "_host_free_mib", lambda: 8192)
+    parked, returned = [], []
+    monkeypatch.setattr(recovery, "_to_host", parked.append)
+    monkeypatch.setattr(recovery, "_return_to", lambda layer, device: returned.append(layer))
+
+    def room():
+        if case == "unknown" or (case == "lost" and parked):
+            return None, None
+        freed = len(parked) == 16 and case != "short"
+        return (5000 if freed or case == "fits" else 500), 15360
+
+    try:
+        assert router.build_at_load(4096) is None
+        router.admitted_tokens = IMG - 1
+        monkeypatch.setattr(router, "_secondary_free_total_mib", room)
+        side = 1536 if case == "1536" else 2048
+        kwargs = dict(height = side, width = side, image = 1 if case == "edit" else None)
+        latents, emb = _inputs(2)
+        with mg.flux3_rows_pair_render(pipe, True), mg.flux3_split_room(pipe, 16, kwargs):
+            assert not parked
+            out = _loop(model, latents, emb)
+            assert not returned
+        assert torch.equal(out, _one_card_rows(latents, emb))
+        split = case in ("1536", "2048", "fits")
+        assert router.stats["batch_splits"] == (STEPS if split else 0)
+        assert router.stats["rows_alone_steps"] == (0 if split else STEPS)
+        assert router.stats["sequence_splits"] == 0
+        assert parked == (list(layers[:16]) if case in ("1536", "2048", "short", "lost") else [])
+        assert returned == parked[::-1]
+        assert router._lend_split_room is None and not router.rows_paired
+        assert len(built) == 1
+    finally:
+        mg.uninstall_cfg_parallel(pipe)
 
 
 @needs_flux3

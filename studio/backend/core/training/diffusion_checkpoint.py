@@ -1904,8 +1904,7 @@ class LoadedCheckpoint:
 
 def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
     """Same rule as unsloth/import_fixes.py::refuse_pickle_checkpoint_on_old_torch (diffusion never
-    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True
-    (CVE-2025-32434), so a resume bundle is refused there instead of loaded."""
+    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True."""
     try:
         from packaging.version import Version
         old = Version(str(torch.__version__).split("+")[0]).release[:2] < (2, 6)
@@ -1914,7 +1913,7 @@ def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
     if old:
         raise ResumeError(
             f"'{path.name}' is a pickled state file and torch {torch.__version__} can execute code "
-            "hidden in it even with weights_only = True (CVE-2025-32434). Upgrade to torch >= 2.6 "
+            "hidden in it even with weights_only = True. Upgrade to torch >= 2.6 "
             "to resume this run."
         )
 

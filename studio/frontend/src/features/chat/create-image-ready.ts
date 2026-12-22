@@ -2,15 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type ChatImageModel,
   getDiffusionStatus,
+  listChatImageModels,
   unloadDiffusionModel,
 } from "@/features/images/api";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
-import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
-import { generatorName, useCreateImageStore } from "./stores/create-image-store";
+import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { generatorName, useCreateImageConfirmStore, useCreateImageStore } from "./stores/create-image-store";
 
 let preparing = 0;
 let ejects = 0;
@@ -30,15 +32,30 @@ export async function trackCreateImageLoad(start: () => Promise<unknown>): Promi
   }
 }
 
+/** Deep Research runs its own tools, so it goes off. */
+export function turnOnCreateImage(): void {
+  useCreateImageStore.getState().setEnabled(true);
+  const runtime = useChatRuntimeStore.getState();
+  if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
+}
+
 /** The route refuses image_generator to all but the owner, and to everyone once a managed account exists. */
 export function localCreateImageSwapAllowed(): boolean {
   return isAccountOwner() && getFullAccessAllowed();
 }
 
 export async function createImageGeneratorForTurn(): Promise<string | null> {
+  const ejectsAtStart = ejects;
   const stored = useCreateImageStore.getState().generator;
   const status = await getDiffusionStatus().catch(() => null);
-  if (!status?.loaded) return stored;
+  // An Eject that landed during the read wins: this turn must not load the model back.
+  if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
+  if (!status?.loaded) {
+    if (stored) return stored;
+    const swap = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
+    if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
+    return swap?.chat_swap_model ?? null;
+  }
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
   if (!repoId) return stored;
@@ -56,6 +73,10 @@ export async function createImageModelReady(): Promise<boolean | null> {
   } catch {
     return null;
   }
+}
+
+export function deviceImageModels(): Promise<ChatImageModel[]> {
+  return listChatImageModels().catch(() => []);
 }
 
 export async function loadedImageInfo(): Promise<{
@@ -78,6 +99,7 @@ export async function loadedImageModel(): Promise<string | null> {
 }
 
 export async function ejectCreateImage(): Promise<void> {
+  useCreateImageConfirmStore.setState({ latest: null, pending: null });
   useCreateImageStore.getState().setEnabled(false);
   ejects += 1;
   const status = await getDiffusionStatus().catch(() => null);

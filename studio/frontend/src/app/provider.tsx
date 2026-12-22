@@ -33,6 +33,7 @@ import {
   dismissStartToasts,
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
+import { FloatingStopReading } from "@/components/floating-stop-reading";
 import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
@@ -635,7 +636,7 @@ function TauriUpdateLayer({
     <div
       ref={cornerInsetScope}
       // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-      className="pointer-events-none fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+      className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
       data-testid="overlay-rail"
       data-overlay-rail=""
       // Its cards stay clickable over a macOS browser page (native-view.ts).
@@ -799,6 +800,8 @@ function DesktopChromeVarsEffect({
 function TauriWrapper({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
+  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
+  const [appShellReady, setAppShellReady] = useState(false);
   const {
     status,
     logs,
@@ -819,7 +822,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     startRepair,
     stopAttachedServerAndUpdate,
     takeUpdateIntent,
-  } = useTauriBackend();
+  } = useTauriBackend(desktopAuthReady && appShellReady);
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
   const startRepairRef = useRef(startRepair);
@@ -840,10 +843,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const appliedWindowModeRef = useRef<TauriWindowMode | null>(null);
   const hasEnteredAppModeRef = useRef(false);
   const windowLayoutGenerationRef = useRef(0);
-  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
-  const [appShellReady, setAppShellReady] = useState(false);
   const [updateScreenShown, setUpdateScreenShown] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
   useEffect(() => {
@@ -1056,7 +1057,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
         <div
           ref={cornerInsetScope}
           // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-          className="pointer-events-none fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+          className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-testid="overlay-rail"
           data-overlay-rail=""
           // Gutters in px, never a spacing utility: those are rem, and the cards would drift off the corner.
@@ -1077,6 +1078,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
+          <FloatingStopReading />
           {/* Last in the stack, so the persistent card sits at the corner. */}
           <LoadedModelsIndicator positioned={false} />
         </div>
@@ -1115,6 +1117,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
                 enabled={!hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
+              <FloatingStopReading />
               <LoadedModelsIndicator positioned={false} />
             </TauriUpdateLayer>
           </AppReadinessBoundary>

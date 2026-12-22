@@ -41,6 +41,7 @@ export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
   chat_swap_available?: boolean;
+  chat_swap_model?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
@@ -213,6 +214,11 @@ export interface DiffusionLoadRequest {
   // Separate .safetensors files (e.g. ComfyUI models/text_encoders, models/vae); gguf / single_file only.
   text_encoder_file?: string | string[];
   vae_file?: string;
+  /** Load only from local files when a transfer was not authorized. */
+  local_files_only?: boolean;
+  /** Only on load, after confirming the selected local or staged encoder. */
+  require_cached_text_encoder?: "fp8" | "int8" | null;
+  planned_te_bf16_auto?: boolean;
   // Advanced (load-time) tuning. All optional; omit for the backend's auto defaults.
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
@@ -464,8 +470,25 @@ export async function chatImageSwapSetting(
 
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  options?: { explicitImage?: boolean },
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/status", { signal }));
+  const query = options?.explicitImage ? "?explicit_image=true" : "";
+  return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
+}
+
+export interface ChatImageModel {
+  name: string;
+  repo_id: string | null;
+  model_path: string;
+  model_kind: "gguf" | "single_file" | "pipeline";
+  gguf_filename: string | null;
+  quant: string | null;
+  loaded: boolean;
+}
+
+export async function listChatImageModels(): Promise<ChatImageModel[]> {
+  const response = await authFetch("/api/inference/images/chat-models");
+  return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
 export interface DiffusionInferenceInfo {
@@ -555,6 +578,8 @@ export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<Di
 }
 
 export interface DiffusionDownloadPlan {
+  reused_text_encoder?: "fp8" | null;
+  planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
   entries: {
     repo_id: string;

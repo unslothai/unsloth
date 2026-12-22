@@ -15,9 +15,9 @@ export function useMlxTrainingConfigPolicy(): void {
     })),
   );
 
-  // Only loftq: clearing a persisted `dora` would silently substitute plain LoRA.
+  // Only loftq / pissa: clearing a persisted `dora` would silently substitute plain LoRA.
   useEffect(() => {
-    if (isMac && loraVariant === "loftq") {
+    if (isMac && (loraVariant === "loftq" || loraVariant === "pissa")) {
       useTrainingConfigStore.setState({ loraVariant: "lora" });
     }
   }, [isMac, loraVariant]);

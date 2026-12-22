@@ -66,6 +66,9 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
   const [sort, setSort] = useState<SortKey>(readSort);
   useEffect(() => subscribeSort(setSort), []);
   const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
+  const gridCols = assistants
+    ? "grid-cols-[repeat(auto-fill,minmax(190px,1fr))]"
+    : "grid-cols-[repeat(auto-fill,minmax(168px,1fr))]";
   const tagStrip = useDragScroll<HTMLDivElement>();
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -209,24 +212,22 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            {assistants ? null : (
-              <Button
+            <Button
               variant="ghost"
               size="icon-sm"
               className="rounded-full text-muted-foreground hover:text-foreground"
-              aria-label={t("characters.settings")}
-              title={t("characters.settings")}
-              onClick={() => useSettingsDialogStore.getState().openDialog("characters")}
+              aria-label={t(assistants ? "characters.assistantSettings" : "characters.settings")}
+              title={t(assistants ? "characters.assistantSettings" : "characters.settings")}
+              onClick={() => useSettingsDialogStore.getState().openDialog(assistants ? "assistants" : "characters")}
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
-            )}
           </div>
         </div>
       ) : null}
 
       {loading && list.length === 0 ? (
-        <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3">
+        <div className={`mt-6 grid gap-4 ${gridCols} max-sm:grid-cols-2 max-sm:gap-3`}>
           {Array.from({ length: 6 }).map((_, index) => (
             <Skeleton key={index} className={cn("w-full rounded-[22px]", square ? "aspect-square" : "aspect-[2/3]")} />
           ))}
@@ -242,7 +243,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
       ) : shown.length === 0 ? (
         <p className="mt-16 text-center text-ui-15 text-muted-foreground">{t("characters.noMatches")}</p>
       ) : (
-        <div className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3" data-testid="character-grid">
+        <div className={`mt-5 grid gap-4 ${gridCols} max-sm:grid-cols-2 max-sm:gap-3`} data-testid="character-grid">
           {shown.map((character) => (
             <CharacterCard
               key={character.id}

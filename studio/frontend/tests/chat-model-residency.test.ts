@@ -143,7 +143,7 @@ test("an eviction drops the pick, not just the loaded marks", () => {
   assert.match(branch, /clearCheckpoint\(\)/);
   assert.match(
     branch,
-    /\(wasResident \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
+    /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
   );
 });
 

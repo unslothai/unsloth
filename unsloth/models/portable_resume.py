@@ -48,7 +48,7 @@ _BNB_AUX = (
     "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
-_ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index, exact in float64
+_ID_BASE = 2**32
 
 
 def _dist():
@@ -202,16 +202,15 @@ def _slice_map(
         return direct
     local = _local(p)
     rank = _rank()
-    ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
-        rank * _ID_BASE
-    )
+    # int64, not float64: Intel Arc XPUs have no fp64.
+    ids = torch.arange(local.numel(), dtype = torch.int64, device = local.device) + rank * _ID_BASE
     full = _full_value(model, p, ids.reshape(local.shape), layouts).cpu()
     del ids
     shape = tuple(full.shape)
     flat = full.reshape(-1)
     del full
-    low = float(rank * _ID_BASE)
-    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
+    low = rank * _ID_BASE
+    mine = (flat >= low) & (flat < low + _ID_BASE)
     src = mine.nonzero().squeeze(1)
     dst = (flat[mine] - low).long()
     del flat, mine
@@ -498,6 +497,12 @@ def _like(value, shape):
     return value
 
 
+def _recorded_ademamix_layout(state_dict):
+    from .fsdp2_bnb_optim import ADEMAMIX_FLAT_KEY
+    flat = state_dict.get(ADEMAMIX_FLAT_KEY) if isinstance(state_dict, dict) else None
+    return None if flat is None else ("flat" if flat else "row")
+
+
 def _normalize_entry(
     entry,
     eps = 1e-8,
@@ -672,12 +677,12 @@ def portable_size_decision(model):
         budget = float(os.environ.get(_PORTABLE_MAX_GB_ENV, _PORTABLE_MAX_GB)) * 2**30
     except ValueError:
         budget = _PORTABLE_MAX_GB * 2**30
-    counts = [float(trainable), float(total), float(force_on), float(force_off)]
+    counts = [int(trainable), int(total), int(force_on), int(force_off)]
     dist = _dist()
     if dist is not None:
         from .tp_native import _flag_device
 
-        t = torch.tensor(counts, dtype = torch.float64, device = _flag_device())
+        t = torch.tensor(counts, dtype = torch.int64, device = _flag_device())
         dist.all_reduce(t)
         counts = t.tolist()
     trainable, total, force_on, force_off = counts
@@ -1050,8 +1055,7 @@ def as_named_state(
         is_local_shard_bnb_optimizer(inner)
         and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
     )
-    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
-    stepped_on = next(
+    stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
     )
@@ -1084,13 +1088,17 @@ def as_named_state(
     return named
 
 
-def _bnb_import(inner, state_dict):
+def _bnb_import(
+    inner,
+    state_dict,
+    move_to_device = True,
+):
     """torch Adam state (float32 moments, whole or this rank's slices) into a bitsandbytes Adam: each moment is
     quantized into the 8-bit blocks (or copied into the 32-bit state) the optimizer allocates itself."""
     from .fsdp2_bnb_optim import _LocalShardMixin, is_local_shard_bnb_optimizer
 
     if is_local_shard_bnb_optimizer(inner):
-        return type(inner).load_state_dict(inner, state_dict)
+        return type(inner).load_state_dict(inner, state_dict, move_to_device = move_to_device)
     vars(inner).pop(
         "_unsloth_flat_plans", None
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
@@ -1108,7 +1116,9 @@ def _bnb_import(inner, state_dict):
     ]
     with torch.no_grad():
         for index, saved in state_dict["state"].items():
-            _LocalShardMixin._import_state(inner, *slots[index], saved)
+            _LocalShardMixin._import_state(
+                inner, *slots[index], saved, move_to_device = move_to_device
+            )
     return None
 
 
@@ -1160,6 +1170,10 @@ def _saved_hyper(live, saved):
     return saved
 
 
+def _is_adamw_bf16(inner):
+    return type(inner).__name__ == "AdamWBF16"
+
+
 def _adapt_torchao_adam(inner, saved):
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
@@ -1167,6 +1181,7 @@ def _adapt_torchao_adam(inner, saved):
     if not quantized and not (
         (
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_adamw_bf16(inner)
             or isinstance(inner, _adamw_4bit().AdamW4bit)
             or _is_bnb_adam(inner)
         )
@@ -1261,6 +1276,95 @@ def _check_merged_groups(
             )
 
 
+_MOMENT_KEYS = ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+
+
+def _trained_layout_moments(
+    model,
+    named,
+    maps = None,
+):
+    """Expert LoRA moments in the other factor orientation, permuted like the weights (Adam's state is elementwise)."""
+    params = dict(_named_parameters(model))
+
+    def full_shape(n):
+        smap = None if maps is None else maps.get(n)
+        return tuple(_local(params[n]).shape) if smap is None else tuple(smap[0])
+
+    by_adapter = {}
+    for n, entry in named["state"].items():
+        if ".lora_A." not in n or n not in params or not isinstance(entry, dict):
+            continue
+        value = entry.get("exp_avg")
+        if torch.is_tensor(value) and value.ndim == 2 and tuple(value.shape) != full_shape(n):
+            by_adapter.setdefault(n.split(".lora_A.", 1)[1].split(".", 1)[0], []).append(n)
+    if not by_adapter:
+        return named
+    try:
+        from unsloth_zoo.temporary_patches.moe_lora_factor_swap import _from_vanilla
+    except Exception:  # noqa: BLE001 - Zoo before 2026.11.1 saves no swapped factors
+        return named
+    from .ep_native import _whole_expert_counts
+
+    state = dict(named["state"])
+    for adapter, names_a in by_adapter.items():
+        pairs = [(a, a.replace(".lora_A.", ".lora_B.", 1)) for a in names_a]
+        pairs = [(a, b) for a, b in pairs if isinstance(state.get(b), dict)]
+        for key in _MOMENT_KEYS:
+            moments = {
+                n: state[n][key]
+                for pair in pairs
+                for n in pair
+                if torch.is_tensor(state[n].get(key)) and state[n][key].ndim == 2
+            }
+            if not moments:
+                continue
+            with _whole_expert_counts(model):
+                try:
+                    moved = _from_vanilla(model, moments, adapter)
+                except Exception:  # noqa: BLE001 - conversion failed: the moments stay as saved
+                    continue
+                moved = _swap_left_pairs(model, moments, moved, pairs, full_shape)
+            for n, value in moved.items():
+                if value is not moments[n] and tuple(value.shape) == full_shape(n):
+                    state[n] = {**state[n], key: value}
+    return {**named, "state": state}
+
+
+def _swap_left_pairs(model, moments, moved, pairs, full_shape):
+    """Swap back the expert LoRA factor moments _from_vanilla left as saved (the swap is self-inverse)."""
+    left = [
+        (a, b)
+        for a, b in pairs
+        if a in moments
+        and b in moments
+        and moved.get(a) is moments[a]
+        and tuple(moments[a].shape) != full_shape(a)
+    ]
+    if not left:
+        return moved
+    try:
+        from unsloth_zoo.temporary_patches.moe_lora_factor_swap import (
+            _expert_wrappers,
+            swap_expert_lora_factors,
+        )
+    except Exception:  # noqa: BLE001
+        return moved
+    experts = {_clean_name(k): v for k, v in _expert_wrappers(model).items()}
+    moved = dict(moved)
+    for a, b in left:
+        num_experts = experts.get(_clean_name(a.split(".lora_A.", 1)[0]))
+        if not num_experts:
+            continue
+        try:
+            new_a, new_b = swap_expert_lora_factors(moments[a], moments[b], num_experts)
+        except Exception:  # noqa: BLE001
+            continue
+        if tuple(new_a.shape) == full_shape(a) and tuple(new_b.shape) == full_shape(b):
+            moved[a], moved[b] = new_a, new_b
+    return moved
+
+
 def _load_named(
     model,
     inner,
@@ -1278,6 +1382,7 @@ def _load_named(
             {**g, "params": [_clean_name(n) for n in g["params"]]} for g in named["param_groups"]
         ],
     }
+    named = _trained_layout_moments(model, named, maps)
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
     merge_fp32 = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or isinstance(
         inner, _adamw_4bit().AdamW4bitFromTrainer
@@ -1346,6 +1451,8 @@ def _load_named(
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
                     )
+                if not _is_adamw_bf16(inner):
+                    entry.pop("sr_seed", None)
                 local = _local(p)
                 smap = None if maps is None else maps.get(n)
                 full_shape = tuple(local.shape) if smap is None else tuple(smap[0])
@@ -1529,15 +1636,56 @@ def _remap_embedding_bits(
 
     if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
-    if any(
-        "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
+    # LoRA+ also groups the tables separately at the base LR. A saved optim_bits=32 would override 4/8 bits.
+    if (
+        not portable
+        and getattr(inner, "embedding_bits", None) in (4, 8)
+        and any(
+            getattr(getattr(trainer, "args", None), key, None) is not None
+            for key in ("embedding_learning_rate", "loraplus_lr_ratio")
+        )
+        and any(g.get("optim_bits") == 32 for g in saved)
+        and signature(saved)
+        == [
+            (len(g["params"]), bool(g["params"]) and all(p.numel() in numels for p in g["params"]))
+            for g in inner.param_groups
+        ]
     ):
+        groups = [
+            {k: v for k, v in g.items() if k != "optim_bits"} if g.get("optim_bits") == 32 else g
+            for g in saved
+        ]
+        return dict(state_dict, param_groups = groups)
+    groups = (*saved, *inner.param_groups)
+    if any("param_names" in g for g in groups):
         return state_dict
-    decay = set(trainer.get_decay_parameter_names(trainer.model))
-    plain = [[], []]
-    for name, p in trainer.model.named_parameters():
-        if p.requires_grad:
-            plain[int(name not in decay)].append(p)
+    if any("unsloth_embedding_split" in g for g in groups):
+        from .._optimizer_groups import _TOKEN_ROWS_SPLIT, _trainable_token_row_ids
+
+        if (
+            portable
+            or split_groups is not None
+            or not saved
+            or abs(len(saved) - len(inner.param_groups)) != 1
+            or any(g.get("unsloth_embedding_split") != _TOKEN_ROWS_SPLIT for g in groups)
+        ):
+            return state_dict
+        start = min(len(saved), len(inner.param_groups)) - 1
+        ids = {id(p) for g in inner.param_groups[start:] for p in g["params"]}
+        rows = _trainable_token_row_ids(trainer.model)
+        tables = {
+            id(p) for p in trainer.model.parameters() if p.requires_grad and p.numel() in numels
+        }
+        if not rows or not tables or ids != rows | tables:
+            return state_dict
+        plain = [g["params"] for g in inner.param_groups[:start]]
+        plain.append([p for p in trainer.model.parameters() if id(p) in ids])
+    else:
+        decay = set(trainer.get_decay_parameter_names(trainer.model))
+        plain = [[], []]
+        for name, p in trainer.model.named_parameters():
+            if p.requires_grad:
+                plain[int(name not in decay)].append(p)
     if split_groups is not None:
         # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older ones leave it to TP.
         import transformers.trainer as trainer_module
@@ -1643,13 +1791,142 @@ def _written_by_adamw_4bit(saved):
     return any(bits) and not all(bits)
 
 
+def _adapt_bnb_moment_precision(inner, saved):
+    # Stock bnb slots only. A single accumulator, two Adam moments, and AdEMAMix's
+    # two stacked EMAs plus variance each have a different checkpoint layout.
+    package, _, module = (type(inner).__module__ or "").rpartition(".")
+    if package != "bitsandbytes.optim":
+        return saved
+    one_state = module in ("lion", "rmsprop", "adagrad", "sgd", "lars")
+    stacked = module == "ademamix"
+    if module in ("adam", "adamw"):
+        if not _is_bnb_adam(inner):
+            return saved
+    elif not (one_state or stacked or module == "lamb") or not hasattr(inner, "optimizer_name"):
+        return saved
+    groups = saved.get("param_groups") or []
+    if saved.get("dtensor") or len(groups) != len(inner.param_groups):
+        return saved
+    state = saved.get("state") or {}
+    if not any(
+        isinstance(v, dict) and ("state1" in v or _BNB_WRAPPED in v) for v in state.values()
+    ):
+        return saved
+    if any(
+        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
+        for g, live in zip(groups, inner.param_groups)
+    ):
+        return saved
+    from .fsdp2_bnb_optim import (
+        _BLOCKSIZE,
+        _dequantize,
+        _quantize_into,
+        _state_lead,
+        _v_floor_module,
+        is_local_shard_bnb_optimizer,
+        relayout_ademamix_state1,
+    )
+
+    if is_local_shard_bnb_optimizer(inner) or not getattr(inner.args, "block_wise", True):
+        return saved  # local shards import dense moments themselves; non-blockwise has no absmax
+
+    # bnb only inits empty slots and updates by the restored dtype, so convert to this run's precision.
+    if not inner.initialized:
+        inner.check_overrides()
+    maps = (("1", "dynamic"),) if one_state else (("1", "dynamic"), ("2", "udynamic"))
+    state = dict(state)
+    changed = False
+    for gi, (group, live) in enumerate(zip(groups, inner.param_groups)):
+        for pi, (index, p) in enumerate(zip(group["params"], live["params"])):
+            entry = state.get(index)
+            if not isinstance(entry, dict) or not entry:
+                continue
+            raw = entry.get(_BNB_WRAPPED, entry)
+            if not isinstance(raw, dict) or (one_state and "state2" in raw):
+                continue
+            if not all(
+                torch.is_tensor(raw.get("state" + i))
+                and raw["state" + i].shape == _state_lead(inner, "state" + i) + p.shape
+                for i, _ in maps
+            ):
+                continue
+            cfg = inner.get_config(gi, pi, live)
+            want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
+            if want8 and stacked and raw["state1"].dtype == torch.uint8:
+                relaid = relayout_ademamix_state1(raw, p.device, _recorded_ademamix_layout(saved))
+                if relaid is not None:
+                    state[index] = (
+                        {**entry, _BNB_WRAPPED: relaid} if _BNB_WRAPPED in entry else relaid
+                    )
+                    changed = True
+                continue
+            if want8 == (raw["state1"].dtype == torch.uint8):
+                continue
+            if not want8 and not all("qmap" + i in raw and "absmax" + i in raw for i, _ in maps):
+                continue  # legacy non-blockwise format
+            out = dict(raw)
+            for i, name in maps:
+                key, qmap, scale = "state" + i, "qmap" + i, "absmax" + i
+                value = raw[key]
+                if want8:
+                    if name not in inner.name2qmap:
+                        inner.fill_qmap()
+                    out[qmap] = inner.name2qmap[name].to(value.device)
+                    out[key] = torch.empty(value.shape, dtype = torch.uint8, device = value.device)
+                    blocks = (p.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
+                    shape = _state_lead(inner, key) + (blocks,)
+                    out[scale] = torch.empty(shape, dtype = torch.float32, device = value.device)
+                    # Floor v as the 8-bit embedding kernel does, or a rare row's m / eps moves it on the next step.
+                    floor = i == "2" and _v_floor_module(p) is not None
+                    _quantize_into(
+                        value, out[qmap], out[key], out[scale], device = p.device, v_floor = floor
+                    )
+                else:
+                    layout = _recorded_ademamix_layout(saved) or p.device
+                    out[key] = _dequantize(raw, key, value.device, stepped_on = layout)
+                    del out[qmap], out[scale]
+            state[index] = {**entry, _BNB_WRAPPED: out} if _BNB_WRAPPED in entry else out
+            changed = True
+    return dict(saved, state = state) if changed else saved
+
+
 def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    bf16_adam = _is_adamw_bf16(inner)
     # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
     # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
-    if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
+    if torch_adam and saved.get("dtensor"):
         return saved
-    if not torch_adam and not _is_bnb_adam(inner) and not _torchao_low_bit(inner):
+    if not _written_by_adamw_4bit(saved):
+        # With frozen tables, embedding_bits=32 still drops Trainer's empty no-decay
+        # group. Small adapters can leave only dense moments and no optim_bits marker.
+        groups = saved.get("param_groups") or []
+        if not (
+            trainer is not None
+            and not saved.get("dtensor")
+            and len(groups) == 1
+            and len(inner.param_groups) == 2
+            and not inner.param_groups[1]["params"]
+            and set(groups[0]) == {"params", "lr", "initial_lr", "betas", "eps", "weight_decay"}
+            and len(groups[0]["params"]) == len(inner.param_groups[0]["params"])
+            and groups[0]["params"]
+            and (torch_adam or _is_bnb_adam(inner))
+        ):
+            return _adapt_bnb_moment_precision(inner, saved)
+        for key, p in zip(groups[0]["params"], inner.param_groups[0]["params"]):
+            entry = saved["state"].get(key)
+            if not (
+                isinstance(entry, dict)
+                and set(entry) == {"step", "exp_avg", "exp_avg_sq"}
+                and all(
+                    torch.is_tensor(entry[k])
+                    and entry[k].dtype == torch.float32
+                    and entry[k].shape == p.shape
+                    for k in ("exp_avg", "exp_avg_sq")
+                )
+            ):
+                return _adapt_bnb_moment_precision(inner, saved)
+    if not (torch_adam or bf16_adam or _is_bnb_adam(inner) or _torchao_low_bit(inner)):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
     # first. TP rank files were regrouped by mesh already (_tp_load_optimizer_and_scheduler).
@@ -1690,11 +1967,11 @@ def _adam_backend_switch(inner, state_dict):
         return False
     if _is_bnb(inner):
         return _is_bnb_adam(inner) and all(
-            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            isinstance(v, dict) and v.keys() - {"sr_seed"} == {"step", "exp_avg", "exp_avg_sq"}
             for v in state.values()
         )
     return (
-        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        (type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner))
         and not any(g.get("amsgrad") for g in inner.param_groups)
         and all(
             isinstance(v, dict)
@@ -1703,6 +1980,68 @@ def _adam_backend_switch(inner, state_dict):
             for v in state.values()
         )
     )
+
+
+def _resume_full_dcp(trainer, inner, directory):
+    """Read a trusted native FSDP2 Adam checkpoint into whole parameters."""
+    from .fsdp2_native import _SCHEDULER_NAME, _dcp_dir_gaps, _resume_torch_load
+
+    # Never switch a weights-only Trainer load here just because a directory exists.
+    if os.environ.get("UNSLOTH_FSDP2_DCP_TO_FULL") != "1":
+        raise RuntimeError(
+            f"Unsloth: {directory} is a sharded FSDP2 optimizer. Resume under native FSDP2, "
+            "or, for a trusted Adam checkpoint only, set UNSLOTH_FSDP2_DCP_TO_FULL=1. "
+            "This unpickles DCP data and needs RAM for the full optimizer on each process."
+        )
+    if type(inner) not in (torch.optim.Adam, torch.optim.AdamW):
+        raise RuntimeError("Unsloth: DCP to full resume requires torch Adam or AdamW.")
+    scheduler = os.path.join(os.path.dirname(directory), _SCHEDULER_NAME)
+    if trainer.lr_scheduler is None or not os.path.isfile(scheduler):
+        raise RuntimeError(f"Unsloth: DCP to full resume needs a scheduler and {scheduler}.")
+    gaps = _dcp_dir_gaps(directory)
+    if gaps:
+        raise RuntimeError(f"Unsloth: incomplete optimizer checkpoint {directory}: {gaps[0]}")
+    # In-memory core of dcp_to_torch_save: no second full file, no collectives (DDP ranks need all moments).
+    try:
+        from torch.distributed.checkpoint import FileSystemReader
+        from torch.distributed.checkpoint.default_planner import _EmptyStateDictLoadPlanner
+        from torch.distributed.checkpoint.state_dict_loader import _load_state_dict
+    except ImportError as exc:
+        raise RuntimeError(
+            "Unsloth: this torch lacks the full DCP reader. Resume under native FSDP2."
+        ) from exc
+    saved = {}
+    with torch.device("cpu"):
+        _load_state_dict(
+            saved,
+            storage_reader = FileSystemReader(directory),
+            planner = _EmptyStateDictLoadPlanner(),
+            no_dist = True,
+        )
+    # Packed states need layout-specific decoding; their codes are not moments.
+    required = {"step", "exp_avg", "exp_avg_sq"}
+    allowed = required | {"max_exp_avg_sq"}
+    dense = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    if (
+        not _is_named(saved)
+        or not saved.get("state")
+        or any(
+            not isinstance(entry, dict)
+            or not required <= entry.keys() <= allowed
+            or any(
+                not torch.is_tensor(v) or v.dtype not in dense
+                for k, v in entry.items()
+                if k != "step"
+            )
+            for entry in saved["state"].values()
+        )
+    ):
+        raise RuntimeError(
+            "Unsloth: DCP to full resume needs named, dense Adam moments. Resume under native FSDP2."
+        )
+    state = _resume_torch_load(scheduler, map_location = "cpu")
+    _load_named(trainer.model, inner, saved)
+    trainer.lr_scheduler.load_state_dict(remap_scheduler_state(trainer.optimizer, state))
 
 
 def install_portable_resume(trainer):
@@ -1735,6 +2074,14 @@ def install_portable_resume(trainer):
                 "optimizer state only resumes on the layout it was saved on."
             )
         inner = _inner(trainer.optimizer)
+        if not has_opt:
+            from .fsdp2_native import _OPTIMIZER_DCP_DIR, _resolve_dcp_dir
+
+            directory = os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)
+            # As native FSDP2: a save stopped mid-swap leaves only a complete sibling copy.
+            resolved = _resolve_dcp_dir(directory)
+            if resolved is not None or os.path.lexists(directory):
+                return _resume_full_dcp(trainer, inner, resolved or directory)
         own = inner.__dict__.get("load_state_dict")
 
         def load(state_dict, *a, **k):
@@ -1813,6 +2160,29 @@ def install_portable_resume(trainer):
                 else:
                     scheduler.load_state_dict = scheduler_load
 
+    prior_save = trainer.__dict__.get("_save_optimizer_and_scheduler")
+
+    def _save_optimizer_and_scheduler(*args, **kwargs):
+        save = prior_save or type(trainer)._save_optimizer_and_scheduler.__get__(trainer)
+        inner = (
+            _inner(trainer.optimizer) if getattr(trainer, "optimizer", None) is not None else None
+        )
+        register = getattr(inner, "register_state_dict_post_hook", None)
+        if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
+            return save(*args, **kwargs)
+        from .fsdp2_bnb_optim import ademamix_layout_hook
+
+        handle = register(ademamix_layout_hook)
+        try:
+            return save(*args, **kwargs)
+        finally:
+            handle.remove()
+
     trainer.__dict__["_load_optimizer_and_scheduler"] = _load_optimizer_and_scheduler
+    if callable(getattr(type(trainer), "_save_optimizer_and_scheduler", None)):
+        trainer.__dict__["_save_optimizer_and_scheduler"] = _save_optimizer_and_scheduler
+        if prior_save is None:
+            # Only adds the layout record: the async checkpoint writer still treats this trainer as unsharded.
+            trainer.__dict__["_unsloth_layout_save"] = _save_optimizer_and_scheduler
     trainer.__dict__["_unsloth_portable_resume"] = True
     return True

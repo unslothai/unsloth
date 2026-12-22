@@ -223,9 +223,36 @@ def _length_varies(module: Any) -> bool:
 _REFERENCE_KWARGS = ("image_cond_hidden_states", "image_cond_ids")
 
 
-def _image_scope(args: tuple, kwargs: dict) -> tuple:
+# A denoiser whose ``hidden_states`` packs [conditioning][image] (Ideogram 4.6) carries its render's canvas label
+# (diffusion_ideogram4_6.track_packed_scopes): the packed length alone also carries the prompt.
+PACKED_CANVAS_ATTR = "_unsloth_packed_canvas"
+
+
+def _packed_scope(module: Any, first: Any) -> Optional[tuple]:
+    label = getattr(module, PACKED_CANVAS_ATTR, None) if module is not None else None
+    if label is None or not _torch().is_tensor(first) or len(first.shape) < 2:
+        return None
+    return (
+        "packed",
+        label,
+        first.shape[0],
+        tuple(first.shape[2:]),
+        first.dtype,
+        first.device.type,
+        first.device.index,
+    )
+
+
+def _image_scope(
+    args: tuple,
+    kwargs: dict,
+    module: Any = None,
+) -> tuple:
     """Latents key plus reference images: the call's non-text shape (prompt length excluded)."""
     first = args[0] if args else next(iter(kwargs.values()), None)
+    packed = _packed_scope(module, first)
+    if packed is not None:
+        return packed
     refs = tuple((name, graph_key(kwargs[name])) for name in _REFERENCE_KWARGS if name in kwargs)
     return (graph_key(first),) + refs if refs else graph_key(first)
 
@@ -2272,7 +2299,7 @@ class GraphedForward:
             "eager_seen": 0,
             "compiled_seen": 0,
             "graph_keys": set(),
-            "image": _image_scope(args, kwargs),
+            "image": _image_scope(args, kwargs, self.module),
             "verdict": None,
             "eager_ms": None,
             "compiled_ms": None,
@@ -2498,7 +2525,7 @@ class GraphedForward:
             ):
                 # Own verdict, or its eager side is being timed: today's path until decided.
                 return state["verdict"] == "eager"
-            image = _image_scope(args, kwargs)
+            image = _image_scope(args, kwargs, self.module)
         except Exception:  # noqa: BLE001
             return False
         if image is None:
@@ -2708,7 +2735,9 @@ class GraphedForward:
             if not declined:
                 entry = self.cache.get(key)
                 scope = (
-                    _image_scope(args, kwargs) if getattr(self, "length_varies", False) else None
+                    _image_scope(args, kwargs, self.module)
+                    if getattr(self, "length_varies", False)
+                    else None
                 )
                 # A key that also follows the step (NVFP4 protect branch, a pre-hook's branch flag) has variants a
                 # later step of this render still has to record: its scope seals when the render ends (seal_lengths).

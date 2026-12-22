@@ -173,7 +173,9 @@ def test_remember_generator_only_after_its_own_load_publishes(monkeypatch):
     # This requires neither a progress poll nor a live resident engine.
     other = _drive_the_images_load(monkeypatch, user_initiated = False)
     assert "on_load_ready" not in other.begin_load.call_args.kwargs
-    assert chat_media_swap._last_image_model == {owner: "unsloth/FLUX.1-dev-GGUF"}
+    assert chat_media_swap._last_image_model == {
+        owner: "unsloth/FLUX.1-dev-GGUF:flux1-dev-Q4_K_M.gguf"
+    }
 
 
 def test_the_engine_pick_is_recorded_only_once_the_engine_accepted_the_load(monkeypatch):

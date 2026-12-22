@@ -34,7 +34,7 @@ test("the gutters clear the shadows the rail carries", () => {
 test("the rail's edge drops by the gutter, so the cards keep their inset", () => {
   // Bottom/right padding are the cards' insets: no gutter there, the screen edge clips.
   const rails = PROVIDER.match(
-    /pointer-events-none fixed bottom-(\d+) right-(\d+)/g,
+    /pointer-events-none modal-pe-live fixed bottom-(\d+) right-(\d+)/g,
   );
   assert.equal(rails?.length, 2, "a rail left its bottom-right corner");
   for (const rail of rails ?? []) {

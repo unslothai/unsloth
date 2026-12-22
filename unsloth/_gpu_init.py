@@ -28,6 +28,7 @@ from .import_fixes import (
     fix_torch_check_is_size,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
+    disable_unloadable_mslk,
     disable_torchao_if_torch_too_old,
     propagate_torchao_fix_to_subprocesses,
     check_fbgemm_gpu_version,
@@ -88,6 +89,8 @@ fix_bitsandbytes_rocm_arch_detection()
 fix_torchao_torch_symbol_skew()
 # Same skew for torchao 0.17+ on torch 2.6 (no pytree register_constant).
 fix_torchao_pytree_register_constant()
+# Before anything imports transformers -> torchao, which imports mslk unguarded.
+disable_unloadable_mslk()
 # Before unsloth_zoo and transformers (and vllm, below): real torchao on a torch without torch.distributed.
 from ._torchao_nodist import fix_torchao_without_torch_distributed
 
@@ -123,6 +126,7 @@ del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
+del disable_unloadable_mslk
 del disable_torchao_if_torch_too_old
 del propagate_torchao_fix_to_subprocesses
 del check_fbgemm_gpu_version
@@ -464,6 +468,7 @@ try:
         cuda_bf16_capability,
         cuda_order_mismatch_names,
         distributed_launch,
+        hip_current_arch,
         hip_visible_archs,
         xpu_supports_native_bf16,
         zoo_shares_xpu_bf16,
@@ -550,6 +555,7 @@ from .import_fixes import (
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
     patch_peft_shared_active_adapter,
+    patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
     patch_accelerate_recursively_apply,
@@ -566,7 +572,7 @@ fix_transformers_flash_attention_mrope_packed_sequence()
 fix_transformers_flash_attention_mrope_packed_rows()
 fix_transformers_chunked_mask_block_sequence_ids()
 fix_transformers_flex_mask_graph_breaks()
-# CVE-2026-4372 / 5241 / 9856 and the tokenizer_config.json vocab path traversal, no-ops once
+# Config and path-traversal patches; no-ops once
 # transformers carries the fix; before any config or tokenizer loads.
 fix_transformers_untrusted_config_fields()
 fix_transformers_chat_template_path_traversal()
@@ -661,6 +667,7 @@ fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
+patch_peft_lora_only_bias()
 # After peft is importable, so the already-bound is_torchao_available in peft.tuners.lora.torchao is
 # replaced too, not just import_utils'.
 fix_peft_stale_torchao_import_error()
@@ -729,6 +736,7 @@ del fix_peft_transformers_weight_conversion_import
 del patch_peft_weight_converter_compatibility
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
+del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
 del patch_accelerate_recursively_apply
@@ -778,18 +786,16 @@ elif DEVICE_TYPE == "cuda":
         del _order_hint
     del _mixed_names
 elif DEVICE_TYPE == "hip":
-    old_is_bf16_supported = torch.cuda.is_bf16_supported
+    _hip_torch_bf16 = torch.cuda.is_bf16_supported()
 
-    # SUPPORTS_BFLOAT16 is process-wide, so one gfx10 in the visible set must disable it for all.
-    SUPPORTS_BFLOAT16 = (
-        not any(arch_lacks_bf16(arch) for arch in hip_visible_archs()) and old_is_bf16_supported()
-    )
-
+    # Current card, so set_device is followed; all visible cards when distributed (ranks agree).
     def is_bf16_supported(*args, **kwargs):
-        return SUPPORTS_BFLOAT16
+        arch = "" if distributed_launch() else hip_current_arch()
+        archs = [arch] if arch else hip_visible_archs()
+        return not any(arch_lacks_bf16(a) for a in archs) and _hip_torch_bf16
 
+    SUPPORTS_BFLOAT16 = is_bf16_supported()
     torch.cuda.is_bf16_supported = is_bf16_supported
-    del old_is_bf16_supported
 elif DEVICE_TYPE == "xpu":
     # Don't patch torch.xpu.is_bf16_supported: Studio reads its strict answer.
     SUPPORTS_BFLOAT16 = (
@@ -1066,6 +1072,7 @@ from .dataprep.raw_text import RawTextDataLoader, TextPreprocessor
 from .dataprep import ebooks as _ebooks
 
 load_ebook_dataset = _ebooks.load_ebook_dataset
+from .dataprep.pretokenized import load_pretokenized_dataset
 from unsloth_zoo.rl_environments import (
     check_python_modules,
     create_locked_down_function,
@@ -1074,6 +1081,12 @@ from unsloth_zoo.rl_environments import (
     is_port_open,
     launch_openenv,
 )
+
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
 
 # Skipped under UNSLOTH_ALLOW_CPU=1 (CPU-only CI): rebinding trl.SFTTrainer.__init__ changes
 # inspect.getsource() and corrupts downstream drift detectors.

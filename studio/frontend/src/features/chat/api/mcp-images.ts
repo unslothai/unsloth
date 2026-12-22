@@ -70,7 +70,8 @@ export function isImageToolName(name: unknown, importedFrom?: unknown): boolean 
       name === "computer" ||
       name === "browser_screenshot" ||
       name.startsWith("mcp__") ||
-      (name === "Read" && importedFrom === "claude"))
+      (name === "Read" && importedFrom === "claude") ||
+      (name === "read" && importedFrom === "pi"))
   );
 }
 

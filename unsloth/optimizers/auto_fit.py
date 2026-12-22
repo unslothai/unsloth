@@ -1201,6 +1201,10 @@ def _state_bytes(
         return total
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights (8 bytes per weight, not 4).
+    moment_dtype = getattr(optimizer_cls, "_unsloth_moment_dtype", None)
+    if isinstance(moment_dtype, torch.dtype):
+        return sum(p.numel() * moment_dtype.itemsize * 2 for p in params)
     if "adam" in label:
         # torch Adam / AdamW keep exp_avg and exp_avg_sq in the parameter's dtype.
         return sum(p.numel() * p.element_size() * 2 for p in params)
@@ -1344,6 +1348,8 @@ def plan_auto_fit(
         or "4bit" in label
         or "fp8" in label  # torchao low-bit Adam steps weight by weight
         or "muon" in label
+        # AdamWBF16: a one-pass update kernel per weight batch, never a moment-sized temporary.
+        or isinstance(getattr(optimizer_cls, "_unsloth_moment_dtype", None), torch.dtype)
         or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
@@ -1788,6 +1794,15 @@ def _distributed(trainer, model):
     ):
         if _env_size(name) > 1:
             return None, f"{what} ({name})"
+    # SFTConfig(context_parallel_size = N) alone (no UNSLOTH_CP_SIZE): accelerate's parallelism_config keeps
+    # cp_size = 1 under FSDP2 (context_parallel.py owns the cp axis), so read the config and the CP manager.
+    manager = trainer.__dict__.get("_context_parallel_manager")
+    for size in (getattr(manager, "size", 1), getattr(args, "context_parallel_size", 1)):
+        try:
+            if int(size or 1) > 1:
+                return None, "context parallelism"
+        except (TypeError, ValueError):
+            pass
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and accelerator.__dict__.get("_unsloth_pp_stage") is not None:
         return None, "pipeline parallelism"

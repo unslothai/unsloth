@@ -123,6 +123,8 @@ def _worker(
         trainer.model = trainer.model_wrapped = model
         trainer.is_fsdp_enabled = True
         trainer.is_deepspeed_enabled = False
+        # Trainer.__init__ sets it on transformers >= 5.23, whose _save reads it; not sharded at load here.
+        trainer.is_distributed_loading_by_transformers = False
         trainer.processing_class = trainer.data_collator = None
         trainer.args = types.SimpleNamespace(
             output_dir = out_dir, should_save = rank == 0, push_to_hub = False, save_safetensors = True

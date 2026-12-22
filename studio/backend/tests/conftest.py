@@ -210,6 +210,14 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_leaked_archive_ingest_failure(monkeypatch):
+    """Reset the ingest-failure flag so one test's failure can't shift a later test's fit cut."""
+    module = sys.modules.get("core.rag.conversation_archive")
+    if module is not None and hasattr(module, "_INGEST_FAILED"):
+        monkeypatch.setattr(module, "_INGEST_FAILED", False)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")

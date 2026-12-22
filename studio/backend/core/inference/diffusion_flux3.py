@@ -1181,7 +1181,7 @@ def flux3_row_key(
                 "input_ids"
             ]
         )
-        return ("flux3 window", min(math.ceil(real / pad) * pad, int(max_sequence_length)))
+        return (_WINDOW_TAG, min(math.ceil(real / pad) * pad, int(max_sequence_length)))
     except Exception:  # noqa: BLE001 - unmeasurable: no key
         return None
 
@@ -1189,6 +1189,22 @@ def flux3_row_key(
 def batch_rows_disabled() -> bool:
     import os
     return (os.environ.get(BATCH_ROWS_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+# Concurrent requests on a two-card distilled Klein load share one prompts-list call, so their same-window rows run
+# one per card (the rows pairs); ``0`` renders each request alone.
+COALESCE_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_COALESCE_PAIRS"
+_WINDOW_TAG = "flux3 window"
+
+
+def coalesce_pairs_disabled() -> bool:
+    import os
+    return (os.environ.get(COALESCE_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def is_window_key(prompt_key: Any) -> bool:
+    """A coalesce key from :func:`flux3_row_key`: its call must run as a plain prompts list (rows alone / pairs)."""
+    return isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _WINDOW_TAG
 
 
 # Per-row references render one by one until GPU-proven neighbour-independent; ``=1`` batches them (to measure).
