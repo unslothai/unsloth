@@ -18,7 +18,6 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("mmproj_drafter_floor")
 
 SWITCH = lc._MMPROJ_DRAFTER_FLOOR_ENV

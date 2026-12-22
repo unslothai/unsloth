@@ -24,7 +24,6 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunked_fit")
 
 MIB = 1 << 20

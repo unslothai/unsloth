@@ -19,7 +19,6 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("mmq_few_multi_launch")
 
 KEY = "GGML_CUDA_MMQ_FEW_MULTI"

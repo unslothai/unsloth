@@ -10,7 +10,6 @@ import sys
 
 import pytest
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("launch_plan_rocm_cpu_miss")
 
 HERE = os.path.dirname(os.path.abspath(__file__))

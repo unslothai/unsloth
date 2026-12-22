@@ -23,7 +23,6 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("mmproj_small_sibling")
 
 SWITCH = "UNSLOTH_MMPROJ_SMALL_SIBLING"

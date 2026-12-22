@@ -13,7 +13,6 @@ import sys
 
 import pytest
 
-# One worker plans the shared launches once.
 pytestmark = pytest.mark.xdist_group("moe_cache_ingraph_mapped_launch")
 
 HERE = os.path.dirname(os.path.abspath(__file__))

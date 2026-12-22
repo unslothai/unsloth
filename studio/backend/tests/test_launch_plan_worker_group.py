@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A file that shares launch plans through a module fixture must keep its tests on one xdist worker.
-
-Without an xdist_group, --dist loadgroup spreads the file's tests over all workers and each one plans the
-same launches again (up to two minutes each time), which pushed the backend shards past their time limit.
-"""
+"""Files sharing module-fixture launch plans need an xdist_group to stay on one worker under --dist loadgroup."""
 
 import ast
 from pathlib import Path
