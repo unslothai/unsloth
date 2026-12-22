@@ -581,6 +581,5 @@ test("a side chat's view remounting over its live composer keeps the unsent text
   t.after(h.close);
   assert.equal(h.props.text, "half typed");
   h.flush();
-  assert.equal(h.session.size, 0);
-  assert.equal(h.temporary.size, 0);
+  assert.deepEqual([h.session.size, h.temporary.size], [0, 0]);
 });

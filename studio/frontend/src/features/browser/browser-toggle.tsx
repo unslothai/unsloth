@@ -64,7 +64,6 @@ export function BrowserToggleButton({
   // The floating window leaves the header free, so the button stays there.
   const open = useBrowserStore(docked);
   const [settled, setSettled] = useState(() => open && performance.now() - openedAt > OPENING_MS);
-  // Run settings' button opened the panel and this one replaced it: a frame less to wait.
   const late = useRef(open);
   useEffect(watchOpening, []);
   useEffect(() => {

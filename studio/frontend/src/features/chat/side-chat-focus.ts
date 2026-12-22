@@ -5,7 +5,6 @@ import { type RefObject, useCallback, useEffect } from "react";
 import { useInDetachedChat } from "./runtime-provider";
 
 const SIDE_CHAT = "[data-side-chat]";
-// Portaled out of the chat that opened them, so they do not say which chat is in use.
 const TRANSIENT =
   '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
 

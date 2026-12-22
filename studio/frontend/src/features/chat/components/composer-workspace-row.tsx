@@ -28,7 +28,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -42,26 +42,16 @@ import {
 import {
   type StudioDevice,
   getStudioDevice,
-  listChatProjects,
-  setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
-import {
-  createChatProject,
-  deleteChatProject,
-  useChatProjects,
-} from "../hooks/use-chat-projects";
-import { sameFolder } from "../lib/folder-path";
+import { useChatProjects } from "../hooks/use-chat-projects";
 import { useInDetachedChat } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
 import { openProjectFolderFiles } from "./chat-files-menu";
 import { NewProjectDialog } from "./lazy-project-dialogs";
-import {
-  type WorkingFolderSelection,
-  useCanChooseFolder,
-  useFolderChoice,
-} from "./working-folder-picker";
+import { projectForFolder, useStartInProject } from "./folder-chooser";
+import { useCanChooseFolder, useFolderChoice } from "./working-folder-picker";
 
 const ROW_BUTTON =
   "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
@@ -73,38 +63,6 @@ const SEARCH_FROM = 6;
 const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
-
-export async function projectForFolder(
-  selection: WorkingFolderSelection,
-): Promise<ProjectRecord> {
-  if ("token" in selection) {
-    return createChatProject(
-      selection.displayName,
-      selection.token,
-      undefined,
-      { reuseExisting: true },
-    );
-  }
-  const existing = (await listChatProjects()).find(
-    (project) =>
-      project.workingFolder &&
-      sameFolder(project.workingFolder, selection.serverPath),
-  );
-  if (existing) return existing;
-  const project = await createChatProject(selection.displayName);
-  try {
-    return await setChatProjectWorkingFolderPath(
-      project.id,
-      selection.serverPath,
-    );
-  } catch (error) {
-    // Refused: the empty project and its managed folder go too.
-    await deleteChatProject(project.id, { deleteFiles: true }).catch(
-      () => undefined,
-    );
-    throw error;
-  }
-}
 
 let deviceRequest: Promise<StudioDevice> | null = null;
 
@@ -131,7 +89,6 @@ function useStudioDevice(): StudioDevice | null {
 
 const HALF_STROKE = 0.5;
 
-/** Where the drawing starts: each icon's box has its own margin. */
 function inkStart(svg: Element): number {
   const shapes = [...svg.children].map(
     (shape) => shape.getBoundingClientRect().left,
@@ -256,7 +213,6 @@ type Placement = { side: "top" | "bottom"; alignOffset: number };
 const MENU_WIDTH = 272;
 const EDGE = 8;
 
-/** Fixed as it opens: searching shrinks the menu, which must not send it to the other side. */
 function placeMenu(trigger: HTMLElement | null): Placement {
   const rect = trigger?.getBoundingClientRect();
   if (!rect) return { side: "bottom", alignOffset: 0 };
@@ -346,9 +302,8 @@ const PILL = `${ROW_BUTTON} data-[state=open]:bg-accent data-[state=open]:text-f
 
 export function ComposerWorkspaceRow() {
   const t = useT();
-  const navigate = useNavigate();
   const projectId = useChatProjectScope();
-  // The address names an existing chat before its messages arrive; the thread reads as new until then.
+  // The address names a chat before its messages arrive.
   const openingChat = useRouterState({
     select: (state) =>
       Boolean((state.location.search as { thread?: unknown }).thread),
@@ -376,17 +331,12 @@ export function ComposerWorkspaceRow() {
     : undefined;
   const managed = t("projectDialog.workingFolder.managedFolder");
 
-  const start = (id: string | null) => {
-    const runtime = useChatRuntimeStore.getState();
-    runtime.setActiveThreadId(null);
-    runtime.setActiveProjectId(id);
-    void navigate({ to: "/chat", search: id ? { project: id } : {} });
-  };
+  const start = useStartInProject();
   const rowRef = useRef<HTMLDivElement | null>(null);
   useAlignWithPlus(rowRef);
   const { picking, change, browser } = useFolderChoice({
     onChange: async (selection) => {
-      if (selection) start((await projectForFolder(selection)).id);
+      if (selection) void start((await projectForFolder(selection)).id);
     },
   });
 
@@ -463,7 +413,7 @@ export function ComposerWorkspaceRow() {
               type="button"
               data-leave-project=""
               aria-label={t("chatComposer.workspace.noProject")}
-              onClick={() => start(null)}
+              onClick={() => void start(null)}
               className="absolute start-[calc(7px*var(--ui-space-scale,1))] top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-sm ring-1 ring-black/15 dark:bg-black dark:text-white dark:ring-white/20 opacity-0 transition-opacity group-hover/project:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <HugeiconsIcon
@@ -526,7 +476,7 @@ export function ComposerWorkspaceRow() {
                   key={entry.id}
                   data-first-match={searching && index === 0 ? "" : undefined}
                   onSelect={() => {
-                    if (entry.id !== projectId) start(entry.id);
+                    if (entry.id !== projectId) void start(entry.id);
                   }}
                 >
                   <PickerIcon icon={ProjectIcon} />

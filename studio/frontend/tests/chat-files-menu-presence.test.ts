@@ -150,6 +150,7 @@ test("new inventories only build file groups and rows while the popover content 
       "@/features/browser": { browserPanelAvailable: () => false },
       "@/components/assistant-ui/link-context-menu": {},
       "./chat-header-menu": {},
+      "./folder-chooser": {},
     },
   );
   const render = () => renderToStaticMarkup(React.createElement(ChatFilesMenu));
@@ -261,6 +262,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../utils/rewind": {},
     "./chat-file-icon": {},
     "./chat-header-menu": {},
+    "./folder-chooser": {},
   });
 
   const page = file(1);

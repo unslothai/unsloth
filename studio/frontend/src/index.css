@@ -507,7 +507,7 @@
 :root:not([data-palette], .dark) {
 	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.02), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
-:root:not([data-palette], .dark) .plus-announcement-surface {
+:root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 }
 
@@ -4765,7 +4765,6 @@ html[data-chat-font] .aui-root {
 		flex-shrink: 0;
 		margin: calc(3px * var(--pick-s)) calc(10px * var(--pick-s));
 	}
-	/* Out to the card's edge, so the floating thumb runs beside the rows, not over them. */
 	.workspace-picker-scroll {
 		position: relative;
 		display: flex;
@@ -7297,7 +7296,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	}
 }
 
-/* Solid edge for added lines, hatched for removed: colour isn't the only sign. */
 [data-diff-view] {
 	--diff-add: #2f9e44;
 	--diff-remove: #d6454c;

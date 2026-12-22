@@ -31,7 +31,7 @@ _MAX_RELATIVE_PATH = 4096
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE_RE = re.compile(r"\A[A-Za-z]:")
-# Windows has no HOME: git finds the user's config, and so safe.directory and autocrlf, through the others.
+# Windows has no HOME: git finds the user's config through the others.
 _ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
 _CREATE_NO_WINDOW = 0x08000000
 
@@ -153,10 +153,6 @@ def open_file(
     path: Optional[str],
     skip_names: frozenset = frozenset(),
 ) -> tuple[int, int]:
-    """A read-only descriptor and size for a regular file inside root, at any depth.
-
-    Same rules as the listing: no .git, no sensitive names, no link that leads out. The caller closes it.
-    """
     parts = relative_parts(path)
     if not parts or (len(parts) == 1 and parts[0] in skip_names) or not os.path.isdir(root):
         raise ProjectPathError(path)
@@ -164,10 +160,10 @@ def open_file(
     real = os.path.realpath(os.path.join(root, *parts))
     if not _within(root, real):
         raise ProjectPathError(path)
-    # A link may hide a sensitive or skipped file behind an innocent name: judge where it resolves.
+    # Judge a link by where it resolves.
     _check_resolved(root, real, skip_names, path)
     try:
-        # O_NOFOLLOW: a link swapped in after realpath would otherwise be followed.
+        # A link swapped in after realpath.
         handle = os.open(
             real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         )
@@ -175,7 +171,7 @@ def open_file(
         raise ProjectPathError(path) from exc
     try:
         info = os.fstat(handle)
-        # Re-check against the open descriptor, or a parent swapped for a link escapes.
+        # A parent swapped for a link.
         again = os.path.realpath(os.path.join(root, *parts))
         checked = os.stat(again)
         if (
@@ -338,7 +334,6 @@ def _account_confinement():
 
 
 def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
-    """max_bytes + 1 of the output: the extra byte tells the caller it was cut."""
     process = subprocess.Popen(argv, **options)
     timed_out = threading.Event()
 
@@ -480,7 +475,7 @@ _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
 
 def _worktree_args(root: str) -> list[str]:
-    # The repository's own config must not point git at a work tree outside the folder.
+    # The repository's config must not point git outside the folder.
     return [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
 
 
@@ -508,7 +503,7 @@ def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Op
 
 
 def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
-    """Line counts by path, and each renamed path's old one. A rename is "counts, NUL, old, NUL, new"."""
+    """Counts by path, and old path by new. A rename is "counts, NUL, old, NUL, new"."""
     counts, renames = {}, {}
     records = iter(numstat.split(b"\0"))
     for record in records:
@@ -525,9 +520,7 @@ def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
 
 
 def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -> list[dict]:
-    """The list as the diffs show it: git status can pair files its diff against the commit does not."""
     for new in [new for new, old in renames.items() if not _shows_rename(root, old)]:
-        # Its diff is the whole file, so the rename's few changed lines are not its counts.
         counts.pop(new, None)
         del renames[new]
     listed = {c["path"] for c in changes}
@@ -550,7 +543,7 @@ def _shows_rename(
     old: str,
     skip_names: frozenset = frozenset(),
 ) -> bool:
-    """A hidden file's old name and lines stay hidden; a folder there now would match the files below it."""
+    """Not for a hidden old name, nor a folder there now, whose files the diff would match."""
     return not (
         old in skip_names
         or any(_hidden_name(part) for part in old.split("/"))
@@ -749,7 +742,6 @@ def git_file_diff(
     skip_names: frozenset = frozenset(),
     scope: str = "uncommitted",
 ) -> dict:
-    """One changed file's diff. Same path rules as the listing."""
     parts = relative_parts(path)
     root = os.path.realpath(root)
     git = shutil.which("git")

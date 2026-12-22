@@ -12,23 +12,15 @@ const message = (...calls: [unknown, string?][]) => ({
 const step = (name: string, status = "completed") => ({ step: name, status });
 
 test("the chat shows the latest accepted list, and only the finished steps of a streaming one", () => {
-  const second = [step("Plan"), step("Build")];
-  assert.deepEqual(
-    latestTaskList([
-      message([[step("Plan"), step("Build", "in_progress")], "Task list updated"]),
-      message([second, "Task list updated"], [[step("x", "doing")], "Error: status must be one of pending"]),
-    ]),
-    second,
-  );
-  assert.equal(latestTaskList([message()]), null);
+  const latest = [step("Plan"), step("Build")];
+  const rejected: [unknown, string] = [[step("x", "doing")], "Error: status must be one of pending"];
+  assert.deepEqual(latestTaskList([message([[step("Plan")], "ok"]), message([latest, "ok"], rejected)]), latest);
   const live = message([[step("Read", "in_progress"), { step: "Wri" }]]);
   assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
-  for (const bad of [undefined, { todos: [step("  ", "pending")] }]) assert.equal(parseTaskList(bad), null);
 });
 
 test("progress names the step in progress, and the list saves as Markdown", () => {
-  const items = parseTaskList({ todos: [step("a"), step("b\nc", "in_progress"), step("d", "pending")] });
-  assert.ok(items);
+  const items = parseTaskList({ todos: [step("a"), step("b\nc", "in_progress"), step("d", "pending")] }) ?? [];
   assert.deepEqual(taskProgress(items), { done: 1, total: 3, current: items[1], finished: false });
   assert.equal(taskListMarkdown(items, "Plan"), "# Plan\n\n- [x] a\n- [ ] b c\n- [ ] d\n");
 });

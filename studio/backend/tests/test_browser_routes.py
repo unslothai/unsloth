@@ -802,7 +802,8 @@ def test_only_unsloth_hosts_get_the_studio_header(monkeypatch):
     "result, detail",
     [
         (("Blocked: refusing to fetch non-public address 127.0.0.1.", "", ""), "non-public"),
-        ((None, b"x" * (browser_mod._MAX_BROWSER_HTML_BYTES + 1), "text/html"), "byte limit"),
+        (("(content exceeds the 1000 byte limit)", "", ""), "'sizeLimit': 1000}"),
+        ((None, b"x" * (10 * 1024 * 1024 + 1), "text/html"), "'sizeLimit': 10485760}"),
     ],
 )
 def test_refused_and_oversized_fetches_are_a_bad_gateway(monkeypatch, result, detail):
@@ -810,20 +811,6 @@ def test_refused_and_oversized_fetches_are_a_bad_gateway(monkeypatch, result, de
     with pytest.raises(HTTPException) as caught:
         _call()
     assert caught.value.status_code == 502 and detail in str(caught.value.detail)
-
-
-@pytest.mark.parametrize(
-    "result, limit",
-    [
-        (("(content exceeds the 1000 byte limit)", "", ""), 1000),
-        ((None, b"x" * (10 * 1024 * 1024 + 1), "text/html"), 10 * 1024 * 1024),
-    ],
-)
-def test_an_answer_over_the_limit_says_how_much_fits(monkeypatch, result, limit):
-    _fetch(monkeypatch, result)
-    with pytest.raises(HTTPException) as caught:
-        _call()
-    assert caught.value.detail["sizeLimit"] == limit
 
 
 def test_fetches_run_in_their_own_pool(monkeypatch):

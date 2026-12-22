@@ -126,9 +126,8 @@ test("the Files menu shows for a project chat, not for the empty project page or
   assert.equal(headerMenu({ mode: "compare" }, "t1"), null);
 });
 
-test("the Files tab reads the published project, so overlays outside the chat runtime still offer the folder", () => {
-  const menu = readFileSync(new URL("../src/features/chat/components/chat-files-menu.tsx", import.meta.url), "utf8");
-  const panel = menu.slice(menu.indexOf("export function ChatFilesPanel"), menu.indexOf("export function FilesProjectBridge"));
-  assert.match(panel, /const projectId = useFilesProject\(\(state\) => state\.projectId\);/);
-  assert.doesNotMatch(panel, /useChatProjectScope\(\)/);
+test("a chat without files or a project asks for a folder, and a started one is moved, not replaced", () => {
+  const source = (name: string) => readFileSync(new URL(`../src/features/chat/components/${name}.tsx`, import.meta.url), "utf8");
+  assert.match(source("chat-files-menu"), /if \(!projectId && !hasFiles\) \{\s*return <ChooseFolder/);
+  assert.match(source("folder-chooser"), /activeThreadId !== threadId\) return;\s*if \(menu\) \{\s*menu\.moveToProject\(id\);/);
 });

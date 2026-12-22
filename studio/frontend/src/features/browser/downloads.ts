@@ -205,7 +205,6 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
-/** A saved page never runs: its own policy blocks what is left, such as `javascript:` links. */
 function withoutScripts(html: string): string {
   const page = new DOMParser().parseFromString(html, "text/html");
   for (const node of page.querySelectorAll("script")) node.remove();

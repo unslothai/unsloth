@@ -34,13 +34,11 @@ export function diffRows(diff: string): DiffRow[] {
       const end = rows.length ? after : 1;
       before = hunk[1] === undefined ? null : Number(hunk[1]);
       after = hunk[2] === undefined ? null : Number(hunk[2]);
-      // One edit above an earlier one, and no later gap can be counted.
       counted &&= end !== null && after !== null && (after || 1) >= end;
       const skipped = counted ? (after || 1) - (end ?? 0) : null;
       rows.push({
         kind: "hunk",
         text: hunk[3] || hunk[4] || "",
-        // unifiedDiff numbers its own hunks "edit 1"; that is no function.
         context: /^edit \d+$/.test(hunk[4] ?? "") ? "" : (hunk[4] ?? ""),
         before,
         after,
@@ -65,7 +63,6 @@ export function diffRows(diff: string): DiffRow[] {
   return rows;
 }
 
-/** The new file's lines, if the diff still fits them: only then can what it leaves out be shown. */
 export function sourceLines(
   rows: readonly DiffRow[],
   source: string | undefined,

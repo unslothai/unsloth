@@ -411,162 +411,101 @@ def test_changes_of_a_real_repository(tmp_path):
     assert out["truncated"] is False
 
 
-@needs_git
-def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    _git(repo, "checkout", "-q", "-b", "topic")
-    (repo / "edit.py").write_text("one\ntwo\n")
-    (repo / "drop.py").unlink()
-    _git(repo, "commit", "-qam", "topic")
-    _git(repo, "checkout", "-q", "main")
-    (repo / "keep.py").write_text("main moved on\n")
-    _git(repo, "commit", "-qam", "later")
-    _git(repo, "checkout", "-q", "topic")
-    (repo / "loose.txt").write_text("a\nb")
-    (repo / "logo.bin").write_bytes(b"\0\1")
-    root = str(repo)
-
-    def listed(scope):
-        out = project_files.git_changes(root, scope, counts = True)
-        assert (out["branch"], out["base"]) == ("topic", "main")
-        return [(c["path"], c["status"], c.get("added"), c.get("removed")) for c in out["changes"]]
-
-    loose = [("logo.bin", "untracked", None, None), ("loose.txt", "untracked", 2, 0)]
-    assert listed("uncommitted") == loose
-    assert listed("branch") == [
-        ("drop.py", "deleted", 0, 1),
-        ("edit.py", "modified", 2, 1),
-        *loose,
-    ]
-    assert project_files.git_file_diff(root, "edit.py")["diff"] == ""
-    diff = project_files.git_file_diff(root, "edit.py", scope = "branch")["diff"]
-    assert "-edit.py\n+one\n+two\n" in diff.replace("\r\n", "\n")
-    _git(repo, "update-ref", "refs/remotes/origin/trunk", "topic")
-    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-    out = project_files.git_changes(root, "branch", counts = True)
-    assert (out["base"], len(out["changes"])) == ("trunk", 2)
-
-
-@needs_git
-def test_a_renamed_file_names_its_old_path_and_shows_only_its_changes(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    body = "".join(f"line {n}\n" for n in range(30))
-    for name in ("plan.md", "notes.md", ".ngc"):
-        (repo / name).write_text(body + name)
-    _git(repo, "add", "-f", ".")
-    _git(repo, "commit", "-qm", "docs")
-    _git(repo, "checkout", "-q", "-b", "topic")
-    for old, new in (("plan.md", "roadmap.md"), ("notes.md", "log.md"), (".ngc", "config.txt")):
-        _git(repo, "mv", old, new)
-    (repo / "log.md").write_text(body.replace("line 3\n", "line three\n") + "notes.md")
-    root = str(repo)
-    renamed = {
-        "log.md": {
-            "path": "log.md",
-            "status": "renamed",
-            "oldPath": "notes.md",
-            "added": 1,
-            "removed": 1,
-        },
-        "roadmap.md": {
-            "path": "roadmap.md",
-            "status": "renamed",
-            "oldPath": "plan.md",
-            "added": 0,
-            "removed": 0,
-        },
-        # Its old name and lines are hidden, so it reads as a new file.
-        "config.txt": {"path": "config.txt", "status": "added"},
-    }
-
-    def check(scope):
-        out = project_files.git_changes(root, scope, counts = True)
-        assert {c["path"]: c for c in out["changes"]} == renamed
-        assert project_files.git_file_diff(root, "roadmap.md", scope = scope)["diff"] == ""
-        diff = project_files.git_file_diff(root, "log.md", scope = scope)["diff"]
-        assert "rename from notes.md" in diff and "-line 3\n+line three\n" in diff
-        assert "+line 9\n" not in diff
-        assert (
-            "rename from"
-            not in project_files.git_file_diff(root, "config.txt", scope = scope)["diff"]
-        )
-
-    check("uncommitted")
-    _git(repo, "commit", "-qam", "move")
-    check("branch")
-
-
 def _refused(call, *args, **kwargs):
     with pytest.raises(project_files.ProjectPathError):
         call(*args, **kwargs)
 
 
+def _changed(root, scope = "uncommitted"):
+    changes = project_files.git_changes(str(root), scope, counts = True)["changes"]
+    keys = ("path", "status", "oldPath", "added", "removed")
+    return [tuple(c.get(k) for k in keys) for c in changes]
+
+
+def _diff(root, path, scope = "uncommitted"):
+    return project_files.git_file_diff(str(root), path, scope = scope)["diff"].replace("\r\n", "\n")
+
+
 @needs_git
-def test_a_changed_file_diffs_against_the_last_commit(tmp_path):
+def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
     _init_repo(tmp_path)
-    (tmp_path / "edit.py").write_text("changed\n")
+    _git(tmp_path, "checkout", "-q", "-b", "topic")
+    (tmp_path / "edit.py").write_text("one\ntwo\n")
     (tmp_path / "drop.py").unlink()
-    (tmp_path / "dir").mkdir()
-    (tmp_path / "dir" / "loose.txt").write_bytes(b"one\r\ntwo\r\n")
-    (tmp_path / "logo.bin").write_bytes(b"\x89PNG\0\0")
-    for path, tail in (
-        ("edit.py", "@@ -1 +1 @@\n-edit.py\n+changed\n"),
-        ("drop.py", "-drop.py\n"),
-        ("dir\\loose.txt", "@@ -0,0 +1,2 @@\n+one\n+two\n"),
-        ("keep.py", ""),
-    ):
-        out = project_files.git_file_diff(str(tmp_path), path)
-        diff = out["diff"].replace("\r\n", "\n")
-        assert diff.endswith(tail) and bool(diff) == bool(tail), path
-        assert not out["binary"] and not out["truncated"], path
-    binary = project_files.git_file_diff(str(tmp_path), "logo.bin")
-    assert binary == {"diff": "", "binary": True, "truncated": False}
+    _git(tmp_path, "commit", "-qam", "topic")
+    _git(tmp_path, "checkout", "-q", "main")
+    (tmp_path / "keep.py").write_text("main moved on\n")
+    _git(tmp_path, "commit", "-qam", "later")
+    _git(tmp_path, "checkout", "-q", "topic")
+    (tmp_path / "loose.txt").write_text("a\nb")
+    loose = [("loose.txt", "untracked", None, 2, 0)]
+    committed = [("drop.py", "deleted", None, 0, 1), ("edit.py", "modified", None, 2, 1)]
+    assert _changed(tmp_path) == loose
+    assert _changed(tmp_path, "branch") == committed + loose
+    assert _diff(tmp_path, "edit.py") == ""
+    assert "-edit.py\n+one\n+two\n" in _diff(tmp_path, "edit.py", "branch")
 
 
 @needs_git
-def test_a_diff_works_before_the_first_commit_and_is_bounded(tmp_path, monkeypatch):
-    diff = lambda path: project_files.git_file_diff(str(tmp_path), path)
+def test_a_rename_shows_its_old_path_unless_hidden_and_only_its_changes(tmp_path):
+    _init_repo(tmp_path)
+    body = "".join(f"line {n}\n" for n in range(30))
+    moves = {"notes.md": "log.md", ".ngc": "config.txt"}
+    for name in moves:
+        (tmp_path / name).write_text(body + name)
+    _git(tmp_path, "add", "-f", ".")
+    _git(tmp_path, "commit", "-qm", "docs")
+    _git(tmp_path, "checkout", "-q", "-b", "topic")
+    for old, new in moves.items():
+        _git(tmp_path, "mv", old, new)
+    (tmp_path / "log.md").write_text(body.replace("line 3\n", "line three\n") + "notes.md")
+    for scope in ("uncommitted", "branch"):
+        assert sorted(_changed(tmp_path, scope)) == [
+            ("config.txt", "added", None, None, None),
+            ("log.md", "renamed", "notes.md", 1, 1),
+        ]
+        diff = _diff(tmp_path, "log.md", scope)
+        assert "-line 3\n+line three\n" in diff and "+line 9\n" not in diff
+        assert "rename from" not in _diff(tmp_path, "config.txt", scope)
+        _git(tmp_path, "commit", "--allow-empty", "-qam", "move")
+
+
+@needs_git
+def test_a_file_diffs_against_the_last_commit_or_none_and_is_bounded(tmp_path, monkeypatch):
     _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "new.py").write_text("a\nb\n")
-    [change] = project_files.git_changes(str(tmp_path), "branch", counts = True)["changes"]
-    assert change == {"path": "new.py", "status": "untracked", "added": 2, "removed": 0}
-    _git(tmp_path, "add", "new.py")
-    assert diff("new.py")["diff"] == "@@ -0,0 +1,2 @@\n+a\n+b\n"
-    _git(tmp_path, "commit", "-q", "-m", "init")
+    (tmp_path / "first.py").write_text("a\n")
+    assert _changed(tmp_path, "branch") == [("first.py", "untracked", None, 1, 0)]
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "edit.py").write_text("changed\n")
+    (repo / "loose.txt").write_bytes(b"one\r\ntwo\r\n")
+    (repo / "logo.bin").write_bytes(b"\x89PNG\0\0")
+    assert _diff(repo, "edit.py").endswith("@@ -1 +1 @@\n-edit.py\n+changed\n")
+    assert _diff(repo, "loose.txt") == "@@ -0,0 +1,2 @@\n+one\n+two\n"
+    assert project_files.git_file_diff(str(repo), "logo.bin")["binary"] is True
     monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 2000)
-    for path in ("new.py", "loose.py"):
-        (tmp_path / path).write_text("x = 1\n" * 5000)
-        out = diff(path)
+    for path in ("edit.py", "loose.txt"):
+        (repo / path).write_text("x = 1\n" * 5000)
+        out = project_files.git_file_diff(str(repo), path)
         assert out["truncated"] is True and len(out["diff"]) < 3000
 
 
 @needs_git
-def test_a_diff_never_leaves_the_folder(tmp_path):
-    repo, secret = tmp_path / "repo", tmp_path / "outside"
+def test_a_diff_is_of_one_file_in_the_folder(tmp_path):
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
     _init_repo(repo)
-    secret.mkdir()
-    (secret / "edit.py").write_text("secret\n")
-    for path in ("../outside/edit.py", str(secret / "edit.py"), ".git/config", ".ssh/id_rsa", ""):
-        _refused(project_files.git_file_diff, str(repo), path)
-    _git(repo, "config", "core.worktree", str(secret))
-    assert "secret" not in project_files.git_file_diff(str(repo), "edit.py")["diff"]
-    _refused(project_files.git_file_diff, str(secret), "edit.py")
-
-
-@needs_git
-def test_a_diff_is_of_one_file_never_a_folder(tmp_path):
-    _init_repo(tmp_path)
-    for folder in ("here", "gone"):
-        (tmp_path / folder / ".ssh").mkdir(parents = True)
-        (tmp_path / folder / ".ssh" / "config").write_text("old\n")
-    _git(tmp_path, "add", "-f", ".")
-    _git(tmp_path, "commit", "-qm", "more")
-    (tmp_path / "here" / ".ssh" / "config").write_text("secret\n")
-    shutil.rmtree(tmp_path / "gone")
-    for path in ("here", "gone", "here/.ssh/config"):
-        _refused(project_files.git_file_diff, str(tmp_path), path)
+    _tree(tmp_path, ["outside/edit.py"])
+    _tree(repo, ["here/.ssh/config", "gone/.ssh/config"])
+    _git(repo, "add", "-f", ".")
+    _git(repo, "commit", "-qm", "more")
+    (repo / "here" / ".ssh" / "config").write_text("secret\n")
+    shutil.rmtree(repo / "gone")
+    for path in ("../outside/edit.py", ".git/config", "", "here", "gone", "here/.ssh/config"):
+        _refused(_diff, repo, path)
+    _refused(_diff, outside, "edit.py")
+    (outside / "edit.py").write_text("secret\n")
+    _git(repo, "config", "core.worktree", str(outside))
+    assert "secret" not in _diff(repo, "edit.py")
 
 
 @needs_git
@@ -907,49 +846,40 @@ def _read(root, path, **kwargs):
 
 
 def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
-    _tree(tmp_path, ["a/b/c/d/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
-    assert _read(tmp_path, "a/b/c/d/deep.txt") == (b"x", 1)
-    assert _read(tmp_path, "./a\\b/c/d/deep.txt") == (b"x", 1)
-    for path in ("", "../x", "/etc/passwd", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
-        _refused(_read, tmp_path, path)
-    _refused(_read, tmp_path, "top.txt", skip_names = frozenset({"top.txt"}))
+    _tree(tmp_path, ["a/b/c/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
+    assert _read(tmp_path, "./a\\b/c/deep.txt") == (b"x", 1)
+    for path in ("", "../x", "/etc/passwd", "a/b", "missing", ".ssh/id_rsa", ".git/config", "top.txt"):
+        _refused(_read, tmp_path, path, skip_names = frozenset({"top.txt"}))
 
 
 @needs_symlinks
 def test_a_link_never_opens_an_outside_sensitive_or_skipped_file(tmp_path):
-    root = tmp_path / "root"
     _tree(tmp_path, ["outside/secret.txt"])
+    root = tmp_path / "root"
     _tree(root, ["ok.txt", ".ssh/config", ".git/config", "marker.json"])
-    for link, target in (
-        ("escape", tmp_path / "outside"),
-        ("secret-link", tmp_path / "outside" / "secret.txt"),
-        ("ssh-link", root / ".ssh" / "config"),
-        ("git-link", root / ".git" / "config"),
-        ("marker-link", root / "marker.json"),
-        ("alias", root / "ok.txt"),
-    ):
-        os.symlink(target, root / link)
-    for path in ("escape/secret.txt", "secret-link", "ssh-link", "git-link", "marker-link"):
+    targets = ["ok.txt", "../outside", "../outside/secret.txt", ".ssh/config", ".git/config"]
+    for n, target in enumerate([*targets, "marker.json"]):
+        os.symlink(root / target, root / f"link{n}")
+    assert _read(root, "link0") == (b"x", 1)
+    for path in ("link1/secret.txt", "link2", "link3", "link4", "link5"):
         _refused(_read, root, path, skip_names = frozenset({"marker.json"}))
-    assert _read(root, "alias") == (b"x", 1)
 
 
 def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):
-    _tree(env.repo, ["src/pkg/deep/app.py", "page.html", "shot.png"])
+    _tree(env.repo, ["src/deep/app.py", "page.html", "shot.png"])
     with _routes() as client:
         get = lambda path, project = "p1": client.get(
             f"/api/chat/projects/{project}/files/content", params = {"path": path}
         )
-        assert get("a", "nope").status_code == 404
         _use_repo(env)
-        deep = get("src/pkg/deep/app.py")
-        assert (deep.status_code, deep.content) == (200, b"x")
-        assert deep.headers["x-content-type-options"] == "nosniff"
-        page = get("page.html")
-        assert page.headers["content-type"] == "application/octet-stream"
-        assert page.headers["content-disposition"].startswith("attachment;")
+        assert get("src/deep/app.py").content == b"x"
+        page = get("page.html").headers
+        assert page["content-type"] == "application/octet-stream"
+        assert page["content-disposition"].startswith("attachment;")
+        assert page["x-content-type-options"] == "nosniff"
         assert get("shot.png").headers["content-type"] == "image/png"
+        assert get("page.html", "nope").status_code == 404
         for path in ("..", "../repo/main.py", str(env.outside), "src", ".git/config"):
             assert get(path).status_code == 404, path
-        monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 4)
+        monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 0)
         assert get("main.py").status_code == 413

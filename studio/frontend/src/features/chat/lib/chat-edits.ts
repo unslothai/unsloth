@@ -47,7 +47,6 @@ const MAX_DIFF_CELLS = 250_000;
 const CONTEXT_LINES = 3;
 
 function lines(text: string): string[] {
-  // CRLF files keep their endings on disk; a changed ending alone is not a changed line here.
   return text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
 }
 
@@ -170,10 +169,8 @@ export function folderPath(path: string): string | null {
   return parts.length && !parts.includes("..") ? parts.join("/") : null;
 }
 
-// studio/backend/core/inference/tools.py: "Edited ./src/a.py (2 replacements)", "Created a.py (3 lines)".
 const RECEIPT = /^(Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
 
-/** Where a created file is in the folder: its receipt names it without its directory. */
 function createdPath(result: unknown): string | null {
   const files = (result as { files?: unknown } | null)?.files;
   const name = Array.isArray(files) && files.length === 1 && files[0]?.name;
@@ -202,13 +199,12 @@ function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | nul
   const context = rest.findIndex((line) => !line.startsWith(" "));
   const changed = rest[context];
   const own = diff[first] as DiffLine;
-  // Both diffs must agree on the first changed line, or the numbers belong to another one.
+  // Else the numbers belong to another change.
   if (
     changed?.[0] !== own.kind ||
     !changed.includes(own.text.trim().slice(0, 40))
   )
     return null;
-  // A zero-length side names the line before it.
   const before = Number(hunk[1]) + (hunk[2] ? 1 : 0) + context - first;
   const after = Number(hunk[3]) + (hunk[4] ? 1 : 0) + context - first;
   return before > 0 && after > 0 ? { before, after } : null;

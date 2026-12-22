@@ -384,7 +384,10 @@ export function DiffView({
       ? same(`${index}`, row, tokens)
       : line(`${index}`, row, tokens, words.get(index));
   };
-  const tail = lines && rows === all ? lines.length - nextAfter + 1 : 0;
+  // After a closing note nothing is known to be unmodified.
+  const ends = rows.at(-1)?.kind === "note";
+  const tail =
+    lines && rows === all && !ends ? lines.length - nextAfter + 1 : 0;
   return (
     <div
       dir="ltr"

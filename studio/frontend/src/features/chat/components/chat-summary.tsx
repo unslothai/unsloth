@@ -68,7 +68,6 @@ export function SummaryBridge() {
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
-  // The chat these sources are from: opening one that is still answering must not keep the last chat's.
   const sourcesOf = useRef<string | null>(null);
   useEffect(() => {
     if (!shown) {

@@ -46,7 +46,6 @@ import {
   type ProjectChanges,
   type ProjectFileDiff,
   getProjectChanges,
-  getProjectFileDiff,
 } from "../api/chat-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -61,6 +60,7 @@ import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import {
   openEditedFile,
   openProjectChange,
+  readProjectDiff,
   readEditedFile,
   useFilesProjectId,
   useFilesProjectTurns,
@@ -158,7 +158,6 @@ function useFolderChanges(
   return state?.projectId === projectId ? state : null;
 }
 
-/** Mounts what it holds once it is near the view, so opening every file stays quick. */
 function WhenNear({
   height,
   children,
@@ -181,7 +180,6 @@ function WhenNear({
 
 const HOLD_MS = 1200;
 
-/** Scrolls to a file and stays there while the diffs around it load, until the reader scrolls. */
 function holdInView(list: HTMLElement, path: string): void {
   const until = performance.now() + HOLD_MS;
   const stop = new AbortController();
@@ -194,7 +192,7 @@ function holdInView(list: HTMLElement, path: string): void {
     if (Math.abs(off) > 1) list.scrollTop += off;
     requestAnimationFrame(step);
   };
-  // A frame later: the Enter that picked the file is still on its way up.
+  // A frame later, past the Enter that picked the file.
   requestAnimationFrame(() => {
     for (const input of ["wheel", "pointerdown", "touchmove", "keydown"])
       window.addEventListener(input, () => stop.abort(), {
@@ -238,7 +236,7 @@ function FileDiff({
   useEffect(() => {
     if (!folder || !projectId) return;
     const controller = new AbortController();
-    getProjectFileDiff(projectId, path, folder, controller.signal).then(
+    readProjectDiff(projectId, path, folder, controller.signal).then(
       setFetched,
       () => {
         if (!controller.signal.aborted) setFetched("failed");

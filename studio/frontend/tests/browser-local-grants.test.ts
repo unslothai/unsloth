@@ -118,22 +118,21 @@ test("a reopened tab may open the local address it was closed on, before its pag
     if (command === "browser_view_grant") granted.push(args.url);
   };
   const store = useBrowserStore.getState();
-  const active = () => useBrowserStore.getState().activeTabId ?? "";
-  const local = store.openTabIn(store.chat, "http://192.168.1.9:7860/")!;
-  await grantLocalOrigin(local, "http://192.168.1.9:7860/");
-  const refused = store.openTabIn(store.chat, "http://192.168.1.9:9999/")!;
-  store.closeTab(refused);
-  reopenClosedTab();
-  assert.equal(reopenedTabReady(active()), undefined);
-  store.closeTab(active(), true);
-  store.closeTab(local);
-  reopenClosedTab();
-  const again = active();
-  assert.notEqual(again, local);
+  const [allowed, refused] = ["http://192.168.1.9:7860/", "http://192.168.1.9:9999/"];
+  const reopen = (id: string) => {
+    store.closeTab(id);
+    reopenClosedTab();
+    return useBrowserStore.getState().activeTabId ?? "";
+  };
+  const plain = reopen(store.openTabIn(store.chat, refused)!);
+  assert.equal(reopenedTabReady(plain), undefined);
+  store.closeTab(plain, true);
+  const local = store.openTabIn(store.chat, allowed)!;
+  await grantLocalOrigin(local, allowed);
+  const again = reopen(local);
   await reopenedTabReady(again);
-  assert.deepEqual(granted, ["http://192.168.1.9:7860/", "http://192.168.1.9:7860/"]);
-  assert.equal(localOriginGranted(again, "http://192.168.1.9:7860/app"), true);
-  assert.equal(localOriginGranted(again, "http://192.168.1.9:9999/"), false);
+  assert.deepEqual(granted, [allowed, allowed]);
+  assert.deepEqual([allowed, refused].map((url) => localOriginGranted(again, url)), [true, false]);
   store.closeTab(again, true);
 });
 
