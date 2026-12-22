@@ -1188,15 +1188,17 @@ def _image_text(
     return text, " ".join(notes) or None
 
 
-# Thai, Lao, Myanmar, Khmer, kana and Han run words together, so a letter beside a match does not mean a cut word.
-_UNSPACED = re.compile(
-    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
-    "\uff66-\uff9f\U00020000-\U000323af]"
+# Not rag_db.CJK: Korean puts spaces between words.
+_KANA_OR_HAN = re.compile(
+    "[\u3005-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003347f]"
 )
 
 
 def _in_spaced_word(char: str) -> bool:
-    return unicodedata.category(char)[0] in "LMN" and not _UNSPACED.match(char)
+    """A letter, digit or mark, outside the scripts that run words together."""
+    return unicodedata.category(char)[0] in "LMN" and not (
+        _KANA_OR_HAN.match(char) or store._UNSPACED_OR_SELECTOR.match(char)
+    )
 
 
 def _ocr_covers_original(original: str, scanned: str) -> bool:
