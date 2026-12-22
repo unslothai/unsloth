@@ -2,37 +2,48 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 /** Read by the recording bar once the session ends; composer text can't tell what it produced. */
-let producedTranscript = false;
-let producedClip: File | null = null;
-let failed = false;
-
-export function beginDictationSession(): void {
-  producedTranscript = false;
-  producedClip = null;
-  failed = false;
+export interface DictationOutcome {
+  transcript: boolean;
+  clip: File | null;
+  failed: boolean;
 }
 
-export function markDictationClip(file: File): void {
-  producedClip = file;
+let current: DictationOutcome = { transcript: false, clip: null, failed: false };
+
+export function beginDictationSession(): DictationOutcome {
+  current = { transcript: false, clip: null, failed: false };
+  return current;
+}
+
+export function focusDictationOutcome(outcome: DictationOutcome): void {
+  current = outcome;
+}
+
+export function markDictationClip(file: File, outcome = current): void {
+  outcome.clip = file;
 }
 
 export function dictationProducedClip(): File | null {
-  return producedClip;
+  return current.clip;
 }
 
-export function markDictationTranscript(): void {
-  producedTranscript = true;
+export function markDictationTranscript(outcome = current): void {
+  outcome.transcript = true;
 }
 
 export function dictationProducedTranscript(): boolean {
-  return producedTranscript;
+  return current.transcript;
 }
 
 /** Text may be partial rather than absent, since both engines publish what did transcribe. */
-export function markDictationFailed(): void {
-  failed = true;
+export function markDictationFailed(outcome = current): void {
+  outcome.failed = true;
+}
+
+export function clearDictationFailed(outcome: DictationOutcome): void {
+  outcome.failed = false;
 }
 
 export function dictationFailed(): boolean {
-  return failed;
+  return current.failed;
 }

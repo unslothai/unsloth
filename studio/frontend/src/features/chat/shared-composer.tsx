@@ -1656,7 +1656,8 @@ export function SharedComposer({
         const selectedId: string = sel.id;
         if (isExternalModelId(selectedId)) {
           const live = useChatRuntimeStore.getState();
-          if (live.params.checkpoint !== selectedId) live.setCheckpoint(selectedId, null);
+          if (live.params.checkpoint !== selectedId)
+            live.setCheckpoint(selectedId, null, { pickedInChat: true });
           return "connected";
         }
         const currentStore = useChatRuntimeStore.getState();
@@ -2029,7 +2030,7 @@ export function SharedComposer({
         store.setCheckpoint(
           resp.model,
           resp.is_gguf ? (sel.ggufVariant ?? undefined) : null,
-          { maxTokensCap: paneMaxTokensCap },
+          { maxTokensCap: paneMaxTokensCap, pickedInChat: true },
         );
         const paneState = useChatRuntimeStore.getState();
         const paneParams = paneState.params;

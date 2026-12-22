@@ -463,6 +463,7 @@ export interface McpUiToolCallResult {
   structured_content: unknown;
   is_error: boolean;
   meta: Record<string, unknown> | null;
+  connection: string;
 }
 
 export function readMcpUiResource(
@@ -487,6 +488,7 @@ export function callMcpUiTool(
     session_id: string | null;
     permission_mode: string;
     approved: boolean;
+    connection?: string | null;
   },
 ): Promise<McpUiToolCallResult> {
   return mcpRequest(`/${serverId}/ui-tool-call`, { method: "POST", body });
