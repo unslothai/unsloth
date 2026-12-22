@@ -1624,6 +1624,14 @@ def test_prompt_messages_reads_other_reasoning_names_only_when_needed(key, turn,
     assert row == [dict(expected, reasoning_content = kept) if kept else expected, end]
 
 
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking"])
+@pytest.mark.parametrize("value", [True, " "])
+def test_prompt_messages_skips_reasoning_without_text(key, value):
+    turn = {"role": "assistant", "content": "a", key: value, "reasoning": "Why."}
+    row = _grpo_module().prompt_messages([turn, {"role": "user", "content": "z"}], None)
+    assert row[0]["reasoning_content"] == "Why."
+
+
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
     datasets = pytest.importorskip("datasets")
     host = _prepare_harness()

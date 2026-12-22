@@ -509,13 +509,14 @@ def _messages(value: Any) -> Optional[list[dict]]:
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         message = {"role": role, "content": _message_text(m)}
         reasoning = m.get("reasoning_content")
-        if not reasoning:
-            reasoning = m.get("thinking") or m.get("reasoning")
-            # Content that already spells the reasoning out must not repeat it.
-            if isinstance(reasoning, str) and any(
-                text in message["content"] for text in ("</think>", reasoning.strip())
-            ):
-                reasoning = None
+        blank = not isinstance(reasoning, str) or not reasoning.strip()
+        # Content that already spells the reasoning out must not repeat it.
+        if blank and "</think>" not in message["content"]:
+            others = (m.get(key) for key in _REASONING_KEYS[1:])
+            reasoning = next(
+                (t for t in others if isinstance(t, str) and t.strip() not in message["content"]),
+                reasoning,
+            )
         if role == "assistant" and isinstance(reasoning, str) and reasoning:
             message["reasoning_content"] = reasoning
         out.append(message)
