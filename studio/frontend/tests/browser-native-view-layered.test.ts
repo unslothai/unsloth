@@ -523,6 +523,22 @@ test("Back from a dead link returns to the page it was on, still open", () =>
     assert.equal(sent(from, "browser_view_action").length, 1);
   }));
 
+for (const [how, dead] of [["a link", "https://dead.example/"], ["the address bar", "https://typed.example/"]]) {
+  test(`a dead address from ${how} keeps its error, and the page before it, once the panel closes`, async () => {
+    let id = "";
+    await withTypedPage("https://typed.example/", async (tabId) => {
+      id = tabId;
+      emit({ kind: "load", tabId, url: "https://reached.example/", loading: false });
+      emit({ kind: "failed", tabId, url: dead, error: "not found" });
+    });
+    const tab = tabOf(id);
+    const urls = tab?.history.map((entry) => (entry.kind === "web" ? entry.url : entry.kind));
+    assert.deepEqual(urls?.slice(-2), ["https://reached.example/", dead]);
+    assert.equal(tab?.index, (urls?.length ?? 0) - 1);
+    assert.equal(tab?.nativeError, "not found");
+  });
+}
+
 test("a load that became a download only stops the spinner", () =>
   withTypedPage("https://files.example/app.zip", async (tabId) => {
     emit({ kind: "stopped", tabId });

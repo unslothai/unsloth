@@ -122,8 +122,13 @@ function keepReachedPage(tabId: string): void {
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
   const shown = pages.get(tabId);
   if (!tab || !shown?.url || currentEntry(tab).kind !== "web" || shown.url === currentEntryUrl(tab)) return;
-  store.navigate(tabId, { url: shown.url, temporary: temporaryPages.get(tabId) }, { replace: false });
+  const failed = failedLoads.has(tabId) ? resume.get(tabId)?.url : undefined;
+  const temporary = temporaryPages.get(tabId);
+  store.navigate(tabId, { url: shown.url, temporary }, { replace: failed === currentEntryUrl(tab) });
   store.updateTab(tabId, { title: shown.title, favicon: shown.favicon, loading: false });
+  if (!failed) return;
+  store.navigate(tabId, { url: failed, temporary }, { replace: false });
+  store.updateTab(tabId, { loading: false, nativeError: tab.nativeError });
 }
 
 // A view pruned while its tab is still on the granted origin keeps the grant, to reopen.
