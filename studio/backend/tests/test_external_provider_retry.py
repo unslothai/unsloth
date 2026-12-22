@@ -263,9 +263,7 @@ def test_retry_warning_does_not_log_the_provider_body(monkeypatch):
                 429,
                 json = {"error": {"message": "private prompt content echoed by provider"}},
             )
-        return httpx.Response(
-            200, content = _sse(), headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
