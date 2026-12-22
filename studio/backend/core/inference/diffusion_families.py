@@ -1511,9 +1511,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         scheduler_overrides = (("use_beta_sigmas", True),),
         aliases = ("chroma1", "chroma1-hd", "chroma-hd"),
         fp16_incompatible = True,
-        # Native GGUF route: Chroma decodes with the FLUX.1 VAE; beta schedule as on the diffusers route.
+        # Native GGUF route: beta schedule as on the diffusers route. sd.cpp's Chroma shift is a mu, so shift 1 is mu 0.
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_text_encoders = _CHROMA_SD_CPP_TEXT_ENCODERS,
+        sd_cpp_flow_shift = 0.0,
         sd_cpp_scheduler = "beta",
     ),
     DiffusionFamily(
