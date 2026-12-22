@@ -16,7 +16,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_speed as speed
 from core.inference import diffusion_transformer_quant as tq
 
-FAMILIES = ("qwen-image-2.1", "z-image", "flux.2-klein", "flux.3-klein")
+FAMILIES = ("qwen-image-2.1", "flux.3-klein")
 
 
 @pytest.fixture
@@ -60,8 +60,9 @@ def test_only_int8_loads(turing, engaged):
     assert _resolve(engaged = engaged) == speed.SPEED_OFF
 
 
-def test_an_unmeasured_model_keeps_off(turing):
-    assert _resolve("krea-2") == speed.SPEED_OFF
+@pytest.mark.parametrize("family", ["z-image", "flux.2-klein", "krea-2"])
+def test_a_model_that_does_not_gain_or_is_not_measured_keeps_off(turing, family):
+    assert _resolve(family) == speed.SPEED_OFF
 
 
 def test_a_compile_already_decided_is_kept(turing):
