@@ -1877,7 +1877,7 @@ def take_damaged_file_notice() -> Optional[str]:
     cached = [f[len("models--") :] for f in folders if f.startswith("models--")]
     if cached:
         repo = cached[-1].replace("--", "/", 1)
-        text += f" To download it again, delete {repo} on the Hub page and load the model again."
+        text += f" To download it again, delete {repo} in the Model hub and load the model again."
     return text
 
 

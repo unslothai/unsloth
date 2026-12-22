@@ -45,7 +45,8 @@ def test_a_damaged_download_names_the_file_and_the_repo_to_delete():
     assert not _check(CACHED, flip = 1)
     text = pq.take_damaged_file_notice()
     assert (
-        text.startswith(f"{NAME} is damaged") and "delete unsloth/Model-FP8 on the Hub page" in text
+        text.startswith(f"{NAME} is damaged")
+        and "delete unsloth/Model-FP8 in the Model hub" in text
     )
     assert pq.take_damaged_file_notice() is None
 
@@ -53,7 +54,7 @@ def test_a_damaged_download_names_the_file_and_the_repo_to_delete():
 def test_a_users_own_file_is_named_without_its_folder():
     assert not _check(os.path.join("home", "me", NAME), flip = 1)
     text = pq.take_damaged_file_notice()
-    assert NAME in text and "me" + os.sep not in text and "Hub page" not in text
+    assert NAME in text and "me" + os.sep not in text and "Model hub" not in text
 
 
 @pytest.mark.parametrize("state", [diffusion._LoadState, video._VideoLoadState])
