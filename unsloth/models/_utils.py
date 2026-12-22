@@ -3376,7 +3376,13 @@ def _checkpoint_weight_names(
 
     def _index_names(path):
         with open(path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {})) or None
+            weight_map = json.load(f).get("weight_map", {})
+        if offline and not local:
+            # An index cached without its shards says nothing about what a load would read.
+            root = os.path.dirname(path)
+            if not all(os.path.isfile(os.path.join(root, s)) for s in set(weight_map.values())):
+                return None
+        return set(weight_map) or None
 
     try:
         if not local:
@@ -3417,7 +3423,19 @@ def _checkpoint_weight_names(
         bin_index = _find(bin_index_name)
         return _index_names(bin_index) if bin_index else None
     except Exception:
-        return None
+        if local or local_files_only:
+            return None
+        # Hub unreachable or rate limited: transformers loads from the cache, so read the names there too.
+        return _checkpoint_weight_names(
+            model_name,
+            token = token,
+            revision = revision,
+            local_files_only = True,
+            subfolder = subfolder,
+            variant = variant,
+            cache_dir = cache_dir,
+            use_safetensors = use_safetensors,
+        )
 
 
 def _infer_text_submodel_prefix(expected_names, checkpoint_names):

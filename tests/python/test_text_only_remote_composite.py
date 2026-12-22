@@ -1607,6 +1607,53 @@ def test_pinned_cached_single_needs_no_remote_probe(tmp_path, monkeypatch):
     assert ns["_checkpoint_weight_names"](repo_id, revision = sha) == set(weights)
 
 
+@pytest.mark.parametrize("use_safetensors", [None, False])
+@pytest.mark.parametrize("layout", ["safetensors", "bin"])
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_unreachable_hub_reads_a_sharded_checkpoint_from_the_cache(
+    tmp_path, monkeypatch, layout, use_safetensors, complete, pinned
+):
+    import huggingface_hub as hub
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    ns = _ns()
+    repo, weights = _write_repo(tmp_path)
+    if layout == "bin":
+        _convert_to_sharded_bin(repo)
+        shard = "pytorch_model-00001-of-00001.bin"
+    else:
+        shard = "model-00001-of-00001.safetensors"
+        (repo / "model.safetensors").rename(repo / shard)
+        (repo / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {k: shard for k in weights}})
+        )
+    if not complete:
+        (repo / shard).unlink()
+    repo_id, sha = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("Hub unreachable")
+
+    download = hub.hf_hub_download
+
+    def cache_only(*args, **kwargs):
+        try:
+            return download(*args, **{**kwargs, "local_files_only": True})
+        except LocalEntryNotFoundError:
+            raise LocalEntryNotFoundError("Hub unreachable and file not cached") from None
+
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", unreachable)
+    monkeypatch.setattr(hub, "file_exists", unreachable)
+    monkeypatch.setattr(hub, "hf_hub_download", cache_only)
+    names = ns["_checkpoint_weight_names"](
+        repo_id, revision = sha if pinned else None, use_safetensors = use_safetensors
+    )
+    readable = complete and not (layout == "safetensors" and use_safetensors is False)
+    assert names == (set(weights) if readable else None)
+
+
 def test_unreachable_index_does_not_select_a_different_format(monkeypatch):
     import huggingface_hub as hub
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
