@@ -46,7 +46,6 @@ import {
   type ProjectChanges,
   type ProjectFileDiff,
   getProjectChanges,
-  getProjectFileDiff,
 } from "../api/chat-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -61,6 +60,7 @@ import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import {
   openEditedFile,
   openProjectChange,
+  readProjectDiff,
   readEditedFile,
   useFilesProjectId,
   useFilesProjectTurns,
@@ -236,7 +236,7 @@ function FileDiff({
   useEffect(() => {
     if (!folder || !projectId) return;
     const controller = new AbortController();
-    getProjectFileDiff(projectId, path, folder, controller.signal).then(
+    readProjectDiff(projectId, path, folder, controller.signal).then(
       setFetched,
       () => {
         if (!controller.signal.aborted) setFetched("failed");

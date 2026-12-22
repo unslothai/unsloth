@@ -112,7 +112,7 @@ import {
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
-import { OPEN_PLUS_MENU_EVENT, PlusMenuAnnouncement } from "@/components/assistant-ui/plus-menu-announcement";
+import { SidePanelAnnouncement } from "@/components/assistant-ui/side-panel-announcement";
 import {
   PlusMenuHint,
   finishPlusMenuHint,
@@ -3229,7 +3229,7 @@ const ThreadWelcome: FC<{
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
             {greetingRow}
             {!hideComposer && !incognito && (
-              <PlusMenuAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
+              <SidePanelAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
           </div>
         ) : (
@@ -3246,7 +3246,7 @@ const ThreadWelcome: FC<{
               {!hideComposer && <ComposerAnimated threadId={threadId} />}
               {/* Out of flow, so the composer stays centred by its own box. */}
               {!hideComposer && !incognito && (
-                <PlusMenuAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
+                <SidePanelAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
               )}
             </div>
             <div
@@ -7655,13 +7655,6 @@ const ComposerToolsMenu: FC<{
       finishPlusMenuHint();
     }
   }, [hintState, modelLoaded, messageCount]);
-  useEffect(() => {
-    if (!chatActive) return;
-    const open = () => setPlusMenuOpen(true);
-    window.addEventListener(OPEN_PLUS_MENU_EVENT, open);
-    return () => window.removeEventListener(OPEN_PLUS_MENU_EVENT, open);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the latest setter is read on the event
-  }, [chatActive]);
   useShortcut(
     "openComposerMenu",
     () => {

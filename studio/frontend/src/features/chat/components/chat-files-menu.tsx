@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   listSandboxFiles,
   saveSandboxFile,
@@ -52,7 +53,7 @@ import {
   fileKind,
   formatSize,
 } from "@/features/library";
-import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { type TranslationKey, translate, useLocale, useT } from "@/i18n";
 import {
   downloadFile,
   downloadUrl,
@@ -89,6 +90,7 @@ import { create } from "zustand";
 import {
   type ProjectChangeScope,
   type ProjectChangeStatus,
+  type ProjectFileDiff,
   getProjectFileDiff,
   readProjectFile,
 } from "../api/chat-api";
@@ -1116,13 +1118,23 @@ export async function openEditedFile(
   );
 }
 
+/** A diff past the server's limit ends in a note, which every view of it shows as its last row. */
+export async function readProjectDiff(
+  ...args: Parameters<typeof getProjectFileDiff>
+): Promise<ProjectFileDiff> {
+  const read = await getProjectFileDiff(...args);
+  if (!read.truncated || !read.diff) return read;
+  const note = translate("chatExtras.edits.cutOff");
+  return { ...read, diff: `${read.diff.replace(/\n$/, "")}\n\\ ${note}` };
+}
+
 export async function openProjectChange(
   projectId: string,
   path: string,
   status: ProjectChangeStatus,
   scope?: ProjectChangeScope,
 ): Promise<boolean> {
-  const { diff } = await getProjectFileDiff(projectId, path, scope);
+  const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
   return openChatFile(

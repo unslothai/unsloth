@@ -503,7 +503,7 @@
 :root:not([data-palette], .dark) {
 	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.02), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
-:root:not([data-palette], .dark) .plus-announcement-surface {
+:root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 }
 

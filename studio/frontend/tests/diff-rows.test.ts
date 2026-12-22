@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { diffRows, sideBySide, sourceLines, withoutWhitespaceChanges } from "../src/lib/diff-rows.ts";
 import { changedWords, markedPieces } from "../src/lib/word-diff.ts";
+import { readSrcAsync } from "./helpers/kit.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -72,4 +73,11 @@ test("a mark inside a token splits it and loses no text", () => {
     { marked: true, tokens: [token("bc", 1), token("d", 2)] },
     { marked: false, tokens: [token("ef", 2)] },
   ]);
+});
+
+test("a diff the server cut off ends in a note, and nothing under it reads as unmodified", async () => {
+  assert.deepEqual(diffRows("@@ -1,9 +1,9 @@\n a\n+b\n\\ cut").at(-1), { kind: "note", text: "cut" });
+  assert.match(await readSrcAsync("components/diff-view.tsx"), /rows\.at\(-1\)\?\.kind === "note"[\s\S]*?rows === all && !ends/);
+  assert.match(await readSrcAsync("features/chat/components/chat-files-menu.tsx"), /read\.truncated[\s\S]*?translate\("chatExtras\.edits\.cutOff"\)/);
+  assert.doesNotMatch(await readSrcAsync("features/chat/components/edits-panel.tsx"), /getProjectFileDiff\(/);
 });
