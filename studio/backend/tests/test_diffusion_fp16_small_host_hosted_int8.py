@@ -110,7 +110,11 @@ def test_kill_switches(host, monkeypatch, env):
     assert FH.small_host_hosted_int8_reason(_fam(), T4, base = BASE) is None
 
 
-def test_the_download_plan_stages_the_hosted_file_on_a_small_host(host):
+def test_the_download_plan_stages_the_hosted_file_on_a_small_host(host, monkeypatch):
+    # The T4 default for this model plans the same file on any host; without it only the small host does.
+    from core.inference import diffusion_transformer_quant as TQ
+
+    monkeypatch.setattr(TQ, "_FAMILY_TURING_AUTO_INT8_VARIANTS", {})
     planned = FH.fp16_card_hosted_int8_planned_scheme(_fam(), T4, None, kind = "pipeline", base = BASE)
     assert planned == "int8"
     host["now"] = HIGH_RAM
