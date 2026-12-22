@@ -6,7 +6,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
-const { addressSuggestions, splitMatches } = await import("../src/features/browser/address-suggestions.ts");
+const { addressSuggestions, splitMatches, untypedSuggestions } = await import("../src/features/browser/address-suggestions.ts");
 
 type Sources = Parameters<typeof addressSuggestions>[1];
 const suggest = (query: string, sources: Partial<Sources> = {}) =>
@@ -24,6 +24,23 @@ test("tabs, then the search or address, then saved and visited pages, each addre
   assert.deepEqual(suggest("unsloth other", sources).slice(1), []);
   assert.deepEqual(suggest("unsloth.ai/docs"), ["go:https://unsloth.ai/docs"]);
   assert.deepEqual(suggest("   ", sources), []);
+});
+
+test("before typing: open tabs, the latest pages, then bookmarks, without the page on screen or repeats", () => {
+  const visit = (name: string, visitedAt: number) => ({ ...page(`https://${name}.example/`, name), visitedAt });
+  const list = (sources: Partial<Parameters<typeof untypedSuggestions>[0]>) =>
+    untypedSuggestions({ tabs: [], bookmarks: [], history: [], current: "", ...sources }).map((item) => `${item.kind}:${item.url.slice(8, -9)}`);
+  assert.deepEqual(
+    list({
+      tabs: [{ ...visit("tab", 0), id: "t1", icon: null }],
+      history: [visit("old", 1), visit("here", 4), visit("new", 3), visit("tab", 2)],
+      bookmarks: [visit("saved", 0), visit("old", 0)],
+      current: "https://www.here.example",
+    }),
+    ["tab:tab", "page:new", "page:old", "page:saved"],
+  );
+  assert.equal(list({ history: Array.from({ length: 20 }, (_, index) => visit(`p${index}`, index)) }).length, 6);
+  assert.deepEqual(list({}), []);
 });
 
 test("a known page typed by its address is one row, opening what Enter opens", () => {
