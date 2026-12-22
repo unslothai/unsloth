@@ -152,6 +152,7 @@ import {
 } from "../utils/model-lifecycle-gate";
 import {
   GPU_LAYERS_AUTO,
+  forgetNewChatModel,
   isLocalModelPath,
   loadedGpuMemoryFields,
   noteLoadedModelReasoningMode,
@@ -697,7 +698,11 @@ function unloadKeptModel(keptId: string): Promise<boolean> {
     async (decision) => {
       if (!decision.proceed) return false;
       stopQueuedRuns(decision, true);
+      const { loadedModels, newChatModel } = useChatRuntimeStore.getState();
       await unloadModel({ model_path: keptId, force_cancel_active: decision.forceCancelActive });
+      forgetNewChatModel(
+        (modelId) => servedCheckpoint(loadedModels, modelId, newChatModel.ggufVariant) === keptId,
+      );
       return true;
     },
   );

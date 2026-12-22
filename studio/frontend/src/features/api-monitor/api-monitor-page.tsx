@@ -30,7 +30,7 @@ import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { forgetNewChatModel, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ApiMonitorEntry, useChatModelRuntime } from "@/features/chat";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import { isExternalModelId } from "@/features/chat/external-providers";
@@ -1197,6 +1197,11 @@ export function ApiMonitorPage(): ReactElement {
       // Only clear when the store holds the model just unloaded: an external provider may be selected.
       const store = useChatRuntimeStore.getState();
       const selected = store.params.checkpoint;
+      forgetNewChatModel(
+        (modelId) =>
+          !isExternalModelId(modelId) &&
+          unloadedAliases.some((alias) => modelIdsMatch(modelId, alias)),
+      );
       if (
         selected &&
         !isExternalModelId(selected) &&

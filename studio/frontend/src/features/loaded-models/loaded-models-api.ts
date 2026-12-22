@@ -10,7 +10,7 @@ import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { forgetNewChatModel, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { generatorRepo, useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import {
   disposableTimeoutSignal,
@@ -265,6 +265,10 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
 function clearChatSelectionFor(aliases: string[]): void {
   const store = useChatRuntimeStore.getState();
   const selected = store.params.checkpoint;
+  forgetNewChatModel(
+    (modelId) =>
+      !isExternalModelId(modelId) && aliases.some((alias) => modelIdsMatch(modelId, alias)),
+  );
   if (!selected || isExternalModelId(selected)) return;
   if (aliases.some((alias) => modelIdsMatch(selected, alias))) {
     store.clearCheckpoint();

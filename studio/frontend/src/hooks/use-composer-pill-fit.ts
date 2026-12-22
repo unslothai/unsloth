@@ -116,9 +116,14 @@ export function useComposerPillFit(forceCompact: boolean) {
     ) {
       resize.observe(sibling);
     }
-    // A capability toggle can add a pill without resizing anything observed.
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(row, { childList: true });
+    // Runs before layout: the resize path is a frame late, so a longer model name painted a wrapped row first.
+    // The whole line, as the controls after the row remount around dictation.
+    const mutations = new MutationObserver(() => measure(row));
+    mutations.observe(row.parentElement ?? row, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
     return () => {
       if (frame) {
         cancelAnimationFrame(frame);

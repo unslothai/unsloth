@@ -325,6 +325,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  forgetNewChatModel,
   loadOptionalBool,
   localMediaReadyFromStatus,
   noteEffortDisplacedByPin,
@@ -4517,6 +4518,13 @@ export function ChatPage({
     active && view.mode === "single"
       ? (view.threadId ?? newChatThreadId ?? null)
       : null;
+  const chatOwnsModel =
+    active && (view.mode === "compare" || Boolean(noticeOpenKey ?? projectChatShownId));
+  // Layout effect: set before any effect or pick can change the model in the chat just opened.
+  useLayoutEffect(() => {
+    useChatRuntimeStore.setState({ chatOwnsModel });
+    return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
+  }, [chatOwnsModel]);
   const picksAtOpenRef = useRef(0);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
@@ -5341,6 +5349,70 @@ export function ChatPage({
     },
     [handleCheckpointChange, loraModels, noticeOpenKey],
   );
+
+  // Never loads: the status read drops a local model that is gone, for whichever is loaded now.
+  const restoreNewChatModel = useCallback(() => {
+    const store = useChatRuntimeStore.getState();
+    const { modelId, ggufVariant } = store.newChatModel;
+    if (
+      store.params.checkpoint === modelId &&
+      (ggufVariant === null || ggufVariant === store.activeGgufVariant)
+    ) {
+      return;
+    }
+    if (selectableModelIds.has(modelId) && isExternalModelId(modelId)) {
+      handleCheckpointChange(modelId, { source: "external", adoptOnly: true });
+      return;
+    }
+    // The outgoing model's load pin and file grant must not follow.
+    useChatRuntimeStore.setState({
+      activeLoadId: null,
+      activeNativePathToken: null,
+      activeNativePathExpiresAtMs: null,
+      lastOpenRouterChosenModel: null,
+    });
+    if (modelId && !isExternalModelId(modelId)) {
+      store.setCheckpoint(modelId, ggufVariant);
+    } else {
+      forgetNewChatModel();
+      store.clearCheckpoint({ persist: false, preserveChatRuns: true });
+    }
+    void refresh({ includeLoras: false, preserveIdleUnloaded: true });
+  }, [handleCheckpointChange, refresh, selectableModelIds]);
+  // Once per new chat, after the last chat's settings are off and any load in flight has settled.
+  const newChatModelKey =
+    active &&
+    !chatOwnsModel &&
+    !modelOperationInProgress &&
+    (activeThreadId === null || isAssistantLocalThreadId(activeThreadId))
+      ? unsavedChatKey
+      : null;
+  const newChatModelRestoredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (chatOwnsModel) newChatModelRestoredRef.current = null;
+    if (!newChatModelKey || newChatModelRestoredRef.current === newChatModelKey) return;
+    newChatModelRestoredRef.current = newChatModelKey;
+    restoreNewChatModel();
+  }, [chatOwnsModel, newChatModelKey, restoreNewChatModel]);
+  // New chat with a default assistant opens a saved chat that has not run on any model yet.
+  const restoreNewChatModelRef = useRef(restoreNewChatModel);
+  useEffect(() => {
+    restoreNewChatModelRef.current = restoreNewChatModel;
+  }, [restoreNewChatModel]);
+  useEffect(() => {
+    if (!noticeOpenKey) return;
+    let open = true;
+    const picks = userPickCountRef.current;
+    void getStoredChatThread(noticeOpenKey)
+      .then((thread) => {
+        if (!open || !thread || thread.modelId || userPickCountRef.current !== picks) return;
+        if (!useChatRuntimeStore.getState().modelLoading) restoreNewChatModelRef.current();
+      })
+      .catch(() => undefined);
+    return () => {
+      open = false;
+    };
+  }, [noticeOpenKey]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {

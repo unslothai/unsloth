@@ -98,3 +98,15 @@ test("the row re-fits when the model chip after it changes width", () => {
     /sibling = row\.nextElementSibling;[\s\S]*resize\.observe\(sibling\);/,
   );
 });
+
+test("a longer model name re-fits the row before it paints, not a frame later", () => {
+  const hook = readFileSync(
+    new URL("../src/hooks/use-composer-pill-fit.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(hook, /new MutationObserver\(\(\) => measure\(row\)\)/);
+  assert.match(
+    hook,
+    /mutations\.observe\(row\.parentElement \?\? row, \{\s*childList: true,\s*characterData: true,\s*subtree: true,/,
+  );
+});
