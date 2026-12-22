@@ -155,6 +155,15 @@ def test_is_denied_system_path_sees_through_spelling(system, path, denied, monke
 
 
 @_POSIX_SEP
+def test_wsl_windows_folders_stay_denied_under_a_run_media_automount_root(monkeypatch):
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(studio_db._path_utils, "_IS_WSL", True)
+    monkeypatch.setattr(studio_db._path_utils, "_WSL_AUTOMOUNT_ROOT", "/run/media/me/")
+    assert studio_db.is_denied_system_path("/run/media/me/c/Windows/System32")
+    assert not studio_db.is_denied_system_path("/run/media/me/c/models")
+
+
+@_POSIX_SEP
 def test_is_within_any_compares_like_the_disk(monkeypatch):
     monkeypatch.setattr(studio_db.platform, "system", lambda: "Darwin")
     assert studio_db.is_within_any("/Users/Me/Library/CACHES/x", ["/Users/me/Library/Caches"])

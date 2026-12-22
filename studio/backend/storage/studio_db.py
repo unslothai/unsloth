@@ -146,7 +146,7 @@ def _denied_prefix(path: str) -> str | None:
     denied = _containing_prefix(path, _denied_path_prefixes())
     # /run is carved out so Linux removable media stays usable.
     if denied == "/run" and is_linux_run_media_path(path):
-        return None
+        denied = None
     if denied is None and platform.system() == "Linux":
         return _wsl_windows_system_dir(path)
     return denied
