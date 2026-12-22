@@ -563,7 +563,7 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
 
 
 def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
-    """Every file a downloaded *task* model can load, model by model: the index drops a name two models share."""
+    """Per model, not one _task_picks call: that drops a name two models share."""
     from utils.account_context import current_account_id
     from utils.scan_memo import scan_memo
 

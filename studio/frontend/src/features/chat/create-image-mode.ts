@@ -112,11 +112,9 @@ export type ImageModelChoice = {
   kind: LoadKind;
   filename?: string;
   displayRepoId?: string;
-  /** Set for an on-device model outside the catalog: whether it is the loaded one. */
   localLoaded?: boolean;
 };
 
-/** Rows for what the server says chat can load, less the repos the catalog rows already cover. */
 export function deviceModelChoices(
   models: readonly ChatImageModel[],
   catalog: readonly CatalogGroup[],

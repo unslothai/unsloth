@@ -6855,8 +6855,6 @@ class DiffusionDownloadPlanResponse(BaseModel):
 
 
 class ChatImageModelRow(BaseModel):
-    """One loadable file: the fields a load takes, plus what the picker shows."""
-
     name: str
     repo_id: Optional[str] = Field(None, description = "The Hub repo, for a model in its cache")
     model_path: str

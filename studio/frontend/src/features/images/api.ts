@@ -41,7 +41,6 @@ export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
   chat_swap_available?: boolean;
-  /** What a chat swap loads when the chat names no model. Answered to `explicitImage` only. */
   chat_swap_model?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
@@ -477,7 +476,6 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
-/** One on-device file chat can render with, in the shape a load takes. */
 export interface ChatImageModel {
   name: string;
   repo_id: string | null;

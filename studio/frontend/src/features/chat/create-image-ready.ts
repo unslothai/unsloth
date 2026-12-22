@@ -52,7 +52,6 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
   if (!status?.loaded) {
     if (stored) return stored;
-    // Ejected, or evicted by a chat load before any turn saw it: the server still knows the last one.
     const swap = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
     if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
     return swap?.chat_swap_model ?? null;
@@ -76,7 +75,6 @@ export async function createImageModelReady(): Promise<boolean | null> {
   }
 }
 
-/** Without the list the picker still has its catalog rows. */
 export function deviceImageModels(): Promise<ChatImageModel[]> {
   return listChatImageModels().catch(() => []);
 }

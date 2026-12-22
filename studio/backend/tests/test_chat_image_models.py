@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat picker's on-device models, and the names a chat swap finds them by after an unload."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,7 +27,6 @@ def _write(path):
         arch = next((a for n, a in ARCHS.items() if n in path.name), b"flux")
         head = b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + struct.pack("<Q", len(key)) + key
         head += struct.pack("<IQ", 8, len(arch)) + arch
-        # One F32 tensor named "x", of two values.
         head += struct.pack("<Q", 1) + b"x" + struct.pack("<IQIQ", 1, 2, 0, 0)
         path.write_bytes(head + b"\0" * 64)
     elif path.suffix == ".safetensors":
@@ -42,7 +39,6 @@ def _write(path):
 
 @pytest.fixture
 def library(tmp_path, monkeypatch):
-    """``library(path, *files)`` puts files on disk as one scanned model row."""
     rows = []
     monkeypatch.setattr(models_route, "collect_local_models", lambda root, **_: list(rows))
     monkeypatch.setattr(models_route, "_local_model_task", lambda info: IMAGE_TASK)
@@ -86,7 +82,6 @@ def _files():
 def test_every_listed_model_resolves_to_itself(tmp_path, library):
     library("a/sdxl-merge.safetensors")
     lower = library("b/sdxl-merge.safetensors")
-    # On a case-insensitive filesystem both spellings are one file.
     two_files = not lower.with_name("sdxl-Merge.safetensors").exists()
     if two_files:
         library("b/sdxl-Merge.safetensors")
@@ -263,7 +258,6 @@ def test_status_names_the_swap_model_only_where_chat_can_use_it(
     monkeypatch.setattr(swap, "chat_can_swap", lambda **_: can_swap)
     monkeypatch.setattr(swap, "default_image_model", lambda: "/comfy:a.safetensors")
     status = asyncio.run(inference.diffusion_status("u", via_api_key, explicit))
-    # An API-key caller gets the redacted dict.
     status = status if isinstance(status, dict) else status.model_dump()
     assert status["chat_swap_available"] is can_swap
     assert status["chat_swap_model"] == expected

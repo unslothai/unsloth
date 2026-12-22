@@ -61032,7 +61032,6 @@ async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """The on-device image models chat's Create image picker can offer."""
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
@@ -61106,7 +61105,6 @@ async def diffusion_status(
         and chat_can_swap(explicit_image = explicit_image)
     )
     swap_model = None
-    # Only for a caller chat accepts an image_generator from; off the loop, since it can scan the disk.
     if can_swap and explicit_image and _may_name_image_generator(via_api_key):
         swap_model = await asyncio.to_thread(default_image_model)
     status_dict = {

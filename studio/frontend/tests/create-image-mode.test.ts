@@ -416,16 +416,13 @@ test("a turn with no saved pick uses the model the server would swap in", async 
     "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
   });
   assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
-  // Not saved as a pick: the server's answer can change before the next turn.
   assert.equal(store.generator, null);
   swapModel = null;
   assert.equal(await createImageGeneratorForTurn(), null);
-  // A saved pick wins without the second read.
   store.generator = "org/flux";
   reads = [];
   assert.equal(await createImageGeneratorForTurn(), "org/flux");
   assert.deepEqual(reads, [false]);
-  // Turned off during the read.
   store.generator = null;
   swapModel = "org/flux";
   onSwapRead = () => {
