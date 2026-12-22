@@ -10,8 +10,9 @@
  */
 
 import { visibleInterval } from "../../lib/visible-interval.ts";
+import { GLASS_MOVING_ATTR, STATIC_GLASS_ATTR, resumeStandingGlass } from "./glass-motion.ts";
 
-export const STATIC_GLASS_ATTR = "data-glass-static";
+export { STATIC_GLASS_ATTR };
 const HOST = '[data-slot="sidebar-inner"]';
 // Pinned under the Desktop title bar (Windows, Linux) the glass is the frame's 100vw ::before, masked to the column and strip.
 const FRAME = '[data-slot="sidebar-container"][data-windows-glass-frame]';
@@ -22,6 +23,8 @@ const MASK_PROPS = ["image", "size", "position", "repeat", "origin", "clip", "co
 const POLL_MS = 300;
 /** A layout must hold this long before the copy replaces the live blur. */
 export const STABLE_MS = 400;
+// A modal opening or closing marks the wallpaper with these; none changes how it looks.
+const UNPAINTED_ATTRS = new Set(["aria-hidden", "data-aria-hidden", "data-modal-lock-region", "inert"]);
 const OFF_KEY = "unsloth_static_glass";
 
 const TRANSPARENT = new Set(["rgba(0, 0, 0, 0)", "transparent"]);
@@ -178,12 +181,24 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   let engaged: { host: HTMLElement; layer: HTMLElement; key: string; filter: string } | null = null;
   let pending: { key: string; since: number } | null = null;
   let version = 0;
+  let live: { host: HTMLElement; filter: string } | null = null;
 
   const disengage = () => {
     if (!engaged) return;
     engaged.host.removeAttribute(STATIC_GLASS_ATTR);
     engaged.layer.remove();
     engaged = null;
+    resumeStandingGlass();
+  };
+
+  // glass-motion.ts holds the blur off while things move, often for longer than STABLE_MS at a time. The
+  // backdrop is no less still for that, so the copy is built then too, from the blur last seen.
+  const liveFilter = (t: Target): string => {
+    const style = glassStyle(t);
+    const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");
+    if (filter && filter !== "none") live = { host: t.host, filter };
+    else if (t.host.hasAttribute(GLASS_MOVING_ATTR) && live?.host === t.host) return live.filter;
+    return filter;
   };
 
   const build = (t: Target, filter: string, fills: { under: string[]; over: string[] }) => {
@@ -263,9 +278,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
       pending = null;
       return;
     }
-    const filter = engaged
-      ? engaged.filter
-      : glassStyle(t).backdropFilter || glassStyle(t).getPropertyValue("-webkit-backdrop-filter");
+    const filter = engaged ? engaged.filter : liveFilter(t);
     const fills = filter && filter !== "none" ? columnFills(t.frame ? host : host.parentElement, wallpaper) : null;
     if (!fills) {
       disengage();
@@ -306,6 +319,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   let settle: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     version++;
+    live = null;
     disengage();
     sync();
     clearTimeout(settle);
@@ -316,7 +330,10 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     if (engaged && target instanceof Node && target.contains(engaged.host)) changed();
   };
 
-  const wallpaperObserver = new MutationObserver(changed);
+  const wallpaperObserver = new MutationObserver((records) => {
+    const unpainted = (r: MutationRecord) => r.target === wallpaper && UNPAINTED_ATTRS.has(r.attributeName ?? "");
+    if (!records.every(unpainted)) changed();
+  });
   wallpaperObserver.observe(wallpaper, { childList: true, subtree: true, attributes: true, characterData: true });
   const rootObserver = new MutationObserver(changed);
   rootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-glass", "data-palette", "data-theme"] });

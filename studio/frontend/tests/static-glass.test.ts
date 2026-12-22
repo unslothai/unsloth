@@ -161,7 +161,8 @@ class El {
   }
 }
 
-const observers: { cb: () => void; target: El }[] = [];
+type Rec = { target: El; attributeName: string | null };
+const observers: { cb: (records: Rec[]) => void; target: El }[] = [];
 const listeners = new Map<string, Set<(e: { target: unknown }) => void>>();
 let now = 0;
 let intervals: { fn: () => void; ms: number; next: number }[] = [];
@@ -227,8 +228,8 @@ function world() {
       return { ...values, getPropertyValue: (p: string) => values[p] ?? "" };
     },
     MutationObserver: class {
-      cb: () => void;
-      constructor(cb: () => void) {
+      cb: (records: Rec[]) => void;
+      constructor(cb: (records: Rec[]) => void) {
         this.cb = cb;
       }
       observe(target: El) {
@@ -263,8 +264,9 @@ const advance = (ms: number) => {
   }
   now = end;
 };
-const mutate = (target: El) => {
-  for (const o of observers.filter((o) => o.target === target)) o.cb();
+const mutate = (target: El, ...attributeNames: string[]) => {
+  const names = attributeNames.length ? attributeNames : [null];
+  for (const o of observers.filter((o) => o.target === target)) o.cb(names.map((attributeName) => ({ target, attributeName })));
 };
 const fire = (type: string, target: El) => {
   for (const fn of listeners.get(type) ?? []) fn({ target });
@@ -453,4 +455,39 @@ test("the frame's ::before drops only its blur while the copy is mounted", () =>
   assert.ok(rule, "missing the static-glass frame rule");
   assert.match(rule[1], /backdrop-filter: none !important;/);
   assert.doesNotMatch(rule[1], /background|content|z-index|mask/);
+});
+
+test("the copy is built while glass-motion.ts holds the live blur off, from the blur last seen", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  // A burst of keys or scrolling: held again before the live blur has been back for STABLE_MS.
+  w.host.attrs.set("data-glass-moving", "");
+  w.host.computed.backdropFilter = "none";
+  advance(glass.STABLE_MS + 400);
+  assert.ok(engaged(w));
+  assert.equal(w.container.children[0].children[0].style.filter, "blur(14px) saturate(1.9)");
+  mutate(w.html);
+  assert.ok(!engaged(w));
+  advance(2000);
+  assert.ok(!engaged(w), "a theme or strength change may have changed the blur: wait to see it live");
+  w.host.attrs.delete("data-glass-moving");
+  advance(2000);
+  assert.ok(!engaged(w), "a sidebar with no blur of its own gets no copy");
+  w.host.computed.backdropFilter = "blur(20px)";
+  advance(2000);
+  assert.equal(w.container.children[0].children[0].style.filter, "blur(20px)");
+  stop();
+});
+
+test("a modal opening or closing marks the wallpaper without changing its look, so the copy stays", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  const layer = w.container.children[0];
+  mutate(w.wallpaper, "data-aria-hidden", "data-modal-lock-region");
+  assert.ok(engaged(w));
+  assert.equal(w.container.children[0], layer);
+  mutate(w.wallpaper, "data-aria-hidden", "style");
+  assert.ok(!engaged(w), "any other change still drops it");
+  stop();
 });
