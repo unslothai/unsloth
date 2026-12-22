@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Turn-taking in a character chat, free of app state so it can be tested on its own.
-
+import { awaitsUserAnswer } from "../../chat/utils/ask-user.ts";
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
 import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
@@ -19,6 +18,7 @@ export function endedEarly(message: RoundMessage): boolean {
   if (message.role !== "assistant") return false;
   const type = message.status?.type;
   if (type === "incomplete" || type === "requires-action") return true;
+  if (awaitsUserAnswer(message)) return true;
   const metadata = message.metadata as { custom?: Record<string, unknown> } | undefined;
   return Boolean(metadata?.custom?.incomplete);
 }

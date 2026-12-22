@@ -2625,6 +2625,29 @@ def test_audio_beside_a_clip_is_refused_before_any_dispatch(monkeypatch):
     assert backend.calls == []
 
 
+@pytest.mark.parametrize("constrained", [False, True])
+def test_mlx_chat_dispatches_audio_with_video(monkeypatch, constrained):
+    import routes.inference as inf
+
+    backend = _vision_backend("a plain answer")
+    backend.models["sf-model"]["has_video_input"] = True
+    payload = _request(video_base64 = "AAAAGGZ0eXBtcDQy", audio_base64 = "AAAA", stream = False)
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    schema = {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}
+    if constrained:
+        pytest.importorskip("llguidance.mlx")
+    lone = payload.model_copy(
+        update = {"response_format": schema if constrained else None, "messages": []}
+    )
+    _call(lone, monkeypatch, backend)
+    call = backend.calls[0]
+    assert call["videos"] and call["audios"] == [[0.0]]
+    assert bool(call.get("response_format")) == constrained
+    assert call["messages"][-1]["content"] == [{"type": "audio"}]
+
+
 def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
     from core.inference.chat_template_helpers import ThoughtSpans
 

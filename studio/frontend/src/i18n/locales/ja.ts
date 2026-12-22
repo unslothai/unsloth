@@ -647,6 +647,12 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
   },
+  askUser: {
+    label: "質問",
+    typeOwn: "または自分で回答を入力",
+    skip: "スキップ",
+    skipMessage: "スキップ、おまかせします",
+  },
   computerUse: {
     label: "コンピュータ操作",
     pill: "コンピュータ",
@@ -706,7 +712,7 @@ export const ja = {
   },
   managedEngines: {
     strataFullInstall: "Strata を使うには Unsloth のフルインストールが必要です。",
-    useLlamaCpp: "llama.cpp を使用",
+    useLlamaCpp: "Unsloth optimized llama.cpp を使用",
     gpu: "GPU",
     gpuHelp: "使用する GPU を選択します。",
     parallelism: "マルチ GPU モード",
@@ -1157,8 +1163,6 @@ export const ja = {
     },
     navigation: {
       newChat: "新規チャット",
-      returnToChat: "チャットに戻る",
-      returnToChats: "{count} 件のチャットに戻る",
       chatGenerating: "生成中",
       chatAwaitingApproval: "承認待ち",
       chatUnread: "未読",
@@ -1453,6 +1457,7 @@ export const ja = {
       custom: "カスタムアプリ",
       add: "追加",
       manageApps: "連携アプリを管理",
+      moreAppsOn: "ほかにオンのアプリ ({count})",
       connect: "接続",
       signIn: "ログイン",
       signOut: "ログアウト",
@@ -2719,6 +2724,13 @@ export const ja = {
         menuBarIconDescription:
           "macOS のメニューバーに Unsloth のアイコンを表示します。非表示にすると、ログイン時に起動した場合を含め、Unsloth は Dock に残ります。",
         menuBarIconSaveError: "メニューバーアイコンの設定を更新できませんでした。",
+        hideFromDock: "Dock に表示しない",
+        hideFromDockDescription:
+          "Unsloth のウインドウを閉じている間は Dock アイコンと Cmd-Tab の項目を表示せず、メニューバーから使えるようにします。ウインドウを開いている間は表示されます。",
+        hideFromDockNeedsMenuBar:
+          "先に「メニューバーに表示」をオンにしてください。メニューバーアイコンがないと、Dock アイコンが Unsloth に戻る唯一の手段になります。",
+        hideFromDockSaveError:
+          "Dock 非表示の設定を更新できませんでした。",
         loadError: "ログイン時起動の設定を読み込めませんでした。",
         saveError: "ログイン時起動の設定を更新できませんでした。",
       },
@@ -2783,7 +2795,7 @@ export const ja = {
         speedLimitDescription:
           "値を設定しない限り制限はありません。制限中のダウンロードは HTTPS を使用します。",
         speedLimitNoLimit: "制限なし",
-        speedLimitInvalid: "Mbit/s の数値を入力するか、空欄のままにしてください。",
+        speedLimitInvalid: "{unit} の数値を入力するか、空欄のままにしてください。",
         speedLimitUsesHttps: "速度制限が設定されている間、ダウンロードは HTTPS を使用します。50 GB を超えるファイルは引き続き Xet を使用し、制限は適用されません。",
       },
       uploads: {
@@ -3370,7 +3382,7 @@ export const ja = {
         sharedWithSystemRam: "システムRAMと共有",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
-        llamaCppBuild: "llama.cpp {backend} ビルド",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",
         ggufInference: "GGUFモデル用メモリ",
         unavailable: "利用不可",
         detecting: "GPU を確認しています...",
@@ -3406,25 +3418,25 @@ export const ja = {
       llamaBackend: {
         title: "GGUF 推論エンジン",
         label: "計算バックエンド",
-        description: "llama.cpp が GGUF モデルの実行に使うバックエンドです。",
-        runningOn: "llama.cpp は現在 {backend} で動作しています。",
-        hint: "このバックエンド向けの llama.cpp ビルドをインストールし、アップデート後も維持します。自動選択がクラッシュする場合や、GPU ドライバーが対応していない場合に役立ちます。このマシン用のビルドがあるバックエンドのみ表示され、学習には影響しません。",
+        description: "Unsloth optimized llama.cpp が GGUF モデルの実行に使うバックエンドです。",
+        runningOn: "Unsloth optimized llama.cpp は現在 {backend} で動作しています。",
+        hint: "このバックエンド向けの Unsloth optimized llama.cpp ビルドをインストールし、アップデート後も維持します。自動選択がクラッシュする場合や、GPU ドライバーが対応していない場合に役立ちます。このマシン用のビルドがあるバックエンドのみ表示され、学習には影響しません。",
         autoWith: "自動 ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm がインストールされていません",
           rocmNoAccess: "GPU にアクセスできません",
-          otherRelease: "llama.cpp の更新が必要です",
+          otherRelease: "Unsloth optimized llama.cpp の更新が必要です",
           checkFailed: "確認できませんでした",
           noBuild: "このマシン向けのビルドがありません",
         },
         apply: "適用",
         applying: "インストール中...",
-        applyHint: "新しいビルドをダウンロードして llama.cpp を再起動します。ロード中のモデルはアンロードされます。",
-        applyHintWithSize: "{size} をダウンロードして llama.cpp を再起動します。ロード中のモデルはアンロードされます。",
-        switchedTo: "llama.cpp は {backend} で動作するようになりました。",
-        switchFailed: "llama.cpp のバックエンドを変更できませんでした。",
+        applyHint: "新しいビルドをダウンロードして Unsloth optimized llama.cpp を再起動します。ロード中のモデルはアンロードされます。",
+        applyHintWithSize: "{size} をダウンロードして Unsloth optimized llama.cpp を再起動します。ロード中のモデルはアンロードされます。",
+        switchedTo: "Unsloth optimized llama.cpp は {backend} で動作するようになりました。",
+        switchFailed: "Unsloth optimized llama.cpp のバックエンドを変更できませんでした。",
         switchInterrupted: "切り替えは完了する前に中断されました。",
         envLocked: "環境変数 UNSLOTH_LLAMA_CPP_BACKEND により {backend} に固定されています。この設定より優先されます。",
         customPath: {
@@ -3432,7 +3444,7 @@ export const ja = {
           description: "独自の llama-server ビルドを使用します。",
           hint: "llama-server を含む llama.cpp フォルダー、または build/bin 配下にあるビルドを選択します。カスタムランタイムは GGUF チャット、埋め込み、対応する音声モデルで使用されます。環境変数が引き続き優先されます。",
           automatic: "自動（同梱）",
-          bundled: "Unsloth がインストールした llama.cpp ランタイムを使用します。",
+          bundled: "Unsloth がインストールした Unsloth optimized llama.cpp ランタイムを使用します。",
           active: "次回のモデル読み込みからカスタム llama-server が使用されます。",
           environmentManaged: "環境変数 {variable} によって管理されています。",
           missingBinary: "このフォルダーでは llama-server を利用できなくなりました。別のフォルダーを選ぶか、同梱ランタイムを使用してください。",
@@ -3454,7 +3466,7 @@ export const ja = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "管理対象の llama.cpp インストールが見つからないため、切り替えるバックエンドがありません。",
+          notInstalled: "管理対象の Unsloth optimized llama.cpp インストールが見つからないため、切り替えるバックエンドがありません。",
           localLink: "llama.cpp は自分でリンクしたローカルディレクトリのため、Unsloth は置き換えません。",
           sourceBuild: "この llama.cpp はソースからビルドされているため、ここではバックエンドを切り替えられません。",
           customPath: "カスタム llama.cpp フォルダーが選択されています。そのビルドによって計算バックエンドが決まります。",
@@ -3463,7 +3475,7 @@ export const ja = {
             "更新チェックが無効になっているため (UNSLOTH_DISABLE_UPDATE_CHECK=1)、利用可能なバックエンドは確認されません。",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf 推論 cuda rocm hip vulkan metal cpu gpu アクセラレータ prebuilt 切り替え エンジン",
+          "Unsloth optimized llama.cpp backend gguf 推論 cuda rocm hip vulkan metal cpu gpu アクセラレータ prebuilt 切り替え エンジン",
       },
       modelMemory: {
         title: "モデルの読み込み",
@@ -3663,6 +3675,10 @@ export const ja = {
       configurationFlagsSuffix: "を参照してください。",
       modelNote:
         "Claude Code と Codex には、llama-server が提供する GGUF モデルか MLX モデルが必要です。他のエージェントは transformers ベースのモデルも利用できます。Unsloth に読み込み済みのモデルを使うには --model を外してください。",
+      health: {
+        notDetected: "未検出",
+        terminal: "ターミナルで {agent} の設定を確認します。",
+      },
       subagent: {
         title: "ローカルモデルをサブエージェントとして使う",
         description:
@@ -3672,7 +3688,7 @@ export const ja = {
         usagePrompt: "続いて {agent} で次のように入力します:",
         copyUsagePrompt: "サブエージェントの利用プロンプトをコピー",
         defaultPrompt:
-          "ローカルエージェントを起動して、この関数を実装してください。",
+          "ローカルエージェントにこの関数の仕組みを説明してもらってください。",
         opencodePrompt: "@unsloth このテスト失敗の原因を調べて",
       },
       quickstart: {
@@ -3713,7 +3729,7 @@ export const ja = {
         persist:
           "Unsloth が管理するエージェントのストレージを実行間で保持します。",
         asSubagent:
-          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenCode、Pi)。",
+          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode、Pi)。",
         apiKey:
           "Unsloth の API キーを指定します (または UNSLOTH_API_KEY を設定)。",
         reasoning:
@@ -3986,6 +4002,9 @@ export const ja = {
         visibility: "ツール呼び出し",
         visibilityDescription:
           "ツールの動作の開き方。個々の呼び出しは手動で展開・折りたたみできます。",
+        followUpQuestions: "確認の質問",
+        followUpQuestionsDescription:
+          "依頼があいまいなとき、モデルが選択式の短い質問をできるようにします。",
         foldIntoThinking: "ツール呼び出しを思考にまとめる",
         foldIntoThinkingDescription:
           "そのターンのツール呼び出しを独立した行ではなく思考ブロック内に表示します。",
@@ -4356,6 +4375,11 @@ export const ja = {
         label: "トークン使用量を報告",
         description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
       },
+      remoteToolsOnly: {
+        label: "このコンピューターではツールを実行しない",
+        description:
+          "リモートの Unsloth がツールを実行できない場合、メッセージは送信されません。",
+      },
       firstTokenWait: {
         useSettings: "設定の上限",
         description: "この接続が最初のトークンを待てる時間です。「設定の上限」は設定で指定したアプリ全体の待機上限を使います。",
@@ -4551,7 +4575,7 @@ export const ja = {
       packageVersion: "パッケージバージョン",
       backendVersion: "バックエンドのバージョン",
       desktopAppVersionUnavailable: "利用できません",
-      llamaCppVersion: "llama.cpp バージョン",
+      llamaCppVersion: "Unsloth optimized llama.cpp バージョン",
       audioCppVersion: "audio.cpp バージョン",
       mlxVersion: "MLX バージョン",
       fastflowlmVersion: "FastFlowLM バージョン",
@@ -7184,7 +7208,7 @@ export const ja = {
     noItemisedNotes:
       "このビルドは項目別のリリースノート導入前のものなので、変更を比較できません。",
     compareFailed: "これらのリリースを比較できませんでした。",
-    llamaChangesLabel: "{from} から {to} への llama.cpp の新しい変更",
+    llamaChangesLabel: "{from} から {to} への Unsloth optimized llama.cpp の新しい変更",
     showingChanges: "{total} 件中 {shown} 件の変更を表示",
     noCarriedChanges: "このビルドに含まれる新しい変更はありません。",
     notesFor: "{release} のリリースノート",
@@ -7749,9 +7773,9 @@ export const ja = {
       information: "情報",
     },
     llama: {
-      update: "llama.cpp を更新",
+      update: "Unsloth optimized llama.cpp を更新",
       updating: "更新中...",
-      updated: "llama.cpp を {tag} に更新しました。",
+      updated: "Unsloth optimized llama.cpp を {tag} に更新しました。",
       latestBuild: "最新ビルド",
       modelReloaded: "モデルを再読み込みしました。",
       reloadToEnable: "{drafter} を有効にするには、モデルを再読み込みしてください。",
@@ -7782,9 +7806,9 @@ export const ja = {
       mtpNotFoundLocal:
         "このローカルモデルは MTP に対応していますが、一致するドラフターファイルが見つかりませんでした。mtp-*.gguf をモデルの横、または MTP フォルダーに置いてから、モデルを再読み込みしてください。",
       mtpNotFoundRemote:
-        "このモデルは MTP に対応していますが、ドラフターファイルをダウンロードできなかったため MTP はオフになり、llama.cpp のビルドが対応している場合は n-gram 投機的デコードにフォールバックします。ネットワーク接続または Hugging Face へのアクセスを確認してから、モデルを再読み込みしてドラフターを再試行してください。",
-      notInBuild: "インストール済みの llama.cpp ビルドでは {drafter} を利用できないため、このモデルはそれなしで実行しています。",
-      updateToEnable: "有効にするには llama.cpp を更新してください。",
+        "このモデルは MTP に対応していますが、ドラフターファイルをダウンロードできなかったため MTP はオフになり、Unsloth optimized llama.cpp のビルドが対応している場合は n-gram 投機的デコードにフォールバックします。ネットワーク接続または Hugging Face へのアクセスを確認してから、モデルを再読み込みしてドラフターを再試行してください。",
+      notInBuild: "インストール済みの Unsloth optimized llama.cpp ビルドでは {drafter} を利用できないため、このモデルはそれなしで実行しています。",
+      updateToEnable: "有効にするには Unsloth optimized llama.cpp を更新してください。",
     },
     context: {
       aboveFreeMemory:
@@ -7906,6 +7930,8 @@ export const ja = {
     previous: "前へ",
     next: "次へ",
     scrollToBottom: "一番下までスクロール",
+    newRepliesOne: "新しい返信 1 件",
+    newRepliesMany: "新しい返信 {count} 件",
     cancelled: "キャンセルしました。",
     continuingAutomatically: "自動的に続行しています。",
     forkedFrom: "{title} からフォーク",
@@ -8340,8 +8366,8 @@ export const ja = {
       anePrefillHint: "各レイヤーの一部を GPU と並行して Neural Engine で実行し、長いプロンプトを速く読み込みます。回答がわずかに変わる場合があります。初回は、この Mac を計測するため読み込みに時間がかかります。",
     },
     engram: {
-      unsupportedSwapped: "この llama.cpp ビルドは別のテーブルを読み込めないため、次回の読み込みは失敗します。llama.cpp を更新するか、組み込みのテーブルを選んでください。",
-      unsupported: "テーブルを入れ替えるには新しい llama.cpp が必要です。別の精度を選ぶには更新してください。",
+      unsupportedSwapped: "この Unsloth optimized llama.cpp ビルドは別のテーブルを読み込めないため、次回の読み込みは失敗します。Unsloth optimized llama.cpp を更新するか、組み込みのテーブルを選んでください。",
+      unsupported: "テーブルを入れ替えるには新しい Unsloth optimized llama.cpp が必要です。別の精度を選ぶには更新してください。",
       downloadsTable: "次回の読み込み時に {precision} テーブル ({size}) がダウンロードされます。",
       builtInNotNeeded: "組み込みの {precision} テーブル ({size}) は不要です。",
       downloadsBuiltIn: "次回の読み込み時に組み込みの {precision} テーブル ({size}) がダウンロードされます。",

@@ -14,6 +14,11 @@ import sys
 
 import pytest
 
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("launch_plan_textonly_retry_env"),
+]
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Reapplied by the retry itself on the base env (the CUDA 12 FA compaction stopgap).

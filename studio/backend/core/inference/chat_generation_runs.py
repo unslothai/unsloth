@@ -55,10 +55,12 @@ def _background_request(
     *,
     via_api_key: bool | None = None,
     external: bool = False,
+    use_chat_model: bool = False,
 ) -> Request:
     state: dict[str, Any] = {
         "generation_cancel_event": cancel_event,
         "api_monitor_via_api_key": via_api_key,
+        "use_chat_model": use_chat_model and not external and not via_api_key,
     }
     if external:
         # Admission refused keyless creators of connection runs; this request carries no credential to re-check.
@@ -766,6 +768,7 @@ class ChatGenerationSupervisor:
                 request_payload.pop("research_handoff", None)
                 timezone_headers = request_payload.pop(db.TIMEZONE_HEADERS_FIELD, None)
                 via_api_key = request_payload.pop(db.API_MONITOR_ORIGIN_FIELD, None)
+                use_chat_model = request_payload.pop(db.CHAT_MODEL_FIELD, False)
                 _attach_embedded_media(request_payload, self._detached_media.pop(run_id, {}))
                 payload = ChatCompletionRequest.model_validate(request_payload)
                 background = _background_request(
@@ -775,6 +778,7 @@ class ChatGenerationSupervisor:
                     timezone_headers,
                     via_api_key = via_api_key,
                     external = bool(payload.provider_id),
+                    use_chat_model = use_chat_model,
                 )
                 background_scope = background.scope
                 # Prep runs before the first-token budget; one later touch cannot cover prep longer than the lease

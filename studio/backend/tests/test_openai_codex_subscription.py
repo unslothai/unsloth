@@ -2127,6 +2127,28 @@ def test_codex_tool_budget_resolves_parallel_overflow_without_executing_it(monke
     assert "provide your final answer now" in replayed[-1]["content"]
 
 
+def _codex_request(monkeypatch, models):
+    from routes import inference as inf
+    monkeypatch.setattr(
+        inf.providers_db,
+        "get_provider",
+        lambda _pid: {
+            "id": _pid,
+            "provider_type": "openai_codex",
+            "base_url": OPENAI_CODEX_API_BASE,
+            "display_name": "ChatGPT subscription",
+            "is_enabled": True,
+            "models": models,
+        },
+    )
+
+    return SimpleNamespace(
+        headers = {},
+        state = SimpleNamespace(skip_api_monitor = True),
+        is_disconnected = _is_disconnected,
+    )
+
+
 def _codex_chat_gate(
     monkeypatch,
     model: str,
@@ -2138,29 +2160,13 @@ def _codex_chat_gate(
     from models.inference import ChatCompletionRequest
     from routes import inference as inf
 
-    monkeypatch.setattr(
-        inf.providers_db,
-        "get_provider",
-        lambda _pid: {
-            "id": _pid,
-            "provider_type": "openai_codex",
-            "base_url": OPENAI_CODEX_API_BASE,
-            "display_name": "ChatGPT subscription",
-            "is_enabled": True,
-            "models": list(saved_models or []),
-        },
-    )
+    request = _codex_request(monkeypatch, list(saved_models or []))
 
     async def _refuse(*_args, **_kwargs):
         raise codex_auth.CodexAuthError("stub: past the model gate")
 
     monkeypatch.setattr(codex_auth, "resolve_access", resolve or _refuse)
 
-    request = SimpleNamespace(
-        headers = {},
-        state = SimpleNamespace(skip_api_monitor = True),
-        is_disconnected = _is_disconnected,
-    )
     payload = ChatCompletionRequest(
         messages = [{"role": "user", "content": "hello"}],
         provider_id = "codex-1",
@@ -2178,18 +2184,7 @@ def codex_chat(monkeypatch):
     from routes import inference as inf
 
     model = "gpt-5.4"
-    monkeypatch.setattr(
-        inf.providers_db,
-        "get_provider",
-        lambda _pid: {
-            "id": _pid,
-            "provider_type": "openai_codex",
-            "base_url": OPENAI_CODEX_API_BASE,
-            "display_name": "ChatGPT subscription",
-            "is_enabled": True,
-            "models": [model],
-        },
-    )
+    request = _codex_request(monkeypatch, [model])
     monkeypatch.setattr(codex_auth, "load_oauth_bundle", lambda _pid: {"account_id": "acct-1"})
     monkeypatch.setattr(codex_client, "subscription_catalog_matches_account", lambda *_args: True)
     monkeypatch.setattr(codex_client, "subscription_catalog_known", lambda _pid: False)
@@ -2227,12 +2222,6 @@ def codex_chat(monkeypatch):
         lambda **_kwargs: "The current date is 2026-08-15.",
     )
 
-    request = SimpleNamespace(
-        headers = {},
-        state = SimpleNamespace(skip_api_monitor = True),
-        is_disconnected = _is_disconnected,
-    )
-
     async def _run(
         *,
         overflow = False,
@@ -2256,11 +2245,11 @@ def codex_chat(monkeypatch):
             assert any('"context_truncated"' in chunk for chunk in chunks)
         return captured
 
-    return _run
+    return lambda **kwargs: asyncio.run(_run(**kwargs))
 
 
 def test_codex_chat_receives_the_current_date(codex_chat):
-    (captured,) = asyncio.run(codex_chat(messages = [{"role": "user", "content": "hello"}]))
+    (captured,) = codex_chat(messages = [{"role": "user", "content": "hello"}])
 
     assert captured["messages"][0] == {
         "role": "system",
@@ -2292,17 +2281,15 @@ def test_codex_chat_fits_the_subscription_window(codex_chat, monkeypatch, tools,
         {"role": "assistant", "content": "Earlier scoring notes. " * 1500},
         {"role": "user", "content": "Calculate the winning score."},
     ]
-    requests = asyncio.run(
-        codex_chat(
-            messages = messages,
-            enable_tools = tools,
-            permission_mode = "off",
-            context_overflow = "truncate_oldest" if mode else "error",
-            compaction_mode = mode,
-            context_window = 128000,
-            compaction_threshold = 96000,
-            expected_window = window if mode else None,
-        )
+    requests = codex_chat(
+        messages = messages,
+        enable_tools = tools,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest" if mode else "error",
+        compaction_mode = mode,
+        context_window = 128000,
+        compaction_threshold = 96000,
+        expected_window = window if mode else None,
     )
     chats = requests[-(2 if tools else 1) :]
     if mode == "summary":
@@ -2348,19 +2335,17 @@ def test_codex_manual_checkpoint_survives_tool_result(
     ]
     _persist(thread, messages)
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *args, **kwargs: "42")
-    first, followup = asyncio.run(
-        codex_chat(
-            messages = messages,
-            thread_id = thread,
-            compact_context = True,
-            context_overflow = "truncate_oldest",
-            compaction_mode = "checkpoint",
-            context_window = 128000,
-            expected_window = 128000,
-            enable_tools = True,
-            enabled_tools = ["python"],
-            permission_mode = "off",
-        )
+    first, followup = codex_chat(
+        messages = messages,
+        thread_id = thread,
+        compact_context = True,
+        context_overflow = "truncate_oldest",
+        compaction_mode = "checkpoint",
+        context_window = 128000,
+        expected_window = 128000,
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
     )
     assert messages[1] not in first["messages"]
     assert messages[1] not in followup["messages"]
@@ -2372,18 +2357,16 @@ def test_codex_manual_checkpoint_survives_tool_result(
 @pytest.mark.parametrize("mode", ["rolling", "checkpoint"])
 def test_codex_retry_preserves_a_dominant_latest_turn(codex_chat, mode):
     latest = "Find the winning score. " + "Jazz entry 42, score 97. " * 1100
-    first, retry = asyncio.run(
-        codex_chat(
-            messages = [
-                {"role": "user", "content": "Check the jazz category."},
-                {"role": "assistant", "content": "Draft scores. " * 600},
-                {"role": "user", "content": latest},
-            ],
-            overflow = True,
-            context_window = 128000,
-            context_overflow = "truncate_oldest",
-            compaction_mode = mode,
-        )
+    first, retry = codex_chat(
+        messages = [
+            {"role": "user", "content": "Check the jazz category."},
+            {"role": "assistant", "content": "Draft scores. " * 600},
+            {"role": "user", "content": latest},
+        ],
+        overflow = True,
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
+        compaction_mode = mode,
     )
     assert "Draft scores" in str(first["messages"])
     assert "Draft scores" not in str(retry["messages"])
@@ -2396,13 +2379,11 @@ def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
         {"role": "assistant", "content": "Earlier scoring notes. " * 300},
         {"role": "user", "content": "Calculate the winning score."},
     ]
-    first, summary, retry = asyncio.run(
-        codex_chat(
-            messages = messages,
-            overflow = True,
-            context_window = 128000,
-            context_overflow = "truncate_oldest",
-        )
+    first, summary, retry = codex_chat(
+        messages = messages,
+        overflow = True,
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
     )
     assert "Earlier scoring notes" in str(first["messages"])
     assert "Earlier scoring notes" in str(summary["messages"])

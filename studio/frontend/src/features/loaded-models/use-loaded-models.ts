@@ -44,6 +44,7 @@ export type UseLoadedModels = {
   polledEntries: LoadedModelEntry[];
   ejecting: ReadonlySet<string>;
   heldByOther: boolean;
+  statusUnavailable: boolean;
   eject: (entry: LoadedModelEntry) => Promise<void>;
   refresh: () => void;
 };
@@ -59,6 +60,7 @@ export function useLoadedModels(
   const t = useT();
   const [polled, setEntries] = useState<LoadedModelEntry[]>([]);
   const [heldByOther, setHeldByOther] = useState(false);
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
   // Mirrors polled rows for the read below, so refresh does not rebuild on every poll.
   const polledRef = useRef<LoadedModelEntry[]>(NO_ENTRIES);
   // Reported empty rather than cleared, avoiding a setState in an effect.
@@ -135,10 +137,12 @@ export function useLoadedModels(
             sameLoadedModels(prev, next.entries) ? prev : next.entries,
           );
           setHeldByOther(next.heldByOther);
+          setStatusUnavailable(unreadable.includes("chat"));
         }
       })
       .catch(() => {
         unreadable = ALL_SOURCES;
+        if (mountedRef.current && generation === generationRef.current) setStatusUnavailable(true);
       })
       .finally(() => {
         inFlightRef.current = false;
@@ -270,6 +274,7 @@ export function useLoadedModels(
     polledEntries: named,
     ejecting,
     heldByOther: enabled && heldByOther,
+    statusUnavailable,
     eject,
     refresh,
   };

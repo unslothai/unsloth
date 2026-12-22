@@ -680,6 +680,12 @@ export const zhTW = {
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
   },
+  askUser: {
+    label: "問題",
+    typeOwn: "或輸入你自己的回答",
+    skip: "略過",
+    skipMessage: "略過，你來決定",
+  },
   computerUse: {
     label: "電腦操作",
     pill: "電腦",
@@ -739,7 +745,7 @@ export const zhTW = {
   },
   managedEngines: {
     strataFullInstall: "Strata 需要完整版的 Unsloth。",
-    useLlamaCpp: "使用 llama.cpp",
+    useLlamaCpp: "使用 Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "選擇要使用的 GPU。",
     parallelism: "多 GPU 模式",
@@ -1201,8 +1207,6 @@ export const zhTW = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 個聊天",
       chatGenerating: "產生中",
       chatAwaitingApproval: "等候核准",
       chatUnread: "未讀",
@@ -1498,6 +1502,7 @@ export const zhTW = {
       custom: "自訂應用程式",
       add: "新增",
       manageApps: "管理已連結的應用程式",
+      moreAppsOn: "更多已開啟的應用程式 ({count})",
       connect: "連線",
       signIn: "登入",
       signOut: "登出",
@@ -2808,6 +2813,13 @@ export const zhTW = {
         menuBarIconDescription:
           "在 macOS 選單列中顯示 Unsloth 圖示。隱藏時，Unsloth 會改為保留在 Dock 中，包括登入時自動啟動的情況。",
         menuBarIconSaveError: "無法更新選單列圖示設定。",
+        hideFromDock: "從 Dock 隱藏",
+        hideFromDockDescription:
+          "Unsloth 視窗關閉時，移除 Dock 圖示和 Cmd-Tab 中的項目，讓 Unsloth 從選單列執行。視窗開啟時會重新出現。",
+        hideFromDockNeedsMenuBar:
+          "請先開啟「在選單列中顯示」：沒有選單列圖示時，Dock 圖示是回到 Unsloth 的唯一途徑。",
+        hideFromDockSaveError:
+          "無法更新從 Dock 隱藏設定。",
         loadError: "無法載入「登入時啟動」設定。",
         saveError: "無法更新「登入時啟動」設定。",
       },
@@ -2877,7 +2889,7 @@ export const zhTW = {
         speedLimitDescription:
           "未設定數值時不限速。限速下載使用 HTTPS。",
         speedLimitNoLimit: "不限速",
-        speedLimitInvalid: "請輸入 Mbit/s 數值，或留空。",
+        speedLimitInvalid: "請輸入 {unit} 數值，或留空。",
         speedLimitUsesHttps: "設定速度限制時，下載會使用 HTTPS。超過 50 GB 的檔案仍使用 Xet，不受限制。",
       },
       uploads: {
@@ -3463,7 +3475,7 @@ export const zhTW = {
         sharedWithSystemRam: "與系統 RAM 共用",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
-        llamaCppBuild: "llama.cpp {backend} 版本",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
         ggufInference: "GGUF 模型記憶體",
         unavailable: "無法使用",
         detecting: "正在檢查 GPU...",
@@ -3498,26 +3510,26 @@ export const zhTW = {
       llamaBackend: {
         title: "GGUF 推論引擎",
         label: "運算後端",
-        description: "llama.cpp 執行 GGUF 模型時使用的後端。",
-        runningOn: "llama.cpp 目前在 {backend} 上執行。",
-        hint: "安裝適用於此後端的 llama.cpp 版本，並在更新後保留。適用於自動選擇的後端會當機，或 GPU 驅動程式不支援的情況。僅列出這台電腦有可用版本的後端；訓練不受影響。",
+        description: "Unsloth optimized llama.cpp 執行 GGUF 模型時使用的後端。",
+        runningOn: "Unsloth optimized llama.cpp 目前在 {backend} 上執行。",
+        hint: "安裝適用於此後端的 Unsloth optimized llama.cpp 版本，並在更新後保留。適用於自動選擇的後端會當機，或 GPU 驅動程式不支援的情況。僅列出這台電腦有可用版本的後端；訓練不受影響。",
         autoWith: "自動（{backend}）",
         unavailableOption: "{backend}（{reason}）",
         unavailableHint: "{backend}：{hint}",
         unavailable: {
           rocmNotInstalled: "未安裝 ROCm",
           rocmNoAccess: "無法存取 GPU",
-          otherRelease: "需要更新 llama.cpp",
+          otherRelease: "需要更新 Unsloth optimized llama.cpp",
           checkFailed: "無法檢查",
           noBuild: "沒有適用於此電腦的組建",
         },
         apply: "套用",
         applying: "安裝中...",
-        applyHint: "下載新版本並重新啟動 llama.cpp。已載入的模型將會卸載。",
+        applyHint: "下載新版本並重新啟動 Unsloth optimized llama.cpp。已載入的模型將會卸載。",
         applyHintWithSize:
-          "下載 {size} 並重新啟動 llama.cpp。已載入的模型將會卸載。",
-        switchedTo: "llama.cpp 現在在 {backend} 上執行。",
-        switchFailed: "無法變更 llama.cpp 後端。",
+          "下載 {size} 並重新啟動 Unsloth optimized llama.cpp。已載入的模型將會卸載。",
+        switchedTo: "Unsloth optimized llama.cpp 現在在 {backend} 上執行。",
+        switchFailed: "無法變更 Unsloth optimized llama.cpp 後端。",
         switchInterrupted: "切換在完成前中斷。",
         envLocked:
           "已由環境變數 UNSLOTH_LLAMA_CPP_BACKEND 設為 {backend}，此變數會覆寫這項設定。",
@@ -3526,7 +3538,7 @@ export const zhTW = {
           description: "使用您自己建置的 llama-server。",
           hint: "選擇包含 llama-server 的 llama.cpp 資料夾，或是 llama-server 位於 build/bin 下的建置版本。自訂執行環境會用於 GGUF 聊天、嵌入及支援的語音模型。環境變數仍具有較高優先順序。",
           automatic: "自動（內建）",
-          bundled: "使用 Unsloth 安裝的 llama.cpp 執行環境。",
+          bundled: "使用 Unsloth 安裝的 Unsloth optimized llama.cpp 執行環境。",
           active: "下次載入模型時將使用您自訂的 llama-server。",
           environmentManaged: "由環境變數 {variable} 管理。",
           missingBinary:
@@ -3549,7 +3561,7 @@ export const zhTW = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "找不到受管理的 llama.cpp 安裝，因此沒有可切換的後端。",
+          notInstalled: "找不到受管理的 Unsloth optimized llama.cpp 安裝，因此沒有可切換的後端。",
           localLink:
             "llama.cpp 是您自行連結的本機目錄，因此 Unsloth 不會取代它。",
           sourceBuild: "此 llama.cpp 是從原始碼建置，因此無法在此切換其後端。",
@@ -3559,7 +3571,7 @@ export const zhTW = {
             "已停用更新檢查（UNSLOTH_DISABLE_UPDATE_CHECK=1），因此不會查詢可用的後端。",
         },
         llamaBackendKeywords:
-          "llama.cpp 後端 推論 引擎 加速器 預先建置 切換 自訂 路徑 資料夾 目錄 執行檔 backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "Unsloth optimized llama.cpp 後端 推論 引擎 加速器 預先建置 切換 自訂 路徑 資料夾 目錄 執行檔 backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "模型載入",
@@ -3766,6 +3778,10 @@ export const zhTW = {
       configurationFlagsSuffix: "以了解可用旗標。",
       modelNote:
         "Claude Code 和 Codex 需要由 llama-server 提供的 GGUF 模型，或 MLX 模型。其他代理程式也可以使用以 Transformers 為後端的模型；移除 --model 即可使用 Unsloth 中已載入的模型。",
+      health: {
+        notDetected: "未偵測到",
+        terminal: "在終端機中檢查 {agent} 設定。",
+      },
       subagent: {
         title: "將本機模型用作子代理程式",
         description:
@@ -3774,7 +3790,7 @@ export const zhTW = {
         copySetupCommand: "複製子代理程式設定指令",
         usagePrompt: "接著在 {agent} 中輸入：",
         copyUsagePrompt: "複製子代理程式使用提示詞",
-        defaultPrompt: "派出一個本機代理程式來實作這個函式。",
+        defaultPrompt: "請讓本機代理程式說明這個函式的運作方式。",
         opencodePrompt: "@unsloth 找出這個測試失敗的原因",
       },
       quickstart: {
@@ -3810,7 +3826,7 @@ export const zhTW = {
         launch: "啟動代理程式，或只列印指令和環境變數。",
         persist: "在每次執行之間保留由 Unsloth 管理的代理程式儲存資料。",
         asSubagent:
-          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenCode 和 Pi）。",
+          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供您的 Unsloth API 金鑰（或設定 UNSLOTH_API_KEY）。",
         reasoning:
           "在聊天中使用推理：on、off 或 auto。auto 會依照模型的聊天範本，通常代表開啟。",
@@ -4097,6 +4113,9 @@ export const zhTW = {
         visibility: "工具呼叫",
         visibilityDescription:
           "工具活動的展開方式。您仍可自行展開或收合任何呼叫。",
+        followUpQuestions: "追問",
+        followUpQuestionsDescription:
+          "當請求不明確時，允許模型提出一個簡短的選擇題。",
         foldIntoThinking: "將工具呼叫歸入「思考」之下",
         foldIntoThinkingDescription:
           "將一個回合的工具呼叫顯示在其「思考」區塊內，而不是各自獨立成列。",
@@ -4386,6 +4405,11 @@ export const zhTW = {
       requestUsage: {
         label: "回報 token 用量",
         description: "向端點請求精確的 token 數，讓上下文列顯示實際用量。如果端點拒絕請求，請關閉此項。",
+      },
+      remoteToolsOnly: {
+        label: "絕不在這部電腦上執行工具",
+        description:
+          "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
       },
       firstTokenWait: {
         useSettings: "依照設定",
@@ -4683,7 +4707,7 @@ export const zhTW = {
       packageVersion: "套件版本",
       backendVersion: "後端版本",
       desktopAppVersionUnavailable: "無法取得",
-      llamaCppVersion: "llama.cpp 版本",
+      llamaCppVersion: "Unsloth optimized llama.cpp 版本",
       audioCppVersion: "audio.cpp 版本",
       mlxVersion: "MLX 版本",
       fastflowlmVersion: "FastFlowLM 版本",
@@ -7309,7 +7333,7 @@ export const zhTW = {
       "此安裝追蹤的是自訂的 llama.cpp 存放庫，因此無法比較其變更。",
     noItemisedNotes: "此組建早於逐項列出的版本說明，因此無法比較其變更。",
     compareFailed: "無法比較這些版本。",
-    llamaChangesLabel: "llama.cpp 從 {from} 到 {to} 的新變更",
+    llamaChangesLabel: "Unsloth optimized llama.cpp 從 {from} 到 {to} 的新變更",
     showingChanges: "顯示 {total} 項變更中的 {shown} 項",
     noCarriedChanges: "此組建未列出新納入的變更。",
     notesFor: "{release} 的版本說明",
@@ -7870,9 +7894,9 @@ export const zhTW = {
       information: "資訊",
     },
     llama: {
-      update: "更新 llama.cpp",
+      update: "更新 Unsloth optimized llama.cpp",
       updating: "正在更新...",
-      updated: "llama.cpp 已更新至 {tag}。",
+      updated: "Unsloth optimized llama.cpp 已更新至 {tag}。",
       latestBuild: "最新版本",
       modelReloaded: "模型已重新載入。",
       reloadToEnable: "重新載入模型即可啟用 {drafter}。",
@@ -7896,9 +7920,9 @@ export const zhTW = {
       dflashNotFoundRemote: "無法下載 DFlash 附屬檔案，因此此模型目前未使用推測解碼。請檢查網路或 Hugging Face 存取權，然後重新載入。",
       mtpNotFoundLocal: "此本機模型支援 MTP，但找不到相符的草稿檔案。請將對應的 mtp-*.gguf 放在模型旁或其 MTP 資料夾中，然後重新載入模型。",
       mtpNotFoundRemote:
-        "此模型支援 MTP，但無法下載其草稿檔案，因此 MTP 已關閉，並在 llama.cpp 版本支援時改用 n-gram 推測解碼。請檢查網路連線或 Hugging Face 存取權，然後重新載入模型以重試。",
-      notInBuild: "已安裝的 llama.cpp 版本不支援 {drafter}，因此此模型目前未使用它。",
-      updateToEnable: "更新 llama.cpp 即可啟用。",
+        "此模型支援 MTP，但無法下載其草稿檔案，因此 MTP 已關閉，並在 Unsloth optimized llama.cpp 版本支援時改用 n-gram 推測解碼。請檢查網路連線或 Hugging Face 存取權，然後重新載入模型以重試。",
+      notInBuild: "已安裝的 Unsloth optimized llama.cpp 版本不支援 {drafter}，因此此模型目前未使用它。",
+      updateToEnable: "更新 Unsloth optimized llama.cpp 即可啟用。",
     },
     context: {
       aboveFreeMemory:
@@ -8018,6 +8042,8 @@ export const zhTW = {
     previous: "上一個",
     next: "下一個",
     scrollToBottom: "捲動到底部",
+    newRepliesOne: "1 則新回覆",
+    newRepliesMany: "{count} 則新回覆",
     cancelled: "已取消。",
     continuingAutomatically: "正在自動繼續。",
     forkedFrom: "分支自 {title}",
@@ -8452,8 +8478,8 @@ export const zhTW = {
       anePrefillHint: "在 GPU 之外，將每一層的一部分放到神經網路引擎上執行，更快讀取長提示詞。回答可能會略有改變。首次載入時需要測量這台 Mac，因此較耗時。",
     },
     engram: {
-      unsupportedSwapped: "此 llama.cpp 版本無法載入獨立的表，因此下次載入會失敗。請更新 llama.cpp，或選擇內建的表。",
-      unsupported: "更換表需要較新版本的 llama.cpp。請更新後再選擇其他精度。",
+      unsupportedSwapped: "此 Unsloth optimized llama.cpp 版本無法載入獨立的表，因此下次載入會失敗。請更新 Unsloth optimized llama.cpp，或選擇內建的表。",
+      unsupported: "更換表需要較新版本的 Unsloth optimized llama.cpp。請更新後再選擇其他精度。",
       downloadsTable: "下次載入時會下載 {precision} 表（{size}）。",
       builtInNotNeeded: "不再需要內建的 {precision} 表（{size}）。",
       downloadsBuiltIn: "下次載入時會下載內建的 {precision} 表（{size}）。",
