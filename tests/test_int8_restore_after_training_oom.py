@@ -78,11 +78,28 @@ def test_layers_that_do_not_fit_stay_in_int8_without_an_error(model, monkeypatch
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(model[1:])
     out = capsys.readouterr().out
-    assert "2 of 3" in out and "training is complete" in out and "delete the trainer" in out
+    assert "2 of 3" in out and "training done so far is kept" in out and "delete the trainer" in out
     # Room again: the next call finishes, and does not restore the first layer twice.
     model.room = 9
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.log == list(model) and model.__dict__["_unsloth_fp8_lora_bases"] == ()
+
+
+def test_training_goes_on_in_int8_after_a_partial_restore(model, monkeypatch):
+    """generate() in an eval callback: the next train() attaches the layers that went back to 16 bit again."""
+    monkeypatch.setattr(f8t, "_free_training_only_gpu_memory", lambda: None, raising = False)
+    assert f8t.fp8_lora_attached(model)
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    assert not f8t.fp8_lora_attached(model)
+
+    def enable(model):
+        model.__dict__["_unsloth_fp8_lora_bases"] = tuple(model)
+        model.__dict__.pop("_unsloth_fp8_lora_partly_restored")
+
+    monkeypatch.setattr(f8t, "enable_fp8_lora", enable)
+    f8t.reattach_fp8_lora_on_train(model)
+    model.train()
+    assert f8t.fp8_lora_attached(model) and len(model.__dict__["_unsloth_fp8_lora_bases"]) == 3
 
 
 def test_a_rollout_raises_at_once_and_frees_nothing(model, monkeypatch):
@@ -113,11 +130,15 @@ def test_strict_callers_still_get_the_error(model, monkeypatch):
 
 
 def test_room_is_counted_layer_by_layer(monkeypatch):
-    def base(gib, offloaded = True):
+    def base(
+        gib,
+        offloaded = True,
+        index = 0,
+    ):
         layer = torch.nn.Linear(1, 1)
         layer.__dict__["_unsloth_fp8_lora"] = types.SimpleNamespace(
             offloaded = offloaded,
-            device = torch.device("cuda", 0),
+            device = torch.device("cuda", index),
             resident_bytes = lambda module: {"master_host": 2 * gib, "fp8": gib},
         )
         return layer
@@ -128,6 +149,13 @@ def test_room_is_counted_layer_by_layer(monkeypatch):
         # 8 for the first weight, then 4 net + 8 for the second one = 12 when codes stay until their weight is there.
         assert f8t._masters_short_of_room(bases, drop_codes = True) is (free < 12)
         assert f8t._masters_short_of_room(bases, drop_codes = False) is True  # 16
+    # A model split over two GPUs: each card holds its own layers only.
+    split = [base(4), base(4, index = 1)]
+    for second, short in ((8, False), (7, True)):
+        free = {0: 8, 1: second}
+        monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda device: free[device.index])
+        assert f8t._masters_short_of_room(split, drop_codes = True) is short
+        assert f8t._masters_short_of_room(split[::-1], drop_codes = True) is short
 
 
 def test_a_finished_training_returns_its_result_when_the_mode_switch_fails(capsys, monkeypatch):

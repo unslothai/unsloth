@@ -2607,22 +2607,23 @@ def _free_training_only_gpu_memory():
 
 
 def _masters_short_of_room(bases, drop_codes):
-    """Whether the base weights waiting in host RAM do not fit the GPU, layer by layer, each one's int8 codes going as
-    its weight arrives. False when it cannot be measured (the out-of-memory path then decides)."""
+    """Whether the base weights waiting in host RAM do not fit their GPU (a split model: each its own), layer by layer,
+    each one's int8 codes going as its weight arrives. False when it cannot be measured (the out-of-memory path then
+    decides)."""
     try:
-        grow = peak = 0
-        device = None
+        need = {}
         for module in bases:
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is None or not state.offloaded:
                 continue
+            if state.device.type != "cuda":
+                return False
             sizes = state.resident_bytes(module)
-            device = state.device
+            grow, peak = need.get(state.device, (0, 0))
             peak = max(peak, grow + sizes["master_host"])
             grow += sizes["master_host"] - (sizes["fp8"] if drop_codes else 0)
-        if device is None or device.type != "cuda":
-            return False
-        return _cuda_free_bytes(device) < max(peak, grow)
+            need[state.device] = grow, peak
+        return any(_cuda_free_bytes(device) < max(both) for device, both in need.items())
     except Exception:
         return False
 
@@ -2690,23 +2691,30 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         _free_training_only_gpu_memory()
     if left:
         owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(left)
+        owner.__dict__[_PARTLY_RESTORED] = True
         torch.cuda.empty_cache()
         print(
-            f"Unsloth: training is complete, but {len(left)} of {len(bases)} base layers do not fit back into GPU "
-            "memory: they stay in int8 / fp8, with their original weights in host RAM. generate and every save work. "
-            "For exact 16-bit generation, delete the trainer and call for_inference(model) again, or save the adapter "
-            "and load it in a new process."
+            f"Unsloth: {len(left)} of {len(bases)} base layers do not fit back into GPU memory: they stay in int8 / "
+            "fp8, with their original weights in host RAM. The training done so far is kept; generate and every save "
+            "work. For exact 16-bit generation, delete the trainer and call for_inference(model) again, or save the "
+            "adapter and load it in a new process."
         )
         return
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
+    owner.__dict__.pop(_PARTLY_RESTORED, None)
 
 
 _REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
+# Set while some layers are back in 16 bit and the rest, for lack of GPU memory, are not.
+_PARTLY_RESTORED = "_unsloth_fp8_lora_partly_restored"
 
 
 def fp8_lora_attached(model) -> bool:
+    """Whether the model is set up to train on its int8 / fp8 base. A partly restored one is not: train() must attach
+    the other layers again."""
     try:
-        return bool(_fp8_lora_owner(model).__dict__.get("_unsloth_fp8_lora_bases"))
+        owner = _fp8_lora_owner(model).__dict__
+        return bool(owner.get("_unsloth_fp8_lora_bases")) and not owner.get(_PARTLY_RESTORED)
     except Exception:
         return False
 
@@ -3013,6 +3021,7 @@ def _enable_fp8_lora(
     _fp8_lora_owner(model).__dict__["_unsloth_fp8_lora_bases"] = tuple(
         module for module in model.modules() if "_unsloth_fp8_lora" in module.__dict__
     )
+    _fp8_lora_owner(model).__dict__.pop(_PARTLY_RESTORED, None)
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded

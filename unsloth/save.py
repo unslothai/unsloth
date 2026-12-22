@@ -1012,14 +1012,6 @@ def _merge_lora(
             dtype = quant_state.dtype if type(quant_state) is not list else quant_state[2]
             # CPU-staged tp export replica: merge on its GPU, return the result on the CPU.
             stage = getattr(W, "_unsloth_tp_stage_device", None)
-            if (
-                stage is None
-                and A is not None
-                and W.device.type == "cpu"
-                and A.device.type != "cpu"
-            ):
-                # As below: a 4-bit layer still on its int8 base.
-                stage = A.device
             if stage is not None:
                 from .models.tp_native import quant_state_copy
 
