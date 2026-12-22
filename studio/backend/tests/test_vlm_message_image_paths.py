@@ -77,10 +77,89 @@ def test_a_managed_account_cannot_name_a_host_image_in_a_messages_row(tmp_path, 
     assert any("not readable by this account" in error for error in result["errors"])
 
 
+_URL = "https://example.com/a.png"
+
+
+def _question(part):
+    return [{"role": "user", "content": [part]}]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        lambda p: _rows({"type": "image", "image": {"url": _URL, "path": p}})[0],
+        lambda p: _rows({"type": "image_url", "image_url": {"url": {"path": p}}})[0],
+        lambda p: _rows({"type": "image", "image": {"bytes": None, "path": p.encode()}})[0],
+        lambda p: _rows({"type": "image", "video": [p, p]})[0],
+        lambda p: {**_rows({"type": "image"})[0], "images": [{"url": _URL, "path": p}]},
+        lambda p: {
+            **_rows({"type": "text", "text": "x"})[0],
+            "prompt": _question({"type": "image", "image": p}),
+            "completion": [{"role": "assistant", "content": "red"}],
+        },
+        lambda p: _rows({"type": "audio", "audio": {"url": _URL, "path": p}})[0],
+    ],
+    ids = [
+        "url_beside_path",
+        "nested_url",
+        "binary_path",
+        "video_key",
+        "images_column",
+        "prompt",
+        "audio",
+    ],
+)
+def test_every_field_the_collator_opens_is_checked(tmp_path, row):
+    secret = _png(tmp_path / "owner-private" / "scan.png")
+
+    result = _format([row(secret)], ALICE)
+
+    assert result["success"] is False
+    assert any("not readable by this account" in error for error in result["errors"])
+
+
+def test_a_video_part_past_the_detection_rows_is_checked(tmp_path):
+    secret = _png(tmp_path / "owner-private" / "clip.mp4")
+    rows = _rows({"type": "text", "text": "x"}) * 40 + _rows({"type": "video", "video": secret})
+
+    result = _format(rows, ALICE)
+
+    assert result["success"] is False
+    assert any("not readable by this account" in error for error in result["errors"])
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "image", "image": {"bytes": b"png", "path": "/elsewhere/original.png"}},
+        {"type": "image", "image": _URL},
+        {"type": "image", "image": "data:image/png;base64,AAAA"},
+        {"type": "audio", "audio": {"array": [0.0, 0.1], "path": "/elsewhere/original.wav"}},
+        {"type": "audio", "audio": [0.0, 0.1]},
+    ],
+    ids = ["bytes", "url", "data_url", "waveform_dict", "waveform"],
+)
+def test_embedded_and_remote_media_still_train(part):
+    result = _format(_rows(part), ALICE)
+
+    assert result["success"] is True, result["errors"]
+
+
 def test_a_managed_accounts_own_image_still_trains(tmp_path):
     own = run_as(ALICE, lambda: _png(storage_roots.dataset_uploads_root() / "mine.png"))
 
     result = _format(_rows({"type": "image", "image": own}), ALICE)
+
+    assert result["success"] is True, result["errors"]
+
+
+def test_a_clip_own_message_videos_resolved_is_not_checked_again(tmp_path, monkeypatch):
+    from utils.datasets import format_conversion
+
+    clip = _png(tmp_path / "hub" / "clip.mp4")
+    monkeypatch.setattr(format_conversion._HubClips, "resolve", lambda self, path: clip)
+
+    result = _format(_rows({"type": "video", "video": "clips/clip.mp4"}), ALICE)
 
     assert result["success"] is True, result["errors"]
 
