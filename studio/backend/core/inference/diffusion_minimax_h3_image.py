@@ -40,7 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .stop_pacing import stop_before_calls
+from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
 
@@ -2316,7 +2316,8 @@ _TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop
 @contextlib.contextmanager
 def deferred_te_stop_scope(cancel: Any):
     """Binds this render's Stop for the encoders; reset on exit, as a later render can reuse the thread."""
-    token = _TE_STOP.set(None if _env_off("UNSLOTH_H3_IMAGE_TE_STOP") else cancel)
+    off = _env_off("UNSLOTH_H3_IMAGE_TE_STOP") or not image_stop_enabled()
+    token = _TE_STOP.set(None if off else cancel)
     try:
         yield
     finally:
@@ -3727,8 +3728,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             noise = latents.to(device, torch.float32).reshape(shape)
         target_rows = patchify(noise, patch)
         ref_hits = int(self.__dict__.get("_unsloth_h3_ref_stats", {}).get("hits", 0))
-        with _te_stop_calls(getattr(self.vae, "encoder", None)):
-            reference_latents = self._encode_references(vae_refs) if vae_refs else []
+        reference_latents = self._encode_references(vae_refs) if vae_refs else []
         if vae_refs:
             stats["reference_cached"] = (
                 int(self.__dict__.get("_unsloth_h3_ref_stats", {}).get("hits", 0)) - ref_hits

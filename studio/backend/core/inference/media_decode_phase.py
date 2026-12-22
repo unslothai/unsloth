@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from .stop_pacing import StopRequested
+
 DECODE_ATTRS = ("vae", "audio_vae")
 
 
@@ -74,6 +76,8 @@ def denoise_phase(pipe: Any, on_denoise: Any):
             fired["done"] = True
             try:
                 on_denoise()
+            except StopRequested:
+                raise
             except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                 pass
         return original(*args, **kwargs)

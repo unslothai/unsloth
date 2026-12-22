@@ -555,9 +555,9 @@ def test_h3_image_stop_on_a_host_that_keeps_the_encoder(
 ):
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
     monkeypatch.setenv(h3i.SOURCE_RESIZE_ENV, "0")
-    monkeypatch.delenv("UNSLOTH_H3_IMAGE_TE_STOP", raising = False)
+    monkeypatch.delenv("UNSLOTH_IMAGE_STOP", raising = False)
     if not stop_enabled:
-        monkeypatch.setenv("UNSLOTH_H3_IMAGE_TE_STOP", "0")
+        monkeypatch.setenv("UNSLOTH_IMAGE_STOP", "0")
     monkeypatch.setattr(h3i, "H3_IMAGE_REFERENCE_SHORT_EDGE", (64, 64))
     monkeypatch.setattr(h3i, "H3_IMAGE_VISION_SHORT_EDGE", (64, 64))
     _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_kept")
@@ -581,7 +581,7 @@ def test_h3_image_stop_on_a_host_that_keeps_the_encoder(
         request = dict(prompt = "a red cube", seed = 11, width = 256, height = 256, steps = 6, guidance = 1.0)
         if stage in ("vision", "reference"):
             image_pad = pipe.tokenizer.convert_tokens_to_ids("<|image_pad|>")
-            pipe.processor = SimpleNamespace(
+            pipe.__dict__["processor"] = SimpleNamespace(
                 image_processor = SimpleNamespace(patch_size = 16, temporal_patch_size = 2, merge_size = 2),
                 create_mm_token_type_ids = lambda rows: [
                     [int(token == image_pad) for token in row] for row in rows

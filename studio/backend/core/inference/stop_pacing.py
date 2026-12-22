@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Let Stop land between the forwards of an encoder that the CPU queues faster than the device runs them."""
+"""End a stopped render before its next expensive part instead of after the image or clip is finished."""
 
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from typing import Any, Iterable, Optional
+
+
+class StopRequested(RuntimeError):
+    """The cancelled message, raised where broad handlers must let it through."""
 
 
 def record_device_event() -> Any:
@@ -71,3 +76,43 @@ def stop_before_calls(
                 handle.remove()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def image_stop_enabled() -> bool:
+    return os.environ.get("UNSLOTH_IMAGE_STOP", "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+@contextlib.contextmanager
+def image_stop_scope(pipe: Any, cancel: Any):
+    """Any image pipeline: a stopped request ends before its next source / reference encode, its first denoiser pass
+    or its decode. The step callback covers the steps between."""
+    if not image_stop_enabled():
+        yield
+        return
+    from .diffusion_families import DIFFUSION_CANCELLED_MSG
+    from .media_decode_phase import decode_phase, denoise_phase
+
+    def check() -> None:
+        if cancel.is_set():
+            raise StopRequested(DIFFUSION_CANCELLED_MSG)
+
+    # hooked, not wrapped: an override on vae.encode is part of the reference cache's key
+    encoder = getattr(getattr(pipe, "vae", None), "encoder", None)
+    try:
+        with (
+            stop_before_calls([encoder], check),
+            denoise_phase(pipe, check),
+            decode_phase(pipe, check),
+        ):
+            yield
+    except StopRequested:
+        # what the pipeline does at its end: model offload returns the component still on the card
+        free = getattr(pipe, "maybe_free_model_hooks", None)
+        if callable(free):
+            free()
+        raise
