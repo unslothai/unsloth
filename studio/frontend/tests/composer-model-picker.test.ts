@@ -477,6 +477,11 @@ test("the list and its quants load before the picker is first opened", () => {
   );
   // Compare panes mount several pickers: only the page's own reads ahead.
   assert.match(picker, /const prefetchable = source !== null && !pane && pageActive;/);
+  // Preloaded rows must not start the per-repo Hub update check: that waits for an open.
+  assert.match(
+    picker,
+    /if \(!\(online && everOpened\)\) \{\s+return;\s+\}\s+const due = rows\.filter/,
+  );
 });
 
 test("quants are read once per refresh of their list, and each open refreshes a stale one", () => {
@@ -485,7 +490,7 @@ test("quants are read once per refresh of their list, and each open refreshes a 
   );
   assert.match(
     picker,
-    /if \(open\) \{\s+void refreshInventoryIfOlderThan\(INVENTORY_FRESHNESS_WINDOW_MS\);\s+\}\s+\}, \[open, refreshInventoryIfOlderThan\]\);/,
+    /if \(open\) \{\s+setEverOpened\(true\);\s+void refreshInventoryIfOlderThan\(INVENTORY_FRESHNESS_WINDOW_MS\);\s+\}\s+\}, \[open, refreshInventoryIfOlderThan\]\);/,
   );
   assert.match(
     picker,

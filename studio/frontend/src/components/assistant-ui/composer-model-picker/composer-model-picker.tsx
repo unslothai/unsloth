@@ -2192,8 +2192,10 @@ export function ComposerModelPicker({
   }, [prefetchable]);
   const inventory = useChatPickerInventory({ enabled: open || prefetch });
   const { refreshInventoryIfOlderThan } = inventory;
+  const [everOpened, setEverOpened] = useState(false);
   useEffect(() => {
     if (open) {
+      setEverOpened(true);
       void refreshInventoryIfOlderThan(INVENTORY_FRESHNESS_WINDOW_MS);
     }
   }, [open, refreshInventoryIfOlderThan]);
@@ -2902,7 +2904,8 @@ export function ComposerModelPicker({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
   useEffect(() => {
-    if (!online) {
+    // Asks the Hub about every repo: preloaded rows alone must not spend its rate limit.
+    if (!(online && everOpened)) {
       return;
     }
     const due = rows.filter(
@@ -2945,7 +2948,7 @@ export function ComposerModelPicker({
     return () => {
       live = false;
     };
-  }, [online, rows, scanVersion, cachedModelById]);
+  }, [online, everOpened, rows, scanVersion, cachedModelById]);
   // A row's quants are read once per refresh of the list it came from, whoever asked for that.
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
   const quantsReadFor = useRef(new Map<string, unknown>());
