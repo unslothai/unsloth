@@ -115,6 +115,7 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_sign_in_state,
     oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
@@ -15805,6 +15806,13 @@ async def _refresh_mcp_tools(server: dict) -> None:
     await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
+async def _mcp_signed_in(server: dict) -> bool:
+    if not server.get("use_oauth"):
+        return True
+    state = await oauth_sign_in_state(server["url"], **oauth_client_kwargs(server))
+    return state == "signed_in"
+
+
 async def get_enabled_mcp_tools(
     include_stdio: bool = True, server_ids: set[str] | None = None
 ) -> list[dict]:
@@ -15818,6 +15826,14 @@ async def get_enabled_mcp_tools(
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
+    # A scheduled run fails without its apps, so it also tries one that just failed or listed nothing, unless
+    # that waits on a sign-in.
+    scheduled = _MCP_ALLOW_DISABLED.get()
+    retried = {
+        s["id"]
+        for s in servers
+        if scheduled and not _mcp_offers_tools(s) and await _mcp_signed_in(s)
+    }
     uncached = [
         s
         for s in servers
@@ -15825,7 +15841,7 @@ async def get_enabled_mcp_tools(
         or (
             (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
             if hosted_blender.is_server(s) or hosted_runtime(s)
-            else needs_discovery(s["id"])
+            else s["id"] in retried or needs_discovery(s["id"])
         )
     ]
     if uncached:
@@ -15871,15 +15887,17 @@ async def get_enabled_mcp_tools(
     return await asyncio.to_thread(_listing)
 
 
+def _mcp_offers_tools(server: dict) -> bool:
+    payload = [public_tool(server, tool) for tool in _catalog_tools(server) or ()]
+    return bool(_mcp_specs_for_server(server, payload))
+
+
 def mcp_servers_without_tools(server_ids) -> list[str]:
     rows = {server["id"]: server for server in mcp_servers_db.list_servers()}
     listed = {
         server["id"]
         for server in _enabled_mcp_servers(list(rows.values()))
-        if _mcp_server_allowed(server)
-        and _mcp_specs_for_server(
-            server, [public_tool(server, tool) for tool in _catalog_tools(server) or ()]
-        )
+        if _mcp_server_allowed(server) and _mcp_offers_tools(server)
     }
     missing = [server_id for server_id in server_ids if server_id not in listed]
     names = sorted(f"'{rows[i].get('display_name') or i}'" for i in missing if i in rows)

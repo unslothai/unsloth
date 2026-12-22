@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 import threading
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1759,15 +1760,26 @@ def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
 
 @pytest.mark.parametrize(
     "selected, missing",
-    [(["live", "removed"], "a removed server"), (["live", "down"], "'Search'")],
+    [
+        (["live", "removed"], "a removed server"),
+        (["live", "down"], "'Search'"),
+        (["live", "empty"], "'Empty'"),
+    ],
 )
 def test_a_run_fails_when_one_selected_mcp_server_has_no_tools(monkeypatch, selected, missing):
-    from core.inference import mcp_client
+    from core.inference import mcp_client, tools
     from storage import mcp_servers_db
 
+    async def discover(url, **kwargs):
+        if "down" in url:
+            raise ConnectionError("refused")
+        return []
+
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+    monkeypatch.setattr(tools, "list_tools_async", discover)
     mcp_servers_db.create_server("live", "Live", "https://live.example/mcp")
-    mcp_servers_db.create_server("down", "Search", "http://127.0.0.1:9/mcp")
+    mcp_servers_db.create_server("down", "Search", "https://down.example/mcp")
+    mcp_servers_db.create_server("empty", "Empty", "https://empty.example/mcp")
     mcp_client.cache_tools("live", [{"name": "lookup"}])
 
     async def producer(payload, request, current_subject, *, cancel_on_disconnect):
@@ -1781,6 +1793,84 @@ def test_a_run_fails_when_one_selected_mcp_server_has_no_tools(monkeypatch, sele
             generate(monkeypatch, producer, task = make_task(mcpServerIds = selected))
     finally:
         mcp_client.invalidate_tool_cache()
+
+
+@pytest.mark.parametrize(
+    "use_oauth, state, tried",
+    [(False, "signed_out", True), (True, "signed_in", True), (True, "signed_out", False)],
+)
+def test_a_run_tries_an_mcp_server_that_failed_a_moment_ago(monkeypatch, use_oauth, state, tried):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    async def recovered(**kwargs):
+        return [{"name": "lookup"}]
+
+    async def sign_in_state(url, **oauth):
+        return state
+
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+    monkeypatch.setattr(tools, "list_tools_async", recovered)
+    monkeypatch.setattr(tools, "oauth_sign_in_state", sign_in_state)
+    mcp_servers_db.create_server(
+        "search", "Search", "https://search.example/mcp", use_oauth = use_oauth
+    )
+    mcp_client.record_probe_failure("search", use_oauth)
+    # Chats still wait out the failure.
+    assert asyncio.run(tools.get_enabled_mcp_tools()) == []
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        assert [tool["function"]["name"] for tool in catalog] == ["mcp__search__lookup"]
+        return completion("Done.")
+
+    try:
+        # Without a saved login a probe would open a sign-in window and wait for it.
+        with nullcontext() if tried else pytest.raises(RunFailed, match = "'Search'"):
+            generate(monkeypatch, producer, task = make_task(mcpServerIds = ["search"]))
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_rereads_an_empty_mcp_listing_but_not_a_usable_one(monkeypatch):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    probed = []
+
+    async def discover(url, **kwargs):
+        probed.append(url)
+        return [{"name": "lookup"}]
+
+    monkeypatch.setattr(tools, "list_tools_async", discover)
+    mcp_servers_db.create_server("empty", "Empty", "https://empty.example/mcp")
+    mcp_servers_db.create_server("partial", "Partial", "https://partial.example/mcp")
+    mcp_servers_db.create_server("docs", "Docs", "https://docs.example/mcp")
+    docs = mcp_client.McpToolList()
+    docs.resources = [{"uri": "doc://a", "name": "a"}]
+    mcp_client.cache_tools("docs", docs)
+    # Its tools arrived but its resources timed out, so it is cooling off.
+    partial = mcp_client.McpToolList([{"name": "lookup"}])
+    partial.complete = False
+    mcp_client.cache_tools("empty", [])
+    mcp_client.cache_tools("partial", partial)
+
+    async def listing():
+        tools.set_mcp_server_scope(["empty", "partial", "docs"], allow_disabled = True)
+        return await tools.get_enabled_mcp_tools()
+
+    try:
+        names = [tool["function"]["name"] for tool in asyncio.run(listing())]
+    finally:
+        mcp_client.invalidate_tool_cache()
+    assert probed == ["https://empty.example/mcp"]
+    assert sorted(names) == [
+        "mcp__docs__read_resource",
+        "mcp__empty__lookup",
+        "mcp__partial__lookup",
+    ]
 
 
 def test_a_run_reports_when_selected_mcp_tools_are_disabled(monkeypatch):
