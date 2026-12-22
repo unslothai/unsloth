@@ -5,6 +5,7 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -876,6 +877,19 @@ def test_a_link_never_opens_an_outside_sensitive_or_skipped_file(tmp_path):
     assert _read(root, "link0") == (b"x", 1)
     for path in ("link1/secret.txt", "link2", "link3", "link4", "link5"):
         _refused(_read, root, path, skip_names = frozenset({"marker.json"}))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no named pipes here")
+def test_a_pipe_is_refused_without_waiting_for_a_writer(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    done = threading.Event()
+
+    def attempt():
+        _refused(_read, tmp_path, "pipe")
+        done.set()
+
+    threading.Thread(target = attempt, daemon = True).start()
+    assert done.wait(10)
 
 
 def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):

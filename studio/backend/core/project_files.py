@@ -163,9 +163,13 @@ def open_file(
     # Judge a link by where it resolves.
     _check_resolved(root, real, skip_names, path)
     try:
-        # A link swapped in after realpath.
+        # NOFOLLOW: a link swapped in after realpath. NONBLOCK: a pipe would wait forever for a writer.
         handle = os.open(
-            real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            real,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0),
         )
     except OSError as exc:
         raise ProjectPathError(path) from exc
