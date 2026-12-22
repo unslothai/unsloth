@@ -21,7 +21,6 @@ _BANDS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (200, 60, 60), (230, 180, 140),
 _BAND = 32
 _HEIGHT, _WIDTH = _BAND * len(_BANDS), 128
 _KR_KB = {1: (0.2126, 0.0722), 6: (0.299, 0.114), 9: (0.2627, 0.0593)}
-# name -> (pixel matrix, matrix tag, range tag, pix_fmt[, codec, transfer tag])
 _CLIPS = {
     "bt709": (1, 1, 1, "yuv420p"),
     "bt709_full": (1, 1, 2, "yuvj420p"),

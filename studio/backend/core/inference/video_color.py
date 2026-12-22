@@ -7,15 +7,12 @@ import os
 from typing import Any
 
 DECODE_BT709_ENV = "UNSLOTH_VIDEO_DECODE_BT709"
-# BT.709, unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
 _MATRICES = (1, 2, 5, 6, 7, 9, 10)
 _RANGE_JPEG = 2
 
 
 def tagged_rgb_kwargs(frame: Any) -> dict:
-    """PyAV < 17 ignores a frame's matrix and range tags unless it is given two different ranges.
-
-    RGB output is full range either way. ``UNSLOTH_VIDEO_DECODE_BT709=0`` leaves every matrix to PyAV."""
+    """PyAV < 17 ignores a frame's matrix and range tags unless given two different ranges."""
     if os.environ.get(DECODE_BT709_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return {}
     try:
