@@ -6,15 +6,21 @@
 from __future__ import annotations
 
 import bisect
+import hashlib
+import json
 import os
 import re
 import struct
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Callable, Optional
 
 from core.inference.lookup_tables import LAZY_READ_TENSORS, PLE_TABLE_TENSOR, lazy_read_bytes
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})(\.gguf)$", re.IGNORECASE)
 _SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -239,6 +245,76 @@ def _remember(cache: OrderedDict, key, value) -> None:
             cache.popitem(last = False)
 
 
+# Answers for lazily read architectures, whose whole header is parsed: kept across restarts.
+_SAVED_FILENAME = "gguf-lookup-headers.json"
+_saved: Optional[dict[str, list]] = None
+_saved_path: Optional[str] = None
+
+
+def _saved_file() -> str:
+    from hub.utils.paths import cache_root
+    return os.path.join(cache_root(), _SAVED_FILENAME)
+
+
+def _saved_schema() -> str:
+    """Changes when the tables looked for do, which drops every saved answer."""
+    return repr(sorted((arch, tuple(names)) for arch, names in LAZY_READ_TENSORS.items()))
+
+
+def _saved_key(key: tuple) -> str:
+    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _load_saved(path: str) -> dict[str, list]:
+    """The answers saved at ``path``; call with ``_lock`` held."""
+    global _saved, _saved_path
+    if _saved is None or _saved_path != path:
+        entries: dict[str, list] = {}
+        try:
+            with open(path, encoding = "utf-8") as f:
+                data = json.load(f)
+            if data.get("schema") == _saved_schema():
+                entries = {
+                    k: v
+                    for k, v in data["entries"].items()
+                    if isinstance(v, list)
+                    and len(v) == 2
+                    and isinstance(v[0], str)
+                    and type(v[1]) is int
+                    and v[1] >= 0
+                }
+        except (OSError, ValueError, KeyError, AttributeError, RecursionError):
+            entries = {}
+        _saved, _saved_path = entries, path
+    return _saved
+
+
+def _saved_answer(key: tuple) -> Optional[tuple[Optional[str], int]]:
+    try:
+        path = _saved_file()
+        with _lock:
+            hit = _load_saved(path).get(_saved_key(key))
+    except Exception:  # noqa: BLE001 -- no saved answer: read the header
+        return None
+    return (hit[0], hit[1]) if hit is not None else None
+
+
+def _save_answer(key: tuple, answer: tuple[Optional[str], int]) -> None:
+    from utils.image_files import atomic_write_bytes
+    try:
+        path = _saved_file()
+        with _lock:
+            entries = _load_saved(path)
+            entries[_saved_key(key)] = list(answer)
+            while len(entries) > _CACHE_LIMIT:
+                del entries[next(iter(entries))]
+            payload = json.dumps({"schema": _saved_schema(), "entries": entries})
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+            atomic_write_bytes(Path(path), payload.encode("utf-8"), prefix = ".gguf-headers-")
+    except OSError as exc:
+        logger.debug("Could not save GGUF header answers: %s", exc)
+
+
 MAX_SHARDS_READ = 8
 
 
@@ -285,12 +361,18 @@ def local_lookup_info(path: Optional[str], mode: str = "auto") -> tuple[Optional
         hit = _LOCAL_CACHE.get(key)
     if hit is not None:
         return hit
+    saved = _saved_answer(key)
+    if saved is not None:
+        _remember(_LOCAL_CACHE, key, saved)
+        return saved
     try:
         # Local headers are cheap: every shard, as the launch scanner reads them.
         answer = _scan_shards(_lookup_header_of_local, names, mode, max_shards = None)
     except Exception:  # noqa: BLE001 -- unreadable header: price the whole file, as before
         answer = (None, 0)
     _remember(_LOCAL_CACHE, key, answer)
+    if lazy_architecture(answer[0]):
+        _save_answer(key, answer)
     return answer
 
 

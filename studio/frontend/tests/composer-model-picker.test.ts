@@ -466,15 +466,34 @@ test("composer search keeps Mac-native repos, as the header picker did", () => {
   );
 });
 
-test("on-disk quant lists are re-read when the picker opens or inventory changes", () => {
+test("the list and its quants load before the picker is first opened", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /\[open, inventory\.cachedGguf, loraModels\]/);
+  assert.match(picker, /scheduleIdleTask\(\(\) => setPrefetch\(true\)\)/);
   assert.match(
     picker,
-    /quantsReadAt\.current\.get\(row\.key\) !== quantsEpoch/,
+    /useChatPickerInventory\(\{ enabled: open \|\| prefetch \}\)/,
   );
+  // Compare panes mount several pickers: only the page's own reads ahead.
+  assert.match(picker, /const prefetchable = source !== null && !pane && pageActive;/);
+});
+
+test("quants are read once per refresh of their list, and each open refreshes a stale one", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /if \(open\) \{\s+void refreshInventoryIfOlderThan\(INVENTORY_FRESHNESS_WINDOW_MS\);\s+\}\s+\}, \[open, refreshInventoryIfOlderThan\]\);/,
+  );
+  assert.match(
+    picker,
+    /row\.kind === "localGguf" \? loraModels : cachedRefresh;/,
+  );
+  // A read a later refresh replaced must not land over it.
+  assert.match(picker, /\} else if \(isRead\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
+  assert.match(picker, /\}, \[open, prefetch, rows, cachedRefresh, loraModels\]\);/);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {

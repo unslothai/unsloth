@@ -590,6 +590,45 @@ function ggufVariantsTtlMs(
   return GGUF_VARIANTS_TTL_MS;
 }
 
+function ggufVariantsCacheKey(
+  repoId: string,
+  hfToken: string | undefined,
+  mode: "offline" | "local" | "remote",
+  localPath: string | null,
+  includeCacheLocations: boolean,
+): string {
+  return `${repoId}::${fingerprintToken(hfToken)}::${mode}::${localPathCacheKey(localPath)}::${includeCacheLocations}`;
+}
+
+/** Answers later readers of `key` with `request`, until it expires or fails. */
+function shareGgufVariants(
+  key: string,
+  preferLocalCache: boolean,
+  request: Promise<GgufVariantsResponse>,
+): Promise<GgufVariantsResponse> {
+  const now = Date.now();
+  const promise = request.then((result) => {
+    const current = ggufVariantsCache.get(key);
+    if (current?.promise === promise) {
+      current.expiresAt =
+        Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
+    }
+    return result;
+  });
+  ggufVariantsCache.delete(key);
+  ggufVariantsCache.set(key, {
+    expiresAt: now + GGUF_VARIANTS_TTL_MS,
+    promise,
+  });
+  pruneGgufVariantsCache(now);
+  promise.catch(() => {
+    if (ggufVariantsCache.get(key)?.promise === promise) {
+      ggufVariantsCache.delete(key);
+    }
+  });
+  return promise;
+}
+
 export async function listGgufVariants(
   repoId: string,
   hfToken?: string,
@@ -605,9 +644,13 @@ export async function listGgufVariants(
   const localPath = options?.localPath?.trim() || null;
   const preferLocalCache = !!options?.preferLocalCache || offline;
   const signal = options?.signal;
-  const key = `${repoId}::${fingerprintToken(hfToken)}::${
-    offline ? "offline" : preferLocalCache ? "local" : "remote"
-  }::${localPathCacheKey(localPath)}::${!!options?.includeCacheLocations}`;
+  const key = ggufVariantsCacheKey(
+    repoId,
+    hfToken,
+    offline ? "offline" : preferLocalCache ? "local" : "remote",
+    localPath,
+    !!options?.includeCacheLocations,
+  );
   const now = Date.now();
   const hit = ggufVariantsCache.get(key);
   if (hit && now < hit.expiresAt) {
@@ -641,25 +684,51 @@ export async function listGgufVariants(
       return parseJsonOrThrow<GgufVariantsResponse>(response);
     },
   );
-  const promise = requestPromise.then((result) => {
-    const current = ggufVariantsCache.get(key);
-    if (current?.promise === promise) {
-      current.expiresAt =
-        Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
-    }
-    return result;
+  return withAbort(
+    shareGgufVariants(key, preferLocalCache, requestPromise),
+    signal,
+  );
+}
+
+/** A new `listGgufVariants` (`localOnly`, `includeCacheLocations`) of many models in one request,
+ *  shared with later single listings; null where a model has no answer. */
+export async function listLocalGgufVariants(
+  targets: { id: string; localPath: string | null }[],
+  hfToken?: string,
+): Promise<(GgufVariantsResponse | null)[]> {
+  const batch = withHubTimeout(GGUF_VARIANTS_TIMEOUT_MS, async (signal) => {
+    const response = await authFetch("/api/hub/gguf-variants/local", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...hubTokenHeader(hfToken),
+      },
+      body: JSON.stringify({
+        targets: targets.map(({ id, localPath }) => ({
+          repo_id: id,
+          local_path: localPath,
+        })),
+      }),
+      signal,
+    });
+    return parseJsonOrThrow<{ results: (GgufVariantsResponse | null)[] }>(
+      response,
+    );
   });
-  ggufVariantsCache.set(key, {
-    expiresAt: now + GGUF_VARIANTS_TTL_MS,
-    promise,
-  });
-  pruneGgufVariantsCache(now);
-  promise.catch(() => {
-    if (ggufVariantsCache.get(key)?.promise === promise) {
-      ggufVariantsCache.delete(key);
-    }
-  });
-  return withAbort(promise, signal);
+  const listings = targets.map(({ id, localPath }, i) =>
+    shareGgufVariants(
+      ggufVariantsCacheKey(id, hfToken, "offline", localPath, true),
+      true,
+      batch.then(({ results }) => {
+        const listing = results[i];
+        if (!listing) {
+          throw new Error(`No on-disk listing for ${id}`);
+        }
+        return listing;
+      }),
+    ).catch(() => null),
+  );
+  return Promise.all(listings);
 }
 
 /** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */
