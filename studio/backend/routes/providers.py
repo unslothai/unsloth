@@ -1372,6 +1372,8 @@ async def test_provider(
         api_type = payload.api_type,
         extra_headers = _request_extra_headers(payload, via_api_key),
         timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+        # Retries would outlast the test and report every cause as a timeout.
+        retry_transient = False,
     )
 
     if shared:

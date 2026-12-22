@@ -481,3 +481,20 @@ def test_the_registry_links_each_keyed_provider_to_its_key_page():
         # A subscription or a self-hosted server has no key page to send anyone to.
         if row["auth_kind"] != "api_key" or row["hidden"]:
             assert url is None
+
+
+@pytest.mark.parametrize("status, kind", [(429, "rate_limit"), (None, "unreachable")])
+def test_chat_probe_names_the_cause_without_retrying(mock_http, status, kind):
+    def handle(request):
+        if status is None:
+            raise httpx.ConnectError("connection refused", request = request)
+        return httpx.Response(status, json = {"error": {"message": "provider capacity is exhausted"}})
+
+    mock_http.state["handler"] = handle
+    result = _test(
+        ProviderTestRequest(
+            provider_type = "perplexity", base_url = "https://api.perplexity.ai", model_id = "sonar"
+        )
+    )
+    assert len(mock_http) == 1
+    assert (result.success, result.error_kind) == (False, kind)

@@ -1,192 +1,138 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Retry policy for transient upstream LLM provider failures.
-
-Cloud providers regularly answer with transient failures: 429 "provider capacity is
-exhausted", 502/503 while a backend restarts, or a connection dropped before the
-stream starts. Retrying those before any output reaches the client turns a failed
-chat turn into a slightly slower one, the same way OpenCode's model retry policy does.
-
-Once a response is delivered to the caller this module is out of the loop: replaying
-a stream that already emitted tokens or tool calls would duplicate visible output.
-"""
+"""Which cloud provider failures are worth resending before a reply starts, and when."""
 
 from __future__ import annotations
 
-import datetime
 import email.utils
+import ipaddress
 import math
 import random
 import re
 import ssl
 import time
-from typing import Any, Mapping, Optional
+from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
-# Mirrors OpenCode's model-retry budget: exponential from 2s capped at 10s per gap,
-# 10 retries, about 84s of waiting when every attempt fails (~67-101s with jitter).
+from core.inference.cloud_compaction import is_context_overflow_error
+
+# OpenCode's model-retry budget: 2s doubling to 10s per gap, about 84s when every attempt fails.
 MAX_RETRIES = 10
 BASE_DELAY_S = 2.0
 MAX_DELAY_S = 10.0
 JITTER_MIN = 0.8
 JITTER_MAX = 1.2
-# A provider-requested delay longer than this surfaces the error instead of stalling
-# the chat request; OpenCode caps Retry-After at 15 minutes.
-RETRY_AFTER_MAX_S = 900.0
-# A timed-out attempt may already have waited minutes, so retries for timeouts are
-# capped separately, as in OpenCode.
-MAX_TIMEOUT_RETRIES = 3
+# Nothing answered: a server that is down or a mistyped URL should not hold the chat for the full budget.
+MAX_TRANSPORT_RETRIES = 3
+# Per-minute rate limits fit; a longer request surfaces the error instead of a silent wait.
+RETRY_AFTER_MAX_S = 60.0
+# From the first attempt, so slow failures (a gateway's own 504) are not multiplied by the budget.
+RETRY_WINDOW_S = 120.0
 
-# Account/quota limits arrive as 429 too, but repeating the request cannot fix them.
-_QUOTA_CODES_RE = re.compile(
+# Account caps arrive as 429 too, but resending cannot lift them.
+_QUOTA_RE = re.compile(
     r'"(?:code|type)"\s*:\s*"(?:'
     r"insufficient_quota|usage_not_included|billing_error|gousagelimiterror|"
     r"budgetlimiterror|freeusagelimiterror|freelimitgoactiveerror|creditlimitexceeded"
-    r')"',
-    re.IGNORECASE,
-)
-_QUOTA_TEXT_RE = re.compile(
+    r')"|'
     r"insufficient[-_\s]?(?:quota|balance)|(?<!token_)quota[-_\s]?exceeded|"
-    r"budget exceeded|usage limit|"
-    r"(?<!rate)(?<!rate-)(?<!rate_)(?<!rate )limit exhausted|"
+    r"exceeded your current quota|budget exceeded|usage limit|"
+    r"(?<!rate)(?<!rate[-_ ])limit exhausted|"
+    r"\bper[-_ ](?:day|week|month)\b|\b(?:daily|weekly|monthly)[-_ ](?:\w+[-_ ])?(?:limit|quota)|"
     r"package has expired|plan does not yet include",
     re.IGNORECASE,
 )
 
 
 def is_quota_exhausted(error_text: str) -> bool:
-    """Whether a 429 body is an account/quota cap rather than transient throttling."""
-    return bool(_QUOTA_CODES_RE.search(error_text) or _QUOTA_TEXT_RE.search(error_text))
+    return bool(_QUOTA_RE.search(error_text))
 
 
-def is_retryable_status(status_code: int, error_text: str = "") -> bool:
-    """Transient HTTP statuses worth resending before any reply byte is delivered."""
-    if status_code == 429:
-        return not is_quota_exhausted(error_text)
-    # 408: request timeout; 409: concurrent mutation / provider busy; 5xx: server-side failure.
-    return status_code in (408, 409) or 500 <= status_code <= 599
+def is_retryable_status(status_code: int) -> bool:
+    return status_code in (408, 409, 429) or (500 <= status_code <= 599 and status_code != 501)
 
 
-def parse_retry_after_seconds(value: Any, *, now: Optional[float] = None) -> Optional[float]:
-    """Parse a Retry-After header (delta-seconds or HTTP-date) into non-negative seconds."""
-    if value is None:
-        return None
-    raw = str(value).strip()
-    if not raw:
-        return None
+def is_local_url(base_url: str) -> bool:
+    """A server on this machine or LAN: when it is down, the user needs the error now."""
     try:
-        seconds = float(raw)
+        host = (urlsplit(base_url).hostname or "").lower()
     except ValueError:
-        try:
-            when = email.utils.parsedate_to_datetime(raw)
-        except (TypeError, ValueError, IndexError, OverflowError):
-            return None
-        if when is None:
-            return None
-        if when.tzinfo is None:
-            # HTTP-date is GMT; a naive value is treated as such.
-            when = when.replace(tzinfo = datetime.timezone.utc)
-        seconds = when.timestamp() - (time.time() if now is None else now)
-    if not math.isfinite(seconds):
-        return None
-    return max(seconds, 0.0)
+        return False
+    try:
+        return not ipaddress.ip_address(host.split("%", 1)[0]).is_global
+    except ValueError:
+        return host in ("localhost", "host.docker.internal") or host.endswith(".local")
 
 
-def _retry_after_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float]:
-    if not headers:
-        return None
-    # Header lookup is case-insensitive for httpx.Headers; plain dicts get a scan.
-    lowered = {str(k).lower(): v for k, v in headers.items()}
-    milliseconds = lowered.get("retry-after-ms")
-    if milliseconds is not None:
+def retry_after_seconds(headers: Mapping[str, str]) -> Optional[float]:
+    """The delay a provider asked for (retry-after-ms, delta-seconds or an HTTP-date)."""
+    try:
+        seconds = float(headers.get("retry-after-ms", "")) / 1000.0
+    except ValueError:
+        raw = headers.get("retry-after", "").strip()
         try:
-            ms = float(str(milliseconds).strip())
+            seconds = float(raw)
         except ValueError:
-            ms = math.nan
-        if math.isfinite(ms):
-            return max(ms, 0.0) / 1000.0
-    return parse_retry_after_seconds(lowered.get("retry-after"))
+            try:
+                seconds = email.utils.parsedate_to_datetime(raw).timestamp() - time.time()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return None
+    return max(seconds, 0.0) if math.isfinite(seconds) else None
 
 
-def backoff_delay(attempt: int, *, rng: random.Random = random) -> float:
-    """Jittered exponential delay for a zero-based retry attempt."""
-    base = min(BASE_DELAY_S * (2**attempt), MAX_DELAY_S)
-    return base * rng.uniform(JITTER_MIN, JITTER_MAX)
-
-
-def http_retry_delay(
-    status_code: int, headers: Optional[Mapping[str, str]], error_text: str, attempt: int
-) -> Optional[float]:
-    """Delay before resending a failed HTTP response, or None to surface the error."""
-    if attempt >= MAX_RETRIES or not is_retryable_status(status_code, error_text):
-        return None
-    delay = backoff_delay(attempt)
-    requested = _retry_after_seconds(headers)
-    if requested is not None:
-        if requested > RETRY_AFTER_MAX_S:
-            return None
-        delay = max(delay, requested)
-    return delay
-
-
-def _has_certificate_failure(exc: BaseException) -> bool:
+def _is_tls_refusal(exc: Optional[BaseException]) -> bool:
     seen: set[int] = set()
-    current: Optional[BaseException] = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        current = current.__cause__ or current.__context__
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ssl.SSLError):
+            # A dropped connection mid-handshake is transient; a bad certificate or protocol is not.
+            return not isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        exc = exc.__cause__ or exc.__context__
     return False
 
 
-def is_retryable_transport_error(exc: BaseException) -> bool:
-    """Transient connection/protocol failures before the response starts."""
-    if not isinstance(exc, httpx.TransportError):
-        return False
-    # A malformed URL or protocol mismatch cannot be fixed by resending.
-    if isinstance(exc, (httpx.UnsupportedProtocol, httpx.LocalProtocolError)):
-        return False
-    return not _has_certificate_failure(exc)
-
-
-def transport_retry_delay(
-    exc: BaseException,
-    attempt: int,
-    *,
-    timeout_retries: int = 0,
-) -> Optional[float]:
-    """Delay before reconnecting after a transport error, or None to surface it."""
-    if attempt >= MAX_RETRIES or not is_retryable_transport_error(exc):
-        return None
-    if isinstance(exc, httpx.TimeoutException) and timeout_retries >= MAX_TIMEOUT_RETRIES:
-        return None
-    return backoff_delay(attempt)
-
-
-class ProviderRetryState:
-    """Per-request retry accounting shared by the stream context manager."""
+class RetryBudget:
+    """One request's retries. Each method returns the delay before resending, or None to surface the failure."""
 
     def __init__(self) -> None:
         self.attempt = 0
-        self.timeout_retries = 0
+        self._transport_retries = 0
+        self._started = time.monotonic()
 
-    def next_http_delay(
-        self, status_code: int, headers: Optional[Mapping[str, str]], error_text: str
-    ) -> Optional[float]:
-        delay = http_retry_delay(status_code, headers, error_text, self.attempt)
-        if delay is None:
+    def _next(self, minimum: float = 0.0) -> Optional[float]:
+        if self.attempt >= MAX_RETRIES:
+            return None
+        backoff = min(BASE_DELAY_S * 2**self.attempt, MAX_DELAY_S)
+        delay = max(backoff * random.uniform(JITTER_MIN, JITTER_MAX), minimum)
+        if time.monotonic() - self._started + delay > RETRY_WINDOW_S:
             return None
         self.attempt += 1
         return delay
 
-    def next_transport_delay(self, exc: BaseException) -> Optional[float]:
-        delay = transport_retry_delay(exc, self.attempt, timeout_retries = self.timeout_retries)
-        if delay is None:
+    def after_response(
+        self, status_code: int, headers: Mapping[str, str], error_text: str
+    ) -> Optional[float]:
+        if not is_retryable_status(status_code):
             return None
-        self.attempt += 1
-        if isinstance(exc, httpx.TimeoutException):
-            self.timeout_retries += 1
+        if status_code == 429 and is_quota_exhausted(error_text):
+            return None
+        # Some gateways answer 500 for a prompt that is too long; the caller compacts and resends it.
+        if is_context_overflow_error(error_text, status_code):
+            return None
+        requested = retry_after_seconds(headers) or 0.0
+        return None if requested > RETRY_AFTER_MAX_S else self._next(requested)
+
+    def after_error(self, exc: httpx.TransportError) -> Optional[float]:
+        if (
+            self._transport_retries >= MAX_TRANSPORT_RETRIES
+            or isinstance(exc, (httpx.UnsupportedProtocol, httpx.LocalProtocolError))
+            or _is_tls_refusal(exc)
+        ):
+            return None
+        delay = self._next()
+        if delay is not None:
+            self._transport_retries += 1
         return delay

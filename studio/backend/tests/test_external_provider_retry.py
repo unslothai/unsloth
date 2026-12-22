@@ -172,22 +172,41 @@ def test_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
     assert '"retry_after": "3600"' in out
 
 
-def test_quota_429_is_not_retried(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": "insufficient_quota", "message": "Add credits."},
+        {"message": "You exceeded your current quota, please check your plan."},
+        {"code": 429, "message": "Rate limit exceeded: free-models-per-day. Add 10 credits."},
+        {"message": "Rate limit reached on tokens per day (TPD): Limit 100000, Used 99990"},
+    ],
+)
+def test_account_cap_429_is_not_retried(monkeypatch, error):
     def handler(request, attempt):
-        return httpx.Response(
-            429,
-            json = {
-                "error": {
-                    "code": "insufficient_quota",
-                    "message": "You exceeded your current quota, please check your plan.",
-                }
-            },
-        )
+        return httpx.Response(429, json = {"error": error})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
     assert len(requests) == 1 and sleeps == []
-    assert "exceeded your current quota" in out
+    assert error["message"] in out
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Rate limit exceeded: 20 requests per minute", "Request rate limit exhausted, slow down"],
+)
+def test_throttling_429_is_not_mistaken_for_an_account_cap(message):
+    assert not retry_mod.is_quota_exhausted(message)
+
+
+def test_context_overflow_500_reaches_compaction_at_once(monkeypatch):
+    def handler(request, attempt):
+        message = "This model's maximum context length is 8192 tokens."
+        return httpx.Response(500, json = {"error": {"message": message}})
+
+    requests, sleeps, _ = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
@@ -214,27 +233,46 @@ def test_connect_error_is_retried_before_the_stream_starts(monkeypatch):
     assert '"content": "ok"' in out
 
 
-def test_persistent_connect_error_surfaces_502(monkeypatch):
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_unreachable_provider_surfaces_after_a_few_retries(monkeypatch, error):
+    def handler(request, attempt):
+        raise error("no answer", request = request)
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == retry_mod.MAX_TRANSPORT_RETRIES + 1
+    assert len(sleeps) == retry_mod.MAX_TRANSPORT_RETRIES
+    assert '"code": "502"' in out and "no answer" in out
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://127.0.0.1:1234/v1",
+        "http://localhost:1234/v1",
+        "http://[::1]:1234/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://host.docker.internal:1234/v1",
+    ],
+)
+def test_custom_provider_on_a_local_server_reports_being_down_at_once(monkeypatch, base_url):
     def handler(request, attempt):
         raise httpx.ConnectError("connection refused", request = request)
 
-    requests, sleeps, out = _stream(monkeypatch, handler)
+    requests, sleeps, out = _stream(monkeypatch, handler, base_url = base_url)
 
-    assert len(requests) == retry_mod.MAX_RETRIES + 1
-    assert len(sleeps) == retry_mod.MAX_RETRIES
-    assert '"code": "502"' in out
+    assert len(requests) == 1 and sleeps == []
+    assert "connection refused" in out
 
 
-def test_timeouts_have_a_separate_retry_budget(monkeypatch):
-    def handler(request, attempt):
-        raise httpx.ConnectTimeout("connect timed out", request = request)
-
-    requests, sleeps, out = _stream(monkeypatch, handler)
-
-    assert len(requests) == retry_mod.MAX_TIMEOUT_RETRIES + 1
-    assert len(sleeps) == retry_mod.MAX_TIMEOUT_RETRIES
-    assert '"code": "502"' in out
-    assert "connect timed out" in out
+def test_slow_failures_stop_at_the_retry_window(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(retry_mod.time, "monotonic", lambda: clock[0])
+    budget = retry_mod.RetryBudget()
+    clock[0] = 60.0
+    assert budget.after_response(504, {}, "") is not None
+    clock[0] = 122.0
+    assert budget.after_response(504, {}, "") is None
 
 
 def test_first_token_timeout_is_not_retried(monkeypatch):
@@ -272,12 +310,16 @@ def test_retry_warning_does_not_log_the_provider_body(monkeypatch):
     assert all("private prompt content" not in warning for warning in warnings)
 
 
-def test_certificate_failure_is_not_retried(monkeypatch):
+@pytest.mark.parametrize(
+    "tls_error",
+    [
+        ssl.SSLCertVerificationError("certificate verify failed"),
+        ssl.SSLError("[SSL: WRONG_VERSION_NUMBER] wrong version number"),
+    ],
+)
+def test_tls_refusal_is_not_retried(monkeypatch, tls_error):
     def handler(request, attempt):
-        try:
-            raise ssl.SSLCertVerificationError("certificate verify failed")
-        except ssl.SSLCertVerificationError as cert_error:
-            raise httpx.ConnectError("certificate verify failed", request = request) from cert_error
+        raise httpx.ConnectError("handshake failed", request = request) from tls_error
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
