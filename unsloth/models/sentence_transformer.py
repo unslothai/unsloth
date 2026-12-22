@@ -2387,6 +2387,25 @@ class FastSentenceTransformer(FastModel):
             )
 
     @staticmethod
+    def _load_fileless_module(module_class, model_name, module_path, token, cache_dir, revision):
+        """Build a module that has no folder from its defaults, as stock does; raise if the repo holds its config."""
+        if not os.path.isdir(model_name):
+            from sentence_transformers.util import load_file_path
+
+            # None once the Hub confirms the repo has no such config; rate limits and auth errors raise.
+            config_name = getattr(module_class, "config_file_name", None) or "config.json"
+            config_path = load_file_path(
+                model_name,
+                f"{module_path}/{config_name}",
+                token = token,
+                cache_folder = cache_dir,
+                revision = revision,
+            )
+            if config_path is not None:
+                raise OSError(f"{module_path} is in the repo but was not downloaded")
+        return module_class()
+
+    @staticmethod
     def _load_modules(
         model_name,
         token,
@@ -2452,6 +2471,7 @@ class FastSentenceTransformer(FastModel):
                     modules[name] = transformer_module
                 else:
                     module_path = module_config["path"]
+                    load_error = None
                     if os.path.isdir(model_name):
                         load_path = os.path.join(model_name, module_path)
                     else:
@@ -2464,8 +2484,24 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
-                            print(f"Unsloth Warning: Could not download module {module_path}: {e}")
-                            continue
+                            load_path, load_error = None, e
+
+                    # A module saved without files (Normalize before sentence-transformers 6) has no folder to load.
+                    if load_path is None or not os.path.isdir(load_path):
+                        try:
+                            modules[name] = FastSentenceTransformer._load_fileless_module(
+                                module_class, model_name, module_path, token, cache_dir, revision
+                            )
+                        except Exception as e:
+                            if load_error is None:
+                                print(
+                                    f"Unsloth Warning: Failed to load module {name} ({class_ref}): {e}"
+                                )
+                            else:
+                                print(
+                                    f"Unsloth Warning: Could not download module {module_path}: {load_error}"
+                                )
+                        continue
 
                     FastSentenceTransformer._check_module_config_class_refs(
                         load_path, class_ref, model_name, trust_remote_code, module_class
