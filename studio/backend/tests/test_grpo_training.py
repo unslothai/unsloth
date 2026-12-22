@@ -150,8 +150,7 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
-def test_numeric_match_reads_scientific_notation_in_openr1_answers():
-    # Scalar scientific-notation answers from open-r1/OpenR1-Math-220k, train split.
+def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
         (r"1.83 \times 10^{-37}", "1.83e-37", "-37"),
@@ -221,6 +220,67 @@ def test_numeric_match_scientific_notation_fraction_limits():
     assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
     assert parse_number(r"1/2 \times 10^3, then 7") == 7.0
     assert parse_number(r"1,,200 \times 10^3") != 1200000.0
+
+
+@pytest.mark.parametrize(
+    "notation",
+    [
+        r"\boxed{3 \cdot 10^{6}}",
+        "3 · 10^6",
+        "3 * 10^6",
+        "3x10^6",
+        r"$3\,\times\,10^{6}$ m",
+        "* 3 × 10^6",
+        r"\text{is }3 \times 10^6",
+        "30 × 10^5",
+        "3e6",
+        "3,000,000",
+    ],
+)
+def test_numeric_match_scientific_notation_spellings_agree(notation):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    answers = [r"3 \times 10^{6}", r"3\cdot10^{6}", "3000000", "6"]
+    assert _score(spec, [notation] * 4, answers) == [1, 1, 1, 0]
+    assert _score(spec, answers, [notation] * 4) == [1, 1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("10^{6}", 1e6),
+        ("The answer is **10^6**.", 1e6),
+        ("-10^{6}", -1e6),
+        ("10^{-3}", 0.001),
+        (r"1 \times 10^{0}", 1.0),
+        ("-$5 \\times 10^3$", -5000.0),
+        (r"3 \times 10^2, then 5 \times 10^3", 5000.0),
+        (r"5 \times 10^3 or 10^2", 100.0),
+        # Part of a larger expression or not a power of ten: still the last number.
+        (r"\sqrt{2} \times 10^3", 3.0),
+        (r"2 \times 3 \times 10^3", 3.0),
+        ("5 - 10^3", 3.0),
+        (r"\frac{1}{10^{10}}", 10.0),
+        ("2^{10^6}", 6.0),
+        ("110^2", 2.0),
+        ("2^{10}", 10.0),
+        (r"3 \times 10^{2.5}", 2.5),
+        (r"3 \times 10^{6} - 2", 2.0),
+        ("2 × 3 = 6", 6.0),
+        (r"3 \times 10", 10.0),
+    ],
+)
+def test_parse_number_reads_powers_of_ten(text, value):
+    assert _grpo_module().parse_number(text) == value
+
+
+def test_numeric_match_tells_tiny_scientific_answers_apart():
+    spec = {"type": "numeric_match"}
+    answer = r"1.6 \times 10^{-19}"
+    completions = [answer, "1.6e-19", r"9 \times 10^{-31}", "0"]
+    assert _score(spec, completions, [answer] * 4) == [1, 1, 0, 0]
+    assert _score(spec, [r"9 \times 10^{-31}"], ["1.6e-19"]) == [0]
+    # Any other answer keeps the absolute tolerance.
+    assert _score(spec, ["0.0010000005", r"1 \times 10^{-3}"], ["0.001", "0.001"]) == [1, 1]
 
 
 def test_numeric_match_preserves_math_minus():
