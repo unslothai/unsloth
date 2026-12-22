@@ -2622,6 +2622,8 @@ class _VideoLoadState:
     denoiser_host_copy: bool = False
     # MiniMax-H3: conditioner streamed leaf by leaf (VRAM floor counts its streamed footprint).
     te_streamed: bool = False
+    # Unified memory too small for the whole set: conditioner read from its file per prompt.
+    te_from_file: bool = False
     # MiniMax-H3: video_minimax_h3_residency.H3Residency of a streamed denoiser, re-fitted per request.
     h3_residency: Any = None
     resolved: Optional[dict] = None
@@ -4100,8 +4102,11 @@ def _h3_request_vae_gb(state: Any) -> Optional[float]:
     if (
         not getattr(state, "denoiser_pinned", False)
         or not getattr(state, "te_streamed", False)
-        or getattr(state, "transformer_quant", None) is not None
         or getattr(state, "denoiser_streamed", False)
+        or (
+            getattr(state, "transformer_quant", None) is not None
+            and not getattr(state, "te_from_file", False)
+        )
     ):
         return None
     return _h3_vae_device_gb(getattr(state, "pipe", None))
@@ -15360,11 +15365,16 @@ class VideoBackend:
         te_scheme: Optional[str] = None,
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
-    ) -> None:
-        """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device."""
+        te_in_memory: bool = False,
+    ) -> bool:
+        """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
+
+        True when the whole set does not fit but everything except the conditioner does, so the conditioner has to
+        be read from its file for each prompt; False keeps the normal placement. ``te_in_memory``: it is already
+        loaded, so that way out is gone."""
         components = getattr(fam, "bf16_components_gb", None)
         if not components:
-            return
+            return False
         import torch
 
         # Same rule as the conventional path: the table is bf16, so an fp32 promotion on an accelerator doubles it.
@@ -15385,24 +15395,40 @@ class VideoBackend:
             te_scheme, bf16_gb = h3_bf16_te_gb(text_encoder_gb, pipe = pipe)
         )
         mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
-        plan = plan_diffusion_memory(
-            target = target,
-            device_memory = (
-                device_memory
-                if device_memory is not None
-                else settled_snapshot_device_memory(target)
-            ),
-            model_dense_mib = int(
-                (transformer_gb + text_encoder_gb + vae_gb) * dtype_scale * mib_per_gb
-            ),
-            runtime_headroom_mib = estimate_video_runtime_mib(
-                width = fam.resolution_presets[0][0],
-                height = fam.resolution_presets[0][1],
-                num_frames = fam.default_num_frames,
-            ),
-            requested_mode = normalize_memory_mode(memory_mode),
+        if device_memory is None:
+            device_memory = settled_snapshot_device_memory(target)
+
+        def _plan(weights_gb: float) -> Any:
+            return plan_diffusion_memory(
+                target = target,
+                device_memory = device_memory,
+                model_dense_mib = int(weights_gb * dtype_scale * mib_per_gb),
+                runtime_headroom_mib = estimate_video_runtime_mib(
+                    width = fam.resolution_presets[0][0],
+                    height = fam.resolution_presets[0][1],
+                    num_frames = fam.default_num_frames,
+                ),
+                requested_mode = normalize_memory_mode(memory_mode),
+            )
+
+        family = getattr(fam, "name", None)
+        plan = _plan(transformer_gb + text_encoder_gb + vae_gb)
+        from .diffusion_memory import unified_memory_shortfall
+        from .video_minimax_h3_te import h3_te_file_stream_supported
+
+        from_file = (
+            not te_in_memory
+            and h3_te_file_stream_supported(te_scheme)
+            and unified_memory_shortfall(plan)
         )
-        raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
+        if from_file:
+            from .video_minimax_h3 import H3_VAE_BUILT_GB
+            from .video_minimax_h3_te_file import H3_TE_FILE_STREAM_GB
+
+            # The least this load can hold, so also the number a refusal names.
+            plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
+        raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
+        return bool(from_file)
 
     def _load_h3_modular_pipeline(
         self,
@@ -15572,7 +15598,7 @@ class VideoBackend:
                 te_index_declined = True
         # Keep the pre-seed free pool: re-reading after seeding double-counts hosted components.
         preseed_memory = settled_snapshot_device_memory(umem_target)
-        self._raise_on_modular_unified_shortfall(
+        te_from_file = self._raise_on_modular_unified_shortfall(
             fam,
             target = umem_target,
             dtype = dtype,
@@ -15816,6 +15842,7 @@ class VideoBackend:
                 # The staging fetch accepted either cache root; this lookup searches only the live one.
                 local_files_only = local_files_only,
                 logger = logger,
+                **({"from_file": True} if te_from_file else {}),
             )
             if text_encoder is None:
                 # Best-effort like the denoiser: missing, unreadable or mismatched artifacts stay dense, not fail.
@@ -15849,6 +15876,7 @@ class VideoBackend:
                     auto_available = False,
                 )
             )
+        te_from_file = bool(te_from_file) and text_encoder_quant_engaged is not None
         # Pass the token again or gated components load anonymously; workflow= narrows names, not blocks.
         if (scheme is not None and transformer_quant_engaged is None) or (
             te_scheme is not None and text_encoder_quant_engaged is None
@@ -15864,6 +15892,7 @@ class VideoBackend:
                 te_scheme = text_encoder_quant_engaged,
                 pipe = pipe,
                 device_memory = preseed_memory,
+                te_in_memory = not te_from_file,
             )
         # Without cache_dir components resolve against the import-time HF_HUB_CACHE.
         from .diffusion_offline_source import offline_component_sources
@@ -16013,7 +16042,7 @@ class VideoBackend:
             whole_set_resident = effective_speed != SPEED_OFF and _h3_dense_denoiser_fits(
                 whole_set_sizes, free_before_placement
             )
-            if whole_set_resident:
+            if te_from_file or whole_set_resident:
                 from .video_minimax_h3_vae import place_rocm_decoder_pitch
 
                 place_rocm_decoder_pitch(
@@ -16023,18 +16052,32 @@ class VideoBackend:
                     workflow = workflow,
                     logger = logger,
                 )
+                if te_from_file:
+                    # One memory pool: a rotation would only copy it onto itself, and the load guard priced this set.
+                    from .video_minimax_h3_te_file import h3_te_file_stream
+                    h3_te_file_stream(pipe.text_encoder).place(device)
+                    te_streamed = "file"
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
                 _h3_place_whole_set(pipe, device, logger)
                 offload_policy = "none"
                 # Resident and hookless, which is the condition the regional compile needs.
                 denoiser_pinned = denoiser is not None
-                logger.info(
-                    "video.h3_placement: the whole component set fits on this device (%.1f GB "
-                    "against %.1f GB free), so every component stays resident and the CPU-offload "
-                    "rotation is not installed",
-                    sum(whole_set_sizes) / 1e9,
-                    (free_before_placement or 0) / 1e9,
-                )
+                if te_from_file:
+                    logger.info(
+                        "video.h3_placement: unified memory cannot hold the conditioner beside the denoiser, so the "
+                        "denoiser (%.1f GB) and the VAEs (%.1f GB) stay resident and the conditioner is read from "
+                        "its file for each new prompt",
+                        (whole_set_sizes or (0,))[0] / 1e9,
+                        _h3_vae_device_gb(pipe) or 0.0,
+                    )
+                else:
+                    logger.info(
+                        "video.h3_placement: the whole component set fits on this device (%.1f GB "
+                        "against %.1f GB free), so every component stays resident and the CPU-offload "
+                        "rotation is not installed",
+                        sum(whole_set_sizes) / 1e9,
+                        (free_before_placement or 0) / 1e9,
+                    )
             else:
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
@@ -16870,7 +16913,9 @@ class VideoBackend:
                         else ""
                     )
                     + (
-                        "; the conditioner streams leaf by leaf (group offload)"
+                        "; the conditioner is read from its file for each new prompt"
+                        if te_from_file
+                        else "; the conditioner streams leaf by leaf (group offload)"
                         if te_streamed
                         else ""
                     ),
@@ -17016,6 +17061,7 @@ class VideoBackend:
                 # A slab-arena pin released the pageable source, so the pinned copy is the only one.
                 denoiser_host_copy = denoiser_streamed == "stream" and not denoiser_single_host_copy,
                 te_streamed = bool(te_streamed),
+                te_from_file = te_from_file,
                 h3_residency = residency,
                 resolved = resolved,
             )
@@ -18722,7 +18768,8 @@ class VideoBackend:
                             transformer_streamed = bool(getattr(state, "denoiser_host_copy", False)),
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                         )
-                        if shortfall is not None:
+                        # A conditioner read from its file has no host copy, and the floor above priced the one pool.
+                        if shortfall is not None and not state.te_from_file:
                             raise RuntimeError(shortfall)
                 elif (
                     state.engine == "diffusers"

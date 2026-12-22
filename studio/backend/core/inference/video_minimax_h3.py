@@ -55,6 +55,8 @@ H3_TEXT_ENCODER_BF16_GB = 66.7
 H3_TRANSFORMER_BF16_GB = 66.3
 # Video + audio VAE (bf16_components_gb), a floor so a tiny conditioner can't claim an unfit base.
 H3_VAE_RESIDENT_GB = 11.1
+# Both VAEs as this loader builds them (video bf16, audio fp32; measured), against the released fp32 files above.
+H3_VAE_BUILT_GB = 6.2
 # Streamed denoiser's device footprint (running + prefetched group + top-level modules); below the VAE term.
 H3_TRANSFORMER_STREAMED_GB = 3.0
 
