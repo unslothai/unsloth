@@ -3849,22 +3849,22 @@ def _hip_apu(
     used_mib = 0,
     unified = frozenset({0}),
     shared_cap_mib = None,
+    listed = "apu",
 ):
-    """A Windows ROCm APU whose HIP free reading is ``free_mib`` (PAL adds the shared heap)."""
-    import types
-
-    torch = types.SimpleNamespace(
-        cuda = types.SimpleNamespace(
-            mem_get_info = lambda _ordinal = 0: (free_mib * 1024**2, (free_mib + 151) * 1024**2)
-        )
+    """A Windows ROCm APU that llama-server lists with ``free_mib`` (PAL adds the shared heap)."""
+    if listed == "apu":
+        name = "AMD Radeon(TM) 8060S Graphics"
+        listed = [("ROCm0", f"{name} ({free_mib + 151} MiB, {free_mib} MiB free)")]
+    calls = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_run_list_device_rows",
+        staticmethod(lambda binary, env = None, timeout = 30: calls.append(timeout) or listed),
     )
-    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(LlamaCppBackend, "_LISTED_ROCM_FREE", None)
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "win32")
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(unified))
-    )
-    monkeypatch.setattr(
-        LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: None)
     )
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -3888,6 +3888,7 @@ def _hip_apu(
         "UNSLOTH_DISABLE_UNIFIED_MEMORY",
     ):
         monkeypatch.delenv(name, raising = False)
+    return calls
 
 
 def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
@@ -3896,7 +3897,7 @@ def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
         110_079 - 54_335 - 512,
         54_335 + 512,
     )
@@ -3904,16 +3905,16 @@ def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 120_000)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, 110_079)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, 110_079)
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0, 1]) == (0, None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([1]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0, 1], "llama-server") == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([1], "llama-server") == (0, None)
     monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: None))
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
 
 
 def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
@@ -3922,12 +3923,12 @@ def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 4_603)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
         110_301 - 4_603 - 98_128,
         4_603 + 98_128,
     )
     _hip_apu(monkeypatch, free_mib = 110_301, carve_mib = None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
 
 
 def test_a_used_carve_out_backs_nothing(monkeypatch):
@@ -3937,9 +3938,12 @@ def test_a_used_carve_out_backs_nothing(monkeypatch):
     )
     _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = 6 * 1024)
     backed = 54_335 + 2 * 1024
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (110_079 - backed, backed)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+        110_079 - backed,
+        backed,
+    )
     _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
 
 
 @pytest.mark.parametrize(
@@ -3959,9 +3963,15 @@ def test_managed_memory_keeps_the_plain_headroom(monkeypatch, name, child_env):
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     if name:
         monkeypatch.setenv(name, "1")
-        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
     assert LlamaCppBackend._paged_fit_headroom_with_lift(
-        ["--fit", "on"], child_env, [], [(0, 53_311)], 15_360, is_vulkan_backend = False
+        ["--fit", "on"],
+        child_env,
+        [],
+        [(0, 53_311)],
+        15_360,
+        binary = "llama-server",
+        is_vulkan_backend = False,
     ) == (["--fit-target", "16384"], 15_360)
 
 
@@ -3974,7 +3984,13 @@ def test_the_lift_stays_under_the_windows_hip_shared_cap(monkeypatch, carve_mib)
     )
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
-        ["--fit", "on"], {}, [], [(0, 33_976)], 15_360, is_vulkan_backend = False
+        ["--fit", "on"],
+        {},
+        [],
+        [(0, 33_976)],
+        15_360,
+        binary = "llama-server",
+        is_vulkan_backend = False,
     )
     assert 110_079 - int(flags[-1]) == 35_000 - 16_384
 
@@ -3991,10 +4007,57 @@ def test_low_ram_still_leaves_the_fitter_something(monkeypatch, avail_mib, margi
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
     argv = ["--fit", "on", "--fit-target", str(margin_mib)]
     flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
-        argv, {}, [], [(0, avail_mib - 512)], 15_360, is_vulkan_backend = False
+        argv, {}, [], [(0, avail_mib - 512)], 15_360, binary = "llama-server", is_vulkan_backend = False
     )
     left = avail_mib + 512 - margin_mib
     assert 110_079 - int(flags[-1]) == left - left // 2 > 0
+
+
+def test_the_lift_uses_llama_cpps_reading_not_pytorchs(monkeypatch):
+    """gfx1151, Windows 11: PyTorch's HIP read 78470 MiB free, the llama.cpp build 100303."""
+    import types
+
+    calls = _hip_apu(monkeypatch, free_mib = 100_303, carve_mib = 126, shared_cap_mib = 66_788)
+    cuda = types.SimpleNamespace(mem_get_info = lambda *_a: (78_470 * 1024**2, 78_631 * 1024**2))
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda = cuda))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 36_443)
+    )
+    backed = 36_443 + 126
+    for _ in range(2):
+        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+            100_303 - backed,
+            backed,
+        )
+    # One short spawn, then the cached reading; a new GPU mask is another key.
+    assert calls == [10.0]
+    LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server", {"HIP_VISIBLE_DEVICES": "0"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        None,
+        [],
+        [("ROCm0", "AMD Radeon(TM) 8060S Graphics")],
+        [("ROCm0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 0 MiB free)")],
+        [("Vulkan0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 100303 MiB free)")],
+        [
+            ("ROCm0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 100303 MiB free)"),
+            ("ROCm1", "AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)"),
+        ],
+    ],
+    ids = ["failed", "empty", "no-memory", "zero-free", "not-rocm", "two-devices"],
+)
+def test_no_llama_cpp_reading_keeps_the_plain_headroom(tmp_path, monkeypatch, listed):
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
+    _hip_apu(monkeypatch, free_mib = 110_079, shared_cap_mib = 35_000, listed = listed)
+
+    cmd = _launch(backend, gguf)["cmd"]
+
+    assert _modes(cmd, "--fit-target")[-1:] == ["16384"], cmd
 
 
 def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
@@ -4006,20 +4069,23 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend,
         "_rocm_apu_unbacked_free_mib",
-        staticmethod(lambda ids: probes.append(list(ids)) or (55_232, 54_847)),
+        staticmethod(lambda ids, _binary, _env: probes.append(list(ids)) or (55_232, 54_847)),
     )
     lift = LlamaCppBackend._paged_fit_headroom_with_lift
     rows = [(0, 100_000)]
-    assert lift(["--fit", "on"], {}, [], rows, 15_360, is_vulkan_backend = False) == (
+    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
         ["--fit-target", str(16_384 + 55_232)],
         15_360 + 55_232,
     )
     assert probes == [[0]]
-    assert lift(["--fit", "on"], {}, [], rows, 15_360, is_vulkan_backend = True) == (
+    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = True) == (
         ["--fit-target", "16384"],
         15_360,
     )
-    assert lift(["--fit", "off"], {}, [], rows, 15_360, is_vulkan_backend = False) == ([], 15_360)
+    assert lift(["--fit", "off"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
+        [],
+        15_360,
+    )
     assert probes == [[0]]
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -4038,11 +4104,11 @@ def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
     )
     lines = []
     monkeypatch.setattr(llama_cpp_module.logger, "info", lambda msg, *a, **k: lines.append(msg))
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
     assert len(lines) == 1 and "carve-out is unreadable" in lines[0]
     lines.clear()
     _hip_apu(monkeypatch, free_mib = 16 * 1024, carve_mib = None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
     assert lines == []
 
 
@@ -4079,7 +4145,7 @@ def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypat
     monkeypatch.setattr(
         LlamaCppBackend,
         "_rocm_apu_unbacked_free_mib",
-        staticmethod(lambda ids: probes.append(list(ids)) or real(ids)),
+        staticmethod(lambda ids, *rest: probes.append(list(ids)) or real(ids, *rest)),
     )
 
     _launch(backend, gguf, extra_args = extra_args)
