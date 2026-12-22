@@ -818,6 +818,10 @@ def assert_video_precision_available(
                 text_encoder_quant = text_encoder_quant,
                 speed_mode = speed_mode,
                 loras_active = loras_active,
+                model_kind = model_kind,
+                checkpoint_filename = checkpoint_filename,
+                checkpoint_repo = checkpoint_repo,
+                base_repo = base_repo,
             ):
                 shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
         if shortfall is not None:
@@ -1488,14 +1492,16 @@ def _h3_unified_pool_holds_whole_set(
     text_encoder_quant: Optional[str] = None,
     speed_mode: Optional[str] = None,
     loras_active: bool = False,
+    model_kind: str = "pipeline",
+    checkpoint_filename: Optional[str] = None,
+    checkpoint_repo: Optional[str] = None,
+    base_repo: Optional[str] = None,
 ) -> bool:
-    """Whether a unified-memory GPU's own pool covers every H3 component at the precision this load asks for, so the
-    load keeps them all there and parks nothing in the RAM the OS sees. A BIOS carve-out (96 GB for the GPU, 32 GB for
-    the OS) is the case that matters. Reads the pool's total, since the model loaded now is evicted first; the
-    generate-time check still judges the placement the load really took. Unreadable is False.
+    """Whether a unified-memory GPU's own pool (a BIOS carve-out: 96 GB for the GPU, 32 GB for the OS) covers every H3
+    component at the precision the load will engage, so none is parked in host RAM. Reads the pool's total, since the
+    model loaded now is evicted first; ``_h3_refuse_parked_unified_load`` re-checks at placement. Unreadable is False.
 
-    False on Windows: the same load held at least 40 GB of private host memory there beside the GPU's own (gfx1151,
-    Windows 11), so the offload floor stays until that load reads its weights another way."""
+    False on Windows: the load commits up to 70 GB of private memory beside the GPU's own there (gfx1151)."""
     try:
         if platform.system() == "Windows":
             return False
@@ -1507,18 +1513,34 @@ def _h3_unified_pool_holds_whole_set(
         components = getattr(fam, "bf16_components_gb", None)
         if memory.memory_kind != "unified_memory" or not memory.total_mib or not components:
             return False
+        if model_kind == "pipeline":
+            base = checkpoint_repo or fam.base_repo
+        else:
+            base = resolve_video_base_repo(fam, base_repo, checkpoint_repo)
+        te_scheme = VideoBackend._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
         if loras_active or _h3_precision_pinned_dense(transformer_quant):
             scheme = None  # LoRAs merge into the bf16 denoiser
+        elif model_kind != "pipeline":
+            # A ComfyUI denoiser file is the precision choice.
+            name = os.path.basename(str(checkpoint_filename or "")).lower()
+            quantised = any(t in name for t in ("int8", "fp8", "w6a8", "w4a8"))
+            scheme = H3_AUTO_FALLBACK_SCHEME if quantised else None
         elif _h3_precision_unset(transformer_quant):
-            scheme = H3_AUTO_FALLBACK_SCHEME
+            scheme = _h3_auto_denoiser_scheme(
+                fam,
+                target = target,
+                dtype = target.dtype,
+                device = target.device,
+                te_scheme = te_scheme,
+                task = fam.modular_workflow,
+                base_repo = base,
+                speed_mode = speed_mode,
+                free_reader = _h3_device_capacity_bytes,
+            )
         else:
             scheme = normalize_transformer_quant(transformer_quant)
-        if _h3_precision_pinned_dense(text_encoder_quant):
-            te_scheme = None
-        elif _h3_precision_unset(text_encoder_quant):
-            te_scheme = h3_te_auto_scheme()
-        else:
-            te_scheme = h3_te_quant_scheme(normalize_te_quant(text_encoder_quant))
+            if not video_family_prequant_available(fam, scheme, base_repo = base):
+                scheme = None
         sizes = (
             int(h3_transformer_resident_gb(scheme) * 1000.0**3),
             _h3_others_bytes(
@@ -1529,6 +1551,27 @@ def _h3_unified_pool_holds_whole_set(
         return _h3_dense_denoiser_fits(sizes, total - _user_reserve_bytes(target.device, total))
     except Exception:  # noqa: BLE001 -- unanswerable keeps the offload floor
         return False
+
+
+def _h3_refuse_parked_unified_load(
+    target: Any, memory_kind: Optional[str], sizes: Optional[tuple[int, int]], free: Optional[int]
+) -> None:
+    """Refuse a unified-memory load about to park weights in host RAM on a host below the offload floor: the load gate
+    let it through expecting the whole set on the GPU, but another process holds part of the pool or a hosted
+    component fell back to bf16."""
+    if memory_kind != "unified_memory" or _h3_preload_host_shortfall(target) is None:
+        return
+    from .video_minimax_h3 import h3_diffusers_min_host_ram_gb
+
+    need = f" (needs about {sum(sizes) / 1e9:.0f} GB)" if sizes else ""
+    room = f"{free / 1e9:.0f} GB" if free is not None else "memory"
+    message = (
+        f"MiniMax-H3 does not fit in the {room} free on this GPU{need}, and keeping part of it in system RAM needs "
+        f"about {h3_diffusers_min_host_ram_gb():.0f} GB of system RAM, more than this machine has. Close other "
+        "programs that use the GPU and load it again."
+    )
+    logger.error("video.h3_host_ram: refusing load: %s", message)
+    raise RuntimeError(message)
 
 
 def _h3_shared_render_gb(state: Any, width: int, height: int, frames: int) -> float:
@@ -16118,6 +16161,9 @@ class VideoBackend:
                     (free_before_placement or 0) / 1e9,
                 )
             else:
+                _h3_refuse_parked_unified_load(
+                    umem_target, preseed_memory.memory_kind, whole_set_sizes, free_before_placement
+                )
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
                     device = device,

@@ -431,8 +431,9 @@ def h3_diffusers_preload_host_shortfall(
         else "the load builds its video decoder there before moving it to the GPU"
     )
     return (
-        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this machine has {total_gb:.1f} GB in total, so it was not "
-        f"downloaded or loaded.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
+        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
     )
 
 

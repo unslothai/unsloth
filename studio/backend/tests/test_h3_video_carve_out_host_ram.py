@@ -18,8 +18,12 @@ import core.inference.video as v
 from core.inference import diffusion_memory
 from core.inference import video_minimax_h3 as vmh3
 from core.inference.diffusion_memory import DeviceMemory
-from test_h3_video_preload_host_ram import GB, H3, host  # noqa: E402,F401
-from test_video_backend import _load_h3_modular, fake_runtime  # noqa: E402,F401
+from test_h3_video_preload_host_ram import GB, H3, _target, host  # noqa: E402,F401
+from test_video_backend import (  # noqa: E402,F401
+    _FakeModularPipeline,
+    _load_h3_modular,
+    fake_runtime,
+)
 
 GIB_MIB = 1024
 
@@ -31,8 +35,20 @@ def card(monkeypatch):
     def _set(total_gib, kind = "unified_memory"):
         memory = DeviceMemory("rocm", "cuda", kind, 4 * GIB_MIB, int(total_gib * GIB_MIB))
         monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda *a, **k: memory)
+        # Strix Halo: Auto takes the hosted int8 denoiser without torchao.
+        monkeypatch.setattr(v, "_h3_video_rdna_auto_reason", lambda *a, **k: "rdna")
 
     return _set
+
+
+def _cuda_torch():
+    """The fake torch, with a card the host-RAM checks run on."""
+    torch = sys.modules["torch"]
+    torch.device = lambda name, index = None: types.SimpleNamespace(
+        type = str(name).split(":")[0], index = index
+    )
+    torch.cuda = types.SimpleNamespace(is_available = lambda: True, mem_get_info = lambda *a: (0, 0))
+    return torch
 
 
 def _gate(**kwargs):
@@ -47,6 +63,7 @@ def test_a_96_gb_carve_out_with_32_gb_of_ram_is_not_refused_before_the_download(
     card(96)
     _gate()
     _gate(transformer_quant = "auto", speed_mode = "default")
+    _gate(checkpoint_repo = "unsloth/MiniMax-H3", memory_mode = "low_vram")
 
 
 @pytest.mark.parametrize(
@@ -57,13 +74,103 @@ def test_a_96_gb_carve_out_with_32_gb_of_ram_is_not_refused_before_the_download(
         (96, "unified_memory", {"transformer_quant": "none"}),  # the bf16 denoiser does not fit
         (96, "unified_memory", {"loras_active": True}),  # LoRAs merge into the bf16 denoiser
         (96, "unified_memory", {"speed_mode": "off"}),  # speed off keeps the CPU-offload rotation
+        # Hosted int8 files are the canonical repo's only: a derivative loads its own bf16 weights.
+        (96, "unified_memory", {"checkpoint_repo": "someone/MiniMax-H3-tuned"}),
+        (
+            96,
+            "unified_memory",
+            {"checkpoint_repo": "someone/MiniMax-H3-tuned", "transformer_quant": "int8"},
+        ),
     ],
 )
-def test_every_other_32_gb_host_is_still_refused(host, card, total_gib, kind, kwargs):
+def test_every_other_32_gb_host_is_still_refused(host, card, monkeypatch, total_gib, kind, kwargs):
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
     host(total_gb = 33.4, available_gb = 24.0)
     card(total_gib, kind)
     with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
         _gate(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "filename, admitted",
+    [
+        ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", True),
+        ("minimax_h3_fl2va_pruned_fp8_scaled.safetensors", True),
+        ("minimax_h3_fl2va_bf16.safetensors", False),
+    ],
+)
+def test_a_comfyui_denoiser_file_is_priced_at_its_own_precision(
+    host, card, monkeypatch, filename, admitted
+):
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
+    host(total_gb = 33.4, available_gb = 24.0)
+    card(96)
+
+    def gate():
+        v.assert_video_precision_available(
+            H3,
+            model_kind = "single_file",
+            checkpoint_filename = filename,
+            checkpoint_repo = "someone/comfy-files",
+        )
+
+    if admitted:
+        gate()
+    else:
+        with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
+            gate()
+
+
+@pytest.mark.parametrize(
+    "total_gb, kind, refused",
+    [
+        (33.4, "unified_memory", True),
+        (67.4, "unified_memory", False),  # enough RAM for the offload tier: as before
+        (33.4, "discrete_vram", False),  # the load gate alone judges a discrete card, as before
+    ],
+)
+def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
+    host, card, fake_runtime, monkeypatch, total_gb, kind, refused
+):
+    # Another process holds part of the pool, or a hosted component fell back to bf16.
+    host(total_gb = total_gb, available_gb = 24.0)
+    card(96, kind)
+    offloads = []
+
+    class Manager:
+        def enable_auto_cpu_offload(self, **kwargs):
+            offloads.append(kwargs)
+
+    torch, diffusers = _cuda_torch(), sys.modules["diffusers"]
+    monkeypatch.setattr(v.VideoBackend, "_raise_on_modular_unified_shortfall", lambda *a, **k: None)
+    monkeypatch.setattr(v, "_h3_free_device_bytes", lambda *a, **k: 60 * GB)
+    diffusers.ComponentsManager = Manager
+    diffusers.ModularPipeline = _FakeModularPipeline
+
+    def load():
+        v.VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = torch,
+            fam = H3,
+            target = _target(),
+            repo_id = H3.base_repo,
+            base = H3.base_repo,
+            kind = "pipeline",
+            dtype = torch.bfloat16,
+            device = "cuda",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "none",
+            text_encoder_quant = "none",
+        )
+
+    if refused:
+        with pytest.raises(RuntimeError, match = "60 GB free on this GPU.*about 40 GB of system RAM"):
+            load()
+        assert not offloads
+    else:
+        load()
+        assert offloads
 
 
 def test_windows_keeps_the_load_floor(host, card, monkeypatch):
@@ -107,9 +214,7 @@ def _render(monkeypatch, pool, **state):
         return message
 
     monkeypatch.setattr(vmh3, "h3_host_ram_shortfall", checked)
-    torch = sys.modules["torch"]
-    torch.device = lambda name, index = None: types.SimpleNamespace(type = str(name).split(":")[0])
-    torch.cuda = types.SimpleNamespace(is_available = lambda: True, mem_get_info = lambda *a: (0, 0))
+    _cuda_torch()
     monkeypatch.setattr(v, "_request_available_bytes", lambda *a, **k: 80 * GB)
     backend = v.VideoBackend()
     _load_h3_modular(backend)
