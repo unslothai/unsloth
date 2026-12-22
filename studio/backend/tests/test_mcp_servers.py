@@ -2459,8 +2459,13 @@ def test_mcp_listing_lists_a_best_match_that_did_not_fit_before(tmp_path, monkey
 
     first = _thread_listing(tools_mod, searching, [{"role": "user", "content": "first"}])
     assert seen[0] in _names(first) and seen[1] not in _names(first)
-    second, _, matched = _thread_turn(tools_mod, searching, [{"role": "user", "content": "second"}])
+    second, added, matched = _thread_turn(
+        tools_mod, searching, [{"role": "user", "content": "second"}]
+    )
     assert second == first and matched == [seen[1]]
+    # Mistral's templates refuse any other id.
+    call_id = added[0]["tool_calls"][0]["id"]
+    assert len(call_id) == 9 and call_id.isalnum()
 
 
 @pytest.mark.parametrize("how", ["forced", "ran"])
