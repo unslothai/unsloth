@@ -22,7 +22,7 @@ def _reset_db(tmp_path, monkeypatch):
 def mcp_logs(monkeypatch):
     """Everything the MCP modules log, debug included. structlog's capture_logs misses records once
     another test has configured logging: the level filter drops them, or a cached logger does."""
-    from core.inference import mcp_client, tools
+    from core.inference import mcp_client, mcp_connectors, mcp_images, tools
     from routes import mcp_servers as routes
 
     capture = structlog.testing.LogCapture()
@@ -32,7 +32,7 @@ def mcp_logs(monkeypatch):
         wrapper_class = structlog.make_filtering_bound_logger(logging.DEBUG),
         cache_logger_on_first_use = False,
     )
-    for module in (mcp_client, tools, routes):
+    for module in (mcp_client, mcp_connectors, mcp_images, tools, routes):
         monkeypatch.setattr(module, "logger", logger)
     return capture.entries
 
