@@ -54,9 +54,7 @@ def _completion_text(completion: Any) -> str:
 
 
 def _answer_text(value: Any) -> str:
-    """A row's reference answer. QA datasets keep every accepted answer in a list (nq_open), in SQuAD's
-    {"text": [...]} or in TriviaQA's {"value": ...}; rewards compare against the first non-blank one, as
-    SFT trains the first SQuAD answer."""
+    """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
     if isinstance(value, dict) and "content" not in value:
         value = value.get("value", value.get("text"))
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
