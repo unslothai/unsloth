@@ -56,3 +56,12 @@ test("repeated marks in one session stay set", () => {
   assert.equal(dictationProducedTranscript(), true);
   assert.equal(dictationFailed(), true);
 });
+
+test("a session left transcribing does not mark the newer one", () => {
+  const left = beginDictationSession();
+  beginDictationSession();
+  markDictationTranscript(left);
+  markDictationFailed(left);
+  assert.equal(dictationProducedTranscript(), false);
+  assert.equal(dictationFailed(), false);
+});

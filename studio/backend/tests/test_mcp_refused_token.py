@@ -15,16 +15,16 @@ pytest.importorskip("fastmcp")
 pytest.importorskip("uvicorn")
 
 import routes.mcp_servers as routes_mcp
-from core.inference import mcp_client
+from core.inference import mcp_client, mcp_connectors
 from core.inference import tools
-from models.mcp_servers import McpServerTestRequest
+from models.mcp_servers import McpServerImportRequest, McpServerTestRequest
 from storage import mcp_servers_db as db
 
 GOOD = {"Authorization": "Bearer good-token"}
 WRONG = {"Authorization": "Bearer wrong-token"}
 
 _SERVER = """
-import json, socket, sys
+import asyncio, json, socket, sys
 import uvicorn
 from fastmcp import FastMCP
 
@@ -43,11 +43,19 @@ sse = mcp.http_app(path="/sse", transport="sse")
 async def app(scope, receive, send):
     if scope["type"] != "http":
         return await inner(scope, receive, send)
-    valid, status = open(sys.argv[1]).read().split()
+    valid, status, *login = open(sys.argv[1]).read().split()
+    if login == ["published"] and scope["path"] == "/.well-known/oauth-authorization-server":
+        ok = {"type": "http.response.start", "status": 200, "headers": []}
+        await send(ok)
+        found = json.dumps({"authorization_endpoint": "http://127.0.0.1/authorize"}).encode()
+        return await send({"type": "http.response.body", "body": found})
+    if login == ["published"] and scope["path"] == "/.well-known/oauth-protected-resource":
+        await asyncio.sleep(30)
     if dict(scope["headers"]).get(b"authorization", b"").decode() == f"Bearer {valid}":
         return await (inner if scope["path"].startswith("/mcp") else sse)(scope, receive, send)
     body = json.dumps({"error": "invalid_token"}).encode()
-    headers = [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")]
+    challenge = b'Bearer resource_metadata="http://127.0.0.1/"' if login == ["advertised"] else b"Bearer"
+    headers = [(b"content-type", b"application/json"), (b"www-authenticate", challenge)]
     await send({"type": "http.response.start", "status": int(status), "headers": headers})
     await send({"type": "http.response.body", "body": body})
 
@@ -67,8 +75,9 @@ class Vault:
         self,
         token,
         otherwise = 401,
+        login = "",
     ):
-        self._policy.write_text(f"{token} {otherwise}")
+        self._policy.write_text(f"{token} {otherwise} {login}")
 
 
 @pytest.fixture(scope = "module")
@@ -298,3 +307,91 @@ def test_rate_limited_probe_does_not_report_a_bad_token(vault):
     assert _listed("0123456789abcdef").probe_error is None
     vault.accept("good-token", otherwise = 401)
     assert "HTTP 401" in _test_connection(vault.url, WRONG).error
+
+
+def _import(servers):
+    request = McpServerImportRequest(config = {"mcpServers": servers})
+    result = asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
+    assert result.errors == []
+    return {row.display_name: row for row in result.created}
+
+
+@pytest.mark.parametrize("login", ["advertised", "published"])
+def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault, login, monkeypatch):
+    vault.accept("good-token", login = login)
+    monkeypatch.setattr(routes_mcp, "probe_timeout", lambda *_: 3.0)
+    rows = _import({"Vault": {"url": vault.url}, "VS Code": {"type": "http", "url": vault.url}})
+    rows |= _import({"Team": {"url": vault.url, "headers": {"X-Author-Team": "north"}}})
+    for row in rows.values():
+        assert row.use_oauth is True and row.oauth_flow == "web"
+    states = asyncio.run(routes_mcp.list_auth_state(current_subject = "u"))
+    assert {state.server_id: state.state for state in states} == {
+        row.id: "signed_out" for row in rows.values()
+    }
+
+
+def test_an_imported_server_without_oauth_is_not_sent_to_sign_in(vault):
+    row = _import({"Vault": {"url": vault.url}})["Vault"]
+    assert row.use_oauth is False and row.oauth_flow is None
+
+
+def test_an_imported_server_with_a_token_keeps_token_auth(vault):
+    vault.accept("good-token", login = "advertised")
+    rows = _import({"Good": {"url": vault.url, "headers": GOOD}})
+    rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
+    for name in (" X-API-Key ", "CONTEXT7_API_KEY", "PRIVATE-TOKEN", "X-MCP-Capability-Token"):
+        rows |= _import({name: {"url": vault.url, "headers": {name: "expired"}}})
+    for query in ("api_key=expired", "tavilyApiKey=expired"):
+        rows |= _import({query: {"url": f"{vault.url}?{query}"}})
+    for row in rows.values():
+        assert row.use_oauth is False and row.oauth_flow is None
+    assert rows["Good"].headers == GOOD
+
+
+def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
+    async def list_without_login(**_):
+        return []
+
+    monkeypatch.setattr(routes_mcp, "list_tools_async", list_without_login)
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "studio-client")
+    monkeypatch.setenv("UNSLOTH_GOOGLE_MCP_CLIENT_SECRET", "studio-secret")
+    drive = mcp_connectors.get_connector("google-drive")
+    row = _import({"Drive": {"url": drive.url}})["Drive"]
+    assert (row.connector_id, row.oauth_flow) == (drive.id, "web")
+    oauth = mcp_client.oauth_client_kwargs(db.get_server(row.id))
+    assert (oauth["oauth_client_id"], oauth["oauth_scopes"]) == (
+        "studio-client",
+        list(drive.scopes),
+    )
+
+
+def test_an_imported_app_that_only_takes_a_token_is_not_sent_to_sign_in(monkeypatch):
+    async def refuse(**_):
+        error = mcp_client.McpAccessRefused(401)
+        error.mcp_probe_answer = {"oauth": True}
+        raise error
+
+    monkeypatch.setattr(routes_mcp, "list_tools_async", refuse)
+    github = mcp_connectors.get_connector("github").url
+    rows = _import({"GitHub": {"url": github}, "No slash": {"url": github.rstrip("/")}})
+    rows |= _import({"Other": {"url": "https://mcp.example.com/mcp"}})
+    assert {name: row.use_oauth for name, row in rows.items()} == {
+        "GitHub": False,
+        "No slash": False,
+        "Other": True,
+    }
+
+
+def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):
+    vault.accept("good-token", otherwise = 403, login = "advertised")
+    row = _import({"Vault": {"url": vault.url}})["Vault"]
+    assert row.use_oauth is False and row.oauth_flow is None
+
+
+def test_an_imported_url_that_is_a_command_is_never_run(vault, tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    marker = tmp_path / "ran"
+    command = mcp_client.join_stdio_command([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
+    request = McpServerImportRequest(config = {"mcpServers": {"cmd": {"url": command}}})
+    asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u", via_api_key = True))
+    assert not marker.exists()

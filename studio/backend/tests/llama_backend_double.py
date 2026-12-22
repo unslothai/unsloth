@@ -60,6 +60,9 @@ class FakeLlamaCppBackend:
     def audio_tokens(self, *_args):
         return None
 
+    def video_tokens(self, *_args):
+        return None
+
     def __getattr__(self, name):
         """Only runtime fields answer: a blanket None stops callers' defaults, since None is not absent."""
         if name not in _RUNTIME_FIELDS:
