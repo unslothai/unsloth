@@ -63,4 +63,6 @@ def test_switch_turns_it_on_beside_kv_lend(plans):
 )
 def test_off_by_default_and_without_the_fix(plans, cell):
     env = _env(plans, cell)
+    # UD-Q4_K_XL lends on this card, UD-IQ3_XXS does not.
+    assert env.get("LLAMA_KV_LEND") == ("20480" if "q4kxl" in cell else None), env
     assert "LLAMA_MOE_CPU_MISS" not in env and "GGML_HIP_CPU_EXPERTS" not in env, env
