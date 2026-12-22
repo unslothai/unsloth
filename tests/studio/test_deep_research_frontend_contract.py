@@ -228,7 +228,6 @@ def test_research_presentation_is_integrated() -> None:
         "const GeneratingIndicator:", 1
     )[0]
     assert "!researchRunId &&" in message_error
-    # The panel is a side panel tab since #24570; the narrow layout keeps its sheet.
     surfaces = source("features/chat/workspace-surfaces.tsx")
     research_surface = surfaces.split('registerSurface("research", {', 1)[1].split("\n});\n", 1)[0]
     assert "<ResearchActivityPanel" in research_surface
@@ -369,7 +368,6 @@ def test_research_is_one_shot_per_thread_without_disabling_normal_chat() -> None
     assert "threadAlreadyResearched" in adapter
     assert "runtime.setDeepResearchEnabled(false, { remember: false })" in adapter
     assert "effectiveDeepResearchEnabled" in thread
-    # A side chat (#24570) has no research either.
     assert re.search(r"const researchOff = researchUsed \|\| inSideChat;", thread)
     assert "researchAvailable={!researchOff}" in thread
     # #13679: the + menu is a keyed list.

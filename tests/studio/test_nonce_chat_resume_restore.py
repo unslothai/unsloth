@@ -214,7 +214,6 @@ def test_the_provider_gates_the_restore_on_a_nonce_view_that_is_visible() -> Non
         "<NonceThreadResumeRestore",
         "<ThreadScopedSettingsSync",
     )
-    # The gates shared by the active-chat components have one name since #24570.
     assert "ownsActiveChat &&" in jsx
     owns = slice_between(read(PROVIDER), "const ownsActiveChat =", ";")
     gate = f"{owns} && {jsx}"
