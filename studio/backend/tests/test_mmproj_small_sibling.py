@@ -129,8 +129,7 @@ def plans(tmp_path_factory):
         (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
         env = dict(os.environ)
         env.pop(SWITCH, None)
-        # The projector ladder itself: Muse's default ngram-mod chain (64 more verify rows per slot) moves cuda-linux
-        # 24 GB onto the cuda-win path, which the golden table covers.
+        # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
         env["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
         res = subprocess.run(
             [

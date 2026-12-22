@@ -154,9 +154,7 @@ def muse_plans(tmp_path_factory):
         )
 
     out = {}
-    # These cells pin the projector floor itself. Muse's default ngram-mod chain prices 64 more verify rows per slot,
-    # which moves cuda-linux 24 GB onto the cuda-win path (the BF16 projector misses the 8K floor, see
-    # test_mmproj_small_sibling.py); the golden table covers that plan. The chain's kill switch keeps the floor cells.
+    # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
     _prev_env = os.environ.get("LAUNCH_PLAN_ENV")
     os.environ["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
     try:

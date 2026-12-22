@@ -8848,20 +8848,16 @@ _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# ngram-mod chained before a resident single-GPU dense DFlash2: llama-server tries ngram-mod first (long verbatim copies),
-# DFlash2 when it offers nothing. Default on only where measured (Muse Glimmer, Auto, discrete CUDA; RTX 5090: copy-heavy
-# turns 1.5-8x, fresh text inside the A/A band). =0 off, =1 opts any resident single-GPU dense DFlash target in.
+# ngram-mod runs first, DFlash2 when it offers nothing. Default on only where measured (RTX 5090: copy-heavy 1.5-8x).
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
 _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda"})
-# Taken only if the plan without it keeps its projector placement and loses at most this much Auto context.
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 
 
 def _dflash_ngram_chain_default(
     *, auto: bool, arch: Optional[str], backend: str, gpus: bool
 ) -> bool:
-    """Studio's own default: Auto picked DFlash2 for a measured target on a measured backend."""
     return (
         bool(auto)
         and bool(gpus)
@@ -8885,8 +8881,6 @@ def _dflash_ngram_chain_wanted(
     default: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """True when ngram-mod should chain before a resident, single-GPU dense DFlash: UNSLOTH_DFLASH_NGRAM_CHAIN=0 off,
-    =1 on, unset follows `default`."""
     raw = (
         str((os.environ if env is None else env).get(_DFLASH_NGRAM_CHAIN_ENV) or "").strip().lower()
     )
@@ -41458,8 +41452,7 @@ class LlamaCppBackend:
                             _extra_args_ngram_rows_n_max(extra_args, named, spec_default),
                         )
 
-                    # ngram-mod chained before DFlash2: decided with the chain unpriced ("pre": the plan without it),
-                    # then "on" (priced from there) or "off" (stood down: the plan without it, unchanged).
+                    # Phases: "pre" (chain unpriced), then "on" (priced) or "off" (stood down: the plan without it).
                     _chain_gate: dict = {
                         "phase": "pre",
                         "force": None,
@@ -41468,7 +41461,6 @@ class LlamaCppBackend:
                     }
 
                     def _dflash_chain_wanted_here() -> bool:
-                        # Read per _cc_bytes call inside the context fitter: memoize (inputs fixed per plan).
                         if _chain_gate["wanted"] is None:
                             _chain_gate["wanted"] = _dflash_chain_wanted_uncached()
                         return _chain_gate["wanted"]
@@ -41527,8 +41519,7 @@ class LlamaCppBackend:
                             return _wide_rows_n_max({"ngram-simple"}, False)
                         if _spec_canon in ("ngram", "mtp+ngram"):
                             return _wide_rows_n_max({"ngram-mod"}, True)
-                        # ngram-mod chained before DFlash2: the DFlash reserve prices n-max + 1 rows, the chained
-                        # ngram-mod verifies up to 64 more; priced even if the plan later splits (the chain is off there).
+                        # The chain's up to 64 extra verify rows are priced even if the plan later splits.
                         if _mtp_effective == "dflash" and _dflash_chain_priced():
                             return _wide_rows_n_max({"ngram-mod"}, True)
                         # An engaged drafter's verify rows sit in its own reserve.
@@ -41891,7 +41882,6 @@ class LlamaCppBackend:
                         _mm_split_aware = self._can_estimate_kv()
 
                         def _mm_need_chain_bytes() -> int:
-                            # _mm_need priced its compute buffer at the floor without the chain: add the chain's rows.
                             if not _mm_need_has_cc:
                                 return 0
                             _was = _chain_gate["force"]
@@ -41934,7 +41924,6 @@ class LlamaCppBackend:
                                 )
                             )[1]
 
-                        # The projector's starting point, for the chain's check below.
                         _mm_chain_snap = (launch_mmproj_path, mmproj_size, _mm_need)
                         _mm_needs_fit = _mm_probe_needs_fit(_mm_need, _mm_budgeted_gpus)
                         # APU VRAM is host RAM, so moving the projector frees nothing there; also
@@ -42200,8 +42189,7 @@ class LlamaCppBackend:
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
                         def _mm_placement(chain: bool) -> tuple:
-                            # The projector decisions above, replayed with or without the chain's verify rows priced:
-                            # (projector file, "gpu" / "cpu"). Mirrors the code above; any drift stands the chain down.
+                            # Mirrors the projector decisions above; any drift stands the chain down.
                             _was = _chain_gate["force"]
                             _chain_gate["force"] = chain
                             try:
@@ -42434,7 +42422,6 @@ class LlamaCppBackend:
                         _drafter_order = _probe_orders[-1]
 
                         def _chain_drafter_ctx(_n: int, _subset, _ctx_wo: int, chain: bool) -> int:
-                            # The context this subset keeps with the DFlash drafter, priced with or without the chain.
                             _was = _chain_gate["force"]
                             _chain_gate["force"] = chain
                             try:
@@ -42693,7 +42680,6 @@ class LlamaCppBackend:
                                     _chain_ctx_off = _chain_drafter_ctx(_n, _subset, _ctx_wo, False)
                                     _chain_ctx_on = _chain_drafter_ctx(_n, _subset, _ctx_wo, True)
                                     if len(_subset) != 1:
-                                        # A split launch never emits the chain: pricing it would only cut context.
                                         _chain_stand_down("split the model across GPUs")
                                     elif _chain_ctx_off <= 0 or _chain_ctx_on < _chain_ctx_off * (
                                         1 - _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT
@@ -43250,11 +43236,8 @@ class LlamaCppBackend:
                                     _SPEC_ON_DISK_SPILL_ENV,
                                 )
 
-                    # The chain is decided: priced from here on only if every check above agreed.
                     if _chain_gate["phase"] == "pre":
-                        # A user-picked DFlash skips Auto's drafter probe, the context check's only caller:
-                        # UNSLOTH_DFLASH_NGRAM_CHAIN=1 there takes the chain's context cost as asked, on a
-                        # single-GPU host (a split launch never emits the chain).
+                        # A user-picked DFlash skips the context check; =1 takes the chain's context cost as asked.
                         if _chain_gate["accept"] or (
                             _spec_canon_requested != "auto"
                             and len(_detected_gpus or ()) == 1

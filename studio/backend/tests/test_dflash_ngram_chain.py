@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ngram-mod chained before DFlash2 on resident single-GPU dense plans: on by default when Auto picks DFlash2 for
-Muse Glimmer 1.5 30B on a discrete CUDA card, UNSLOTH_DFLASH_NGRAM_CHAIN=0 turns it off, =1 opts other targets in.
-ROCm / Vulkan / Metal / unified and a user-chosen drafter or --spec-type keep DFlash2 alone."""
-
 from __future__ import annotations
 
 import struct
@@ -56,7 +52,6 @@ def _flags(
     )
     backend._architecture = arch
     backend._model_identifier = "org/muse-glimmer-1.5-30b-gguf"
-    # n_moe_layers reads the expert count and the layer count: 0 experts = dense
     backend._n_experts = 128 if moe else 0
     backend._n_layers = 52
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
@@ -125,7 +120,6 @@ def test_default_stays_off_on_unmeasured_backends(monkeypatch, tmp_path, backend
 
 
 def test_user_chosen_dflash_keeps_dflash_alone(monkeypatch, tmp_path):
-    # Choosing DFlash in the dropdown names the drafter: only Auto's pick takes the chain by default.
     _backend, flags = _flags(monkeypatch, tmp_path, speculative_type = "dflash")
     _assert_no_chain(flags)
 
@@ -147,7 +141,7 @@ def test_opt_in_chains_a_user_chosen_dflash(monkeypatch, tmp_path):
     monkeypatch.setenv(CHAIN_ENV, "1")
     backend, flags = _flags(monkeypatch, tmp_path, speculative_type = "dflash")
     assert _spec_type(flags) == "ngram-mod,draft-dflash"
-    assert _depth(flags) == _depth(off)  # the DFlash depth is unchanged by the chain
+    assert _depth(flags) == _depth(off)
     i = flags.index("--spec-ngram-mod-n-max")
     assert flags[i + 1] == "64"
     assert flags[flags.index("--spec-ngram-mod-n-min") + 1] == "48"
@@ -162,7 +156,7 @@ def test_opt_in_chains_a_user_chosen_dflash(monkeypatch, tmp_path):
         (True, False, False, "new", None),
         (False, True, False, "new", None),
         (False, False, True, "new", None),
-        (False, False, False, "legacy", None),  # legacy --draft-max is the DFlash depth: no chain
+        (False, False, False, "legacy", None),
         (False, False, False, None, None),
         (False, False, False, "new", ["--spec-type", "draft-dflash"]),
     ],
@@ -238,13 +232,10 @@ def test_chain_default(auto, arch, backend, gpus, expected):
 def test_a_launch_the_planner_cannot_check_keeps_dflash_alone(
     monkeypatch, tmp_path, env, backend_kind
 ):
-    """Through load_model with Auto: this fake host gives the planner no KV estimate, so it cannot check the chain's
-    context cost; the chain stands down and nothing of it is emitted or priced. The chain-on launch through the real
-    route is covered by test_dflash_ngram_chain_plan.py."""
+    """Auto on a host with no KV estimate: the planner cannot check the chain's context cost, so the chain stands down."""
     import _sidecar_fit_helpers as h  # noqa: PLC0415
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
-    # Auto takes the sidecar (the fake GPU cannot show a resident fit for the only-drafter default).
     monkeypatch.setenv(lc._AUTO_DFLASH_ENV, "1")
     if env is not None:
         monkeypatch.setenv(CHAIN_ENV, env)

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ngram-mod chain before DFlash2 is taken only when it leaves the plan without it alone: the same vision
-projector file and placement, and an Auto context cut within _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT. Otherwise the launch
-is the UNSLOTH_DFLASH_NGRAM_CHAIN=0 plan, byte for byte. Runs the launch-plan harness like the golden table."""
+"""Chain before DFlash2 stays only if the projector is unchanged and the Auto context cut is within limit, else off."""
 
 from __future__ import annotations
 
@@ -27,7 +25,6 @@ CHAIN = "ngram-mod,dflash:7+md"
 ALONE = "dflash:7+md"
 _TIGHT_CUT = 0.05  # below the 7.0% the chain costs on the cuda-linux 24 GB plan
 
-# Runs the harness with the chain's context-cut limit lowered, in the same process the harness plans in.
 _WRAPPER = """
 import runpy, sys
 sys.path.insert(0, {backend!r})
@@ -116,8 +113,6 @@ def _plan(plans, arm, group, profile):
 
 @pytest.mark.parametrize("profile", ["mmfloor", "mmfloor_off"])
 def test_projector_change_stands_the_chain_down(plans, profile):
-    # Pricing the chain's 64 verify rows would push the BF16 projector past its 8K fit on cuda-linux 24 GB
-    # (=1: CPU projector -> Q4_K_M on the GPU; =0: drafter dropped -> kept): keep the plan without the chain.
     argv, summ = _plan(plans, "default", "cuda-linux", profile)
     off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
     assert "ngram-mod," not in summ["spec"]
@@ -133,7 +128,7 @@ def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
     assert summ["mmproj"] == off_summ["mmproj"]
     assert ("--no-mmproj-offload" in argv) == ("--no-mmproj-offload" in off_argv)
     c, c_off = int(summ["c"]), int(off_summ["c"])
-    assert c_off * (1 - 0.08) <= c < c_off  # its verify rows are priced, within the limit
+    assert c_off * (1 - 0.08) <= c < c_off
 
 
 @pytest.mark.parametrize("profile", ["auto", "mmfloor_q8"])
@@ -144,7 +139,6 @@ def test_context_cut_past_the_limit_stands_the_chain_down(plans, profile):
     assert argv == off_argv and summ == off_summ
 
 
-# A user-picked DFlash skips Auto's drafter probe (the context check): =1 still chains it, priced.
 _PICKED_WRAPPER = """
 import sys
 sys.path.insert(0, {tests!r})
@@ -219,10 +213,9 @@ def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
     got = _picked_plans(tmp_path, "picked_dflash")
     assert got["unset"]["spec"] == ALONE
     assert got["on"]["spec"] == CHAIN
-    assert int(got["on"]["c"]) < int(got["unset"]["c"])  # its verify rows are priced
+    assert int(got["on"]["c"]) < int(got["unset"]["c"])
 
 
 def test_opt_in_leaves_a_multi_gpu_host_alone(tmp_path):
-    # The placement is chosen after the chain is priced, and a split launch never emits it: no rows, no chain.
     got = _picked_plans(tmp_path, "picked_dflash_2gpu")
     assert got["on"] == got["unset"] and got["on"]["spec"] == ALONE
