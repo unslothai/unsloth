@@ -979,7 +979,9 @@ export function GgufDownloadCard({
   const anyBudgetGb = (gpuGb ?? 0) > 0 || (systemRamGb ?? 0) > 0;
   const recommendedQuants = useMemo(() => {
     if (!variants || !showFitInfo || !anyBudgetGb) return new Set<string>();
-    return pickerOrderedGgufVariants(variants, defaultVariant, {
+    // Lookup tables are companions, not runnable quants.
+    const runnable = variants.filter((variant) => !variant.is_strata_ple);
+    return pickerOrderedGgufVariants(runnable, defaultVariant, {
       fitOf: (sizeBytes) => classifyGgufFit(sizeBytes, fitResources),
       anyBudget: anyBudgetGb,
       budgetKnown: true,
@@ -1324,7 +1326,7 @@ export function GgufDownloadCard({
                   </Tooltip>
                 )}
                 {selectedIsRecommended && (
-                  <span className="shrink-0 text-ui-9 font-sans font-medium text-primary">
+                  <span className="max-sm:hidden shrink-0 text-ui-9 font-sans font-medium text-primary">
                     recommended
                   </span>
                 )}

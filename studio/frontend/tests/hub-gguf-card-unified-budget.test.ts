@@ -336,6 +336,28 @@ test("downloaded and partial variants do not show the recommended label", () => 
   assert.ok(!partial.rowText.Q4_K_M.includes("recommended"));
 });
 
+test("Strata lookup tables are never recommended", () => {
+  const table = {
+    quant: "ple-Q8_0",
+    filename: "ple-Q8_0.gguf",
+    size_bytes: 2 * GiB,
+    is_strata_ple: true,
+  };
+  const tablesOnly = renderOnMac(7.5, {
+    variants: [table],
+    defaultVariant: table.quant,
+  });
+  assert.deepEqual(tablesOnly.rowRecommended, { "ple-Q8_0": false });
+  assert.ok(!tablesOnly.triggerText.includes("recommended"));
+
+  const mixed = renderOnMac(7.5, {
+    variants: [table, ...VARIANTS],
+    defaultVariant: table.quant,
+  });
+  assert.equal(mixed.rowRecommended["ple-Q8_0"], false);
+  assert.equal(mixed.rowRecommended.Q4_K_M, true);
+});
+
 test("an over-budget quant on a Mac points at the Metal budget, not the VRAM Budget", () => {
   const mac = renderOnMac(3);
   assert.equal(mac.recommendedFit, "marginal");
