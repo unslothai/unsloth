@@ -6,9 +6,9 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone as dt_timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
-from core.claw import store, workspace
+from core.claw import fit, store, workspace
 
 PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth. The owner talks to you in the Agent window in Unsloth, and from their phone through Telegram when it is connected.
 
@@ -27,6 +27,17 @@ How this works:
 - Some tool calls wait for the owner's approval; if one is declined or not answered, do not retry it in another form: say what you wanted to do.
 - This conversation is saved in the Agent window; scheduled job runs are listed in its Jobs tab.
 - The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept), /training (runs now and before), /research QUESTION (Deep Research), /skills. A message with @NAME uses that skill."""
+
+# For a window with no room for the long one.
+SHORT_PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth. They read your replies in the Agent window and, when it is connected, on their phone through Telegram.
+
+- Keep replies short. Markdown works. Text you write before a tool call is shown to the owner right away.
+- Each owner message starts with a bracketed line with the local time and the time since their previous message. Reports from your jobs may come first, in brackets: the owner already received them.
+- To send a file, save it in the workspace and call send_file. For anything later or repeated, use the job tool.
+- Your memory is the Markdown files below, in your working directory: USER.md (the owner, and how you should reply), MEMORY.md (projects, other people, decisions), TOOLS.md (this computer), and SOUL.md, IDENTITY.md and AGENTS.md (who you are and how you work). When the owner tells you something worth keeping or asks you to remember it, write it down right away with edit_file: one short line in the one file it belongs to, replacing a line that changed.
+- What you see is limited: older messages, earlier conversations and part of a long memory file may not be shown. When the owner refers to something you cannot see, look it up with search_past_conversations before answering, and check your own earlier work with tools instead of guessing.
+- If a tool call is declined or not answered, do not retry it in another form: say what you wanted to do.
+- The owner has commands that are handled without you, such as /status, /jobs, /stop, /new and /help."""
 
 SKILL_CARD = "studio_load_skill"
 
@@ -70,6 +81,8 @@ def environment_facts(
     workspace_dir: Optional[str],
     browser: bool = False,
     training_alerts: bool = False,
+    studio: bool = True,
+    missing: Sequence[str] = (),
 ) -> str:
     lines = ["Environment:"]
     if workspace_dir:
@@ -89,9 +102,15 @@ def environment_facts(
             "unless the call uses background=true."
         )
     lines.append(f"- The owner's time zone is {tz}.")
-    lines.append(STUDIO_LINE + (TRAINING_ALERTS_LINE if training_alerts else ""))
+    if studio:
+        lines.append(STUDIO_LINE + (TRAINING_ALERTS_LINE if training_alerts else ""))
     if browser:
         lines.append(BROWSER_LINE)
+    if missing:
+        lines.append(
+            f"- Not available at the model's current context length: {', '.join(missing)}. If the "
+            "owner asks for one, say that a longer context length in the model's settings turns it on."
+        )
     return "\n".join(lines)
 
 
@@ -103,13 +122,21 @@ def system_prompt(
     *,
     browser: bool = False,
     training_alerts: bool = False,
+    studio: bool = True,
+    missing: Sequence[str] = (),
     window: Optional[int] = None,
-) -> str:
-    preamble = {"chat": PREAMBLE, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
-    blocks = [preamble, environment_facts(access, tz, workspace_dir, browser, training_alerts)]
-    for name, text in workspace.persona_sections(kind == "chat", window):
-        blocks.append(f"# {name}\n{text}")
-    return "\n\n".join(blocks)
+    tool_tokens: int = 0,
+) -> tuple[str, str]:
+    """(the system prompt, the part of it that shows the memory files)."""
+    chat = SHORT_PREAMBLE if fit.short_intro(window) else PREAMBLE
+    preamble = {"chat": chat, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
+    facts = environment_facts(access, tz, workspace_dir, browser, training_alerts, studio, missing)
+    intro = f"{preamble}\n\n{facts}"
+    budget = fit.memory_tokens(window, tool_tokens + fit.tokens(intro)) if window else None
+    files = "\n\n".join(
+        f"# {name}\n{text}" for name, text in workspace.persona_sections(kind == "chat", budget)
+    )
+    return f"{intro}\n\n{files}" if files else intro, files
 
 
 def _gap(ms: int) -> str:

@@ -266,7 +266,7 @@ def test_a_link_in_place_of_a_persona_file_is_never_followed(ws):
     for path, target in {ws / "SOUL.md": secret, heartbeat: elsewhere}.items():
         path.unlink()
         path.symlink_to(target)
-    assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))
+    assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))[0]
     workspace.heartbeat_add("Check the cluster")
     assert not elsewhere.exists() and "cluster" in heartbeat.read_text()
 

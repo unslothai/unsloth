@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable, Optional
 from loggers import get_logger
 
 from core.claw import config as claw_config
-from core.claw import jobs, prompt, research, store, workspace
+from core.claw import fit, jobs, prompt, research, store, workspace
 from core.claw.approvals import ApprovalBroker, TurnInfo, claw_confirmation_rule, trusted_prefixes
 from core.claw.browser import CLAW_BROWSER_TOOLS, BrowserHosts
 from core.claw.channels.base import Channel, Inbound
@@ -26,7 +26,7 @@ from core.claw.lane import ChatLane
 from core.claw.live import RunMirror
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
-from core.claw.tools import ClawContext
+from core.claw.tools import ClawContext, own_tools
 from core.claw.watch import StudioWatcher
 
 logger = get_logger(__name__)
@@ -632,27 +632,28 @@ class ClawService:
     def system_prompt(
         self,
         kind: str,
-        workspace_dir: Optional[str],
+        context: ClawContext,
         tz: Optional[str] = None,
         window: Optional[int] = None,
-    ):
-        return prompt.system_prompt(
+    ) -> str:
+        """Also settles which tools ``context`` offers: a small window has no room for all of them."""
+        enabled = self.enabled_tools(kind, True, context)
+        context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
+        text, context.memory_shown = prompt.system_prompt(
             kind,
             "full" if self.full_access else "sandbox",
             tz or self.timezone,
-            workspace_dir,
-            browser = self.browser_offered(kind),
+            context.workspace,
+            browser = "browser_navigate" in enabled and "browser_navigate" not in context.left_out,
             training_alerts = bool((self.config.get("training") or {}).get("notify", True)),
+            studio = "studio" not in context.left_out,
+            missing = missing,
             window = window,
+            tool_tokens = tool_tokens,
         )
+        return text
 
-    def tool_fields(
-        self,
-        kind: str,
-        vision: bool,
-        nudge: bool = False,
-        context: Optional[ClawContext] = None,
-    ) -> dict:
+    def enabled_tools(self, kind: str, vision: bool, context: Optional[ClawContext]) -> list[str]:
         names = CHAT_TOOLS if kind == "chat" else JOB_TOOLS
         dropped = {
             *(() if vision else ("view_image",)),
@@ -663,13 +664,24 @@ class ClawService:
             enabled += list(CLAW_BROWSER_TOOLS)
         if self.skills_offered():
             enabled += ["read_skill", "create_skill"] if kind == "chat" else ["read_skill"]
+        if context is not None and context.knowledge:
+            enabled.append("search_knowledge_base")
+        return enabled
+
+    def tool_fields(
+        self,
+        kind: str,
+        vision: bool,
+        nudge: bool = False,
+        context: Optional[ClawContext] = None,
+    ) -> dict:
         images = self.image_model()
         knowledge = context.knowledge if context is not None else None
-        if knowledge:
-            enabled.append("search_knowledge_base")
+        left_out = context.left_out if context is not None else ()
+        enabled = self.enabled_tools(kind, vision, context)
         return {
             "enable_tools": True,
-            "enabled_tools": enabled,
+            "enabled_tools": [name for name in enabled if name not in left_out],
             "permission_mode": "full" if self.full_access else "off",
             "confirm_tool_calls": True,
             "run_tools_locally": True,

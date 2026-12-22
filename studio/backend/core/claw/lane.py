@@ -311,7 +311,7 @@ class ChatLane:
 
         claw = self.claw
         system = await asyncio.to_thread(
-            claw.system_prompt, "chat", context.workspace, None, state.get("context")
+            claw.system_prompt, "chat", context, None, state.get("context")
         )
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)

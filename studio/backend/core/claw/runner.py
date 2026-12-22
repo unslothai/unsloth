@@ -172,7 +172,7 @@ class JobRunner:
             system = await asyncio.to_thread(
                 claw.system_prompt,
                 "heartbeat" if kind == "heartbeat" else "job",
-                context.workspace,
+                context,
                 job["timezone"],
                 state.get("context"),
             )
@@ -363,7 +363,6 @@ class JobRunner:
                 "max_tool_calls_per_message": claw.lane.chat_tool_calls(),
                 "session_id": workspace.session_id(),
                 "context_overflow": "truncate_oldest",
-                "context_policy": "rolling",
                 **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,

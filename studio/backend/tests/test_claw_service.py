@@ -390,6 +390,9 @@ async def test_job_on_finding_policy_and_repeats(claw):
     call, nudge = script.calls
     assert call["kind"] == "job" and "GOAL:\nsearch" in call["messages"][-1]["content"]
     assert "job" not in call["tools"]["enabled_tools"]
+    # "rolling" keeps every result of the run and cuts each new one to the room that is left.
+    assert call["extra"]["context_overflow"] == "truncate_oldest"
+    assert call["extra"].get("context_policy") != "rolling"
     assert "You did not call job_done" in nudge["messages"][-1]["content"]
 
     script.reply = _reports("", "up to 2e6", notify = False)
