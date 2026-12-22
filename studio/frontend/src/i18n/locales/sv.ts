@@ -1216,8 +1216,6 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
-      returnToChat: "Tillbaka till chatten",
-      returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",
@@ -1514,6 +1512,7 @@ export const sv = {
       custom: "Egen app",
       add: "Lägg till",
       manageApps: "Hantera anslutna appar",
+      moreAppsOn: "Fler aktiverade appar ({count})",
       connect: "Anslut",
       signIn: "Logga in",
       signOut: "Logga ut",

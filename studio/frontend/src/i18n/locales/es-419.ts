@@ -1270,8 +1270,6 @@ export const es419 = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -1570,6 +1568,7 @@ export const es419 = {
       custom: "App personalizada",
       add: "Agregar",
       manageApps: "Administrar apps conectadas",
+      moreAppsOn: "Más apps activadas ({count})",
       connect: "Conectar",
       signIn: "Iniciar sesión",
       signOut: "Cerrar sesión",

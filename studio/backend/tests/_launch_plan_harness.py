@@ -809,17 +809,29 @@ V = {{"index": "0", "name": name, "memory.total": total, "memory.free": free, "m
 UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "memory.reserved": " MiB",
         "utilization.gpu": " %", "utilization.memory": " %", "clocks.max.sm": " MHz", "clocks.sm": " MHz",
         "power.draw": " W", "power.limit": " W"}}
+# FAKE_GPU2 = name|total|free: a second CUDA card, otherwise like the first.
+ROWS2 = []
+if os.environ.get("FAKE_GPU2"):
+    n2, t2, f2 = os.environ["FAKE_GPU2"].split("|")[:3]
+    V["count"] = 2
+    ROWS2.append({{**V, "index": "1", "name": n2, "gpu_name": n2, "memory.total": int(t2), "memory.free": int(f2),
+                  "memory.used": int(t2) - int(f2), "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
+                  "pci.bus_id": "00000000:02:00.0"}})
 q = next((x for x in args if x.startswith("--query-gpu=")), None)
 if q:
     fields = q.split("=", 1)[1].split(",")
     if not noheader:
         print(", ".join(fields))
     print(", ".join(str(V.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
+    for i, row in enumerate(ROWS2, 1):
+        print(", ".join(str(row.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
 elif any(x.startswith(("--query-compute-apps", "--query-accounted-apps")) for x in args):
     if not noheader:
         print(next(x for x in args if x.startswith("--query-")).split("=", 1)[1])
 elif "-L" in args or "--list-gpus" in args:
     print("GPU 0: %s (UUID: %s)" % (name, V["uuid"]))
+    for row in ROWS2:
+        print("GPU 1: %s (UUID: %s)" % (row["name"], row["uuid"]))
 elif args and args[0] not in ("-q", "--query"):
     sys.exit(0)
 else:

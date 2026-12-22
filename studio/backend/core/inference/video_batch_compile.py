@@ -408,6 +408,7 @@ def _make_idle_compile() -> Any:
             self.sizes = _sizes()
             self.size_logger = logger
             self.idle = True
+            self._settled = False
             self._idle_grace_s = idle_seconds()
             # Non-empty so kick() starts the thread; each size replaces it.
             self.samples = list(calls)
@@ -431,6 +432,12 @@ def _make_idle_compile() -> Any:
                 finally:
                     self._parked = False
 
+        def compiling(self) -> bool:
+            # The base state reads "done" before the owner has this size's result (and between two sizes): a render
+            # would miss the job and a second one could start beside it.
+            thread = self._thread
+            return thread is not None and thread.is_alive() and not self._settled
+
         def yields(self) -> bool:
             # Every compiled LTX-2.5 block calls yield_point first: a render stops it between blocks without a freeze.
             from .diffusion_bg_compile import yield_enabled
@@ -445,6 +452,7 @@ def _make_idle_compile() -> Any:
                 # The owner keeps the recorded calls a retry needs; this job's input clones go with it.
                 self.calls = []
                 self.samples = []
+                self._settled = True
                 if not self._closed.is_set():
                     # The next recorded shape (or this one's retry) waits for the idle grace on its own job.
                     try:

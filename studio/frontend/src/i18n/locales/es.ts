@@ -1167,8 +1167,6 @@ export const es = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -1464,6 +1462,7 @@ export const es = {
       custom: "Aplicación personalizada",
       add: "Añadir",
       manageApps: "Gestionar aplicaciones conectadas",
+      moreAppsOn: "Más aplicaciones activadas ({count})",
       connect: "Conectar",
       signIn: "Iniciar sesión",
       signOut: "Cerrar sesión",

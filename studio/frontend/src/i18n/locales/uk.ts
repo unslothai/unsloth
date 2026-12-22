@@ -1270,8 +1270,6 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
-      returnToChat: "Повернутися до чату",
-      returnToChats: "Повернутися до чатів ({count})",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
       chatUnread: "Непрочитане",
@@ -1570,6 +1568,7 @@ export const uk = {
       custom: "Власний застосунок",
       add: "Додати",
       manageApps: "Керувати підключеними застосунками",
+      moreAppsOn: "Інші увімкнені застосунки ({count})",
       connect: "Підключити",
       signIn: "Увійти",
       signOut: "Вийти",

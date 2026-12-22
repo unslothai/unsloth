@@ -1211,8 +1211,6 @@ export const th = {
     },
     navigation: {
       newChat: "แชทใหม่",
-      returnToChat: "กลับไปที่แชท",
-      returnToChats: "กลับไปที่แชท {count} รายการ",
       chatGenerating: "กำลังสร้าง",
       chatAwaitingApproval: "กำลังรอการอนุมัติ",
       chatUnread: "ยังไม่ได้อ่าน",
@@ -1509,6 +1507,7 @@ export const th = {
       custom: "แอปแบบกำหนดเอง",
       add: "เพิ่ม",
       manageApps: "จัดการแอปที่เชื่อมต่อ",
+      moreAppsOn: "แอปอื่นที่เปิดอยู่ ({count})",
       connect: "เชื่อมต่อ",
       signIn: "เข้าสู่ระบบ",
       signOut: "ออกจากระบบ",

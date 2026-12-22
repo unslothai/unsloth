@@ -1275,8 +1275,6 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
-      returnToChat: "Terug naar chat",
-      returnToChats: "Terug naar {count} chats",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatUnread: "Ongelezen",
@@ -1576,6 +1574,7 @@ export const nl = {
       custom: "Eigen app",
       add: "Toevoegen",
       manageApps: "Gekoppelde apps beheren",
+      moreAppsOn: "Meer ingeschakelde apps ({count})",
       connect: "Verbinden",
       signIn: "Aanmelden",
       signOut: "Afmelden",
