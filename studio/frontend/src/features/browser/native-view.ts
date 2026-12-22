@@ -121,13 +121,16 @@ function keepReachedPage(tabId: string): void {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
   const shown = pages.get(tabId);
-  if (!tab || !shown?.url || currentEntry(tab).kind !== "web" || shown.url === currentEntryUrl(tab)) return;
+  if (!tab || !shown?.url || currentEntry(tab).kind !== "web") return;
   const failed = failedLoads.has(tabId) ? resume.get(tabId)?.url : undefined;
   const temporary = temporaryPages.get(tabId);
-  store.navigate(tabId, { url: shown.url, temporary }, { replace: failed === currentEntryUrl(tab) });
-  store.updateTab(tabId, { title: shown.title, favicon: shown.favicon, loading: false });
+  const entryUrl = currentEntryUrl(tab);
+  if (shown.url !== entryUrl) {
+    store.navigate(tabId, { url: shown.url, temporary }, { replace: failed === entryUrl });
+    store.updateTab(tabId, { title: shown.title, favicon: shown.favicon, loading: false });
+  }
   if (!failed) return;
-  store.navigate(tabId, { url: failed, temporary }, { replace: false });
+  if (failed !== shown.url) store.navigate(tabId, { url: failed, temporary }, { replace: false });
   store.updateTab(tabId, { loading: false, nativeError: tab.nativeError });
 }
 

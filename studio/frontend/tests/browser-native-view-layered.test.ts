@@ -116,7 +116,7 @@ const calls: Call[] = [];
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 register("./helpers/native-view-resolver.mjs", import.meta.url);
-const { currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { currentEntry, setNativeWebHistory, useBrowserStore } = await import("../src/features/browser/store.ts");
 const { keepInBackground, nativeAction, releaseBackground, returnToNativePage, startNativeViews } = await import(
   "../src/features/browser/native-view.ts"
 );
@@ -523,19 +523,29 @@ test("Back from a dead link returns to the page it was on, still open", () =>
     assert.equal(sent(from, "browser_view_action").length, 1);
   }));
 
-for (const [how, dead] of [["a link", "https://dead.example/"], ["the address bar", "https://typed.example/"]]) {
-  test(`a dead address from ${how} keeps its error, and the page before it, once the panel closes`, async () => {
+for (const [reached, dead, history] of [
+  ["/on", "/dead", ["/on", "/dead"]],
+  ["/typed", "/dead", ["/typed", "/dead"]],
+  ["/on", "/typed", ["/on", "/typed"]],
+  ["/typed", "/typed", ["/typed"]],
+  ["/on", "/on", ["/typed", "/on"]],
+] as const) {
+  test(`${dead} failing on ${reached} keeps its error and the page before it once the panel closes`, async () => {
+    const site = "https://typed.example";
     let id = "";
-    await withTypedPage("https://typed.example/", async (tabId) => {
+    setNativeWebHistory(true);
+    await withTypedPage(`${site}/typed`, async (tabId) => {
       id = tabId;
-      emit({ kind: "load", tabId, url: "https://reached.example/", loading: false });
-      emit({ kind: "failed", tabId, url: dead, error: "not found" });
+      emit({ kind: "load", tabId, url: site + reached, loading: false });
+      emit({ kind: "failed", tabId, url: site + dead, error: "not found" });
     });
     const tab = tabOf(id);
-    const urls = tab?.history.map((entry) => (entry.kind === "web" ? entry.url : entry.kind));
-    assert.deepEqual(urls?.slice(-2), ["https://reached.example/", dead]);
-    assert.equal(tab?.index, (urls?.length ?? 0) - 1);
+    const paths = tab?.history.map((entry) => (entry.kind === "web" ? new URL(entry.url).pathname : ""));
+    assert.deepEqual(paths?.slice(-history.length), history);
+    assert.equal(paths?.lastIndexOf(dead), tab?.index);
+    assert.equal(paths?.filter((path) => path === dead).length, 1);
     assert.equal(tab?.nativeError, "not found");
+    setNativeWebHistory(false);
   });
 }
 
