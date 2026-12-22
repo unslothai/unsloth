@@ -1361,6 +1361,7 @@ export const nl = {
       newChat: "Nieuwe chat",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
+      chatRecording: "Opname in deze chat",
       chatUnread: "Ongelezen",
       compare: "Vergelijken",
       search: "Zoeken",
@@ -2597,6 +2598,11 @@ export const nl = {
         audioUploadVideoUnsupported: "Kies een audio-opname, geen video.",
         audioUploadNoSpeech:
           "Het model heeft geen spraak gehoord in die opname.",
+        noSpeech:
+          "Er is geen spraak gehoord. Controleer of de juiste microfoon is geselecteerd.",
+        micDisconnected: "De microfoon is losgekoppeld. De opname is gestopt.",
+        pausedAway:
+          "Opname gepauzeerd. Die gaat verder als je teruggaat naar de chat.",
         audioUploadFailed: "Kan de opname niet transcriberen.",
         audioUploadCancel: "Transcriptie annuleren",
         audioUploadTranscribing: "Audio transcriberen…",
@@ -8239,6 +8245,7 @@ export const nl = {
     dictate: "Dicteren",
     stopDictation: "Dicteren stoppen",
     cancelTranscription: "Transcriptie annuleren",
+    discardRecording: "Opname verwijderen",
     stopGenerating: "Genereren stoppen",
     stopPromptQueue: "Promptwachtrij stoppen",
     stopQueue: "Wachtrij stoppen {current}/{total}",

@@ -187,6 +187,7 @@ import {
   insertAtCaret,
   pasteAsMarkdown,
   richPasteMarkdown,
+  activeStudioDictation,
   currentDictationEntryMode,
   isStudioDictationAvailable,
   micRecordsForModel,
@@ -466,6 +467,16 @@ import {
   dictationSendBlocked,
   shouldSubmitDictation,
 } from "@/features/chat/utils/dictation-send";
+import {
+  NEW_CHAT_KEY,
+  appendTranscript,
+  bindDictation,
+  dictationFor,
+  leaveDictation,
+  returnToDictation,
+  setDictationComposer,
+} from "@/features/chat/utils/composer-dictation";
+import { registerStopReadingButton } from "@/features/chat/voice/active-speech";
 import {
   micSendsAudioToModel,
   pickAudioForModel,
@@ -4754,15 +4765,17 @@ const Composer: FC<{
     }
     pendingDraftRef.current = null;
   }, [draftScope]);
+  const draftThreadIdRef = useRef(draftThreadId);
   const draftScopeRef = useRef(draftScope);
   const pasteDraftKeyRef = useRef(pasteDraftKey);
   const shareDraftRef = useRef(shareDraft);
   useEffect(() => {
     draftKeyRef.current = draftKey;
+    draftThreadIdRef.current = draftThreadId;
     draftScopeRef.current = draftScope;
     pasteDraftKeyRef.current = pasteDraftKey;
     shareDraftRef.current = shareDraft;
-  }, [draftKey, draftScope, pasteDraftKey, shareDraft]);
+  }, [draftKey, draftThreadId, draftScope, pasteDraftKey, shareDraft]);
   // Call wherever the composer is emptied because its text left as a message.
   const armJustSent = useCallback((...texts: string[]) => {
     justSentRef.current = armSentTextGuard(
@@ -6027,10 +6040,18 @@ const Composer: FC<{
     }
     try {
       aui.composer().startDictation();
+      const session = activeStudioDictation();
+      if (session) {
+        bindDictation(
+          composerIdentity,
+          session,
+          threadListItemRemoteId ?? NEW_CHAT_KEY,
+        );
+      }
     } catch {
       notifyStudioDictationUnavailable();
     }
-  }, [aui, audioUpload, dictationEntryDisabled]);
+  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
   useEffect(
     () =>
       setMicAudioClipTarget({
@@ -6043,9 +6064,54 @@ const Composer: FC<{
               attachment.file ? [attachment.file] : [],
             ),
       }),
-    // Per chat: the old chat's unregister discards its unfinished clip.
     [aui, composerIdentity],
   );
+  useEffect(
+    () =>
+      setDictationComposer({
+        id: composerIdentity,
+        draftKey: () => draftKeyRef.current,
+        append: (transcript) => {
+          const composer = aui.composer();
+          composer.setText(
+            appendTranscript(composer.getState().text, transcript),
+          );
+        },
+      }),
+    [aui, composerIdentity],
+  );
+  useEffect(() => {
+    if (!chatActive) return;
+    returnToDictation(
+      composerIdentity,
+      draftThreadIdRef.current === NEW_CHAT_DRAFT_ID,
+    );
+    return () => {
+      const session = dictationFor(composerIdentity);
+      const phase = session?.progress?.get().phase;
+      const draftKeyLeft = draftKeyRef.current;
+      if (!session || phase === "ended") return;
+      const temporary =
+        draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
+        isThreadIncognito(composerIdentity);
+      if (
+        !draftKeyLeft ||
+        (temporary && composerIdentityRef.current !== composerIdentity)
+      ) {
+        session.cancel();
+        return;
+      }
+      if (!temporary) {
+        leaveDictation(session, {
+          composerId: composerIdentity,
+          draftKey: draftKeyLeft,
+        });
+      }
+      if (phase !== "recording") return;
+      session.pause?.();
+      toast.info(translate("settings.voice.dictation.pausedAway"));
+    };
+  }, [chatActive, composerIdentity]);
   const sendAfterDictation = useCallback(() => {
     sendAfterDictationRef.current = true;
     dictationComposerRef.current = composerIdentity;
@@ -6738,11 +6804,13 @@ const Composer: FC<{
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {toolsMenu}
+          {!isDictating ? toolsMenu : null}
           {!isDictating ? pills : null}
         </div>
         {isDictating ? (
           <ChatDictationBar
+            session={dictationFor(composerIdentity)}
+            chatActive={chatActive}
             onSend={sendAfterDictation}
             // Every state handleSubmit would reject after transcription; text comes from the transcript.
             sendDisabled={dictationBlocked}
@@ -9507,6 +9575,42 @@ const useThreadResearchActive = (): boolean => {
   });
 };
 
+const MessageStopReading: FC = () => {
+  const t = useT();
+  const active = useChatActive();
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!active || !ref.current) return;
+    let unregister: (() => void) | null = registerStopReadingButton();
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.at(-1)?.isIntersecting === true;
+      if (visible) {
+        unregister ??= registerStopReadingButton();
+      } else {
+        unregister?.();
+        unregister = null;
+      }
+    });
+    observer.observe(ref.current);
+    return () => {
+      observer.disconnect();
+      unregister?.();
+    };
+  }, [active]);
+  return (
+    <ActionBarPrimitive.StopSpeaking asChild={true}>
+      <TooltipIconButton
+        ref={ref}
+        tooltip={t("messageActions.stopReading")}
+        aria-label={t("messageActions.stopReading")}
+        className="text-destructive"
+      >
+        <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
+      </TooltipIconButton>
+    </ActionBarPrimitive.StopSpeaking>
+  );
+};
+
 function useDeleteMessage() {
   const aui = useAui();
   const messageId = useAuiState(({ message }) => message.id);
@@ -9864,15 +9968,7 @@ const AssistantActionBar: FC = () => {
         )}
         {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
         <MessagePrimitive.If speaking={true}>
-          <ActionBarPrimitive.StopSpeaking asChild={true}>
-            <TooltipIconButton
-              tooltip={t("messageActions.stopReading")}
-              aria-label={t("messageActions.stopReading")}
-              className="text-destructive"
-            >
-              <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.StopSpeaking>
+          <MessageStopReading />
         </MessagePrimitive.If>
         <ForkCountBadge />
         <ForkMessageButton />

@@ -1349,6 +1349,7 @@ export const vi = {
       newChat: "Cuộc trò chuyện mới",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
+      chatRecording: "Đang ghi âm trong cuộc trò chuyện này",
       chatUnread: "Chưa đọc",
       compare: "So sánh",
       search: "Tìm kiếm",
@@ -2582,6 +2583,11 @@ export const vi = {
         audioUploadVideoUnsupported: "Chọn một bản ghi âm, không phải video.",
         audioUploadNoSpeech:
           "Mô hình không nghe thấy giọng nói nào trong bản ghi âm đó.",
+        noSpeech:
+          "Không nghe thấy giọng nói. Hãy kiểm tra xem đã chọn đúng micrô chưa.",
+        micDisconnected: "Micrô đã bị ngắt kết nối. Đã dừng ghi âm.",
+        pausedAway:
+          "Đã tạm dừng ghi âm. Sẽ tiếp tục khi bạn quay lại cuộc trò chuyện.",
         audioUploadFailed: "Không thể chép lời bản ghi âm.",
         audioUploadCancel: "Hủy chép lời",
         audioUploadTranscribing: "Đang chép lời âm thanh…",
@@ -8179,6 +8185,7 @@ export const vi = {
     dictate: "Đọc chính tả",
     stopDictation: "Dừng đọc chính tả",
     cancelTranscription: "Hủy chép lời",
+    discardRecording: "Hủy bản ghi",
     stopGenerating: "Dừng tạo",
     stopPromptQueue: "Dừng hàng đợi lời nhắc",
     stopQueue: "Dừng hàng đợi {current}/{total}",

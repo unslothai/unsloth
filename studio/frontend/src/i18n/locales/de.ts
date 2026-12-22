@@ -1254,6 +1254,7 @@ export const de = {
       newChat: "Neuer Chat",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
+      chatRecording: "Aufnahme in diesem Chat",
       chatUnread: "Ungelesen",
       compare: "Vergleichen",
       search: "Suchen",
@@ -2419,6 +2420,12 @@ export const de = {
         audioUploadVideoUnsupported:
           "Wählen Sie eine Audioaufnahme und kein Video aus.",
         audioUploadNoSpeech: "Das Modell hat in dieser Aufnahme keine Sprache erkannt.",
+        noSpeech:
+          "Es wurde keine Sprache erkannt. Prüfen Sie, ob das richtige Mikrofon ausgewählt ist.",
+        micDisconnected:
+          "Das Mikrofon wurde getrennt. Die Aufnahme wurde beendet.",
+        pausedAway:
+          "Aufnahme pausiert. Sie wird fortgesetzt, wenn Sie zum Chat zurückkehren.",
         audioUploadFailed: "Die Aufnahme konnte nicht transkribiert werden.",
         audioUploadCancel: "Transkription abbrechen",
         audioUploadTranscribing: "Audio wird transkribiert…",
@@ -7857,6 +7864,7 @@ export const de = {
     dictate: "Diktieren",
     stopDictation: "Diktat beenden",
     cancelTranscription: "Transkription abbrechen",
+    discardRecording: "Aufnahme verwerfen",
     stopGenerating: "Generierung stoppen",
     stopPromptQueue: "Warteschlange stoppen",
     stopQueue: "Warteschlange stoppen {current}/{total}",

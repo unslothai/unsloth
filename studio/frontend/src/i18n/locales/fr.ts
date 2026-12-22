@@ -1254,6 +1254,7 @@ export const fr = {
       newChat: "Nouvelle discussion",
       chatGenerating: "Génération en cours",
       chatAwaitingApproval: "En attente d’approbation",
+      chatRecording: "Enregistrement dans cette discussion",
       chatUnread: "Non lu",
       compare: "Comparer",
       search: "Rechercher",
@@ -2420,6 +2421,12 @@ export const fr = {
         audioUploadVideoUnsupported:
           "Choisissez un enregistrement audio, pas une vidéo.",
         audioUploadNoSpeech: "Le modèle n'a détecté aucune parole dans cet enregistrement.",
+        noSpeech:
+          "Aucune parole n’a été détectée. Vérifiez que le bon microphone est sélectionné.",
+        micDisconnected:
+          "Le microphone a été déconnecté. L’enregistrement s’est arrêté.",
+        pausedAway:
+          "Enregistrement en pause. Il reprend quand vous revenez dans la discussion.",
         audioUploadFailed: "Impossible de transcrire l'enregistrement.",
         audioUploadCancel: "Annuler la transcription",
         audioUploadTranscribing: "Transcription audio en cours…",
@@ -7868,6 +7875,7 @@ export const fr = {
     dictate: "Dicter",
     stopDictation: "Arrêter la dictée",
     cancelTranscription: "Annuler la transcription",
+    discardRecording: "Supprimer l’enregistrement",
     stopGenerating: "Arrêter la génération",
     stopPromptQueue: "Arrêter la file d'attente des messages",
     stopQueue: "Arrêter la file {current}/{total}",

@@ -1253,6 +1253,7 @@ export const en = {
       newChat: "New chat",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",
+      chatRecording: "Recording in this chat",
       chatUnread: "Unread",
       compare: "Compare",
       search: "Search",
@@ -2417,6 +2418,11 @@ export const en = {
         audioUploadVideoUnsupported:
           "Choose an audio recording, not a video.",
         audioUploadNoSpeech: "The model heard no speech in that recording.",
+        noSpeech:
+          "No speech was heard. Check that the right microphone is selected.",
+        micDisconnected: "The microphone was disconnected. Recording stopped.",
+        pausedAway:
+          "Recording paused. It continues when you go back to the chat.",
         audioUploadFailed: "The recording could not be transcribed.",
         audioUploadCancel: "Cancel transcription",
         audioUploadTranscribing: "Transcribing audio…",
@@ -7841,6 +7847,7 @@ export const en = {
     dictate: "Dictate",
     stopDictation: "Stop dictation",
     cancelTranscription: "Cancel transcription",
+    discardRecording: "Discard recording",
     stopGenerating: "Stop generating",
     stopPromptQueue: "Stop prompt queue",
     stopQueue: "Stop queue {current}/{total}",

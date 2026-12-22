@@ -1252,6 +1252,7 @@ export const hi = {
       newChat: "नई चैट",
       chatGenerating: "जनरेट हो रहा है",
       chatAwaitingApproval: "अनुमति की प्रतीक्षा में",
+      chatRecording: "इस चैट में रिकॉर्डिंग हो रही है",
       chatUnread: "अपठित",
       compare: "तुलना करें",
       search: "खोजें",
@@ -2413,6 +2414,11 @@ export const hi = {
         audioUploadVideoUnsupported:
           "वीडियो के बजाय कोई ऑडियो रिकॉर्डिंग चुनें।",
         audioUploadNoSpeech: "मॉडल को उस रिकॉर्डिंग में कोई आवाज़ सुनाई नहीं दी।",
+        noSpeech:
+          "कोई आवाज़ नहीं सुनाई दी। जांचें कि सही माइक्रोफ़ोन चुना गया है।",
+        micDisconnected: "माइक्रोफ़ोन डिस्कनेक्ट हो गया। रिकॉर्डिंग रुक गई।",
+        pausedAway:
+          "रिकॉर्डिंग रुकी हुई है। चैट में वापस जाने पर यह जारी रहेगी।",
         audioUploadFailed: "रिकॉर्डिंग को टेक्स्ट में नहीं बदला जा सका।",
         audioUploadCancel: "ट्रांसक्रिप्शन रद्द करें",
         audioUploadTranscribing: "ऑडियो को टेक्स्ट में बदला जा रहा है…",
@@ -7788,6 +7794,7 @@ export const hi = {
     dictate: "बोलकर लिखें",
     stopDictation: "बोलकर लिखना बंद करें",
     cancelTranscription: "ट्रांसक्रिप्शन रद्द करें",
+    discardRecording: "रिकॉर्डिंग हटाएं",
     stopGenerating: "जनरेशन रोकें",
     stopPromptQueue: "संदेश कतार रोकें",
     stopQueue: "कतार रोकें {current}/{total}",

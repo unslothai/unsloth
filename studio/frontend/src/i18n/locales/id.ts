@@ -1350,6 +1350,7 @@ export const id = {
       newChat: "Chat baru",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
+      chatRecording: "Merekam di obrolan ini",
       chatUnread: "Belum dibaca",
       compare: "Bandingkan",
       search: "Cari",
@@ -2577,6 +2578,10 @@ export const id = {
         audioUploadVideoUnsupported: "Pilih rekaman audio, bukan video.",
         audioUploadNoSpeech:
           "Model tidak mendengar ucapan apa pun di rekaman tersebut.",
+        noSpeech:
+          "Tidak ada ucapan yang terdengar. Pastikan mikrofon yang benar sudah dipilih.",
+        micDisconnected: "Mikrofon terputus. Perekaman dihentikan.",
+        pausedAway: "Perekaman dijeda. Berlanjut saat Anda kembali ke obrolan.",
         audioUploadFailed: "Rekaman tidak dapat ditranskripsikan.",
         audioUploadCancel: "Batalkan transkripsi",
         audioUploadTranscribing: "Mentranskripsikan audio…",
@@ -8183,6 +8188,7 @@ export const id = {
     dictate: "Dikte",
     stopDictation: "Hentikan dikte",
     cancelTranscription: "Batalkan transkripsi",
+    discardRecording: "Buang rekaman",
     stopGenerating: "Hentikan pembuatan",
     stopPromptQueue: "Hentikan antrean prompt",
     stopQueue: "Hentikan antrean {current}/{total}",

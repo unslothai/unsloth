@@ -1356,6 +1356,7 @@ export const uk = {
       newChat: "Новий чат",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
+      chatRecording: "Триває запис у цьому чаті",
       chatUnread: "Непрочитане",
       compare: "Порівняти",
       search: "Пошук",
@@ -2587,6 +2588,11 @@ export const uk = {
         audioUploadTooLarge: "Виберіть запис, менший за {size}.",
         audioUploadVideoUnsupported: "Виберіть аудіозапис, а не відео.",
         audioUploadNoSpeech: "Модель не розпізнала мовлення в цьому записі.",
+        noSpeech:
+          "Мовлення не виявлено. Перевірте, чи вибрано правильний мікрофон.",
+        micDisconnected: "Мікрофон від’єднано. Запис зупинено.",
+        pausedAway:
+          "Запис призупинено. Він продовжиться, коли ви повернетеся до чату.",
         audioUploadFailed: "Не вдалося транскрибувати запис.",
         audioUploadCancel: "Скасувати транскрибування",
         audioUploadTranscribing: "Транскрибування аудіо…",
@@ -8225,6 +8231,7 @@ export const uk = {
     dictate: "Диктувати",
     stopDictation: "Зупинити диктування",
     cancelTranscription: "Скасувати транскрибування",
+    discardRecording: "Відхилити запис",
     stopGenerating: "Зупинити генерування",
     stopPromptQueue: "Зупинити чергу запитів",
     stopQueue: "Зупинити чергу {current}/{total}",
