@@ -47,7 +47,6 @@ export const INTERACTION_EVENTS = ["keydown", "input"] as const;
 
 export const GLASS_MOVING_ATTR = "data-glass-moving";
 export const GLASS_SETTLING_ATTR = "data-glass-settling";
-/** Set by static-glass.ts on glass painted from a still copy of its backdrop. */
 export const STATIC_GLASS_ATTR = "data-glass-static";
 /** How long transitions stay off after the blur returns: a few frames, so its style is resolved without one. */
 export const SETTLING_MS = 100;
@@ -138,8 +137,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     for (const name of PAGE_CLASSES) for (const el of doc.getElementsByClassName(name)) page.push(el);
     return page;
   };
-  // Painted from its still copy the sidebar has no blur to pause; the flag would only change its fill, and
-  // Chromium would rasterise the copy's blur again on every hold and release.
+  // A still copy has no blur to pause; flagging it would re-rasterise that blur on every hold and release.
   const isStill = (el: Element) =>
     el.hasAttribute(STATIC_GLASS_ATTR) || el.closest(PAGE_FRAME)?.hasAttribute(STATIC_GLASS_ATTR) === true;
   let standingUntil = Number.NEGATIVE_INFINITY;

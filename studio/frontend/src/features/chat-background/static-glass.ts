@@ -23,7 +23,6 @@ const MASK_PROPS = ["image", "size", "position", "repeat", "origin", "clip", "co
 const POLL_MS = 300;
 /** A layout must hold this long before the copy replaces the live blur. */
 export const STABLE_MS = 400;
-// A modal opening or closing marks the wallpaper with these; none changes how it looks.
 const UNPAINTED_ATTRS = new Set(["aria-hidden", "data-aria-hidden", "data-modal-lock-region", "inert"]);
 const OFF_KEY = "unsloth_static_glass";
 
@@ -191,8 +190,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     resumeStandingGlass();
   };
 
-  // glass-motion.ts holds the blur off while things move, often for longer than STABLE_MS at a time. The
-  // backdrop is no less still for that, so the copy is built then too, from the blur last seen.
+  // glass-motion.ts holds the blur off while things move; the backdrop is still, so the copy uses the last blur seen.
   const liveFilter = (t: Target): string => {
     const style = glassStyle(t);
     const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");

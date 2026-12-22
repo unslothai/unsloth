@@ -71,7 +71,6 @@ test("the composer dock writes the box variables on the viewport and the cover t
   assert.doesNotMatch(thread, /root\.style\.(setProperty|removeProperty)\(name/);
 });
 
-// Plain glass with software compositing: a cover in the page colour stands in for the mask.
 const coverAt = css.indexOf("html[data-glass-plain][data-glass-motion]:not(");
 const coverRule = css.slice(coverAt, css.indexOf("\n}\n", coverAt));
 
@@ -128,7 +127,6 @@ test("the cover paints exactly what the mask hides: header, composer box with ro
     "0 100%",
   ]);
   const image = decl("background-image");
-  // The mask's own stops, in the page colour instead of transparent.
   assert.match(image, /^linear-gradient\(to bottom, var\(--background\) var\(--thread-header-offset, -1\.5rem\), transparent\)/);
   assert.match(decl("--cover-header"), /^calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)$/);
   assert.match(image, /radial-gradient\(circle at 100% 100%, var\(--background\) var\(--cover-radius\), transparent calc\(var\(--cover-radius\) \+ 1px\)\)/);

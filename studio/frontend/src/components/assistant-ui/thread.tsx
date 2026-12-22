@@ -2835,7 +2835,6 @@ const childWithSlot = (
   return null;
 };
 
-/** Stands in for the viewport's mask on plain glass (index.css). Looks that keep the mask never mount it. */
 const ThreadGlassCover: FC = () => {
   const needed = useThreadGlassCover();
   const ref = useRef<HTMLDivElement | null>(null);
@@ -2923,7 +2922,6 @@ const ThreadComposerDock: FC<{
     const inner = dockInnerRef.current;
     const viewport = childWithClass(dock?.parentElement, "aui-thread-viewport");
     if (!dock || !inner || !viewport) return;
-    // Looked up each time: a change of look mounts or removes the cover.
     const measured = () => {
       const cover = childWithClass(dock.parentElement, "thread-glass-cover");
       return cover ? [viewport, cover] : [viewport];

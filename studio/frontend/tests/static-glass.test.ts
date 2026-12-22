@@ -460,7 +460,6 @@ test("the frame's ::before drops only its blur while the copy is mounted", () =>
 test("the copy is built while glass-motion.ts holds the live blur off, from the blur last seen", () => {
   const w = world();
   const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
-  // A burst of keys or scrolling: held again before the live blur has been back for STABLE_MS.
   w.host.attrs.set("data-glass-moving", "");
   w.host.computed.backdropFilter = "none";
   advance(glass.STABLE_MS + 400);

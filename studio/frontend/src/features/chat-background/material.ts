@@ -167,7 +167,6 @@ export function useAppliedMaterial(): WindowMaterial {
   return useMaterialStore((s) => (s.here ? s.material : "solid"));
 }
 
-/** Whether index.css may swap the thread's mask for .thread-glass-cover: blurred glass without a GPU. */
 export function useThreadGlassCover(): boolean {
   const material = useAppliedMaterial();
   return material !== "solid" && material !== "transparent" && material !== "macos" && softwareCompositing();

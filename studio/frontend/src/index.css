@@ -7780,11 +7780,7 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
     right bottom;
 }
-/* Software compositing, glass over the plain page: the mask makes the whole thread an offscreen surface that is drawn
-   again, masked and blended for every frame that touches it, a Settings pane scrolling above it included (about
-   10 ms a frame against 3). All that shows through it there is the page colour, so a cover paints the mask's
-   complement in that colour. Artwork, holiday scenes, a raised tool status and Transparent, whose page colour is
-   see-through, keep the mask. */
+/* Over an opaque page colour, a cover paints the mask's complement: the mask is costly under software compositing. */
 .thread-glass-cover { display: none; }
 html[data-glass-plain][data-glass-motion]:not([data-glass="macos"], [data-glass-clear], [data-chat-welcome], [data-chat-compare], [data-palette="evergreen"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="frost-night"], [data-palette="fireside"]) [data-wallpaper-workspace][data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-tool-status-overlay], .chat-full-view-dock *, .character-novel-dialogue *, .character-stage-layout *, [data-chat-content-root][data-wallpaper-ready] *) {
   mask-image: none;

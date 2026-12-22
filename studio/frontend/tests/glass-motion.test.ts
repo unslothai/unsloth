@@ -473,7 +473,6 @@ test("a sidebar painted from its still copy sits holds out: no flag, so its blur
     p.sidebar.writes = p.frame.writes = 0;
     p.doc.fire("scroll", p.viewport);
     p.doc.fire("keydown", p.viewport);
-    // A frame carries the copy for the sidebar inside it; a still sidebar leaves the frame around it alone.
     assert.deepEqual(moving(p.composer, p.sidebar, p.frame), [true, false, host === "sidebar"]);
     tick(motion.SETTLE_MS + motion.SETTLING_MS);
     assert.equal(p.sidebar.writes, 0);
