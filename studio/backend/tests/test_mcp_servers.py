@@ -3412,7 +3412,6 @@ def test_mcp_tool_search_finds_camel_case_tools_beside_another_app(
     tmp_path, monkeypatch, query, tool
 ):
     from core.inference import tools as tools_mod
-
     _cache_github_and_atlassian(tmp_path, monkeypatch)
     assert _names(tools_mod.mcp_tool_search_specs({"query": query}))[0] == f"mcp__atl__{tool}"
 
@@ -3430,7 +3429,6 @@ def test_mcp_tool_search_loads_camel_case_tools_beside_another_app(
     tmp_path, monkeypatch, query, tool
 ):
     from core.inference import tools as tools_mod
-
     _cache_github_and_atlassian(tmp_path, monkeypatch)
     assert f"mcp__atl__{tool}" in _names(tools_mod.mcp_tool_search_specs({"query": query}))
 
@@ -3485,7 +3483,9 @@ def test_mcp_tool_search_splits_mixed_case_names_into_words(
         {"name": "send_log", "description": "Send the log of an HTTP request."},
         {"name": "add_label", "description": "Add a label or a comment marker to an issue."},
     ]
-    _cache_server_tools(tmp_path, monkeypatch, [*others, {"name": name, "description": description}])
+    _cache_server_tools(
+        tmp_path, monkeypatch, [*others, {"name": name, "description": description}]
+    )
     search = tools_mod.mcp_tool_search_specs
     assert _names(search({"query": query}))[0] == f"mcp__srv1__{name}"
     assert _names(search({"query": f"{name}."}))[0] == f"mcp__srv1__{name}"
