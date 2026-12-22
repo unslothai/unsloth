@@ -420,6 +420,29 @@ def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(a
     assert build(labelled, "kto")[0][0]["completion"] == more
 
 
+def test_whole_prompt_after_a_greeting_is_not_part_of_the_reply():
+    build = _pref().build_preference_dataset
+    four, eight = ({"role": "assistant", "content": text} for text in ("4", "8"))
+    double = {"role": "user", "content": "double it"}
+    for prompt, reply in (
+        ([_QUESTION, four, _QUESTION], [eight]),
+        ([_QUESTION, four, _QUESTION], [eight, double, four]),
+        ([_QUESTION, four], [double, eight]),
+    ):
+        chosen = [_SYSTEM, _GREETING, *prompt, *reply]
+        ds = _dataset([{"prompt": prompt, "chosen": chosen, "rejected": "5"}])
+        assert build(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_alpaca_input_in_its_own_turn_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "Salut"}
+    asked = [{"role": "user", "content": text} for text in ("Translate.", "Good day")]
+    row = {"instruction": "Translate.", "input": "Good day", "rejected": "No"}
+    for opening in ([_SYSTEM], [_SYSTEM, _GREETING]):
+        ds = _dataset([{**row, "chosen": [*opening, *asked, answer]}])
+        assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == [answer]
+
+
 def test_unrelated_conversation_with_a_system_turn_keeps_its_last_reply():
     turns = [_SYSTEM, _QUESTION, {"role": "assistant", "content": "4"}, _QUESTION]
     reply = {"role": "assistant", "content": "8"}
