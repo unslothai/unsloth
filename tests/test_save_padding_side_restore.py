@@ -21,7 +21,9 @@ def _guard():
         n for n in _TREE.body if isinstance(n, ast.FunctionDef) and n.name == "_left_padding_side"
     )
     node.decorator_list = []
-    namespace = {}
+    from transformers import ProcessorMixin
+
+    namespace = {"ProcessorMixin": ProcessorMixin}
     exec(compile(ast.Module([node], []), str(_SAVE_PY), "exec"), namespace)
     return contextlib.contextmanager(namespace["_left_padding_side"])
 
@@ -31,7 +33,18 @@ def _guard():
 @pytest.mark.parametrize("fail", [False, True])
 def test_left_padding_side_restores(padding_side, processor, fail):
     source = types.SimpleNamespace(padding_side = padding_side)
-    tokenizer = types.SimpleNamespace(tokenizer = source) if processor else source
+    if processor:
+        from transformers import ProcessorMixin
+        class _Processor(ProcessorMixin):
+            attributes = ["tokenizer"]
+            tokenizer_class = "PreTrainedTokenizerFast"
+
+            def __init__(self, tokenizer):
+                self.tokenizer = tokenizer
+
+        tokenizer = _Processor(source)
+    else:
+        tokenizer = source
     seen = []
 
     def write():
@@ -44,6 +57,16 @@ def test_left_padding_side_restores(padding_side, processor, fail):
             write()
     assert seen == ["left"]
     assert source.padding_side == padding_side
+
+
+def test_mistral_common_backend_keeps_its_own_padding_side():
+    class Raw:
+        pass
+
+    backend = types.SimpleNamespace(tokenizer = Raw(), padding_side = "right")
+    with _guard()(backend):
+        assert backend.padding_side == "left"
+    assert backend.padding_side == "right"
 
 
 def test_every_left_flip_goes_through_the_guard():

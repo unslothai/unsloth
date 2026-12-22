@@ -1132,7 +1132,8 @@ def _without_runtime_truncation(
 @contextmanager
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
-    source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    # Only processors unwrap; MistralCommonBackend is an HF tokenizer with a raw .tokenizer.
+    source_tokenizer = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
     if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
         yield
         return
