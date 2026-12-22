@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which cloud provider failures are worth resending before a reply starts, and when."""
-
 from __future__ import annotations
 
 import email.utils
@@ -25,14 +23,11 @@ BASE_DELAY_S = 2.0
 MAX_DELAY_S = 10.0
 JITTER_MIN = 0.8
 JITTER_MAX = 1.2
-# Nothing answered: a server that is down or a mistyped URL should not hold the chat for the full budget.
 MAX_TRANSPORT_RETRIES = 3
-# Per-minute rate limits fit; a longer request surfaces the error instead of a silent wait.
 RETRY_AFTER_MAX_S = 60.0
-# From the first attempt, so slow failures (a gateway's own 504) are not multiplied by the budget.
+# From the first attempt, so a gateway's slow 504s are not multiplied by the budget.
 RETRY_WINDOW_S = 120.0
 
-# Account caps arrive as 429 too, but resending cannot lift them.
 _QUOTA_RE = re.compile(
     r'"(?:code|type)"\s*:\s*"(?:'
     r"insufficient_quota|usage_not_included|billing_error|gousagelimiterror|"
@@ -56,7 +51,6 @@ def is_retryable_status(status_code: int) -> bool:
 
 
 def is_local_url(base_url: str) -> bool:
-    """A server on this machine or LAN: when it is down, the user needs the error now."""
     try:
         host = (urlsplit(base_url).hostname or "").lower()
     except ValueError:
@@ -68,7 +62,6 @@ def is_local_url(base_url: str) -> bool:
 
 
 def retry_after_seconds(headers: Mapping[str, str]) -> Optional[float]:
-    """The delay a provider asked for (retry-after-ms, delta-seconds or an HTTP-date)."""
     try:
         seconds = float(headers.get("retry-after-ms", "")) / 1000.0
     except ValueError:
@@ -95,8 +88,6 @@ def _is_tls_refusal(exc: Optional[BaseException]) -> bool:
 
 
 class RetryBudget:
-    """One request's retries. Each method returns the delay before resending, or None to surface the failure."""
-
     def __init__(self) -> None:
         self.attempt = 0
         self._transport_retries = 0

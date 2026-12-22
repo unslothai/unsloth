@@ -2032,8 +2032,6 @@ _LOCAL_ENGINE_PROVIDERS = frozenset({"llama_cpp", "vllm", "ollama", "lemonade", 
 async def _open_with_retries(
     bounds: _StreamBounds, send: Callable[[], Any], provider_type: str, model: str
 ):
-    """Resend transient failures until a response is yielded; after that nothing is replayed.
-    The last failure passes through unchanged."""
     budget = RetryBudget()
     while True:
         yielded = False
@@ -2051,7 +2049,6 @@ async def _open_with_retries(
                     return
                 failure = f"HTTP {response.status_code}"
         except httpx.TransportError as exc:
-            # The first-token limit is the user's own deadline, not a transient failure.
             if yielded or isinstance(exc, _FirstTokenTimeout):
                 raise
             delay = budget.after_error(exc)
@@ -2109,7 +2106,6 @@ class ExternalProviderClient:
             else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
-        # Local servers report being down at once, as does a caller with its own short deadline.
         self._retry_transient = (
             retry_transient
             and not managed_loopback

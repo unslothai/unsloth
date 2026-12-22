@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transient cloud-provider failures are retried before a stream starts."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +21,7 @@ _active_mock_clients: list[httpx.AsyncClient] = []
 
 
 def _drive(coro):
-    # Fresh loop per drive; close clients and asyncgens in it to avoid py3.13 'aclose never awaited'.
+    # Close clients and asyncgens in this loop to avoid py3.13 'aclose never awaited'.
     loop = asyncio.new_event_loop()
     try:
         result = loop.run_until_complete(coro)
