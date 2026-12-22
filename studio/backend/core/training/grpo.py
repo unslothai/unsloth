@@ -307,7 +307,7 @@ def _numeric_match(spec: dict) -> Callable:
             if 0 < abs(want) <= tolerance and (
                 _POWER_OF_TEN.search(reference) or _POWER_OF_TEN.search(text)
             ):
-                limit = tolerance * abs(want)
+                limit = tolerance * min(1.0, abs(want))
             scores.append(1.0 if abs(got - want) <= limit else 0.0)
         return scores
 

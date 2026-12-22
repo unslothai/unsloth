@@ -281,6 +281,8 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score(spec, [r"9 \times 10^{-31}"], ["1.6e-19"]) == [0]
     # Any other answer keeps the absolute tolerance.
     assert _score(spec, ["0.0010000005", r"1 \times 10^{-3}"], ["0.001", "0.001"]) == [1, 1]
+    wide = {"type": "numeric_match", "tolerance": 5e6}
+    assert _score(wide, ["7000000", "9000000"], [r"3 \times 10^{6}"] * 2) == [1, 0]
 
 
 def test_numeric_match_preserves_math_minus():
