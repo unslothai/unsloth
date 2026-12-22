@@ -1755,6 +1755,26 @@ def test_publish_keeps_only_rows_the_final_cache_still_holds(fault):
     assert dropped or cache.mx.array_equal(skeleton[1].keys[0, 0, :, 0], cache.mx.arange(12) + 1)
 
 
+def test_ragged_kv_rows_are_shared_and_owned_like_plain_ones():
+    cache = pytest.importorskip("mlx_vlm.models.cache")
+    if not hasattr(cache, "RaggedKVCache"):
+        pytest.skip("mlx-vlm < 0.8.6 has no RaggedKVCache")
+    short, final = ([cache.RotatingKVCache(16), cache.RaggedKVCache()] for _ in range(2))
+    _write_positions(short, 8)
+    _write_positions(final, 12)
+    assert all(snapshots._owner_eligible(entry, 16, False) for entry in final)
+    assert not snapshots._owner_type(final[1], 16, True)
+    skeleton = snapshots.kv_skeleton(short)
+    assert [(e.keys, e.offset) for e in skeleton] == [(None, 8)] * 2
+    assert snapshots.fill_kv_skeleton(skeleton, final)
+    for layer, entry in enumerate(skeleton):
+        assert cache.mx.array_equal(entry.keys[0, 0, :, 0], cache.mx.arange(8) + layer)
+    for entry in final + short:
+        entry.keys, entry.values = (array * 1 for array in entry.state)
+    held = sum(e.keys.nbytes + e.values.nbytes for e in short)
+    assert snapshots.share_kv_rows(short, final) == held > 0
+
+
 def test_eviction_keeps_the_boundaries_that_shared_an_evicted_or_held_replay(request):
     mx = pytest.importorskip("mlx.core")
     request.addfinalizer(functools.partial(mx.set_cache_limit, mx.set_cache_limit(0)))
