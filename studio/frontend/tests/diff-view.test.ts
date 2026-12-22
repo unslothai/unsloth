@@ -14,7 +14,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const near = { now: false };
 const { DiffView } = loadWithStubs(new URL("../src/components/diff-view.tsx", import.meta.url), {
-  // No layout effects here: the watcher's first report is read while drawing.
   react: { ...React, useLayoutEffect: () => undefined, useState: (first: unknown) => React.useState(first === false ? near.now : first) },
   "react/jsx-runtime": jsxRuntime,
   "@hugeicons/react": { HugeiconsIcon: () => null },

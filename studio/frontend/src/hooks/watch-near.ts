@@ -25,7 +25,6 @@ function holdsSelection(element: Element): boolean {
 const FLYING_VIEWPORTS_PER_SECOND = 10;
 const SETTLE_MS = 100;
 
-/** Holds reports while the view flies past, and while the element holds the selection, which a redraw would drop. */
 export function watchNear(): WatchNear {
   const reports = new Map<Element, (near: boolean) => void>();
   const waiting = new Map<Element, boolean>();
