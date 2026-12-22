@@ -170,9 +170,7 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
     ],
 )
 def test_only_measured_archs_read_the_hosted_file(monkeypatch, pair, arch, engaged):
-    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; FLUX.3 Klein is measured on gfx1151 only, while
-    # Qwen-Image-2.1 also runs resident W8A8 ConvRot on gfx1200 / gfx1201. Unmeasured or unreadable archs
-    # keep quantising the dense shards at load. The arch is the target card's, by its ordinal.
+    # The arch is the target card's, by its ordinal; an unreadable one keeps the dense shards.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     reason = RH.rocm_image_hosted_int8_reason(_fam(pair), "int8", card)

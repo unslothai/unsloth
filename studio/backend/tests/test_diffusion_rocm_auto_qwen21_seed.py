@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm AUTO (rdna_auto_w8a8) and explicit int8 seed Qwen-Image-2.1 and Qwen-Image-2.1-Turbo from hosted INT8-ConvRot on
-gfx1151 and the RDNA4 cards (gfx1200, gfx1201)."""
+"""ROCm AUTO and explicit int8 seed Qwen-Image-2.1 / Turbo from hosted INT8-ConvRot on gfx1151, gfx1200 and gfx1201."""
 
 from __future__ import annotations
 
@@ -116,14 +115,12 @@ def test_rocm_discrete_rdna_seeds_qwen21_and_turbo_only_with_kill_switch(monkeyp
         # Failed hosted seed still restores AUTO's at-load W8A8 build rather than bf16.
         assert D._rdna_auto_w8a8_after_failed_seed(fam, GPU_BF16, tq.TQ_AUTO, **args) is not None
 
-    # Other families stay gfx1151-only so ROCM_IMAGE_HOSTED_INT8_ARCHS callers are unchanged.
     assert RH.ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})
     for other in (FLUX3, ZIMAGE, QWEN):
         other_fam = detect_family(other[0], override = other[1])
         assert D._rocm_hosted_int8_route_reason(other_fam, GPU_BF16, None, **args) is None
         assert D._rocm_hosted_int8_route_reason(other_fam, GPU_BF16, "int8", **args) is None
 
-    # Dedicated discrete-RDNA kill switch restores gfx1151-only behaviour for both AUTO and explicit int8.
     monkeypatch.setenv(
         getattr(
             RH,
