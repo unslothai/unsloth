@@ -380,6 +380,7 @@ class _FakeBg:
         self._freeze_ok = False
         self._frozen = False
         self._parked = False
+        self.beside = False
 
     def compiling(self):
         return True
