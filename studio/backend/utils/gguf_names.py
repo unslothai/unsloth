@@ -29,6 +29,21 @@ def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 
 
+# Folders and name tags of a standalone Engram table: unsloth repos publish
+# engram/<model>-engram-<PRECISION>.gguf_file, others ngram/<model>-ngram-<PRECISION>.gguf.
+ENGRAM_TABLE_FOLDERS = ("engram", "ngram")
+ENGRAM_TABLE_RE = re.compile(
+    r"^(?:.*/)?(?:engram|ngram)/[^/]+-(?:engram|ngram)-"
+    r"(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
+    re.IGNORECASE,
+)
+
+
+def is_engram_table_path(path: str) -> bool:
+    """A standalone Engram table, which is never a quant of its own even when named .gguf."""
+    return ENGRAM_TABLE_RE.match(str(path).replace("\\", "/")) is not None
+
+
 IMATRIX_TOKEN_RE = re.compile(r"^imatrix(?:[._\-]|$)|[._\-]imatrix$", re.IGNORECASE)
 # Quant label then imatrix marks weights; float labels and .imatrix (calibration files) do not.
 IMATRIX_WEIGHTED_RE = re.compile(

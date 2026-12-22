@@ -100,7 +100,7 @@ _local_model_info = model_common._local_model_info
 _capabilities_for_format = model_common._capabilities_for_format
 _apply_format_aware_partial = model_common._apply_format_aware_partial
 _classify_local_path = model_common._classify_local_path
-_is_main_gguf_filename = model_common._is_main_gguf_filename
+_is_main_gguf_file = model_common._is_main_gguf_file
 _is_transformers_bin_weight_file = model_common._is_transformers_bin_weight_file
 _prefer_complete_larger = model_common._prefer_complete_larger
 _gguf_variant_state_summary = model_common._gguf_variant_state_summary
@@ -137,7 +137,7 @@ def _is_immediate_model_weight_file(path: Path) -> bool:
     if suffix == ".safetensors":
         return True
     if suffix == ".gguf":
-        return _is_main_gguf_filename(path.name)
+        return _is_main_gguf_file(path)
     if suffix == ".bin":
         return _is_transformers_bin_weight_file(path)
     return False
@@ -451,7 +451,7 @@ def _scan_models_dir(
             # A loose mmproj, MTP drafter or imatrix is a companion, not a model of its own.
             is_gguf_file = (
                 not is_dir
-                and _is_main_gguf_filename(child.name)
+                and _is_main_gguf_file(child)
                 and child.is_file()
                 and not is_appledouble_metadata(child)
                 and not _is_image_lora_file(child)
@@ -1088,7 +1088,7 @@ def _scan_lmstudio_dir(
         try:
             if not child.is_dir():
                 if (
-                    _is_main_gguf_filename(child.name)
+                    _is_main_gguf_file(child)
                     and child.is_file()
                     and not is_appledouble_metadata(child)
                     and not _is_image_lora_file(child)
@@ -1143,7 +1143,7 @@ def _scan_lmstudio_dir(
                         )
                         found.extend(_apply_payload_partial(model_dir, rows))
                     elif (
-                        _is_main_gguf_filename(model_dir.name)
+                        _is_main_gguf_file(model_dir)
                         and model_dir.is_file()
                         and not is_appledouble_metadata(model_dir)
                         and not _is_image_lora_file(model_dir)
