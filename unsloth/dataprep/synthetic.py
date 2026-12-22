@@ -48,6 +48,7 @@ import re
 from unsloth_zoo.log import logger
 import numpy as np
 
+from .raw_text import _character_cut
 from .synthetic_configs import (
     synthetic_qa_config,
 )
@@ -547,14 +548,26 @@ class SyntheticDataKit:
             boundaries = np.ceil(np.linspace(0, length - self.overlap, n_chunks + 1)).astype(int)
             boundaries = np.stack((boundaries[:-1], (boundaries + self.overlap)[1:])).T
             boundaries = np.minimum(boundaries, length).tolist()
+            # A window edge inside a multi-token character would write U+FFFD to the chunk file.
+            previous_right = 0
+            for window in boundaries:
+                left = _character_cut(self.tokenizer, input_ids, window[0], 1)
+                # A small overlap must not skip the character the previous window gave up.
+                window[0] = min(left, previous_right)
+                window[1] = previous_right = _character_cut(self.tokenizer, input_ids, window[1])
 
         filename, extension = os.path.splitext(filename)
         if filename.endswith("/"):
             filename = filename[:-1]
 
+        # Clean-up would rewrite spacing (Llama 3 enables it, transformers 4 applies it).
+        decode_kwargs = {}
+        if getattr(self.tokenizer, "clean_up_tokenization_spaces", False):
+            decode_kwargs["clean_up_tokenization_spaces"] = False
+
         all_filenames = []
         for i, (left, right) in enumerate(boundaries):
-            chunked_text = self.tokenizer.decode(input_ids[left:right])
+            chunked_text = self.tokenizer.decode(input_ids[left:right], **decode_kwargs)
             new_filename = f"{filename}_{i}{extension}"
             all_filenames.append(new_filename)
             with open(new_filename, "w", encoding = "utf-8") as f:

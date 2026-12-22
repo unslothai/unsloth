@@ -20,6 +20,20 @@ class _MockTokenizer:
         return " ".join(f"w{i}" for i in token_ids)
 
 
+class _ByteTokenizer:
+    """One token per UTF-8 byte, so a character is up to four tokens."""
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
+        return SimpleNamespace(input_ids = list(text.encode("utf-8")))
+
+    def decode(self, token_ids):
+        return bytes(token_ids).decode("utf-8", errors = "replace")
+
+
 def _make_kit(
     max_seq_length = 2048,
     max_generation_tokens = 512,
@@ -37,7 +51,7 @@ def _chunk(text, kit = None):
     """Returns (chunk_filenames, chunk_contents); reads content before cleanup."""
     if kit is None:
         kit = _make_kit()
-    with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False, encoding = "utf-8") as f:
         f.write(text)
         path = f.name
     created = []
@@ -148,6 +162,45 @@ def test_chunk_data_does_not_over_split():
         ), f"chunk has {n_tokens} tokens, exceeding max_tokens={max_tokens}"
 
 
+def test_chunk_data_cuts_between_characters():
+    text = "".join(chr(0x4E00 + i) + chr(0x1F600 + i % 64) + "é" * (i % 3) for i in range(150))
+    # The byte length shifts every window edge through all positions inside a character.
+    for overlap in (0, 1, 2, 3, 16):
+        for pad in range(12):
+            document = "a" * pad + text
+            kit = _make_kit(max_seq_length = 188, max_generation_tokens = 10, overlap = overlap)
+            kit.tokenizer = _ByteTokenizer()
+            _, contents = _chunk(document, kit = kit)  # max_tokens = 40
+            end = 0
+            for content in contents:
+                assert "\ufffd" not in content, (overlap, pad, content)
+                start = document.find(content)
+                assert 0 <= start <= end, f"text lost between chunks: {(overlap, pad, content)}"
+                end = start + len(content)
+            assert end == len(document), (overlap, pad)
+
+
+def test_chunk_data_keeps_spaces_before_punctuation():
+    class CleanUpTokenizer(_ByteTokenizer):
+        # Llama 3 ships this on, and transformers 4 applies it in decode().
+        clean_up_tokenization_spaces = True
+
+        def decode(
+            self,
+            token_ids,
+            clean_up_tokenization_spaces = None,
+        ):
+            text = super().decode(token_ids)
+            if clean_up_tokenization_spaces is None:
+                clean_up_tokenization_spaces = self.clean_up_tokenization_spaces
+            return text.replace(" !", "!") if clean_up_tokenization_spaces else text
+
+    kit = _make_kit()
+    kit.tokenizer = CleanUpTokenizer()
+    _, contents = _chunk("if a != b: pass", kit = kit)
+    assert contents == ["if a != b: pass"]
+
+
 if __name__ == "__main__":
     test_chunk_data_keeps_single_chunk_document()
     test_chunk_data_still_splits_long_document()
@@ -157,4 +210,6 @@ if __name__ == "__main__":
     test_chunk_data_uninitialized_error_names_real_class()
     test_chunk_data_chunks_do_not_exceed_max_tokens()
     test_chunk_data_does_not_over_split()
+    test_chunk_data_cuts_between_characters()
+    test_chunk_data_keeps_spaces_before_punctuation()
     print("OK")
