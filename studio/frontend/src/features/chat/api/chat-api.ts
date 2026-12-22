@@ -1471,7 +1471,14 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    oldPath?: string;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1506,14 +1513,56 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function readProjectFile(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/content")}?${query}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(
+      response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+    );
+  }
+  return response.blob();
+}
+
+export type ProjectChangeScope = "uncommitted" | "branch";
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const query = counted ? `?scope=${counted}&counts=true` : "";
+  const response = await authFetch(
+    projectFilesUrl(projectId, `changes${query}`),
+    { signal },
+  );
   return parseJsonOrThrow<ProjectChanges>(response);
+}
+
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1591,6 +1640,13 @@ export async function setChatProjectWorkingFolderPath(
   const project = await parseJsonOrThrow<ProjectRecord>(response);
   notifyChatProjectsUpdated();
   return project;
+}
+
+export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
+
+export async function getStudioDevice(): Promise<StudioDevice> {
+  const response = await authFetch("/api/chat/device");
+  return parseJsonOrThrow<StudioDevice>(response);
 }
 
 export async function getProjectFolderAccess(): Promise<{

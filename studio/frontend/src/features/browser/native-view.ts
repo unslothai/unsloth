@@ -27,7 +27,7 @@ import {
   floatingNativeZoom,
 } from "./floating-events";
 import { outsideThread } from "./outside-thread";
-import { callNative as call, localOriginGranted, nativeClearing, onNativeViewsClosed, setLocalViewCloser } from "./native-support";
+import { callNative as call, localOriginGranted, nativeClearing, onNativeViewsClosed, reopenedTabReady, setLocalViewCloser } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { type BrowserEntry, type BrowserTab, currentEntry, entryKey, useBrowserStore } from "./store";
 
@@ -286,9 +286,10 @@ function onNativeEvent(event: NativeEvent): void {
     case "title":
       store.updateTab(tab.id, { title: event.title });
       page(tab.id).title = event.title;
-      history.recordVisit(tab.displayUrl ?? currentEntryUrl(tab), event.title, temporary);
+      titleSettled(tab.id, event.title, temporary);
       break;
     case "url":
+      if (!tab.loading && event.url.split("#")[0] !== shownUrl(tab).split("#")[0]) history.recordVisit(event.url, tab.title, temporary);
       store.updateTab(tab.id, { displayUrl: event.url, ...leftOpenedPage(tab, event.url) });
       page(tab.id).url = event.url;
       remember(tab.id, event.url);
@@ -401,6 +402,25 @@ function prompt(message: string, action: { label: string; onClick: () => void })
 function remember(tabId: string, url: string): void {
   const entry = views.get(tabId);
   if (entry !== undefined && /^https?:/i.test(url)) resume.set(tabId, { entry, url });
+}
+
+// Past URL_POLL (browser_webview.rs): a router's title can precede its address, and would rename the page it left.
+const TITLE_SETTLE_MS = 1000;
+const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function titleSettled(tabId: string, title: string, temporary: boolean): void {
+  clearTimeout(titleTimers.get(tabId));
+  titleTimers.set(
+    tabId,
+    setTimeout(() => {
+      titleTimers.delete(tabId);
+      const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
+      if (!tab || tab.title !== title || currentEntry(tab).kind !== "web") return;
+      const history = useBrowserHistoryStore.getState();
+      const url = shownUrl(tab);
+      if (!history.retitleVisit(url, title, temporary)) history.recordVisit(url, title, temporary);
+    }, TITLE_SETTLE_MS),
+  );
 }
 
 function shownUrl(tab: BrowserTab): string {
@@ -1013,6 +1033,12 @@ function syncBackground(): void {
   }
 }
 
+async function prepareView(tabId: string): Promise<void> {
+  await reopenedTabReady(tabId);
+  if (!useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.muted) return;
+  await call("browser_view_mute", { tabId, muted: true }).catch(() => undefined);
+}
+
 function retries(tabId: string, entry: number): boolean {
   if (failedLoads.get(tabId) !== entry) return false;
   return !useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError;
@@ -1037,6 +1063,7 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
       const bounds = viewBounds.get(tabId) ??
         shownBounds ?? { x: 0, y: 0, width: Math.round(window.innerWidth / 2), height: window.innerHeight, viewportWidth: window.innerWidth };
       openedTabs.add(tabId);
+      await prepareView(tabId);
       await call("browser_view_open_background", { tabId, url: resumed?.entry === key ? resumed.url : url, bounds });
       viewBounds.set(tabId, bounds);
       recency = [...recency.filter((id) => id !== tabId), tabId];
@@ -1354,6 +1381,10 @@ async function applyView(desired: Desired): Promise<void> {
     if (rezoom && parkedView === tabId) {
       zooms.set(tabId, zoom);
       await call("browser_view_zoom", { tabId, zoom });
+      if (stale()) return;
+    }
+    if (!existed) {
+      await prepareView(tabId);
       if (stale()) return;
     }
     await call("browser_view_show", { tabId, url: resumed?.entry === entry ? resumed.url : url, bounds });

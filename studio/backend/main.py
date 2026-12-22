@@ -3120,8 +3120,12 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                # SMI row numbers are pin ids only without torch (#22649).
+                inference_gpu_info = {
+                    **cross_vendor_info,
+                    "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
+                    is True,
+                }
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:

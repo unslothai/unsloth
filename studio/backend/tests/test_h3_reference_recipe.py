@@ -306,7 +306,7 @@ def test_rotation_quarter_turns(rotation, turns):
 def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
     import io
 
-    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_BT709", raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
     buf = io.BytesIO()
     with av.open(buf, "w", format = "mp4") as out:
         stream = out.add_stream("libx264", rate = 24, options = {"crf": "0"})
@@ -368,7 +368,7 @@ _H264_10BIT = ("mp4", "libx264", {"qp": "0"}, "yuv420p10le")
     ],
 )
 def test_h3_reference_video_full_range(tmp_path, monkeypatch, clip, matrix, luma_weights, width):
-    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
     suffix, codec, options, fmt = clip
     path = tmp_path / f"full.{suffix}"
     codes = ((12, 128, 128), (90, 110, 170))
@@ -385,15 +385,37 @@ def test_h3_reference_video_full_range(tmp_path, monkeypatch, clip, matrix, luma
         np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
 
 
-@pytest.mark.parametrize("matrix,color_range", [(6, 1), (6, 0), (2, 1), (9, 1), (1, 1), (1, 2)])
-def test_h3_reference_video_full_range_leaves_other_clips(monkeypatch, matrix, color_range):
+_HEVC_10BIT = ("mp4", "libx265", {"x265-params": "lossless=1:log-level=error"}, "yuv420p10le")
+
+
+@pytest.mark.parametrize("clip,width", [(_VP9, 160), (_H264_10BIT, 158), (_HEVC_10BIT, 160)])
+def test_h3_reference_video_limited_bt2020(tmp_path, monkeypatch, clip, width):
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
+    suffix, codec, options, fmt = clip
+    path = tmp_path / f"limited.{suffix}"
+    codes = ((156, 70, 47), (70, 208, 112))
+    _flat_yuv_clip(path, codec, options, fmt, 9, 1, codes, width)
+    frames, _, _ = VM.decode_h3_reference_video(path.read_bytes())
+    assert len(frames) == 48
+    for index, image in enumerate(frames):
+        y, cb, cr = codes[index // 24]
+        luma = (y - 16) * 255 / 219
+        red = luma + 2 * (1 - 0.2627) * (cr - 128) * 255 / 224
+        blue = luma + 2 * (1 - 0.0593) * (cb - 128) * 255 / 224
+        green = (luma - 0.2627 * red - 0.0593 * blue) / 0.6780
+        np.testing.assert_allclose(image.getpixel((64, 48)), (red, green, blue), atol = 2)
+
+
+# 4 is FCC: PyAV 15.1 reads it as BT.601, within a level of right
+@pytest.mark.parametrize("matrix,color_range", [(6, 1), (6, 0), (5, 1), (2, 1), (2, 0), (4, 1)])
+def test_h3_reference_video_limited_bt601_keeps_its_pixels(monkeypatch, matrix, color_range):
     frame = av.VideoFrame(160, 96, "yuv420p")
     frame.colorspace, frame.color_range = matrix, color_range
     for plane, code in zip(frame.planes, (90, 110, 170)):
         plane.update(bytes([code]) * plane.buffer_size)
-    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
     on = np.asarray(VM.h3_video_frame_rgb(frame))
-    monkeypatch.setenv("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", "0")
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_BT709", "0")
     np.testing.assert_array_equal(on, np.asarray(VM.h3_video_frame_rgb(frame)))
 
 
