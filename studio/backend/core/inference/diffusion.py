@@ -150,6 +150,7 @@ from .diffusion_zimage_cfg_split import render as zimage_cfg_split_render
 from .diffusion_prefix_kv import release_prefix_kv, track_prefix_kv
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
+    FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
     flux3_rows_pair_render,
@@ -2116,6 +2117,8 @@ def _generation_chunks(
     if rows_alone:
         if not rows_pairs:
             return [[job] for job in jobs]
+        if getattr(family, "name", None) == "flux.2-klein":
+            return chunk_jobs(jobs, 2)  # every prompt is padded to one length: any two rows pair
         # Keep existing same-prompt pairs first. Each denoiser still sees batch 1.
         chunks, i = [], 0
         while i < len(jobs):
@@ -6057,18 +6060,19 @@ def _flux3_pair_coalesce(
         return False
 
 
-def _flux2_pair_coalesce(
-    engine: Any,
+def _flux2_rows_pairable(
     state: Any,
     guidance: Any = None,
     steps: Any = None,
 ) -> bool:
-    """Two waiting FLUX.2 Klein requests may share one call on a load with a copy of the denoiser on a second card:
-    the batch split then runs one image per card at batch 1, the shape both cards already render, instead of one
-    request after the other on the first card. ``guidance`` / ``steps`` None: the load's default."""
+    """Whether two FLUX.2 Klein images on this load can render at once, one per card at batch 1 (the shape both cards
+    already render): two waiting requests in one call, or the images of one request two at a time. ``guidance`` /
+    ``steps`` None: the load's default."""
     if getattr(getattr(state, "family", None), "name", None) != "flux.2-klein":
         return False
     pipe = getattr(state, "pipe", None)
+    if type(pipe).__name__ == "Flux2KleinKVPipeline":
+        return False  # its steps carry the reference cache, which the split cannot copy
     if not _flux2_klein_distilled(pipe):
         return False  # guided: the two branches already take the two cards
     if not _zimage_rows_nvidia(pipe):
@@ -21847,7 +21851,8 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
-        if policy["mode"] == "serial" and not _flux2_pair_coalesce(self, state):
+        flux2_pairs = policy["mode"] == "serial" and _flux2_rows_pairable(state)
+        if policy["mode"] == "serial" and not flux2_pairs:
             if not _flux3_pair_coalesce(self, state):
                 return None
             # Same text window: the rows pair one per card (_generation_chunks), each its one-card render.
@@ -21862,6 +21867,9 @@ class DiffusionBackend:
                 private = bool(diffusion_embeddings.list_embeddings())
             except Exception:  # noqa: BLE001 - an unreadable folder may still hold one
                 private = True
+        if flux2_pairs:
+            from .diffusion_multigpu import flux2_pair_key
+            prompt_key = flux2_pair_key(prompt_key)
         return prompt_key, private
 
     def _flux3_rows_alone(
@@ -21874,12 +21882,14 @@ class DiffusionBackend:
         A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
         Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
         replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
-        (:func:`_qwen21_rows_tp`)."""
+        (:func:`_qwen21_rows_tp`). Distilled FLUX.2 Klein on two cards, where the rows pair up
+        (:func:`_flux2_rows_pairable`)."""
         family = getattr(state, "family", None)
         name = getattr(family, "name", None)
         zimage = name == "z-image"
         qwen21 = name == "qwen-image-2.1"
-        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
+        flux2 = name == "flux.2-klein"
+        if not (zimage or qwen21 or flux2 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
@@ -21888,6 +21898,8 @@ class DiffusionBackend:
             if zimage
             else QWEN21_ROWS_SERIAL_ENV
             if qwen21
+            else FLUX2_PAIRS_ENV
+            if flux2
             else FLUX3_ROWS_SERIAL_ENV
         )
         if (os.environ.get(env) or "").strip().lower() in (
@@ -21909,6 +21921,8 @@ class DiffusionBackend:
             or _rows_guided(family, guidance)
         ):
             return False
+        if flux2 and not _flux2_rows_pairable(state, guidance):
+            return False
         try:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
@@ -21919,7 +21933,10 @@ class DiffusionBackend:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
         instead of each image taking the token split alone. Not with guidance: its branches take the replica.
-        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        FLUX.3 and FLUX.2 Klein only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows
+        on one card."""
+        if getattr(getattr(state, "family", None), "name", None) == "flux.2-klein":
+            return _flux2_rows_pairable(state, guidance)
         if not is_flux3_family(getattr(state, "family", None)):
             return False
         try:
@@ -21996,7 +22013,7 @@ class DiffusionBackend:
         if policy["mode"] == "serial":
             if state is not None and (
                 _flux3_pair_coalesce(self, state, guidance)
-                or _flux2_pair_coalesce(self, state, guidance, steps)
+                or _flux2_rows_pairable(state, guidance, steps)
             ):
                 from .image_request_batching import batch_max
 

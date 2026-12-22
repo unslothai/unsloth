@@ -62325,6 +62325,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
@@ -62379,6 +62380,7 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
+    card_pairs = flux3_window_key(prompt_key) or is_flux2_pair_key(prompt_key)
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -62386,7 +62388,6 @@ async def _coalesced_image_generate(
     # Wait only for the generation found on arrival, so a later one taking the slot cannot starve the batch.
     arrived_behind: list = []
     rejoined: list = []
-    pairs_only = False
     lead: dict = {}
     reserve = getattr(backend, "reserve_slot_turn", None)
     loop = asyncio.get_running_loop()
@@ -62419,8 +62420,7 @@ async def _coalesced_image_generate(
             # A two-card pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
-            paired = pairs_only or flux3_window_key(prompt_key)
-            return bool(rejoined and paired and callable(queued) and queued())
+            return bool(rejoined and card_pairs and callable(queued) and queued())
         if not arrived_behind:
             arrived_behind.append(current)
         return current is arrived_behind[0]
@@ -62440,8 +62440,8 @@ async def _coalesced_image_generate(
             call.update(_live_preview_kwarg(backend.generate, False))
         runner = _image_generate_on_reserved_turn if "turn" in lead else _image_generate_in_thread
         # A user's call never records a batch-size graph (only an idle race does): an unrecorded size runs eager.
-        # FLUX.3 window keys run as one user's prompts list (rows one per card), which batch_rows would batch instead.
-        rows = nullcontext() if flux3_window_key(prompt_key) else batch_rows(len(seeds))
+        # Card pairs run as one user's prompts list (rows one per card), which batch_rows would batch instead.
+        rows = nullcontext() if card_pairs else batch_rows(len(seeds))
         with generation_ticket(ticket), _reserved_turn(lead.get("turn")), rows:
             try:
                 return await runner(
@@ -62528,7 +62528,6 @@ async def _coalesced_image_generate(
             )
         except Exception:  # noqa: BLE001 -- unknown shapes: render alone
             admitted = frozenset()
-        pairs_only = admitted == frozenset({2})
         if admitted is not None and not any(size > n for size in admitted):
             # No batch size this request could be part of at this shape: never wait to coalesce.
             batch_trace.fallback("no admitted batch size at this shape")

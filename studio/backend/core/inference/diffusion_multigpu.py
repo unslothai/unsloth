@@ -6355,8 +6355,21 @@ def _batch_split_disabled() -> bool:
 FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
 
 
-# "0": concurrent FLUX.2 Klein requests on two cards render one after the other again.
+# "0": FLUX.2 Klein on two cards no longer pairs images one per card: concurrent requests render one after the other
+# and a multi-image request goes back to one batched call.
 FLUX2_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX2_REQUEST_PAIRS"
+_FLUX2_PAIR_TAG = "flux2 pair"
+
+
+def flux2_pair_key(prompt_key: Any) -> tuple:
+    return (_FLUX2_PAIR_TAG, prompt_key)
+
+
+def is_flux2_pair_key(prompt_key: Any) -> bool:
+    """A coalesce key whose call must run as a plain prompts list: its two rows render one per card."""
+    return (
+        isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _FLUX2_PAIR_TAG
+    )
 
 
 def flux2_rows_pair_refusal(pipe: Any) -> Optional[str]:
@@ -6480,8 +6493,8 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
 
 @contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
-    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 pair), so the router splits
-    them one per card from the first step, and runs them one by one on the source if it cannot."""
+    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 or FLUX.2 pair), so the
+    router splits them one per card from the first step, and runs them one by one on the source if it cannot."""
     try:
         router = _CFG_ROUTERS.get(pipe) if (paired and pipe is not None) else None
     except TypeError:
