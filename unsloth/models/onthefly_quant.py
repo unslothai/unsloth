@@ -1233,7 +1233,7 @@ def _fp4_device_map(infer):
 
         budgets = get_max_memory(max_memory)
         gpus = [d for d in budgets if isinstance(d, int)]
-        if not gpus:
+        if not gpus:  # MPS and CPU loads stay 16 bit
             return infer(model, device_map, max_memory, *args, **kwargs)
         try:
             sized = copy.deepcopy(model)

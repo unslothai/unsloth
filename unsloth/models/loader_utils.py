@@ -1028,7 +1028,7 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
                 model, max_memory = max_memory, hf_quantizer = hf_quantizer, **kwargs
             )
         except RuntimeError:
-            pass
+            pass  # DeviceMapInfeasible: peak is a generous bound, keep the plan that fits
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
