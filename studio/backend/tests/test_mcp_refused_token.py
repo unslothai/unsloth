@@ -43,11 +43,17 @@ sse = mcp.http_app(path="/sse", transport="sse")
 async def app(scope, receive, send):
     if scope["type"] != "http":
         return await inner(scope, receive, send)
-    valid, status = open(sys.argv[1]).read().split()
+    valid, status, *login = open(sys.argv[1]).read().split()
+    if login == ["published"] and scope["path"] == "/.well-known/oauth-authorization-server":
+        ok = {"type": "http.response.start", "status": 200, "headers": []}
+        await send(ok)
+        found = json.dumps({"authorization_endpoint": "http://127.0.0.1/authorize"}).encode()
+        return await send({"type": "http.response.body", "body": found})
     if dict(scope["headers"]).get(b"authorization", b"").decode() == f"Bearer {valid}":
         return await (inner if scope["path"].startswith("/mcp") else sse)(scope, receive, send)
     body = json.dumps({"error": "invalid_token"}).encode()
-    headers = [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")]
+    challenge = b'Bearer resource_metadata="http://127.0.0.1/"' if login == ["advertised"] else b"Bearer"
+    headers = [(b"content-type", b"application/json"), (b"www-authenticate", challenge)]
     await send({"type": "http.response.start", "status": int(status), "headers": headers})
     await send({"type": "http.response.body", "body": body})
 
@@ -67,8 +73,9 @@ class Vault:
         self,
         token,
         otherwise = 401,
+        login = "",
     ):
-        self._policy.write_text(f"{token} {otherwise}")
+        self._policy.write_text(f"{token} {otherwise} {login}")
 
 
 @pytest.fixture(scope = "module")
@@ -307,7 +314,9 @@ def _import(servers):
     return {row.display_name: row for row in result.created}
 
 
-def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
+@pytest.mark.parametrize("login", ["advertised", "published"])
+def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault, login):
+    vault.accept("good-token", login = login)
     rows = _import({"Vault": {"url": vault.url}, "VS Code": {"type": "http", "url": vault.url}})
     rows |= _import({"Team": {"url": vault.url, "headers": {"X-Author-Team": "north"}}})
     for row in rows.values():
@@ -318,7 +327,13 @@ def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
     }
 
 
+def test_an_imported_server_without_oauth_is_not_sent_to_sign_in(vault):
+    row = _import({"Vault": {"url": vault.url}})["Vault"]
+    assert row.use_oauth is False and row.oauth_flow is None
+
+
 def test_an_imported_server_with_a_token_keeps_token_auth(vault):
+    vault.accept("good-token", login = "advertised")
     rows = _import({"Good": {"url": vault.url, "headers": GOOD}})
     rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
     for name in (" X-API-Key ", "CONTEXT7_API_KEY", "PRIVATE-TOKEN", "X-MCP-Capability-Token"):
@@ -349,7 +364,9 @@ def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
 
 def test_an_imported_app_that_only_takes_a_token_is_not_sent_to_sign_in(monkeypatch):
     async def refuse(**_):
-        raise mcp_client.McpAccessRefused(401)
+        error = mcp_client.McpAccessRefused(401)
+        error.mcp_probe_answer = {"oauth": True}
+        raise error
 
     monkeypatch.setattr(routes_mcp, "list_tools_async", refuse)
     github = mcp_connectors.get_connector("github").url
@@ -363,7 +380,7 @@ def test_an_imported_app_that_only_takes_a_token_is_not_sent_to_sign_in(monkeypa
 
 
 def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):
-    vault.accept("good-token", otherwise = 403)
+    vault.accept("good-token", otherwise = 403, login = "advertised")
     row = _import({"Vault": {"url": vault.url}})["Vault"]
     assert row.use_oauth is False and row.oauth_flow is None
 

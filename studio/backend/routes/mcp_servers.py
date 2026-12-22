@@ -63,6 +63,7 @@ from core.inference.mcp_client import (
     is_studio_tools,
     join_stdio_command,
     list_tools_async,
+    offers_sign_in,
     oauth_client_kwargs,
     oauth_probe_error,
     parse_server_headers,
@@ -1193,11 +1194,14 @@ async def _asks_for_sign_in(entry) -> bool:
     # Google lists its tools without a login, so a probe cannot tell.
     if mcp_local_configs.connector(entry):
         return True
+    timeout = probe_timeout(url, False)
     try:
         headers = _normalize_headers(entry.headers)
-        await list_tools_async(url = url, headers = headers, timeout = probe_timeout(url, False))
-    except Exception as exc:  # noqa: BLE001
-        return isinstance(exc, McpAccessRefused) and exc.status == 401
+        await list_tools_async(url = url, headers = headers, timeout = timeout)
+    except McpAccessRefused as exc:
+        return await offers_sign_in(url, exc, timeout)
+    except Exception:  # noqa: BLE001
+        return False
     return False
 
 
