@@ -822,6 +822,11 @@ INT8_LORA_NF4_OFF = "4bit"
 _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 
+# Beside the longest batch's own estimate, for its error and other programs; 1/16 of the card above 8 GB.
+_INT8_LORA_NF4_PART_MARGIN = 512 << 20
+_LAYER_INDEX = re.compile(r"(?:^|\.)(?:layers|h|blocks)\.(\d+)\.")
+
+
 def int8_lora_from_4bit_disabled() -> bool:
     return os.environ.get("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "").strip().lower() in (
         "0",
@@ -1317,7 +1322,12 @@ def _undo_int8_lora_conversion(model, owner, failure):
         ) from error
 
 
-def _nf4_int8_fits(model, bases, reserve):
+def _nf4_int8_fits(
+    model,
+    bases,
+    reserve,
+    headroom = None,
+):
     device = bases[0].weight.device
     grow, peak = _nf4_int8_growth(bases)
     peak = max(peak, _nf4_int8_16bit_peak(model))
@@ -1327,13 +1337,87 @@ def _nf4_int8_fits(model, bases, reserve):
         )
     except Exception:
         return False, "free GPU memory is unknown"
-    need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
+    need = max(grow, 0) + max(int(reserve), peak)
+    need += _INT8_LORA_NF4_HEADROOM if headroom is None else headroom
     if usable < need:
         return False, (
             f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
             f"{usable / 2**30:.1f} GiB of GPU memory is free"
         )
     return True, None
+
+
+def _longest_row_tokens(dataset, cap):
+    """Tokens of the longest row of a tokenized datasets.Dataset, at most `cap`; `cap` when it is not known."""
+    try:
+        import pyarrow.compute as pc
+
+        if "input_ids" not in dataset.column_names or dataset.format.get("type") == "custom":
+            return cap
+        longest = pc.max(pc.list_value_length(dataset.data.column("input_ids"))).as_py()
+        # Collators pad up to a bucket.
+        return min(cap, -(-int(longest) // 256) * 256) if longest else cap
+    except Exception:
+        return cap
+
+
+def note_longest_int8_batch(trainer):
+    """Before settle_int8_lora_auto: the largest micro-batch (rows, tokens per row) this trainer can send."""
+    from ._utils import _trainer_batch, _trainer_generates_or_teaches
+
+    model = getattr(trainer, "model", None)
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
+        return
+    if _trainer_generates_or_teaches(trainer):
+        return  # its step also holds a KV cache or a second model
+    _, rows, seq_len, _ = _trainer_batch(trainer)
+    if isinstance(seq_len, int) and seq_len > 0 and isinstance(rows, int) and rows > 0:
+        seq_len = _longest_row_tokens(getattr(trainer, "train_dataset", None), seq_len)
+        _fp8_lora_owner(model).__dict__["_unsloth_int8_lora_longest"] = (rows, seq_len)
+
+
+def _nf4_int8_part(model, bases, inputs):
+    """When the whole base does not fit in int8: the bases of as many whole decoder layers as fit beside the
+    longest batch this trainer can send, and that batch's reserve. (None, 0) keeps the 4-bit base."""
+    owner = _fp8_lora_owner(model)
+    longest = owner.__dict__.get("_unsloth_int8_lora_longest")
+    if longest is None or os.environ.get("UNSLOTH_INT8_LORA_PART", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None, 0
+    rows, seq = longest
+    tokens = max(rows * seq, _micro_batch_tokens(inputs) or 0)
+    reserve = _int8_revert_reserve_bytes(
+        model, {"input_ids": torch.empty(rows, -(-tokens // rows), device = "meta")}
+    )
+    if reserve is None:
+        return None, 0
+    device = bases[0].weight.device
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    try:
+        usable = _cuda_free_bytes(index)
+        total = int(torch.cuda.get_device_properties(index).total_memory)
+    except Exception:
+        return None, 0
+    wanted = {id(base) for base in bases}
+    layers = {}
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        if id(base) in wanted:
+            match = _LAYER_INDEX.search(name + ".")
+            layers.setdefault(int(match.group(1)) if match else name, []).append(base)
+    room = usable - max(_INT8_LORA_NF4_PART_MARGIN, total // 16)
+    part, grown = [], 0
+    for group in layers.values():
+        grow, peak = _nf4_int8_growth(group)
+        if grown + max(grow, 0) + max(reserve, peak, _nf4_int8_16bit_peak(model)) > room:
+            break
+        part += group
+        grown += max(grow, 0)
+    return (part or None), int(reserve)
 
 
 def _settle_int8_lora_nf4(model, inputs):
@@ -1369,7 +1453,14 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay("this step's memory cannot be estimated")
     fits, why = _nf4_int8_fits(model, bases, reserve)
     if not fits:
-        return _stay(why)
+        part, reserve = _nf4_int8_part(model, bases, inputs)
+        if not part:
+            return _stay(why)
+        owner.__dict__["_unsloth_int8_lora_nf4_part"] = frozenset(id(base) for base in part)
+        print(
+            f"Unsloth: int8 LoRA base on {len(part)} of {len(bases)} Linear layers, the rest stay 4-bit ({why}). "
+            "UNSLOTH_INT8_LORA_PART=0 keeps them all 4-bit."
+        )
     owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
     _mark(INT8_LORA_NF4_ON)
     try:
@@ -2646,8 +2737,14 @@ def _reattach_fp8_lora(model):
     if nf4:
         bases = _nf4_int8_candidates(model)
         reserve = owner.__dict__.get("_unsloth_int8_lora_nf4_reserve")
+        part = owner.__dict__.get("_unsloth_int8_lora_nf4_part")
+        headroom = _INT8_LORA_NF4_HEADROOM
+        if part is not None:
+            # `reserve` is the longest batch's here, as when the part was chosen.
+            bases = [base for base in bases if id(base) in part]
+            headroom = _INT8_LORA_NF4_PART_MARGIN
         if bases and reserve is not None:
-            fits, why = _nf4_int8_fits(model, bases, reserve)
+            fits, why = _nf4_int8_fits(model, bases, reserve, headroom)
             if not fits:
                 _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
                 print(
@@ -2863,6 +2960,7 @@ def _enable_fp8_lora(
     offload = fp8_kernels.offload_supported()
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
+    nf4_part = tracked_bases.get("_unsloth_int8_lora_nf4_part") if nf4 is not None else None
     offloaded = 0
     for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
@@ -2880,6 +2978,9 @@ def _enable_fp8_lora(
             _nf4_linear(base)
             or getattr(type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False)
         )
+        if base_nf4 and nf4_part is not None and id(base) not in nf4_part:
+            skipped[name] = "no GPU memory left for its int8 weight"
+            continue
         if base_nf4:
             attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
