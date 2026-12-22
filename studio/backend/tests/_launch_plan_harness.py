@@ -63,6 +63,7 @@ AMD_CARDS = {
     16: "AMD Radeon RX 9070 XT",
     24: "AMD Radeon RX 7900 XTX",
     32: "AMD Radeon AI PRO R9700",
+    48: "AMD Radeon PRO W7900",
 }
 
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
@@ -666,6 +667,10 @@ def cells(full = None):
         for vram in (24, 32):
             for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):
                 add(group, "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for vram in (16, 24, 32, 48):
+            add(group, "muse_glimmer_q4kxl", vram, 4, 64)
+        add(group, "muse_glimmer_q4kxl", 24, 4, 64, "mmfloor_off")
     for vram in (24, 32):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
