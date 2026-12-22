@@ -30,6 +30,7 @@ export type SuggestionPage = {
 
 const MAX_TABS = 3;
 const MAX_TOTAL = 8;
+const MAX_UNTYPED = 6;
 
 export function bareUrl(url: string): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^www\./i, "");
@@ -58,6 +59,40 @@ function score(words: string[], title: string, url: string): number | null {
     (haystackTitle.startsWith(first) ? 2 : 0) +
     (haystackUrl.split("/")[0].includes(first) ? 1 : 0)
   );
+}
+
+/** Before anything is typed: open tabs, then the latest pages, then bookmarks. */
+export function untypedSuggestions({
+  tabs,
+  bookmarks,
+  history,
+  current,
+}: {
+  tabs: readonly SuggestionTab[];
+  bookmarks: readonly SuggestionPage[];
+  history: readonly SuggestionPage[];
+  current: string;
+}): AddressSuggestion[] {
+  const seen = new Set([sameAddress(current)]);
+  const fresh = ({ url }: { url: string }) => {
+    const key = sameAddress(url);
+    return !seen.has(key) && seen.add(key);
+  };
+  const recent = [...history].sort(
+    (a, b) => (b.visitedAt ?? 0) - (a.visitedAt ?? 0),
+  );
+  return [
+    ...tabs
+      .filter(fresh)
+      .slice(0, MAX_TABS)
+      .map(({ id, ...tab }) => ({ kind: "tab" as const, tabId: id, ...tab })),
+    ...[...recent, ...bookmarks].filter(fresh).map(({ url, title, icon }) => ({
+      kind: "page" as const,
+      title: title || bareUrl(url),
+      url,
+      ...(icon ? { icon } : {}),
+    })),
+  ].slice(0, MAX_UNTYPED);
 }
 
 export function addressSuggestions(

@@ -342,7 +342,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
 
   const suggestedSection =
     showSuggested && sites.length > 0 ? (
-      <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-3 in-data-browser-floating:gap-1">
         <SectionTitle>{t("browser.suggested")}</SectionTitle>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {sites.map((site) => (
@@ -353,7 +353,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
     ) : null;
   const recentsSection =
     showRecents && recents.length > 0 ? (
-      <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-3 in-data-browser-floating:gap-1">
         <SectionTitle
           actions={
             <div className="flex items-center gap-1">
@@ -394,7 +394,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
                 title={item.url}
                 onClick={() => navigate(tabId, { url: item.url })}
                 className={cn(
-                  "flex min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 text-start transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]",
+                  "flex min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 in-data-browser-floating:py-1.5 text-start transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]",
                 )}
               >
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)]">
@@ -425,8 +425,8 @@ export function NewTabPage({ tabId }: { tabId: string }) {
 
   return (
     <div className="size-full overflow-auto">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-9 px-6 pb-10 pt-8">
-        <section className="flex flex-col gap-3">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-9 px-6 pb-10 pt-8 in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4">
+        <section className="flex flex-col gap-3 in-data-browser-floating:gap-1">
           <SectionTitle>{t("browser.tools")}</SectionTitle>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <ToolButton

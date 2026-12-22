@@ -140,7 +140,7 @@ import { BROWSER_FIND_TARGET, registerBrowserFind } from "./find";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
-import { type AddressSuggestion, addressSuggestions, splitMatches } from "./address-suggestions";
+import { type AddressSuggestion, addressSuggestions, splitMatches, untypedSuggestions } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
 import { useBrowserHistoryStore } from "./history-store";
 import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
@@ -148,7 +148,7 @@ import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
 import { FLOATING_SCALE_VAR } from "./floating-events";
-import { announceGrab, nudgeFloating, startFloatingGesture } from "./floating-preview";
+import { announceGrab, lastPressDragged, nudgeFloating, startFloatingGesture } from "./floating-preview";
 import { closeOrFloatBrowser } from "./close-browser";
 import { CONTEXT_TAB_MENU, TabMenuItems, focusRenameField, renameTabTo, setTabMuted } from "./tab-menu";
 import {
@@ -783,11 +783,17 @@ function AddressBar({
   tab,
   leading,
   actions,
+  onLeave,
+  clicked = false,
 }: {
   tab: BrowserTab | undefined;
   /** Shown in place of the site button. */
   leading?: ReactNode;
   actions?: ReactNode;
+  /** The floating bar's: small, focused as it appears, gone once it is left. */
+  onLeave?: () => void;
+  /** It appeared for a click, which its suggestions open on. */
+  clicked?: boolean;
 }) {
   const t = useT();
   const engine = useBrowserPrefsStore((state) => state.searchEngine);
@@ -798,6 +804,8 @@ function AddressBar({
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState(false);
+  // Only a click: a new tab focuses the bar by itself, and the list would cover its page.
+  const [browsing, setBrowsing] = useState(clicked);
   const pillRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
@@ -823,6 +831,17 @@ function AddressBar({
     input.select();
   }, [focusSequence]);
 
+  const entered = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only on mount
+  useEffect(() => {
+    if (onLeave) inputRef.current?.focus();
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: onLeave is new each render
+  useEffect(() => {
+    if (editing) entered.current = true;
+    else if (entered.current && pendingLanUrl === null) onLeave?.();
+  }, [editing, pendingLanUrl]);
+
   const go = (url: string) => {
     if (!tab) return;
     if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
@@ -832,9 +851,10 @@ function AddressBar({
     inputRef.current?.blur();
   };
   const [picked, setPicked] = useState(-1);
+  const query = typed ? value : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the typed text is the trigger
   const suggestions = useMemo(() => {
-    if (!editing || !typed) return [];
+    if (!editing || !(typed || browsing)) return [];
     const state = useBrowserStore.getState();
     const tabs = chatTabs(state).flatMap((candidate) => {
       const entry = currentEntry(candidate);
@@ -842,13 +862,12 @@ function AddressBar({
       const url = candidate.displayUrl ?? entry.url;
       return [{ id: candidate.id, title: candidate.customTitle ?? (candidate.title || url), url, icon: candidate.favicon }];
     });
-    return addressSuggestions(value, {
-      tabs,
-      bookmarks: useBrowserBookmarksStore.getState().bookmarks,
-      history: useBrowserHistoryStore.getState().history,
-      engine,
-    });
-  }, [editing, typed, value, engine]);
+    const { bookmarks } = useBrowserBookmarksStore.getState();
+    const { history } = useBrowserHistoryStore.getState();
+    return query.trim()
+      ? addressSuggestions(query, { tabs, bookmarks, history, engine })
+      : untypedSuggestions({ tabs, bookmarks, history, current: address });
+  }, [editing, browsing, query, engine]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new list starts unpicked
   useEffect(() => setPicked(-1), [suggestions]);
   const runSuggestion = (suggestion: AddressSuggestion) => {
@@ -879,7 +898,7 @@ function AddressBar({
     >
       <Popover open={open}>
         <PopoverAnchor asChild={true}>
-          <div ref={pillRef} className={cn("flex h-8 items-center gap-0.5 rounded-full pl-1 pr-1 transition-colors", URLBAR)}>
+          <div ref={pillRef} className={cn("flex items-center gap-0.5 rounded-full transition-colors", onLeave ? "h-6" : "h-8 px-1", URLBAR)}>
             {/* Icons step aside while typing and come back after. */}
             {editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
             <div className="relative min-w-0 flex-1">
@@ -897,7 +916,11 @@ function AddressBar({
                   setEditing(true);
                   event.currentTarget.select();
                 }}
-                onBlur={() => setEditing(false)}
+                onClick={() => setBrowsing(true)}
+                onBlur={() => {
+                  setEditing(false);
+                  setBrowsing(false);
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
                     setValue(address);
@@ -924,7 +947,8 @@ function AddressBar({
                 autoCorrect="off"
                 className={cn(
                   // pb-px: the UI font's lowercase sits low in its line box.
-                  "h-8 w-full min-w-0 bg-transparent pe-1 pb-px text-ui-12p5 text-foreground outline-none placeholder:text-muted-foreground",
+                  onLeave ? "h-6 text-ui-11" : "h-8 text-ui-12p5",
+                  "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
                   editing ? "ps-2.5" : "ps-0",
                   // The input keeps the full URL, so focusing never changes its text or selection.
                   !editing && address && "text-transparent",
@@ -945,16 +969,16 @@ function AddressBar({
         <PopoverContent
           role={undefined}
           align="start"
-          sideOffset={6}
+          sideOffset={3}
           collisionBoundary={pillRef.current?.closest('[data-slot="browser-panel"]') ?? undefined}
           collisionPadding={8}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
-          className="browser-menu w-[max(var(--radix-popover-trigger-width),min(30rem,var(--radix-popover-content-available-width)))] gap-0 rounded-xl p-1.5"
+          className="browser-menu w-[max(var(--radix-popover-trigger-width),min(20rem,var(--radix-popover-content-available-width)))] gap-0 rounded-[calc(12px*var(--ui-space-scale,1)+4px)] p-1"
         >
           <AddressSuggestionList
             id={listId}
-            query={value}
+            query={query}
             suggestions={suggestions}
             picked={picked}
             onPick={setPicked}
@@ -983,14 +1007,14 @@ function AddressBar({
 }
 
 function SuggestionIcon({ suggestion }: { suggestion: AddressSuggestion }) {
-  const glyph = "size-[calc(16px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
+  const glyph = "size-[calc(12.5px*var(--ui-space-scale,1))] mb-px shrink-0 text-muted-foreground";
   if (suggestion.kind === "search") return <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className={glyph} />;
   if (suggestion.kind === "go") return <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className={glyph} />;
   return (
     <SiteFavicon
       url={suggestion.url}
       icon={suggestion.icon ?? undefined}
-      className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0 rounded-[4px]"
+      className="size-[calc(12.5px*var(--ui-space-scale,1))] mb-px shrink-0 rounded-[4px]"
       fallbackClassName={glyph}
     />
   );
@@ -1043,22 +1067,22 @@ function AddressSuggestionList({
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => onPick(index)}
             onClick={() => onRun(suggestion)}
-            className="flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 cursor-pointer items-center gap-3 rounded-[calc(12px*var(--ui-space-scale,1))] px-3 text-ui-14 text-foreground aria-selected:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+            className="flex h-[calc(26px*var(--ui-space-scale,1))] min-w-0 cursor-pointer items-center gap-2 rounded-full px-2.5 text-ui-11p5 text-foreground aria-selected:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
           >
             <SuggestionIcon suggestion={suggestion} />
             {suggestion.kind === "search" ? (
-              <span className="min-w-0 truncate">{t("browser.searchWeb", { query: suggestion.query })}</span>
+              <span className="min-w-0 truncate pb-px">{t("browser.searchWeb", { query: suggestion.query })}</span>
             ) : suggestion.kind === "go" ? (
-              <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 truncate text-muted-foreground" />
+              <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 truncate pb-px text-muted-foreground" />
             ) : (
-              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+              <span className="flex min-w-0 flex-1 items-baseline gap-1.5 pb-px">
                 <Matched text={suggestion.title} query={query} className="min-w-0 shrink truncate" />
                 <span className="shrink-0 text-muted-foreground">{"\u2014"}</span>
                 <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 max-w-[45%] shrink-[2] truncate text-muted-foreground" />
               </span>
             )}
             {suggestion.kind === "tab" ? (
-              <span className="ms-auto shrink-0 ps-3 text-ui-13 text-muted-foreground">{t("browser.switchToTab")}</span>
+              <span className="ms-auto shrink-0 ps-3 pb-px text-ui-11 text-muted-foreground">{t("browser.switchToTab")}</span>
             ) : null}
           </div>
         );
@@ -1699,6 +1723,7 @@ function goBackIn(tab: BrowserTab | undefined): void {
 
 const FLOATING_BUTTON = "size-6 rounded-[7px]";
 const FLOATING_GLYPH = "size-3.5";
+const DOUBLE_CLICK_MS = 500;
 
 function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boolean }) {
   const t = useT();
@@ -1714,7 +1739,27 @@ function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boo
     },
     { enabled: active },
   );
+  const entry = tab && currentEntry(tab);
+  const blank = entry?.kind === "newtab";
   const title = tab ? tabTitle(tab, currentEntry(tab)) : t("browser.title");
+  const [typingFor, setTypingFor] = useState<string | null>(null);
+  const typing = tab !== undefined && typingFor === tab.id && entry?.kind !== "file";
+  const typingSince = useRef(0);
+  const typingClicked = useRef(false);
+  const type = (clicked: boolean) => {
+    if (!tab || entry?.kind === "file") return;
+    typingClicked.current = clicked;
+    typingSince.current = performance.now();
+    setTypingFor(tab.id);
+  };
+  const focusSequence = useBrowserStore((state) => state.focusAddressSequence);
+  const seenSequence = useRef(focusSequence);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each request once
+  useEffect(() => {
+    if (seenSequence.current === focusSequence) return;
+    seenSequence.current = focusSequence;
+    type(false);
+  }, [focusSequence]);
   const glyph = (icon: IconSvgElement) => (
     <HugeiconsIcon icon={icon} strokeWidth={1.75} className={FLOATING_GLYPH} />
   );
@@ -1723,23 +1768,37 @@ function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boo
       onPointerDown={(event) => startFloatingGesture(event, "move")}
       onPointerEnter={announceGrab}
       onDoubleClick={(event) => {
-        if (!(event.target as Element).closest("button:not([data-floating-handle])")) setFloating(false);
+        const target = event.target as Element;
+        if (target.closest("button:not([data-floating-handle])")) return;
+        // The first click opened the address; later, a double-click there selects a word.
+        if (target.closest("input") && performance.now() - typingSince.current > DOUBLE_CLICK_MS) return;
+        setFloating(false);
       }}
       className="browser-chrome flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-grab touch-none select-none items-center gap-px border-b border-border/70 px-1"
     >
       <IconButton label={t("browser.back")} tooltip={false} disabled={!canGoBackIn(tab)} onClick={() => goBackIn(tab)} className={FLOATING_BUTTON}>
         <ArrowLeft strokeWidth={NAV_STROKE} className={FLOATING_GLYPH} />
       </IconButton>
+      {typing ? (
+        <AddressBar key={tab.id} tab={tab} clicked={typingClicked.current} leading={<span aria-hidden={true} />} onLeave={() => setTypingFor(null)} />
+      ) : (
       <button
         type="button"
         data-floating-handle=""
         aria-label={t("browser.floating.handle")}
+        aria-description={entry?.kind === "file" ? undefined : t("browser.addressPlaceholder")}
         onKeyDown={nudgeFloating}
+        onClick={() => {
+          if (!lastPressDragged()) type(true);
+        }}
         className="flex h-6 min-w-0 flex-1 cursor-grab items-center gap-1.5 rounded-[7px] px-1 text-start text-ui-11 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_img]:size-3.5 [&_svg]:size-3"
       >
         {tab ? <TabIcon tab={tab} /> : null}
-        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className={cn("min-w-0 flex-1 truncate", blank && "text-muted-foreground")}>
+          {blank ? t("browser.addressPlaceholder") : title}
+        </span>
       </button>
+      )}
       <IconButton
         label={t("browser.fullView.enter")}
         shortcut={fullViewShortcut}
