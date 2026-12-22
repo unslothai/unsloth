@@ -80,7 +80,6 @@ class _Unit(NamedTuple):
 
 class _Recent(NamedTuple):
     source: int
-    where: Optional[int]
     text: str
     cut: bool
 
@@ -386,29 +385,27 @@ def _recent(
         chars -= 24
         if chars < _RECENT_MIN_CHARS:
             break
-        read = _page_read(exchange)
-        body = (read[3] if read else exchange.body).strip("\n")
-        if not body.strip() or not _reply_shows_execution(exchange.body):
+        body = exchange.body.strip("\n")
+        # A page is quoted instead: what was read last is no more useful than the rest of it.
+        if not body.strip() or _page_read(exchange) or not _reply_shows_execution(body):
             continue
         own = _lines([body])
         if own and len(own & seen) > 0.6 * len(own):
             continue
-        start, text = _window(body, int(chars), focus, last = _status(exchange).startswith("failed"))
-        found.append(
-            _Recent(source, read[0] + start if read else None, text, len(text) < len(body))
-        )
+        text = _window(body, int(chars), focus, last = _status(exchange).startswith("failed"))
+        found.append(_Recent(source, text, len(text) < len(body)))
         seen = seen | own
         chars -= len(text)
     return found
 
 
-def _window(body: str, size: int, focus: frozenset, *, last: bool) -> tuple[int, str]:
+def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
     """The run of whole lines, at most ``size`` characters, that says most about ``focus``."""
     if len(body) <= size:
-        return 0, body
+        return body
     lines = body.splitlines(keepends = True)
     if max(map(len, lines)) > size:
-        return (len(body) - size, body[-size:]) if last else (0, body[:size])
+        return body[-size:] if last else body[:size]
     offsets, values = [0], []
     counts: Counter = Counter()
     matched = [_features(line, focus) for line in lines]
@@ -430,7 +427,7 @@ def _window(body: str, size: int, focus: frozenset, *, last: bool) -> tuple[int,
             break
         total -= values[start]
     _, start, end = best
-    return offsets[start], body[offsets[start] : offsets[end]].rstrip("\n")
+    return body[offsets[start] : offsets[end]].rstrip("\n")
 
 
 def _items(request: str) -> list[frozenset]:
@@ -555,9 +552,7 @@ def _render(
     if recent:
         out.append(_RECENT.format(cut = ", cut where marked" if any(r.cut for r in recent) else ""))
         for part in reversed(recent):
-            where = f", character {part.where}" if part.where is not None else ""
-            cut = ", cut" if part.cut else ""
-            out.append(f"[{part.source + 1}{where}{cut}]\n{part.text}")
+            out.append(f"[{part.source + 1}{', cut' if part.cut else ''}]\n{part.text}")
     if searchable:
         out.append(_SEARCHABLE)
     return "\n".join(out)
