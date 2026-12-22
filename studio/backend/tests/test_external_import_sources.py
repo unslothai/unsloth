@@ -645,6 +645,9 @@ def test_an_api_key_cannot_use_the_other_apps_importer(claude_home, other):
             reset_account(token)
 
     key = TestClient(app)
+    folders = {"path": str(other), "excluded": ["/home/me/work"]}
+    studio_db.upsert_app_setting_map_entry(sync.SOURCES_KEY, "unsloth", folders)
+    assert key.get("/api/import/overview").json()["sources"] == {}
     full = {"chats": True, "instructions": True, "mcpServers": ["files", "docs"]}
     for method, path, body in (
         ("GET", "/api/import/claude/projects", None),

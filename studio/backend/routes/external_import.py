@@ -122,7 +122,7 @@ class ImportSettings(BaseModel):
 
 @router.get("/overview", response_model = ImportOverview)
 def import_overview(current_subject: str = Depends(get_current_subject)):
-    if not is_owner_context():
+    if not is_owner_context() or via_api_key_context():
         return ImportOverview()
     return ImportOverview(
         autoSync = sync.auto_sync_enabled(),
