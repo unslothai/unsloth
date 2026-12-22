@@ -263,7 +263,8 @@ def read_on(
         if buffer:
             ending.append(buffer)
         written, finish, usage, own = "", None, {}, {}
-        for event in _events([] if answered else lines + ending):
+        cut = not answered and any('"length"' in line for line in ending)
+        for event in _events(lines + ending if cut else ()):
             usage, own = event.get("usage") or usage, event.get("timings") or own
             for choice in event.get("choices") or []:
                 written += (choice.get("delta") or {}).get("reasoning_content") or ""
