@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 import torch
 
+from . import diffusion_flux3_step_kernels as _step
 from . import diffusion_int8_gemm as _gemm
 from . import diffusion_merged_quant_linear as _mql
 from .diffusion_flux3_qk_rope import is_qk_processor, qk_norm_rope
@@ -570,6 +571,11 @@ def _f3_attn_ff(block: Any, x: Any, image_rotary_emb: Any, mod: Any) -> Optional
 
 def _make_f3_mode_forward(stock: Any, mod: Any) -> Any:
     def forward(self, hidden_states, temb_mod, image_rotary_emb):
+        if _step.REC in self.__dict__:
+            done = _step.run(self, None, hidden_states, None, temb_mod, image_rotary_emb)
+            if done is not None:
+                _count("block")
+                return done[1]
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
         norm_hidden_states = self.norm(hidden_states)
         norm_hidden_states = (1 + mod_scale) * norm_hidden_states + mod_shift
@@ -594,6 +600,18 @@ def _make_f3_single_forward(stock: Any, mod: Any) -> Any:
     def forward(
         self, hidden_states, encoder_hidden_states, temb_mod, temb_mod_context, image_rotary_emb
     ):
+        if _step.REC in self.__dict__:
+            done = _step.run(
+                self,
+                encoder_hidden_states,
+                hidden_states,
+                temb_mod_context,
+                temb_mod,
+                image_rotary_emb,
+            )
+            if done is not None:
+                _count("block")
+                return done
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
         c_mod_shift, c_mod_scale, c_mod_gate = torch.chunk(temb_mod_context, 3, dim = -1)
         norm_hidden_states = self.norm(hidden_states)
@@ -1194,6 +1212,12 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: Q / K / V kept as three GEMMs (%s)", exc)
+    try:
+        _step.install(transformer, logger)
+    except Exception as exc:  # noqa: BLE001 - optimisation only: today's kernels stay
+        _step.uninstall(transformer)
+        if logger is not None:
+            logger.info("diffusion.flux_convrot_fused: fused step kernels not installed (%s)", exc)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: %d swapped rotated int8 Linears; producer-fused rotation on cards %s",
