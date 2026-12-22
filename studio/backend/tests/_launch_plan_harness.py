@@ -1526,7 +1526,7 @@ def _hide_sidecars(
             if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
                 os.link(os.path.join(here, name), os.path.join(target, name))
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
-    if prof.get("q8_mmproj") and not os.path.exists(q8):  # made up: the repo ships none
+    if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
         with open(q8, "wb") as f:
             extend_sparse(f, 640 * MIB)

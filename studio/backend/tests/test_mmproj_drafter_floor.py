@@ -88,7 +88,6 @@ def test_drafter_kind():
     assert _kind(embedded_mtp = True) == "embedded MTP head"
     assert _kind(embedded_mtp = True, mla = True, fast_mla = True) == "embedded MLA MTP head"
     assert _kind(embedded_mtp = True, mla = True) is None
-    # No drafter of Studio's (forced spec type, CPU drafter, none at all): the projector never moves.
     assert _kind(studio_drafter = False, effective = "dflash") is None
     assert _kind() is None
 
@@ -273,7 +272,6 @@ def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
 
 
 def test_a_picked_mtp_drafter_does_not_wait_for_a_slot_rescue(muse_plans):
-    # Only Auto drops slots to keep a drafter; a picked one keeps its four and takes the smaller projector.
     argv, summ, _ = muse_plans["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj"]
     assert "mmproj=mmproj-Q8_0.gguf" in summ and "np=4" in summ
     assert _ctx(argv) > 100_000

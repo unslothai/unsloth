@@ -8965,9 +8965,9 @@ def _mmproj_drafter_kind(
     mla: bool,
     fast_mla: bool,
 ) -> Optional[str]:
-    """The drafter the projector may give way to, named as the planner's drop rule names it:
+    """The drafter the projector may give way to:
     a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
-    only for a small context trim. None: no drafter of Studio's (or an MLA head Auto does not keep)."""
+    only for a small context trim."""
     if not studio_drafter:
         return None
     if effective == "dspark":
@@ -42451,8 +42451,7 @@ class LlamaCppBackend:
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                        # Drafter floor: move the projector only when that turns a dropped Auto drafter into a
-                        # kept one, or gives a drafter the user picked the context Auto would.
+                        # Move the projector only to keep a dropped Auto drafter, or to give a picked one Auto's context.
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
                             studio_drafter = bool(_mm_mtp_on_gpu and _auto_studio_mtp),
@@ -42535,9 +42534,7 @@ class LlamaCppBackend:
                                         hi = mid - 1
                                 return lo * 256
 
-                            # Auto also keeps a drafter by dropping default slots at the lightest KV
-                            # step type (_slot_ctx_reach); mirror it, else the projector moves for a
-                            # drafter the stock plan already keeps.
+                            # Mirror _slot_ctx_reach's lightest-KV slot rescue, else the projector moves for a drafter the stock plan keeps.
                             _mm_step_type = (
                                 _KV_STEP_TYPES[-1]
                                 if (
