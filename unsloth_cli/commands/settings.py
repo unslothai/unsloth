@@ -149,8 +149,9 @@ _LOCAL_MENU_IDS = frozenset({"pinnedPromptIds", "pinnedListIds", "recentConnecto
 _MERGE_DEPTHS = {"client_preferences": 2, "personalization": -1}
 # Studio's own limit (MAX_PINNED_MODELS).
 _MAX_PINS = 512
-# A path, or a provider connection saved in this machine's database.
-_LOCAL_MODEL = re.compile(r"(?:(?i:connection:)|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
+# A path, or a reference with a scheme (`connection:`, `external::`, `ollama-manifest:`, `C:`), which
+# points at something saved on this machine. A Hub id has a colon only after its slash.
+_LOCAL_MODEL = re.compile(r"[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z][\w-]*:")
 
 _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
@@ -171,7 +172,7 @@ _TOKEN_PATTERN = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|digest|token|apikey)\s+)(?=[^\s\"']*(?:[\d=]|[a-z][A-Z]))"
     r"|(?i:\bbearer\s+[a-z0-9._~+/-]{16,})"
-    r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
+    r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|sig|signature|credential)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
 

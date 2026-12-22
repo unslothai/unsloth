@@ -313,6 +313,8 @@ def test_export_refuses_to_overwrite_a_symlinked_database_with_capitals(tmp_path
         "external::p1::m",
         "connection:My Server/embed-model",
         "Connection:My Server/embed-model",
+        "ollama-manifest:%2Fusr%2Fshare%2Follama%2Fgemma",
+        "ollama-mlx:%2Fhome%2Fme%2Fgemma",
         r"C:\embed",
         r"\\nas\embed",
     ],
@@ -361,6 +363,7 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "Authorization: Basic dXNlcjpw5HNz",  # Latin-1
         '"Authorization": "Token abc123"',
         "bearer " + "a" * 20,
+        "https://acct.blob.core.windows.net/c/file?sv=2024-11-04&sig=ab%2Fc",
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
     ],
 )
@@ -399,14 +402,14 @@ def test_hardware_and_engine_choices_stay_on_their_machine():
 def test_collections_keep_hub_entries_portable_and_travel_whole_as_machine_specific(tmp_path):
     rows = {
         "model_sampling_defaults": {"org/model": {"top_p": 0.9}, "/models/a.gguf": {"top_p": 1}},
-        "model_picker_pinned": ["org/model"],
+        "model_picker_pinned": ["org/model", "org/model-GGUF::Q4_K_M", "org/model-GGUF:Q8_0"],
         "rag_embedding_pinned": ["/models/embed"],
         "model_picker_pinned_connected": [],
     }
     document = settings_cmd.build_export_document(rows, portable_only = False)
     assert document["portable"] == {
         "model_sampling_defaults": {"org/model": {"top_p": 0.9}},
-        "model_picker_pinned": ["org/model"],
+        "model_picker_pinned": rows["model_picker_pinned"],
         "model_picker_pinned_connected": [],
     }
     assert document["machine_specific"] == {
