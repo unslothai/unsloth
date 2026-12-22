@@ -40,6 +40,13 @@ def test_the_card_is_not_shared_memory(host):
     assert host()([CARD]) is False
 
 
+@pytest.mark.parametrize("pin", [[IGPU, CARD], [CARD, 2]])
+def test_a_pin_that_is_not_all_discrete_keeps_the_rocm_answer(host, pin):
+    assert host()(pin) is True
+    backend = B.__new__(B)
+    assert backend._discrete_gpu_for_expert_spill(pin, [(i, 31700) for i in pin]) is False
+
+
 def test_rocm_builds_keep_their_answer(host):
     wants = host(vulkan = False)
     assert wants([1]) is True
@@ -70,3 +77,19 @@ def test_the_card_still_counts_as_discrete_for_spilled_experts(host):
     backend = B.__new__(B)
     assert backend._discrete_gpu_for_expert_spill([CARD], [(CARD, 31700)]) is True
     assert backend._amd_apu_for_resident_ubatch([CARD], [(CARD, 31700)]) is False
+
+
+@pytest.mark.parametrize("pin, priced", [([CARD], True), ([IGPU, CARD], False)])
+def test_windows_commit_check_prices_only_the_card(host, monkeypatch, pin, priced):
+    host()
+    monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
+    backend = B.__new__(B)
+    backend._gguf_read_bytes = lambda _path: 20 * 1024**3
+    backend._lazy_read_host_bytes = lambda *a, **k: 0
+    backend.probe_server_capabilities = lambda *a, **k: {}
+    backend._unloaded_nextn_bytes = lambda _path: 0
+    backend._gguf_tensor_scan = lambda _path: ("llama", {}, 0)
+    backend._context_length = 4096
+    cmd = ["llama-server", "-m", "model.gguf", "-c", "4096"]
+    committed = backend._windows_launch_commit_bytes(cmd, [(i, 31700) for i in pin], {})
+    assert (committed is not None) is priced

@@ -14282,9 +14282,8 @@ def _qwen4_vk_quant(model_path: Optional[str]) -> Optional[str]:
 
 
 def _vk_launch_card(cmd: Sequence[str], devices: Sequence[dict]) -> dict:
-    """The probed device a launch is pinned to with one ``--device Vulkan<i>``, or ``{}``. Integrated
-    GPUs may be listed beside it: the pin keeps the model off them. A second discrete card or a device
-    of unread type declines."""
+    """The discrete device one ``--device Vulkan<i>`` pins, or ``{}``. Only integrated GPUs may sit
+    beside it; a second discrete card or a device of unread type declines."""
     main = _extra_args_main_device(cmd)
     card = next((d for d in devices if f"Vulkan{d.get('index')}" == main), None)
     if (
@@ -14306,7 +14305,7 @@ def _vk_pin_env(
     switch_env: Optional[Mapping[str, str]] = None,
     iq3: bool = False,
 ) -> Optional[dict]:
-    """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700 (``_vk_launch_card``), or None. Any
+    """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
     build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
     measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
@@ -23036,12 +23035,11 @@ class LlamaCppBackend:
             unified = LlamaCppBackend._rocm_unified_memory_gpu_ids()
             if gpu_indices is None:
                 return bool(unified)
-            matched = [_i for _i in gpu_indices if _i in unified]
-            # A Vulkan build numbers its own devices: a Ryzen iGPU can be Vulkan0 and ROCm 1, the
-            # Radeon card Vulkan1 and ROCm 0, so ask the Vulkan list before calling a card shared.
-            return bool(matched) and not (
+            # Vulkan ordinals can be in the opposite order to ROCm ids. Ask about the whole
+            # pin: an iGPU in it may be the ordinal the ROCm list does not name.
+            return any(_i in unified for _i in gpu_indices) and not (
                 LlamaCppBackend._is_vulkan_backend(None)
-                and LlamaCppBackend._vulkan_offload_is_discrete(None, matched)
+                and LlamaCppBackend._vulkan_offload_is_discrete(None, gpu_indices)
             )
         except Exception:
             return False
