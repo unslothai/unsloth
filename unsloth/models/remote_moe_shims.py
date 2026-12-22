@@ -506,7 +506,8 @@ class _ExpertStack(tuple):
 
     def __reduce__(self):
         # A copied / unpickled block has its own weights: without a snapshot the stack is rebuilt.
-        return type(self), (tuple(self),)
+        # A plain tuple also keeps torch.save(model) loadable by builds without this class.
+        return tuple, (tuple(self),)
 
 
 _expert_linears = operator.itemgetter(*_EXPERT_PROJECTIONS)

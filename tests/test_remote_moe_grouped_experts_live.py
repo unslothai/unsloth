@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import pickle
 
 import torch
 import torch.nn as nn
@@ -172,6 +173,14 @@ def test_a_plain_tuple_stack_from_an_older_pickle_is_rebuilt(monkeypatch):
 
     block.__dict__["_unsloth_grouped_experts"] = tuple(rms._grouped_experts(block))
     assert rms._grouped_experts(block).snapshot is not None
+
+
+def test_a_pickled_stack_does_not_name_a_class_older_builds_lack(monkeypatch):
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    stacked = rms._grouped_experts(_TinyMoE(num_experts = 4))
+    assert b"_ExpertStack" not in pickle.dumps(stacked)
+    assert type(pickle.loads(pickle.dumps(stacked))) is tuple
 
 
 def test_a_wrapped_or_scripted_expert_keeps_the_loop(monkeypatch):
