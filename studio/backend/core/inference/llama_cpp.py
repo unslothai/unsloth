@@ -63637,12 +63637,14 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import trailing_assistant_text
         from core.inference.cut_calls import (
             OpenReply,
+            Refusal,
             ReplyRoom,
             cut_turn,
             half_the_room,
             is_whole,
             open_call,
             open_thought,
+            refusal_as_event,
             thought_tail,
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
@@ -64410,13 +64412,14 @@ class LlamaCppBackend:
                 if _budget is not None:
                     payload["thinking_budget_tokens"] = _budget
 
-                with self._open_chat_stream_with_respawn_retry(
-                    payload,
-                    cancel_event,
-                    on_respawn = _refit_iteration_after_respawn,
-                ) as (
-                    response,
-                    first_token_deadline,
+                _opening = self._open_chat_stream_with_respawn_retry(
+                    payload, cancel_event, on_respawn = _refit_iteration_after_respawn
+                )
+                with (
+                    refusal_as_event(_opening) if _open_reply else _opening as (
+                        response,
+                        first_token_deadline,
+                    )
                 ):
                     if _full_reply is not None:
                         conversation = [*conversation[:-1], _full_reply]
@@ -64428,7 +64431,9 @@ class LlamaCppBackend:
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
-                    if _open_reply:
+                    if isinstance(response, Refusal):
+                        chunks = response.events()
+                    elif _open_reply:
                         # With the parser off, the rest of a call would come back as bare text.
                         chunks = self._iter_text_cancellable(
                             response, cancel_event, first_token_deadline = first_token_deadline
@@ -64541,7 +64546,10 @@ class LlamaCppBackend:
                                         )
                                         _stream_done = True
                                         break
-                                    if _open_reply and is_tool_parse_rejection(chunk_data):
+                                    if _open_reply and (
+                                        isinstance(response, Refusal)
+                                        or is_tool_parse_rejection(chunk_data)
+                                    ):
                                         # Not a format it can go on in: the note about a cut call is left.
                                         _calls_go_on = False
                                         _iter_finish_reason = "length"
@@ -65681,8 +65689,10 @@ class LlamaCppBackend:
                         and not (cancel_event and cancel_event.is_set())
                     ):
                         usage = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
-                        spent = usage.get("completion_tokens") or int(
-                            payload.get("max_tokens") or 0
+                        spent = usage.get("completion_tokens") or (
+                            int(payload.get("max_tokens") or 0)
+                            if _written > 0 or _written_thought
+                            else 0
                         )
                         left = _loop_budget_left(spent)
                         known = all(

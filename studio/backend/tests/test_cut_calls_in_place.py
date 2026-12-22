@@ -5,6 +5,7 @@
 
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -283,7 +284,7 @@ def test_a_call_still_half_written_never_runs(monkeypatch, tmp_path, brings):
     assert "continue_final_message" not in payloads[2]
 
 
-@pytest.mark.parametrize("problem", ["no template", "refused", "key", "rejected"])
+@pytest.mark.parametrize("problem", ["no template", "refused", "key", "rejected", "turned down"])
 def test_the_note_is_left_where_the_server_cannot_go_on(monkeypatch, tmp_path, problem):
     raw = json.dumps({"command": "cat > page.html <<'EOF'\n" + _PAGE})
     post = {"no template": lambda *_: None, "refused": _server(_tagged, refuses = True)}
@@ -291,6 +292,19 @@ def test_the_note_is_left_where_the_server_cannot_go_on(monkeypatch, tmp_path, p
         monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_llama_post_json", post[problem])
     cut = '{"command": "ls", "wor' if problem == "key" else raw[:5000]
     streams = [_reply("terminal", cut, "length")]
+    if problem == "turned down":
+        opens = llama_cpp.LlamaCppBackend._open_chat_stream_with_respawn_retry
+
+        @contextmanager
+        def _open(self, payload, *args, **kwargs):
+            if payload.get("continue_final_message"):
+                raise RuntimeError('llama-server returned 400: {"error": "no such grammar"}')
+            with opens(self, payload, *args, **kwargs) as opened:
+                yield opened
+
+        monkeypatch.setattr(
+            llama_cpp.LlamaCppBackend, "_open_chat_stream_with_respawn_retry", _open
+        )
     if problem == "rejected":
         error = {
             "error": {
@@ -302,7 +316,9 @@ def test_the_note_is_left_where_the_server_cannot_go_on(monkeypatch, tmp_path, p
         streams.append([f"data: {json.dumps(error)}\n"])
     done = _reply("terminal", '{"command":"ls"}', "tool_calls", "call_2")
     ran = []
-    payloads, events = _run(monkeypatch, tmp_path, [*streams, done, _ANSWER], ran = ran)
+    payloads, events = _run(
+        monkeypatch, tmp_path, [*streams, done, _ANSWER], ran = ran, max_tokens = 3900
+    )
     assert ran == [{"command": "ls"}] and events[-1]["finish_reason"] == "stop"
     noted = payloads[len(streams)]
     assert "continue_final_message" not in noted

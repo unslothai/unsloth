@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
+from contextlib import ExitStack, contextmanager
 from typing import Callable, NamedTuple, Optional
 
 _HEAD_CHARS = 240
@@ -200,6 +201,29 @@ def open_call(
         # The format spells some characters with more than one.
         shown = _as_written(_in_short(body, room * len(end) // (len(shown) - len(opening))))
     return (shown, [*whole, last]) if shown else None
+
+
+class Refusal:
+    """The answer of a server that does not go on with a call, as the stream of its rest."""
+
+    def __init__(self, message: str):
+        self._message = message
+
+    def events(self):
+        yield f"data: {json.dumps({'error': {'message': self._message}})}\n"
+
+
+@contextmanager
+def refusal_as_event(stream):
+    """The opened ``stream``, or a ``Refusal`` where the server turned the request down."""
+    with ExitStack() as stack:
+        try:
+            opened = stack.enter_context(stream)
+        except RuntimeError as exc:
+            if not re.match(r"llama-server returned (400|500)\b", str(exc)):
+                raise
+            opened = Refusal(str(exc)), None
+        yield opened
 
 
 def is_whole(call: dict) -> bool:
