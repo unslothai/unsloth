@@ -1697,6 +1697,52 @@ def test_dsv41_fixed_context_auto_spec(
 
 
 @pytest.mark.parametrize(
+    "ctx, env_kv, spec, free, total, available, drop",
+    [
+        (131072, {}, "auto", 23700, 24564, 241, True),
+        (163840, {}, "auto", 24109, 24564, 241, True),
+        (189440, {}, "auto", 24124, 24576, 251, True),
+        (189696, {}, "auto", 24124, 24576, 251, False),
+        (131072, {"UNSLOTH_DSV41_FIXED_EXPERT_FIRST": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {"UNSLOTH_DSV41_EXPERT_FIRST_24G": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {}, "dspark", 24109, 24564, 241, False),
+        (131072, {}, "auto", 22000, 24564, 241, False),
+        (131072, {}, "auto", 24109, 24564, 229, False),
+    ],
+)
+def test_dsv41_24g_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, env_kv, spec, free, total, available, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, available_gib = available, card_mib = total, free_mib = free
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    for k, v in env_kv.items():
+        monkeypatch.setenv(k, v)
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
     "switch, extras, spec, drop",
     [
         (None, ["--seed", "42"], "auto", True),

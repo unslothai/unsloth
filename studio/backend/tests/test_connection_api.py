@@ -304,21 +304,21 @@ def test_remote_unsloth_grant_does_not_run_tools_on_the_peer(client, monkeypatch
         models = client.get(SETTINGS).json()["models"]
         name = next(k for k, v in models.items() if v["connection"] == "Lab")
         grant(client, key, name = name)
-        response = client.post(
-            CHAT,
-            headers = {**bearer(raw), "X-Unsloth-Events": "1"},
-            json = {
-                "model": name,
-                "messages": MESSAGES,
-                "stream": True,
-                "enable_tools": True,
-                "enabled_tools": ["python"],
-                "permission_mode": "off",
-            },
-        )
+        body = {"model": name, "messages": MESSAGES, "stream": True}
+        tools = {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "off"}
+        headers = {**bearer(raw), "X-Unsloth-Events": "1"}
+        response = client.post(CHAT, headers = headers, json = {**body, **tools})
+        providers_db.update_provider("peer", remote_tools_only = True)
+        refused = client.post(CHAT, headers = headers, json = {**body, **tools})
+        plain = client.post(CHAT, headers = headers, json = body)
     assert response.status_code == 200, response.text
     assert "hi" in response.text
-    [sent] = [b for b in peer.bodies if b["_path"].endswith("/chat/completions")]
-    assert sent["_headers"]["authorization"] == "Bearer test-peer-key"
-    assert not sent.get("enable_tools") and not sent.get("enabled_tools")
-    assert "permission_mode" not in sent
+    assert refused.status_code == 400
+    assert "only without tools" in refused.text
+    assert plain.status_code == 200, plain.text
+    chats = [b for b in peer.bodies if b["_path"].endswith("/chat/completions")]
+    assert len(chats) == 2
+    for sent in chats:
+        assert sent["_headers"]["authorization"] == "Bearer test-peer-key"
+        assert not sent.get("enable_tools") and not sent.get("enabled_tools")
+        assert "permission_mode" not in sent
