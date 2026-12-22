@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pinned attention leaves torch's process-wide kernel setting alone, whatever other threads do."""
-
 from __future__ import annotations
 
 import ast
@@ -57,14 +55,13 @@ def _attention(
 
 
 def _entry(name = "NATIVE_MATH"):
-    """What the dispatcher runs: older torch versions cannot trace the dispatcher's own enum lookup."""
+    """What the dispatcher runs; older torch cannot trace its own enum lookup."""
     return dispatch._AttentionBackendRegistry._backends[
         getattr(dispatch.AttentionBackendName, "_" + name)
     ]
 
 
 def _two_threads(call, calls = 1500) -> list:
-    """Two threads at once, as the two halves of a guidance pair run; what went wrong in them."""
     errors: list = []
     start = threading.Barrier(2)
 
@@ -113,7 +110,6 @@ def test_a_pinned_call_never_switches(monkeypatch):
 @pytest.mark.parametrize("mask", [None, "bool", "float"])
 @pytest.mark.parametrize("scale", [None, 0.5])
 def test_math_is_bitwise_torchs(monkeypatch, mask, scale, dtype):
-    """Batch of two, cross attention (more keys than queries)."""
     q = torch.randn(2, 3, 12, 16, dtype = dtype)
     k, v = (torch.randn(2, 3, 20, 16, dtype = dtype) for _ in range(2))
     if mask is not None:
@@ -129,7 +125,6 @@ def test_math_is_bitwise_torchs(monkeypatch, mask, scale, dtype):
 
 
 def test_compiled_block_holds_no_switch():
-    """A compile's trace must not switch the setting either: another thread's attention reads it."""
     pin.install()
     seen = []
 
@@ -147,7 +142,6 @@ def test_compiled_block_holds_no_switch():
 @pytest.mark.parametrize("kind", [pin.CUDNN, pin.FLASH, pin.EFFICIENT, pin.MATH])
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_every_operator_can_be_compiled(kind, dynamic):
-    """dynamo cannot trace torch's own cuDNN and flash functions: some of their outputs are None."""
     torch._dynamo.reset()
     q = torch.zeros(1, 4, 64, 16, device = "meta", dtype = torch.bfloat16)
     fn = torch.compile(
@@ -174,7 +168,7 @@ def test_switch_kept_when_turned_off(monkeypatch):
 
 
 def test_calls_that_must_switch_take_turns():
-    """A call with a gradient still switches: two of them at once must leave the setting as it was."""
+    """A gradient call still switches: two at once must leave the setting as it was."""
     before = _setting()
     q = torch.randn(1, 2, 32, 16, requires_grad = True)
     assert _two_threads(lambda: pin.pinned_sdpa(pin.MATH, q, q, q), calls = 500) == []
@@ -192,7 +186,6 @@ def test_install_is_idempotent_and_keeps_arguments():
 
 
 def test_cudnn_and_flash_arguments(monkeypatch):
-    """What the operator is given: no card here, so the operator itself is recorded."""
     calls = {}
 
     def record(name):
@@ -217,7 +210,6 @@ def test_cudnn_and_flash_arguments(monkeypatch):
 
 
 def test_an_unknown_operator_keeps_the_switch_one_thread_at_a_time(monkeypatch):
-    """A torch that lacks an operator, or whose operator takes other arguments."""
     before = _setting()
     monkeypatch.setattr(pin, "_KNOWN", {})
     monkeypatch.setattr(pin, "_direct", lambda *a: pytest.fail("the operator ran"))
@@ -238,8 +230,6 @@ def test_this_torch_has_the_operators():
 @pytest.mark.parametrize("name", ["NATIVE_CUDNN", "NATIVE_FLASH"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_a_call_the_kernel_cannot_run_ends_as_before(monkeypatch, name, dtype):
-    """No card here, so neither kernel can: the error or result is the one of diffusers' own entry."""
-
     def outcome():
         q = torch.ones(1, 8, 2, 16, dtype = dtype)
         try:
@@ -286,8 +276,6 @@ def test_a_mask_torch_refuses_is_still_refused(dtype):
 
 
 def test_compiled_blocks_do_not_break_or_recompile_more(monkeypatch):
-    """Same graph breaks (none) and as many compiles over three lengths and a changed environment as diffusers' own."""
-
     def compiles():
         count = []
         torch._dynamo.reset()
@@ -313,7 +301,6 @@ def test_compiled_blocks_do_not_break_or_recompile_more(monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip(old, new))
 
 
-# Files that may still touch the process-wide setting, and why no render can meet it there.
 _MAY_SWITCH = {
     "core/inference/diffusion_sdpa_pin.py": "the calls no operator serves, one thread at a time",
     "core/inference/diffusion_attention.py": "ROCm guard: turns a broken kernel off for good at load",
@@ -326,7 +313,6 @@ _SWITCHES = re.compile(r"_?sdpa_kernel|sdp_kernel|enable_\w*_?sdp|_set_sdp_\w+")
 
 
 def _switches(path) -> list:
-    """Calls and imports only: a variable that happens to have such a name is no switch."""
     found = []
     for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
         if isinstance(node, ast.Call):
@@ -380,7 +366,6 @@ def test_on_a_card_two_threads_match_diffusers_alone(name):
 
 
 def test_a_compile_never_holds_the_lock(monkeypatch):
-    """The lock covers one attention call. A trace does not take it, so a render never waits for a compile here."""
     monkeypatch.setitem(pin._KNOWN, pin.MATH, False)
     q = torch.randn(1, 2, 8, 16)
     done = []

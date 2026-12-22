@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch attention on one chosen kernel, without the process-wide setting ``torch.nn.attention.sdpa_kernel`` switches.
-
-``sdpa_kernel`` saves, sets and restores four flags every thread of the process reads. Two overlapping uses (the two
-halves of a guidance pair on two cards, a render beside a background compile, a video beside an image) restore each
-other's saved value: "cuDNN only" then stays on for every later attention call, and a call in between can run on
-another kernel, so its pixels change. The operators here are the ones ``F.scaled_dot_product_attention`` calls once it
-has read the flags, so results and compiled code are the same and no flag is touched.
-
-A call the operator alone cannot serve (a gradient, grouped heads, padding, ROCm, a torch with another signature) still
-goes through ``sdpa_kernel``, one thread at a time. ``UNSLOTH_DIFFUSION_SDPA_PIN=0`` keeps the switch for all."""
+"""Attention on one kernel without ``sdpa_kernel``'s process-wide switch, which overlapping threads restore wrongly."""
 
 from __future__ import annotations
 
@@ -32,7 +23,6 @@ _ENTRIES = {
     "_NATIVE_MATH": MATH,
 }
 _PINNED_ATTR = "_unsloth_sdpa_pin"
-# The operators as ``_direct`` calls them; a torch whose own differ keeps the switch.
 _OPERATORS = {
     CUDNN: (
         "_scaled_dot_product_cudnn_attention",
@@ -51,8 +41,7 @@ _OPERATORS = {
         "query key value attn_mask dropout_p is_causal dropout_mask scale enable_gqa",
     ),
 }
-_KNOWN: dict = {}  # kind -> whether this torch has the operator with these arguments
-# Only for the calls that still switch the flags: one at a time, so each restores what it found.
+_KNOWN: dict = {}
 _SWITCH_LOCK = threading.RLock()
 
 
@@ -76,19 +65,16 @@ def _known(kind: str) -> bool:
             try:
                 schema = getattr(torch.ops.aten, name).default._schema
                 ok = [a.name for a in schema.arguments] == arguments.split()
-            except Exception:  # noqa: BLE001 - no such operator in this build
+            except Exception:  # noqa: BLE001
                 ok = False
         _KNOWN[kind] = ok
     return _KNOWN.get(kind, False)
 
 
 def _direct_shapes(kind: str, q: Any, k: Any, v: Any, mask: Any, dropout_p: float) -> bool:
-    """Whether the operator alone does all that torch's attention would do around it (no padding, no gradient, no
-    grouped heads, no autocast cast). Read the same way by a compile's trace."""
     import torch
 
     low = (torch.float16, torch.bfloat16)
-    # the math operator is the same one on the CPU
     if q.device.type != "cuda" and not (kind == MATH and q.device.type == "cpu"):
         return False
     if dropout_p or k.device != q.device or v.device != q.device:
@@ -116,7 +102,6 @@ def _direct_shapes(kind: str, q: Any, k: Any, v: Any, mask: Any, dropout_p: floa
 
 
 def _traceable(kind: str, q: Any, k: Any, v: Any) -> bool:
-    """A trace holds no real tensors to ask torch's own check about: the sizes cuDNN takes on every card."""
     if kind != CUDNN:
         return True
     import torch
@@ -135,11 +120,9 @@ def _traceable(kind: str, q: Any, k: Any, v: Any) -> bool:
 
 
 def _torch_takes(kind: str, q: Any, k: Any, v: Any, mask: Any, is_causal: bool) -> Optional[bool]:
-    """torch's own check for the kernel; None when it cannot be asked, or when another thread has the kernel off."""
     if kind == MATH:
         return True
     from torch.backends import cuda
-
     try:
         on, takes = {
             CUDNN: (cuda.cudnn_sdp_enabled, cuda.can_use_cudnn_attention),
@@ -158,7 +141,7 @@ def _torch_takes(kind: str, q: Any, k: Any, v: Any, mask: Any, is_causal: bool) 
 
 
 def _additive_mask(kind: str, mask: Any, dtype: Any) -> Any:
-    """A bool mask as torch hands it to the operator: -inf for a masked token (-65504 for cuDNN up to torch 2.11)."""
+    """A bool mask made additive: -inf for a masked token, -65504 for cuDNN before torch 2.12."""
     import torch
 
     if mask is None or mask.dtype != torch.bool:
@@ -175,8 +158,7 @@ def _torch_version() -> tuple:
 def _direct(kind: str, q: Any, k: Any, v: Any, mask: Any, is_causal: bool, scale: Any) -> Any:
     import torch
 
-    # dynamo cannot trace torch's own cuDNN and flash functions (some outputs are None), only the ``torch.ops``
-    # overloads; those cost a few microseconds more per eager call.
+    # dynamo cannot trace torch's own cuDNN/flash functions (some outputs are None); use the ``torch.ops`` overloads.
     name = _OPERATORS[kind][0]
     if torch.compiler.is_dynamo_compiling():
         op = getattr(torch.ops.aten, name).default
@@ -211,7 +193,6 @@ def pinned_sdpa(
     scale: Optional[float] = None,
     enable_gqa: bool = False,
 ) -> Any:
-    """``F.scaled_dot_product_attention`` on kernel ``kind`` ([B, H, S, D] in and out)."""
     import torch
 
     tracing = torch.compiler.is_dynamo_compiling()
@@ -229,7 +210,7 @@ def pinned_sdpa(
         if takes:
             return _direct(kind, q, k, v, attn_mask, is_causal, scale)
         if takes is False and not tracing:
-            raise RuntimeError("No available kernel. Aborting execution.")  # torch's own words
+            raise RuntimeError("No available kernel. Aborting execution.")
     kwargs = {
         "attn_mask": attn_mask,
         "dropout_p": dropout_p,
@@ -291,8 +272,6 @@ def _entry(kind: str, stock: Any) -> Any:
 
 
 def install() -> int:
-    """Diffusers' own native_cudnn / flash / efficient / math entries through ``pinned_sdpa``. Idempotent, and left in
-    place: they answer as before. Returns how many entries go through it."""
     if not enabled():
         return 0
     for kind in _OPERATORS:
@@ -303,7 +282,7 @@ def install() -> int:
             _AttentionBackendRegistry,
         )
         backends = _AttentionBackendRegistry._backends
-    except Exception:  # noqa: BLE001 - a diffusers without the dispatch has no entries to replace
+    except Exception:  # noqa: BLE001
         return 0
     done = 0
     for name, kind in _ENTRIES.items():
