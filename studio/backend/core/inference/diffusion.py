@@ -2378,7 +2378,6 @@ class _LoadState:
     calibrated_placement: bool = False
     # Unified memory only: frees the text encoders during each denoise and reloads them before they run again.
     te_releaser: Any = None
-    # A damaged model file this load refused, for the user.
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
@@ -8620,7 +8619,7 @@ class DiffusionBackend:
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
                 try:
-                    take_damaged_file_notice()  # one left by a failed load
+                    take_damaged_file_notice()  # one left by a failed attempt
                     self.load_pipeline(**kwargs)
                 finally:
                     _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
@@ -9149,7 +9148,7 @@ class DiffusionBackend:
                     )
                 ):
                     kwargs["_krea_staged_dir"] = staged
-                take_damaged_file_notice()  # one left by a failed load
+                take_damaged_file_notice()  # one left by a failed attempt
                 self.load_pipeline(**kwargs)
 
             try:

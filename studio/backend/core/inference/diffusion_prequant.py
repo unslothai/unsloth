@@ -1859,27 +1859,25 @@ def _verify_packed_fingerprint(
             ", ".join(differing[:5]) or "counts only",
         )
     if path is not None:
-        _DAMAGED_FILES[:] = [os.fspath(path)]
+        _DAMAGED_FILE.path = os.fspath(path)
     return False
 
 
-# The file a running load just refused, until the state it publishes takes the notice.
-_DAMAGED_FILES: list = []
+# The file this load refused. Per thread: every load runs on its own, so none shows another's.
+_DAMAGED_FILE = _threading.local()
 
 
 def take_damaged_file_notice() -> Optional[str]:
     """What to tell the user when this load refused a damaged file and used other weights instead, else None."""
-    if not _DAMAGED_FILES:
+    path, _DAMAGED_FILE.path = getattr(_DAMAGED_FILE, "path", None), None
+    if path is None:
         return None
-    parts = os.path.normpath(_DAMAGED_FILES.pop()).split(os.sep)
-    text = f"{parts[-1]} is damaged, so the model was loaded without it."
-    if "snapshots" in parts[1:]:
-        folder = parts[parts.index("snapshots") - 1]
-        if folder.startswith("models--"):
-            repo = folder[len("models--") :].replace("--", "/", 1)
-            text += (
-                f" To download it again, delete {repo} on the Hub page and load the model again."
-            )
+    *folders, name = os.path.normpath(path).split(os.sep)
+    text = f"{name} is damaged, so the model was loaded without it."
+    cached = [f[len("models--") :] for f in folders if f.startswith("models--")]
+    if cached:
+        repo = cached[-1].replace("--", "/", 1)
+        text += f" To download it again, delete {repo} on the Hub page and load the model again."
     return text
 
 

@@ -2626,7 +2626,6 @@ class _VideoLoadState:
     h3_residency: Any = None
     resolved: Optional[dict] = None
     bg_compile: Any = None
-    # A damaged model file this load refused, for the user.
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
@@ -9420,7 +9419,7 @@ class VideoBackend:
                     with pinned_repo_revision(
                         kwargs.get("_base_fetch_repo"), kwargs.get("_base_fetch_revision")
                     ):
-                        take_damaged_file_notice()  # one left by a failed load
+                        take_damaged_file_notice()  # one left by a failed attempt
                         self.load_pipeline(**kwargs)
 
             if forced_offline:

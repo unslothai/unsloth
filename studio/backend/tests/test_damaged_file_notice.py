@@ -5,6 +5,7 @@
 
 import dataclasses
 import os
+import threading
 
 import pytest
 
@@ -12,6 +13,7 @@ torch = pytest.importorskip("torch")
 
 from core.inference import diffusion, video  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
+from .test_diffusion_backend import _run_te_load, _stub_te_run_load  # noqa: E402
 
 NAME = "Model-INT8-ConvRot.safetensors"
 CACHED = os.path.join("hub", "models--unsloth--Model-FP8", "snapshots", "abc", NAME)
@@ -31,7 +33,7 @@ def _check(path, flip = 0):
 @pytest.fixture(autouse = True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(pq, "_verified_marker", lambda *a: None)
-    monkeypatch.setattr(pq, "_DAMAGED_FILES", [])
+    pq.take_damaged_file_notice()
 
 
 def test_a_good_file_leaves_no_notice():
@@ -60,3 +62,44 @@ def test_the_published_state_takes_the_notice(state):
     assert not _check(CACHED, flip = 1)
     assert NAME in field.default_factory()
     assert field.default_factory() is None
+
+
+def _in_thread(fn):
+    out = []
+    worker = threading.Thread(target = lambda: out.append(fn()))
+    worker.start()
+    worker.join()
+    return out[0]
+
+
+def test_a_load_never_takes_the_notice_of_another_load():
+    assert not _check(CACHED, flip = 1)
+    assert _in_thread(pq.take_damaged_file_notice) is None
+    assert not _in_thread(lambda: _check(CACHED, flip = 1))
+    assert NAME in pq.take_damaged_file_notice()
+    assert pq.take_damaged_file_notice() is None
+
+
+def test_a_load_after_a_failed_one_has_no_notice(monkeypatch):
+    base = "unsloth/Qwen-Image-2.1"
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    seen = []
+
+    def refused_then_failed(_backend):
+        seen.append(_check(CACHED, flip = 1))
+        raise RuntimeError("no memory for the dense weights")
+
+    def clean(_backend):
+        seen.append(pq.take_damaged_file_notice())
+
+    for on_load in (refused_then_failed, clean):
+        _run_te_load(monkeypatch, on_load, repo_id = base, model_kind = "pipeline")
+    assert seen == [False, None]
+
+
+def test_sd_cpp_status_has_no_notice():
+    from core.inference.sd_cpp_backend import SdCppDiffusionBackend
+    from models.inference import DiffusionStatusResponse
+
+    assert not _check(CACHED, flip = 1)
+    assert DiffusionStatusResponse(**SdCppDiffusionBackend().status()).load_notice is None
