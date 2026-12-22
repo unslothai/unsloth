@@ -2953,6 +2953,8 @@ export function ComposerModelPicker({
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
   const quantsReadFor = useRef(new Map<string, unknown>());
   const quantsFailed = useRef(new Set<string>());
+  // Not every host of this picker refreshes loraModels on open, so local rows also age out.
+  const localQuantsReadAt = useRef(new Map<string, number>());
   // Rows whose read failed are read again on the next open, not on every render meanwhile.
   useEffect(() => {
     if (open) {
@@ -2960,6 +2962,11 @@ export function ComposerModelPicker({
         quantsReadFor.current.delete(key);
       }
       quantsFailed.current.clear();
+      for (const [key, at] of localQuantsReadAt.current) {
+        if (Date.now() - at >= INVENTORY_FRESHNESS_WINDOW_MS) {
+          quantsReadFor.current.delete(key);
+        }
+      }
     }
   }, [open]);
   useEffect(() => {
@@ -2981,6 +2988,9 @@ export function ComposerModelPicker({
     for (const row of queue) {
       quantsReadFor.current.set(row.key, refreshOf(row));
       quantsFailed.current.delete(row.key);
+      if (row.kind === "localGguf") {
+        localQuantsReadAt.current.set(row.key, Date.now());
+      }
     }
     const land = (found: DiskQuantsRead[]) => {
       if (found.length === 0) {

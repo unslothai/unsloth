@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import {
@@ -499,12 +500,84 @@ test("quants are read once per refresh of their list, and each open refreshes a 
   // A failed read is due again on the next open, ahead of the effect that reads.
   assert.match(
     picker,
-    /if \(open\) \{\s+for \(const key of quantsFailed\.current\) \{\s+quantsReadFor\.current\.delete\(key\);[\s\S]{0,120}?\}, \[open\]\);\s+useEffect\(\(\) => \{\s+if \(!\(open \|\| prefetch\)\)/,
+    /if \(open\) \{\s+for \(const key of quantsFailed\.current\) \{\s+quantsReadFor\.current\.delete\(key\);[\s\S]{0,400}?\}, \[open\]\);\s+useEffect\(\(\) => \{\s+if \(!\(open \|\| prefetch\)\)/,
   );
   assert.match(picker, /if \(!read\) \{\s+quantsFailed\.current\.add\(row\.key\);/);
   // A read a later refresh replaced must not land over it.
   assert.match(picker, /\} else if \(isRead\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
   assert.match(picker, /\}, \[open, prefetch, rows, cachedRefresh, loraModels\]\);/);
+});
+
+test("a reopened picker rereads local GGUF quants its host never refreshed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("  const quantsReadFor = useRef");
+  const end = "  }, [open, prefetch, rows, cachedRefresh, loraModels]);";
+  const to = picker.indexOf(end, from);
+  assert.ok(from > 0 && to > from);
+  const render = new Function(
+    "scope",
+    `with (scope) {${stripTypeScriptTypes(picker.slice(from, to + end.length))}}`,
+  );
+
+  const requested: string[][] = [];
+  const refs: { current: unknown }[] = [];
+  const seen: unknown[][] = [];
+  const loraModels: unknown[] = [];
+  const rows = [
+    { key: "export", kind: "localGguf" },
+    { key: "repo", kind: "gguf" },
+  ];
+  const show = async (open: boolean) => {
+    let ref = 0;
+    let effect = 0;
+    render({
+      open,
+      prefetch: false,
+      rows,
+      cachedRefresh: 1,
+      loraModels,
+      INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
+      QUANT_READ_CHUNK: 64,
+      QUANT_READ_WORKERS: 6,
+      useRef: (initial: unknown) => {
+        refs[ref] ??= { current: initial };
+        return refs[ref++];
+      },
+      useEffect: (run: () => void, deps: unknown[]) => {
+        const at = effect++;
+        if (!seen[at] || deps.some((dep, i) => dep !== seen[at][i])) {
+          seen[at] = deps;
+          run();
+        }
+      },
+      quantTarget: (r: { key: string }) => ({ id: r.key, localPath: null }),
+      listLocalGgufVariants: async (targets: { id: string }[]) => {
+        if (targets.length > 0) {
+          requested.push(targets.map(({ id }) => id));
+        }
+        return targets.map(() => ({}));
+      },
+      parseQuants: () => ({ quants: [], partials: [] }),
+      readBounded: async () => undefined,
+      useHfTokenStore: { getState: () => ({ token: "" }) },
+      setDiskQuants: () => undefined,
+      setDevicePartials: () => undefined,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  await show(true);
+  await show(false);
+  t.mock.timers.tick(10_000);
+  await show(true);
+  await show(false);
+  assert.deepEqual(requested, [["export", "repo"]]);
+  t.mock.timers.tick(30_000);
+  await show(true);
+  assert.deepEqual(requested, [["export", "repo"], ["export"]]);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {
