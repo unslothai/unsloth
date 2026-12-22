@@ -115,6 +115,26 @@ def test_adapter_added_while_a_layer_is_swapped_out_trains(tmp_path, kind, how):
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_fp8_peft_patches_do_not_read_a_packed_weight(monkeypatch, kind):
+    """An fp8 model loaded earlier in the process leaves its adapter-dtype patch on PEFT for every later model."""
+    from peft.tuners.tuners_utils import BaseTunerLayer
+
+    from unsloth.models import loader_utils
+
+    name = "_move_adapter_to_device_of_base_layer"
+    monkeypatch.setattr(BaseTunerLayer, name, getattr(BaseTunerLayer, name))
+    loader_utils._patch_peft_adapter_dtype_for_fp8()
+    block = _Block(kind)
+    decodes = _count_decodes(monkeypatch, block.q_proj)
+    assert not loader_utils._patch_peft_for_native_fp8(block)
+    model = peft.get_peft_model(block, _config())
+    assert len(decodes) == 0
+    _swap_out(model.base_model.model.v_proj.get_base_layer())
+    model.add_adapter("second", _config())
+    assert {p.device.type for n, p in model.named_parameters() if "second" in n} == {"cpu"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_dora_still_reads_the_real_weight(kind):
     model = peft.get_peft_model(_Block(kind), _config(use_dora = True))
     layer = model.base_model.model.q_proj

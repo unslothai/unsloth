@@ -3884,8 +3884,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
-        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
-            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            continue  # Packed GGUF / MXFP4, never fp8; their `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -3918,6 +3918,8 @@ def _patch_peft_adapter_dtype_for_fp8():
         device = None,
     ):
         base = self.get_base_layer()
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            return move(self, adapter_name, device)  # reading `.weight` here would decode it
         weight = getattr(base, "weight", None)
         if not isinstance(weight, torch.Tensor) or weight.dtype not in _FP8_DTYPES:
             return move(self, adapter_name, device)
