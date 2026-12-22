@@ -103,6 +103,7 @@ from .models._utils import (
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
 )
+from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
     inkling2_lora_gguf_adapter,
@@ -642,7 +643,8 @@ def _is_adapter_save_method(save_method):
     """
     if not isinstance(save_method, str):
         return False
-    return save_method.lower().strip().replace("-", "_").replace(" ", "_") == "lora"
+    save_method = save_method.lower().strip().replace("-", "_").replace(" ", "_")
+    return save_method in ("lora", "lora_server")
 
 
 def _normalize_torchao_method(save_method):
@@ -3512,6 +3514,7 @@ def unsloth_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM (`fp8`, `mxfp4`, `nvfp4`, `mxfp8`): keeps the
         16bit merge at `save_directory` and writes the quantized checkpoint to
         `save_directory + "-<fmt>"`. A missing llm-compressor is installed on first use; pass
@@ -3522,6 +3525,18 @@ def unsloth_save_pretrained_merged(
     roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
     asks for a pickle.
     """
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            save_directory,
+            tokenizer,
+            push_to_hub = push_to_hub,
+            token = token,
+            is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
+        )
     if tokenizer is None:
         logger.warning_once(
             "Unsloth: You're not saving a tokenizer as well?\n"
@@ -3649,6 +3664,7 @@ def unsloth_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
@@ -3657,6 +3673,21 @@ def unsloth_push_to_hub_merged(
     roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
     asks for a pickle.
     """
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            repo_id,
+            tokenizer,
+            push_to_hub = True,
+            token = token,
+            private = private,
+            commit_message = commit_message,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            tags = tags,
+            datasets = datasets,
+        )
     if tokenizer is None:
         logger.warning_once(
             "Unsloth: You're not saving a tokenizer as well?\n"
@@ -9244,6 +9275,7 @@ def unsloth_generic_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM via llm-compressor:
         `fp8` (dynamic W8A8), `mxfp4`, `nvfp4` (W4A4), `mxfp8`. The LoRA is merged to 16bit at
         `save_directory`, then a quantized checkpoint is written to `save_directory + "-<fmt>"`.
@@ -9272,6 +9304,18 @@ def unsloth_generic_save_pretrained_merged(
             f"checkpoint `{self.config._name_or_path}`, which still has every expert. Nothing was "
             'written. Call `reap_prune(..., save_directory = "pruned_model")` (or save the pruned '
             "model and load it again) before `get_peft_model`."
+        )
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            save_directory,
+            tokenizer,
+            push_to_hub = push_to_hub,
+            token = token,
+            is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -9408,6 +9452,7 @@ def unsloth_generic_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
@@ -9433,6 +9478,21 @@ def unsloth_generic_push_to_hub_merged(
             f"checkpoint `{self.config._name_or_path}`, which still has every expert. Nothing was "
             'written. Call `reap_prune(..., save_directory = "pruned_model")` (or save the pruned '
             "model and load it again) before `get_peft_model`."
+        )
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            repo_id,
+            tokenizer,
+            push_to_hub = True,
+            token = token,
+            private = private,
+            commit_message = commit_message,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -11422,6 +11482,7 @@ def patch_saving_functions(model, vision = False):
         # Adapter saves never write base weights; full saves also need fused 4-bit experts' quant state.
         if isinstance(self, PeftModel):
             quant_state = nullcontext()
+            warn_expert_lora_servers(self)
         else:
             quant_state = _save_bare_params4bit_quant_state(self)
             args, kwargs = _with_bare_params4bit_state_dict(self, original, args, kwargs)
