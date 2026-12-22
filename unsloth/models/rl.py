@@ -8276,6 +8276,9 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         fix_trl_fused_lm_head_backbone()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch trl add_fused_lm_head's backbone lookup: {e}")
+    from ..import_fixes import fix_transformers_trainer_nested_gather
+
+    fix_transformers_trainer_nested_gather()
     try:
         patch_trl_fused_lm_head_devices()
     except Exception as e:

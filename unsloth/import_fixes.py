@@ -6630,6 +6630,28 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
             own["base_model_prefix"] = before
 
 
+def fix_transformers_trainer_nested_gather():
+    """transformers 5.2 removed Trainer._nested_gather, which TRL <= 0.27 calls to log the loss of OnlineDPO, XPO and
+    Nash-MD: training stopped with an AttributeError at the first logged step."""
+    try:
+        from transformers import Trainer
+        if hasattr(Trainer, "_nested_gather"):
+            return
+        from transformers.trainer_pt_utils import nested_gather
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the Trainer._nested_gather fix ({e})")
+        return
+
+    def _nested_gather(
+        self,
+        tensors,
+        name = None,
+    ):
+        return nested_gather(tensors, self.args.parallel_mode, name)
+
+    Trainer._nested_gather = _nested_gather
+
+
 def fix_trl_fused_lm_head_backbone():
     # TRL's SFTTrainer computes its loss through add_fused_lm_head, whose fused forward runs `model.base_model`
     # and reads `.last_hidden_state`. Where base_model resolves to the causal LM itself (Llama4ForCausalLM), the
