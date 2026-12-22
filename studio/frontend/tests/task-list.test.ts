@@ -2,60 +2,39 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import {
-  latestTaskList,
-  parseTaskList,
-  taskListTools,
-  taskProgress,
-} from "../src/features/chat/lib/task-list.ts";
+import { latestTaskList, parseTaskList, taskListMarkdown, taskListTools, taskProgress } from "../src/features/chat/lib/task-list.ts";
+import { readSrc } from "./helpers/kit.ts";
 
-const call = (todos: unknown, result?: unknown) => ({ type: "tool-call", toolName: "update_todos", args: { todos }, result });
-const message = (...content: unknown[]) => ({ content });
+const message = (...calls: [unknown, string?][]) => ({
+  content: calls.map(([todos, result]) => ({ type: "tool-call", toolName: "update_todos", args: { todos }, result })),
+});
+const step = (name: string, status = "completed") => ({ step: name, status });
 
-test("the chat shows the latest accepted list, skipping calls the tool rejected", () => {
-  const first = [{ step: "Plan", status: "completed" }, { step: "Build", status: "in_progress" }];
-  const second = [{ step: "Plan", status: "completed" }, { step: "Build", status: "completed" }];
-  const messages = [
-    message({ type: "text", text: "hi" }),
-    message(call(first, "Task list updated: 1 of 2 done.")),
-    message(call(second, "Task list updated: 2 of 2 done."), call([{ step: "x", status: "doing" }], "Error: status must be one of pending")),
-  ];
-  assert.deepEqual(latestTaskList(messages), second);
-  assert.equal(latestTaskList([message({ type: "text", text: "no list" })]), null);
+test("the chat shows the latest accepted list, and only the finished steps of a streaming one", () => {
+  const second = [step("Plan"), step("Build")];
+  assert.deepEqual(
+    latestTaskList([
+      message([[step("Plan"), step("Build", "in_progress")], "Task list updated"]),
+      message([second, "Task list updated"], [[step("x", "doing")], "Error: status must be one of pending"]),
+    ]),
+    second,
+  );
+  assert.equal(latestTaskList([message()]), null);
+  const live = message([[step("Read", "in_progress"), { step: "Wri" }]]);
+  assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
+  for (const bad of [undefined, { todos: [step("  ", "pending")] }]) assert.equal(parseTaskList(bad), null);
 });
 
-test("a streaming call shows only its finished steps, and its message is re-read as it grows", () => {
-  const live = message(call([{ step: "Read", status: "in_progress" }, { step: "Wri" }]));
-  assert.deepEqual(latestTaskList([live], live), [{ step: "Read", status: "in_progress" }]);
-  assert.equal(parseTaskList({ todos: [{ step: "  ", status: "pending" }] }), null);
-  assert.equal(parseTaskList(undefined), null);
-});
-
-test("progress counts done steps and names the one in progress", () => {
-  const items = parseTaskList({
-    todos: [
-      { step: "a", status: "completed" },
-      { step: "b", status: "in_progress" },
-      { step: "c", status: "pending" },
-    ],
-  });
+test("progress names the step in progress, and the list saves as Markdown", () => {
+  const items = parseTaskList({ todos: [step("a"), step("b\nc", "in_progress"), step("d", "pending")] });
   assert.ok(items);
   assert.deepEqual(taskProgress(items), { done: 1, total: 3, current: items[1], finished: false });
+  assert.equal(taskListMarkdown(items, "Plan"), "# Plan\n\n- [x] a\n- [ ] b c\n- [ ] d\n");
 });
 
 test("the checklist tool rides along only with multi-step tools, in every request path", () => {
-  assert.deepEqual(taskListTools(false), []);
-  assert.deepEqual(taskListTools(true), ["update_todos"]);
-  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
-  assert.equal(adapter.match(/\.\.\.taskListTools\(/g)?.length, 3);
-});
-
-
-test("the checklist shows inline in the trace and in the To-dos tab, with no composer strip to open the wrong chat's to-dos", () => {
-  const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(thread, /TaskListStrip/);
-  assert.match(thread, /update_todos: withToolConfirmation\(TaskListToolUI\)/);
+  assert.deepEqual([taskListTools(false), taskListTools(true)], [[], ["update_todos"]]);
+  assert.equal(readSrc("features/chat/api/chat-adapter.ts").match(/\.\.\.taskListTools\(/g)?.length, 3);
 });

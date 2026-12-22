@@ -5,65 +5,34 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { diffRows } from "../src/lib/diff-rows.ts";
-import {
-  changedWords,
-  markedPieces,
-  wordRanges,
-} from "../src/lib/word-diff.ts";
+import { changedWords, markedPieces, wordRanges } from "../src/lib/word-diff.ts";
 
-const marked = (before: string, after: string) => {
-  const words = changedWords(before, after);
-  return (
-    words && [
-      words.before.map(([start, end]) => before.slice(start, end)),
-      words.after.map(([start, end]) => after.slice(start, end)),
-    ]
-  );
-};
-
-test("only the words that changed are marked, and neighbours read as one change", () => {
-  assert.deepEqual(marked("el = make('div');", "el = make('span');"), [
-    ["div"],
-    ["span"],
-  ]);
-  assert.deepEqual(marked("return total(df)", "return total(df, by month)"), [
-    [],
-    [", by month"],
-  ]);
-  assert.deepEqual(marked("größe = lade(datei)", "größen = lade(datei)"), [
-    ["größe"],
-    ["größen"],
-  ]);
-});
-
-test("unlike lines and very long ones are left to their row colour", () => {
-  assert.equal(marked("import os", "print(total / count)"), null);
-  assert.equal(marked("", "a"), null);
-  assert.equal(marked("a ".repeat(500), "a ".repeat(499)), null);
+test("only the words that changed are marked; unlike and very long lines are left alone", () => {
+  for (const [before, after, expected] of [
+    ["el = make('div');", "el = make('span');", [["div"], ["span"]]],
+    ["return total(df)", "return total(df, by month)", [[], [", by month"]]],
+    ["größe = lade(datei)", "größen = lade(datei)", [["größe"], ["größen"]]],
+    ["import os", "print(total / count)", null],
+    ["", "a", null],
+    ["a ".repeat(500), "a ".repeat(499), null],
+  ] as const) {
+    const words = changedWords(before, after);
+    const cut = (text: string, ranges: readonly (readonly [number, number])[]) => ranges.map(([start, end]) => text.slice(start, end));
+    assert.deepEqual(words && [cut(before, words.before), cut(after, words.after)], expected);
+  }
 });
 
 test("removed lines pair in order with the added lines right after them", () => {
-  const rows = diffRows(
-    "@@ -1,3 +1,4 @@\n-x = one(1)\n-y = two(2)\n+x = one(9)\n+y = two(8)\n+z = 3\n same\n+x = one(1)",
-  );
-  assert.deepEqual([...wordRanges(rows).keys()].sort(), [1, 2, 3, 4]);
-  assert.deepEqual(wordRanges(rows).get(3), [[8, 9]]);
+  const ranges = wordRanges(diffRows("@@ -1,3 +1,4 @@\n-x = one(1)\n-y = two(2)\n+x = one(9)\n+y = two(8)\n+z = 3\n same\n+x = one(1)"));
+  assert.deepEqual([...ranges.keys()].sort(), [1, 2, 3, 4]);
+  assert.deepEqual(ranges.get(3), [[8, 9]]);
 });
 
 test("a mark inside a token splits it and loses no text", () => {
-  const tokens = [
-    { content: "abc", color: 1 },
-    { content: "def", color: 2 },
-  ];
-  assert.deepEqual(markedPieces(tokens, [[1, 4]]), [
-    { marked: false, tokens: [{ content: "a", color: 1 }] },
-    {
-      marked: true,
-      tokens: [
-        { content: "bc", color: 1 },
-        { content: "d", color: 2 },
-      ],
-    },
-    { marked: false, tokens: [{ content: "ef", color: 2 }] },
+  const token = (content: string, color: number) => ({ content, color });
+  assert.deepEqual(markedPieces([token("abc", 1), token("def", 2)], [[1, 4]]), [
+    { marked: false, tokens: [token("a", 1)] },
+    { marked: true, tokens: [token("bc", 1), token("d", 2)] },
+    { marked: false, tokens: [token("ef", 2)] },
   ]);
 });

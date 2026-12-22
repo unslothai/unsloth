@@ -8,11 +8,7 @@ from core.inference import task_list
 from core.inference import tools as tools_mod
 
 
-def _selected(
-    enabled,
-    ui_events = True,
-    tools_on = True,
-):
+def _selected(enabled, ui_events = True, tools_on = True):
     import routes.inference as routes_mod
 
     payload = types.SimpleNamespace(
@@ -47,29 +43,27 @@ def test_updating_the_checklist_runs_without_asking():
     assert not tools_mod.is_potentially_unsafe_tool_call("update_todos", {"todos": []})
 
 
+def _todo(status, step = "Fit the model"):
+    return {"step": step, "status": status}
+
+
 def test_the_result_summarises_progress_for_the_model():
-    todos = [
-        {"step": "Read the data", "status": "completed"},
-        {"step": "Fit the model", "status": "in_progress"},
-        {"step": "Plot results", "status": "pending"},
-    ]
+    todos = [_todo("completed"), _todo("in_progress"), _todo("pending")]
     assert (
         tools_mod.execute_tool("update_todos", {"todos": todos})
         == "Task list updated: 1 of 3 done. Working on: Fit the model."
     )
-    done = [{**todo, "status": "completed"} for todo in todos]
-    assert task_list.execute({"todos": done}).endswith("All steps are done.")
+    assert task_list.execute({"todos": [_todo("completed")]}).endswith("All steps are done.")
 
 
 def test_malformed_lists_come_back_as_errors_the_model_can_fix():
-    two_active = [{"step": "a", "status": "in_progress"}, {"step": "b", "status": "in_progress"}]
-    for arguments in (
-        {},
-        {"todos": []},
-        {"todos": "a, b"},
-        {"todos": [{"step": " ", "status": "pending"}]},
-        {"todos": [{"step": "a", "status": "doing"}]},
-        {"todos": two_active},
-        {"todos": [{"step": str(n), "status": "pending"} for n in range(task_list.MAX_ITEMS + 1)]},
+    assert task_list.execute({}).startswith("Error:")
+    for todos in (
+        [],
+        "a, b",
+        [_todo("pending", " ")],
+        [_todo("doing")],
+        [_todo("in_progress")] * 2,
+        [_todo("pending")] * (task_list.MAX_ITEMS + 1),
     ):
-        assert task_list.execute(arguments).startswith("Error:"), arguments
+        assert task_list.execute({"todos": todos}).startswith("Error:"), todos

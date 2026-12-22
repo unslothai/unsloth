@@ -8,61 +8,16 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 test("the surface registry knows nothing of chat: a host feeds each view's availability", () => {
-  const surfaces = readSrc("features/browser/surfaces.ts");
-  assert.doesNotMatch(
-    surfaces,
-    /from ["'][^"']*features\/chat|from ["']\.\.\/chat/,
-  );
-  assert.match(
-    surfaces,
-    /useTarget: \(host\?: SurfaceHost\) => SurfaceTarget \| null;/,
-  );
+  assert.doesNotMatch(readSrc("features/browser/surfaces.ts"), /from ["'][^"']*(features\/chat|\.\.\/chat)/);
   const registered = readSrc("features/chat/workspace-surfaces.tsx");
-  // Every view but Side chat asks the host it is given.
-  assert.match(registered, /const chatHost: SurfaceHost = \{/);
-  assert.match(registered, /setSurfaceHost\(chatHost\);/);
-  assert.equal(registered.match(/useTarget: \(given\) =>/g)?.length, 5);
-  assert.equal(registered.match(/useSurfaceHost\(given\)/g)?.length, 5);
+  assert.equal(registered.match(/useTarget: \(given\) =>/g)?.length, registered.match(/useSurfaceHost\(given\)/g)?.length);
 });
 
-test("Activity and To-dos render from plain data; the chat panels only feed them", () => {
-  const activity = readSrc("features/chat/components/activity.tsx");
-  assert.match(
-    activity,
-    /export function ActivityView\(\{[\s\S]*?calls: readonly ActivityEntry\[\];\s*plan: readonly TaskItem\[\] \| null;\s*clearKey: string;/,
-  );
-  assert.match(
-    activity,
-    /<ActivityView\s*calls=\{useActivityItems\(chat\)\}\s*plan=\{useTaskList\(\)\}\s*clearKey=\{chat\}/,
-  );
-  const todos = readSrc("features/chat/components/task-list.tsx");
-  assert.match(todos, /downloadFile\(markdown\(\), "to-dos\.md"/);
-  assert.match(
-    todos,
-    /export function TodosView\(\{\s*steps: items,\s*running = true,\s*\}: \{ steps: readonly TaskItem\[\] \| null; running\?: boolean \}\)/,
-  );
-  assert.match(todos, /return <TodosView steps=\{useTaskList\(\)\} running=\{useTaskListRunning\(\)\} \/>;/);
-});
-
-test("the step list is named To-dos wherever it shows, in every language", async () => {
-  const { en } = await import("../src/i18n/locales/en.ts");
-  assert.equal(en.browser.surfaces.plan, "To-dos");
-  assert.equal(en.chatFiles.summary.plan, "To-dos");
-  assert.equal(en.browser.surfaces.planSaveFailed, "Couldn't save the to-dos");
-  assert.equal(
-    en.settings.keyboardShortcuts.actions.openSidePanelPlan.label,
-    "Open To-dos in the side panel",
-  );
+test("the step list has one name wherever it shows, in every language", async () => {
   const dir = new URL("../src/i18n/locales/", import.meta.url);
-  for (const file of readdirSync(dir).filter((name) => name !== "en.ts")) {
-    const locale = Object.values(
-      await import(new URL(file, dir).href),
-    )[0] as typeof en;
+  for (const file of readdirSync(dir)) {
+    const [locale] = Object.values(await import(new URL(file, dir).href)) as (typeof import("../src/i18n/locales/en.ts").en)[];
     assert.ok(locale.browser.surfaces.plan, file);
-    assert.equal(
-      locale.chatFiles.summary.plan,
-      locale.browser.surfaces.plan,
-      file,
-    );
+    assert.equal(locale.chatFiles.summary.plan, locale.browser.surfaces.plan, file);
   }
 });

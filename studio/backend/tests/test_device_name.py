@@ -19,53 +19,40 @@ def fresh(monkeypatch):
 def test_the_setting_wins_and_is_cleaned(monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_DEVICE_NAME", "  Lab box\x07 " + "x" * 100)
     name = dn.device_name()
-    assert name.startswith("Lab box")
-    assert "\x07" not in name
-    assert len(name) == 64
+    assert name.startswith("Lab box") and "\x07" not in name and len(name) == 64
 
 
-def test_a_mac_uses_its_friendly_computer_name(monkeypatch):
-    monkeypatch.setattr(dn.sys, "platform", "darwin")
-    monkeypatch.setattr(
-        dn.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout = "Michael’s MacBook Pro\n"),
-    )
-    assert dn.device_name() == "Michael’s MacBook Pro"
-
-
-def test_linux_uses_its_pretty_hostname(monkeypatch, tmp_path):
+def test_linux_uses_its_pretty_hostname(tmp_path):
     info = tmp_path / "machine-info"
-    info.write_text(
-        'ICON_NAME=computer\nPRETTY_HOSTNAME="Michael\u2019s Lab Box"\n', encoding = "utf-8"
-    )
-    assert dn._linux_pretty_name(str(info)) == "Michael\u2019s Lab Box"
+    info.write_text('ICON_NAME=computer\nPRETTY_HOSTNAME="Mia\u2019s Lab"\n', encoding = "utf-8")
+    assert dn._linux_pretty_name(str(info)) == "Mia\u2019s Lab"
     assert dn._linux_pretty_name(str(tmp_path / "missing")) is None
 
 
-def test_windows_prefers_the_full_hostname_over_the_short_netbios_name(monkeypatch):
-    monkeypatch.setattr(dn.sys, "platform", "win32")
-    monkeypatch.setattr(dn.os, "name", "nt")
-    monkeypatch.setenv("COMPUTERNAME", "MICHAELS-WORKST")
-    monkeypatch.setattr(dn.platform, "node", lambda: "Michaels-Workstation")
-    assert dn.device_name() == "Michaels-Workstation"
-    dn.device_name.cache_clear()
-    monkeypatch.setattr(dn.platform, "node", lambda: "")
-    monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
-    assert dn.device_name() == "MICHAELS-WORKST"
-
-
-# A container's generated id says nothing to a person, so the UI's own words show instead.
 @pytest.mark.parametrize(
-    "node, expected", [("studio-box.local", "studio-box"), ("", None), ("3f9a1c0b7de2", None)]
+    "platform, node, expected",
+    [
+        ("darwin", "mac.local", "Mia\u2019s MacBook Pro"),
+        # COMPUTERNAME is cut to 15 characters.
+        ("win32", "Michaels-Workstation", "Michaels-Workstation"),
+        ("win32", "", "MICHAELS-WORKST"),
+        ("linux", "studio-box.local", "studio-box"),
+        ("linux", "", None),
+        # A container's generated id says nothing to a person.
+        ("linux", "3f9a1c0b7de2", None),
+    ],
 )
-def test_the_hostname_is_the_fallback_without_local(monkeypatch, node, expected):
-    monkeypatch.setattr(dn.sys, "platform", "linux")
-    monkeypatch.setattr(dn.os, "name", "posix")
+def test_each_system_gives_its_best_name(monkeypatch, platform, node, expected):
+    scutil = subprocess.CompletedProcess([], 0, stdout = "Mia\u2019s MacBook Pro\n")
+    monkeypatch.setattr(dn.sys, "platform", platform)
+    monkeypatch.setattr(dn.os, "name", "nt" if platform == "win32" else "posix")
+    monkeypatch.setattr(dn.subprocess, "run", lambda *a, **k: scutil)
     monkeypatch.setattr(dn, "_linux_pretty_name", lambda: None)
-    monkeypatch.delenv("COMPUTERNAME", raising = False)
     monkeypatch.setattr(dn.platform, "node", lambda: node)
     monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
+    monkeypatch.delenv("COMPUTERNAME", raising = False)
+    if platform == "win32":
+        monkeypatch.setenv("COMPUTERNAME", "MICHAELS-WORKST")
     assert dn.device_name() == expected
 
 

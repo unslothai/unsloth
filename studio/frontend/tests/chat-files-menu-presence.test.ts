@@ -236,7 +236,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../lib/chat-summary": {},
     "./chat-summary": {},
     "@/components/segmented-control": {},
-      "../lib/chat-edits": {},
+    "../lib/chat-edits": {},
     "../api/chat-api": {},
     "../stores/chat-edits-store": {},
     "@/lib/native-files": {},
