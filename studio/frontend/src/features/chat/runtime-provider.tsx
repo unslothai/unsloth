@@ -33,6 +33,7 @@ import {
   unstable_useRemoteThreadListRuntime as useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { createAssistantStream } from "assistant-stream";
+import "@/lib/assistant-ui-message-wake";
 import {
   type ReactElement,
   type ReactNode,
