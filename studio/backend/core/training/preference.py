@@ -146,9 +146,14 @@ def _shared_prefix_row(
                 "A chosen / rejected conversation does not end on an assistant turn."
             )
     limit = min(len(chosen_messages), len(rejected_messages)) - 1
-    shared = 0
-    while shared < limit and chosen_messages[shared] == rejected_messages[shared]:
-        shared += 1
+    # When the replies differ, a shared turn may have its reasoning in one of the two copies only.
+    replies_differ = chosen_messages[-1] != rejected_messages[-1]
+    history = []
+    for c, r in zip(chosen_messages[:limit], rejected_messages):
+        if c != r and not (replies_differ and {**c, **r} == {**r, **c}):
+            break
+        history.append({**c, **r})
+    shared = len(history)
     if shared == 0:
         raise PreferenceConfigError(
             "No prompt column was found and the chosen / rejected conversations share no opening turns; "
@@ -158,7 +163,7 @@ def _shared_prefix_row(
     if not chosen[-1]["content"].strip() or not rejected[-1]["content"].strip():
         raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {
-        "prompt": _prompt_messages(chosen_messages[:shared], system_prompt),
+        "prompt": _prompt_messages(history, system_prompt),
         "chosen": chosen,
         "rejected": rejected,
     }

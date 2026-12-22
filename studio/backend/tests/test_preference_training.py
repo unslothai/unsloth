@@ -416,6 +416,28 @@ def test_preference_response_repeats_the_prompt_with_reasoning(key):
     assert [m["content"] for m in row["rejected"]] == ["No"]
 
 
+@pytest.mark.parametrize("key", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("side", ["chosen", "rejected"])
+def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
+    user = {"role": "user", "content": "2+2?"}
+    reply = {"role": "assistant", "content": "4"}
+    again = {"role": "user", "content": "Sure?"}
+    pair = {
+        name: [user, reply, again, {"role": "assistant", "content": text}]
+        for name, text in (("chosen", "Yes"), ("rejected", "No"))
+    }
+    pair[side][1] = dict(reply, **{key: "Two pairs make four"})
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert [m["content"] for m in row["prompt"]] == ["2+2?", "4", "Sure?"]
+    assert row["prompt"][1]["reasoning_content"] == "Two pairs make four"
+    assert [m["content"] for m in row["chosen"]] == ["Yes"]
+    assert [m["content"] for m in row["rejected"]] == ["No"]
+    # With the same final reply, that reasoning is all the pair can teach.
+    pair["rejected"][-1] = pair["chosen"][-1]
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
+
+
 def test_sharegpt_turns_are_normalised():
     pref = _pref()
     ds = _dataset(
