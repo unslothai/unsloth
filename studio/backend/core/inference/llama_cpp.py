@@ -14756,6 +14756,14 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _extra_args_requests_mtp(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and env.get("GGML_CPU_FA_DECODE_SPLIT", "0") == "0"
+    )
+
+
 def _argv_repack_enabled(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     raw_env = str(env.get("LLAMA_ARG_REPACK") or "").strip().lower()
     enabled = raw_env not in _LLAMA_ARG_FALSE_VALUES if raw_env else True
@@ -14835,6 +14843,7 @@ def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
 
 
+_GGML_TYPE_Q5_1 = 7
 _GGML_TYPE_Q4_K = 12
 
 
@@ -15086,6 +15095,45 @@ _PIN_OPT_INS = (
         when = _cpu_fa_f16_kv_on,
         host = _x86_64_linux_or_windows,
         cpu_only = True,
+    ),
+    # llama.cpp#802 and its four-value form. MTP decode on a Ryzen 7 9700X: +9% at 8K, +36% at 16K with both.
+    _PinOptIn(
+        "GGML_CPU_FA_DECODE_ROWS",
+        "UNSLOTH_CPU_FA_DECODE_ROWS",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_fa_mtp_decode,
+        host = _linux_amd_x86,
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    _PinOptIn(
+        "GGML_CPU_FA_V4",
+        "UNSLOTH_CPU_FA_V4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("GGML_CPU_FA_DECODE_ROWS",),
+        when = _cpu_fa_mtp_decode,
+        host = lambda: _linux_amd_x86() and _cpu_has_avx512_vnni(),
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    # Packed Q5_1 experts: prompts +25 to +31% on a 7900X and a 9700X, decode within noise. Only AMD with AVX-512 VNNI was timed.
+    _PinOptIn(
+        "GGML_CPU_REPACK_Q51",
+        "UNSLOTH_CPU_REPACK_Q51",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_repack_moe_ok,
+        host = lambda: _linux_amd_x86() and _cpu_has_avx512_vnni(),
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q5_1}),
     ),
     # llama.cpp#797: measured on gpt-oss MXFP4 only.
     _PinOptIn(

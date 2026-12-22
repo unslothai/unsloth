@@ -44,6 +44,9 @@ ALL = (
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
+    "GGML_CPU_FA_DECODE_ROWS",
+    "GGML_CPU_FA_V4",
+    "GGML_CPU_REPACK_Q51",
     "GGML_CPU_REPACK_MMID_GEMM",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -854,6 +857,101 @@ def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, 
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4", n_gpus = 2)[0] == [EARLY_RES]
     assert _run(safe, CACHE, arch = "gemma4") == ([], {})
     assert _run(safe, [*MTP, *CACHE], arch = "inkling2") == ([], {})
+
+
+FA_ROWS = "GGML_CPU_FA_DECODE_ROWS"
+FA_V4 = "GGML_CPU_FA_V4"
+
+
+def test_cpu_fa_mtp_decode_stack(tmp_path, x86, vnni, monkeypatch):
+    model = _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4")
+    binary = _build(tmp_path, {"libggml-cpu-zen4.so": (FA_ROWS, FA_V4)})
+    chain = ["--spec-type", "ngram-mod,draft-mtp", "--spec-draft-n-max", "3"]
+
+    def run(
+        args = chain,
+        env = None,
+        **kwargs,
+    ):
+        return _route4(binary, model, args, env, on_cpu = True, **kwargs)[0]
+
+    assert run() == [FA_ROWS, FA_V4]
+    assert run([], {"LLAMA_ARG_SPEC_TYPE": "mtp"}) == [FA_ROWS, FA_V4]
+    for args in ([], DSPARK, DFLASH, ["--spec-type", "ngram-mod"]):
+        assert run(args) == []
+    for args in (["-fa", "off"], ["-ctk", "q8_0"], ["--cache-type-v", "q4_0"]):
+        assert run([*chain, *args]) == []
+    assert run(env = {"LLAMA_ARG_CACHE_TYPE_V": "q8_0"}) == []
+    assert run(env = {"GGML_CPU_FA_DECODE_SPLIT": "1"}) == []
+    assert run(arch = "qwen35") == []
+    for args in ([], CPU_EXPERTS, ["--cpu-moe"]):
+        assert _route4(binary, model, [*chain, *args])[0] == []
+    assert _route4(binary, model, [*chain, "-ngl", "0"])[0] == [FA_ROWS, FA_V4]
+    dense = _gguf(tmp_path / "dense.gguf", (("blk.0.attn_q.weight", Q4_K),), arch = "gemma4")
+    assert _route4(binary, dense, chain, on_cpu = True)[0] == []
+    for value in ("", "0", "trace"):
+        env = {FA_ROWS: value}
+        assert run(env = env) == []
+        assert env == {FA_ROWS: value}
+        env = {FA_V4: value}
+        assert run(env = env) == [FA_ROWS]
+        assert env == {FA_ROWS: "1", FA_V4: value}
+    monkeypatch.setenv("UNSLOTH_CPU_FA_V4", "off")
+    assert run() == [FA_ROWS]
+    monkeypatch.delenv("UNSLOTH_CPU_FA_V4")
+    monkeypatch.setenv("UNSLOTH_CPU_FA_DECODE_ROWS", "off")
+    assert run() == []
+    monkeypatch.delenv("UNSLOTH_CPU_FA_DECODE_ROWS")
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
+    assert run() == [FA_ROWS]
+    monkeypatch.setattr(lc, "_linux_x86_cpu_vendor", lambda: "GenuineIntel")
+    assert run() == []
+
+
+REPACK_Q51 = "GGML_CPU_REPACK_Q51"
+
+
+def test_cpu_repack_q51(tmp_path, x86, vnni, monkeypatch):
+    q51 = (*GEMMA_Q4K[:3], ("blk.0.ffn_down_exps.weight", 7), GEMMA_Q4K[4])
+    model = _gguf(tmp_path / "g.gguf", q51, arch = "gemma4")
+    binary = _build(tmp_path, {"libggml-cpu-zen4.so": (REPACK_Q51,)})
+
+    def run(
+        args = (),
+        env = None,
+        **kwargs,
+    ):
+        return _route4(binary, model, list(args), env, on_cpu = True, **kwargs)[0]
+
+    assert run() == run(MTP) == [REPACK_Q51]
+    assert _route4(binary, model, ["-ngl", "0"])[0] == [REPACK_Q51]
+    for args in ([], CPU_EXPERTS, ["--cpu-moe"], CACHE):
+        assert _route4(binary, model, args)[0] == []
+    for args in (["--no-repack"], ["-nr"], CACHE):
+        assert run(args) == []
+    assert run(env = {"LLAMA_ARG_REPACK": "0"}) == []
+    assert run(arch = "qwen4exp") == []
+    assert run(env = {REPACK_Q51: "0"}) == []
+    other = _gguf(tmp_path / "q8.gguf", GEMMA_Q4K, arch = "gemma4")
+    assert _route4(binary, other, on_cpu = True)[0] == []
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libggml-cpu-zen4.so": ("GGML_CPU_FA_QUERY_TILES",)})
+    assert REPACK_Q51 not in _route4(old, model, on_cpu = True)[0]
+    monkeypatch.setenv("UNSLOTH_CPU_REPACK_Q51", "off")
+    assert run() == []
+    monkeypatch.delenv("UNSLOTH_CPU_REPACK_Q51")
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
+    assert run() == []
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: True)
+    monkeypatch.setattr(lc, "_linux_x86_cpu_vendor", lambda: "GenuineIntel")
+    assert run() == []
+
+
+@pytest.mark.parametrize("keys, expected", [((), []), ((FA_ROWS,), [FA_ROWS]), ((FA_V4,), [])])
+def test_cpu_fa_mtp_decode_needs_build_support(tmp_path, x86, vnni, keys, expected):
+    binary = _build(tmp_path, {"libggml-cpu-zen4.so": keys})
+    model = _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4")
+    assert _route4(binary, model, MTP, on_cpu = True)[0] == expected
 
 
 def test_cpu_fa_query_tiles_and_pack_k8_cpu_only_x86(tmp_path, x86, monkeypatch):

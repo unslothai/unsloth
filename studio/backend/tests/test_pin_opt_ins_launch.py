@@ -253,6 +253,9 @@ def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
 def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
     assert _env(plans["g_cpu"], FA_TILES) == "1"
     assert _env(plans["g_cpu"], FA_PACK8) == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_FA_DECODE_ROWS") == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_FA_V4") == "1"
+    assert _env(plans["g_cpu"], "GGML_CPU_REPACK_Q51") == "1"
     for key in (
         "g12",
         "g12_ot",
@@ -265,6 +268,9 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
     ):
         assert _env(plans[key], FA_TILES) is None, key
         assert _env(plans[key], FA_PACK8) is None, key
+        assert _env(plans[key], "GGML_CPU_FA_DECODE_ROWS") is None, key
+        assert _env(plans[key], "GGML_CPU_FA_V4") is None, key
+        assert _env(plans[key], "GGML_CPU_REPACK_Q51") is None, key
 
 
 def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans):
