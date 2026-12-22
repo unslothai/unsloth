@@ -214,7 +214,8 @@ function withoutScripts(html: string): string {
   }
   const policy = page.createElement("meta");
   policy.httpEquiv = "Content-Security-Policy";
-  policy.content = "script-src 'none'";
+  // Another document in a frame or object would run its own scripts, outside the panel's sandbox.
+  policy.content = "script-src 'none'; frame-src 'none'; object-src 'none'";
   page.head.prepend(policy);
   return `<!doctype html>${page.documentElement.outerHTML}`;
 }
