@@ -125,6 +125,11 @@ async def remote_tools_problem(
     return problem
 
 
+def drives_this_screen(enabled_tools: Optional[list[str]]) -> bool:
+    from core.inference.browser_agent import BROWSER_TOOL_NAMES
+    return not (BROWSER_TOOL_NAMES | {"computer"}).isdisjoint(enabled_tools or ())
+
+
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
     # exclude_unset: schema defaults would override the peer's model recommendations.
     body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)

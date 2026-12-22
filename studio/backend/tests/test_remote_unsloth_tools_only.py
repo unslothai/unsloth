@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -54,9 +55,7 @@ def _send(
     """The chat bodies the peer got and the frames sent back; a tool picked here is a failure."""
 
     async def no_local_tools(payload, *args, **kwargs):
-        if not kwargs.get("recall_only"):
-            raise AssertionError("tools were about to run on this machine")
-        return []
+        raise AssertionError("tools were about to run on this machine")
 
     monkeypatch.setattr(ri, "_select_request_tools", no_local_tools)
     monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-unsloth-x")
@@ -125,6 +124,8 @@ _ATTACHMENT = [{"sha256": "a" * 64, "name": "data.parquet"}]
         ({"rag_scope": {"project_id": "p"}}, "sources"),
         ({"sandbox_attachments": _ATTACHMENT}, "attached files"),
         ({"deep_research_armed": True}, "Deep research"),
+        ({"enabled_tools": ["python", "browser_navigate"]}, "Browser and computer use"),
+        ({"enabled_tools": ["computer"]}, "Browser and computer use"),
         ({"private": {"_scheduled_skill_names": frozenset({"a"})}}, "Scheduled tasks"),
         ({"private": {"_scheduled_mcp_server_ids": frozenset({"s"})}}, "Scheduled tasks"),
         ({"ui_events": False}, "X-Unsloth-Events"),
@@ -159,6 +160,19 @@ def test_saved_memory_alone_does_not_ask_the_peer_for_tools(monkeypatch):
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     [body], _ = _send(monkeypatch, thread_id = "t", enable_tools = False, enabled_tools = None)
     assert not body.get("enable_tools") and not body.get("tools")
+
+
+@pytest.mark.parametrize("only_there", [True, False])
+def test_a_long_chat_with_tools_off_is_not_searched_here(monkeypatch, only_there):
+    monkeypatch.setattr(ri, "_connection_recall_opens_loop", lambda payload, ui_events: True)
+    fields = {"thread_id": "t", "enable_tools": False, "enabled_tools": None}
+    row = {"remote_tools_only": only_there}
+    if only_there:
+        [body], _ = _send(monkeypatch, row = row, **fields)
+        assert not body.get("tools")
+    else:
+        with pytest.raises(AssertionError, match = "about to run on this machine"):
+            _send(monkeypatch, row = row, **fields)
 
 
 def _handler(status: int, handshake = None):
@@ -274,6 +288,44 @@ def test_deep_research_refuses_the_connection(monkeypatch):
     with pytest.raises(HTTPException) as caught:
         research_runs._sanitize_inference_request(request, {})
     assert caught.value.status_code == 400 and "Deep research" in caught.value.detail
+
+
+@pytest.mark.parametrize("action", ["approve", "retry"])
+def test_an_earlier_deep_research_run_is_held_to_the_setting(monkeypatch, action):
+    from routes import research_runs
+
+    changed = []
+    run = {"id": "r1", "threadId": "t", "config": {"inferenceRequest": {"providerId": "p1"}}}
+    monkeypatch.setattr(research_runs.providers_db, "get_provider", lambda _id: _row("http://x/v1"))
+    monkeypatch.setattr(research_runs.db, "get_run", lambda _id: run)
+    monkeypatch.setattr(research_runs.db, action, lambda *a, **k: changed.append(action))
+    request = ui_request(_CHAT_PATH)
+    with pytest.raises(HTTPException) as caught:
+        if action == "approve":
+            plan = research_runs.ApprovePlan(planRevision = 1, planHash = "a" * 64)
+            research_runs.approve_research_plan("r1", plan, request, "unsloth")
+        else:
+            research_runs.retry_research_run("r1", request, "unsloth")
+    assert caught.value.status_code == 400 and "Deep research" in caught.value.detail
+    assert not changed
+
+
+def test_an_earlier_deep_research_run_can_move_to_another_model(monkeypatch):
+    from routes import research_runs
+
+    run = {"id": "r1", "threadId": "t", "config": {"inferenceRequest": {"providerId": "p1"}}}
+    monkeypatch.setattr(research_runs.providers_db, "get_provider", lambda _id: _row("http://x/v1"))
+    monkeypatch.setattr(research_runs.db, "get_run", lambda _id: run)
+    monkeypatch.setattr(research_runs, "get_chat_thread", lambda _id: {})
+    monkeypatch.setattr(research_runs, "_sync_assistant", lambda *a, **k: None)
+    monkeypatch.setattr(research_runs, "_watch_if_unattended_stop", lambda *a, **k: None)
+    retried = []
+    monkeypatch.setattr(research_runs.db, "retry", lambda *a, **k: retried.append(k))
+    payload = research_runs.RetryResearchRun(inferenceRequest = {"model": "local"})
+    request = ui_request(_CHAT_PATH)
+    request.scope["app"] = SimpleNamespace(state = SimpleNamespace())
+    research_runs.retry_research_run("r1", request, "unsloth", payload)
+    assert retried[0]["inference_request"]["model"] == "local"
 
 
 def test_the_setting_is_saved_and_only_counts_on_a_remote_unsloth(tmp_path, monkeypatch):

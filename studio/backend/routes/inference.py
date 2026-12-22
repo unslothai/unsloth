@@ -34787,6 +34787,7 @@ async def _proxy_to_external_provider(
     _ui_events = _ui_stream_events_enabled(request)
     _recall_only_loop = (
         not studio_tool_loop
+        and not tools_only_there
         and provider_type != "openai_codex"
         and provider_model_runs_local_tools(provider_type, payload.external_model or payload.model)
         and (managed is None or managed.supports_tools)
@@ -35495,8 +35496,13 @@ async def _proxy_to_external_provider(
             ui_events = _ui_events,
             shared_by_owner = bool((saved_provider_snapshot or {}).get("shared_by_owner")),
         )
-        if _peer_problem is None and tools_only_there and payload.deep_research_armed:
-            _peer_problem = "Deep research runs on this computer. Turn it off and try again."
+        if _peer_problem is None and tools_only_there:
+            if payload.deep_research_armed:
+                _peer_problem = "Deep research runs on this computer. Turn it off and try again."
+            elif remote_unsloth.drives_this_screen(payload.enabled_tools):
+                _peer_problem = (
+                    "Browser and computer use control this computer. Turn them off and try again."
+                )
     if (
         _peer_loop
         and _peer_problem is None
@@ -35885,8 +35891,9 @@ async def _proxy_to_external_provider(
     _written_summaries: list[dict] = []
 
     # As the plain fit decides it: a cloud model that never gets Studio tools cannot search an epoch.
-    _model_can_reset = managed is not None or provider_model_runs_local_tools(
-        provider_type, payload.external_model or payload.model
+    _model_can_reset = managed is not None or (
+        not tools_only_there
+        and provider_model_runs_local_tools(provider_type, payload.external_model or payload.model)
     )
 
     async def _managed_context_fitter(messages, tools):
