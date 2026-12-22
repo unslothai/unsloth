@@ -37,7 +37,6 @@ const QUEUE_GAP_MS = 400;
 const SETTLE_MS = 200;
 const ICON_SIZE = "size-[calc(var(--ui-icon-size)*1.125)]";
 
-/** New replies still below the button. */
 function useRepliesBelow(
   buttonRef: RefObject<HTMLButtonElement | null>,
   mark: ReadMark | null,
