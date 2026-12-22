@@ -941,8 +941,7 @@ def test_cpu_repack_q51(tmp_path, x86, vnni, monkeypatch):
     assert run() == []
     monkeypatch.delenv("UNSLOTH_CPU_REPACK_Q51")
     monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
-    assert run() == []
-    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: True)
+    assert run() == [REPACK_Q51]  # AVX2 has its own packed form
     monkeypatch.setattr(lc, "_linux_x86_cpu_vendor", lambda: "GenuineIntel")
     assert run() == []
 

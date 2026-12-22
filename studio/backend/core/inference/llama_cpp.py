@@ -15122,7 +15122,7 @@ _PIN_OPT_INS = (
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K}),
     ),
-    # Packed Q5_1 experts: prompts +25 to +31% on a 7900X and a 9700X, decode within noise. Only AMD with AVX-512 VNNI was timed.
+    # Packed Q5_1 experts: prompts +25 to +31% on Ryzen 7900X / 9700X (AVX-512 VNNI), +19% on 5900XT (AVX2), decode within noise.
     _PinOptIn(
         "GGML_CPU_REPACK_Q51",
         "UNSLOTH_CPU_REPACK_Q51",
@@ -15131,7 +15131,7 @@ _PIN_OPT_INS = (
         backends = frozenset(),
         single_gpu = False,
         when = _cpu_repack_moe_ok,
-        host = lambda: _linux_amd_x86() and _cpu_has_avx512_vnni(),
+        host = _linux_amd_x86,
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q5_1}),
     ),
