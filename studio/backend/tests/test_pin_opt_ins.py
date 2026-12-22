@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
 from pathlib import Path
@@ -944,6 +945,17 @@ def test_cpu_repack_q51(tmp_path, x86, vnni, monkeypatch):
     assert run() == [REPACK_Q51]  # AVX2 has its own packed form
     monkeypatch.setattr(lc, "_linux_x86_cpu_vendor", lambda: "GenuineIntel")
     assert run() == []
+
+
+def test_cpu_repack_q51_needs_ram_for_the_model(tmp_path, x86, monkeypatch):
+    model = _gguf(tmp_path / "g.gguf", (("blk.0.ffn_down_exps.weight", 7),), arch = "gemma4")
+    os.truncate(model, 3 * 1024 * 1024)
+    binary = _build(tmp_path, {"libggml-cpu-zen4.so": (REPACK_Q51,)})
+    for avail, expected in ((3, [REPACK_Q51]), (2, []), (None, [])):
+        monkeypatch.setattr(
+            lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda a = avail: a)
+        )
+        assert _route4(binary, model, on_cpu = True)[0] == expected, avail
 
 
 @pytest.mark.parametrize("keys, expected", [((), []), ((FA_ROWS,), [FA_ROWS]), ((FA_V4,), [])])

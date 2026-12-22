@@ -14784,6 +14784,17 @@ def _cpu_repack_moe_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not _cpu_repack_moe_ok(cmd, env):
+        return False
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    avail_mib = LlamaCppBackend._available_system_memory_mib()
+    if not model or avail_mib is None:
+        return False
+    # Packed weights are private memory, not pageable file cache: on a low-RAM host the load would be OOM-killed.
+    return LlamaCppBackend._get_gguf_size_bytes(model) <= avail_mib * 1024 * 1024
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -15130,7 +15141,7 @@ _PIN_OPT_INS = (
         _GEMMA4_ARCHS,
         backends = frozenset(),
         single_gpu = False,
-        when = _cpu_repack_moe_ok,
+        when = _cpu_repack_q51_ok,
         host = _linux_amd_x86,
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q5_1}),
