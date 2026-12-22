@@ -12,7 +12,7 @@ weights lose ``requires_grad`` inside the context, and on exit the flags PEFT it
 else runs PEFT's method unchanged and refreshes the snapshot: prompt learning, non-LoRA tuners, saved modules or
 trainable tokens, FSDP / DTensor parameters, merged or already disabled layers, a non-"none" bias (PEFT warns),
 or any change to the adapters, their ``requires_grad`` flags or the active adapter since the snapshot.
-UNSLOTH_FAST_DISABLE_ADAPTER=0 turns it off."""
+"""
 
 import contextlib
 import functools
@@ -20,6 +20,8 @@ import os
 import weakref
 
 import torch
+
+from . import _initial_lora_reference as _initial
 
 __all__ = ["patch_peft_disable_adapter"]
 
@@ -178,7 +180,11 @@ def patch_peft_disable_adapter():
         if plan is None:
             STATS["peft"] += 1
             with original(self):
-                yield
+                if _initial.wanted():
+                    with _initial.swap_in_initial_lora(self):
+                        yield
+                else:
+                    yield
             # Normal exit only: record the state PEFT's re-enable produced.
             _snapshot(self)
             return
@@ -195,7 +201,11 @@ def patch_peft_disable_adapter():
         if had_flag:
             self._adapters_disabled = True
         try:
-            yield
+            if _initial.wanted():
+                with _initial.swap_in_initial_lora(self):
+                    yield
+            else:
+                yield
         finally:
             untouched = _untouched(self, layers, params, key, actives)
             if untouched:

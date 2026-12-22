@@ -84,7 +84,7 @@ import {
   toCachedTrainModelDeviceItem,
   toLocalTrainModelDeviceItem,
 } from "./train-model-picker-view-model";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { AiMagicIcon } from "@hugeicons/core-free-icons";
 
 function explicitLocalPath(path: string): string {
   const trimmed = path.trim();
@@ -830,7 +830,7 @@ export function TrainModelSelector({
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <HugeiconsIcon
-              icon={ChipIcon}
+              icon={AiMagicIcon}
               strokeWidth={1.75}
               className="size-3.5 shrink-0"
             />

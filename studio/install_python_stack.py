@@ -871,9 +871,9 @@ def _macos_release_major() -> "int | None":
         return None
 
 
-# The pinned MLX versions publish macosx_14_0_arm64 wheels, no sdist and no cp39, so
-# macOS 13 and Python 3.9 have nothing to resolve to (`uv pip install --python-platform
-# aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
+# The pinned MLX versions publish no sdist, no cp39 and nothing below macosx_14_0_arm64
+# (0.32.5; 0.33.0 starts at macOS 15 and cp311), so macOS 13 and Python 3.9 have nothing
+# to resolve to (`uv pip install --python-platform aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
 # _torchcodec_spec_is_installable: pip_install exits on failure, so trying would end an
 # install that today just comes up chat-only.
 _MLX_MIN_PYTHON = (3, 10)
@@ -1804,6 +1804,10 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
         except Exception:
             pass
 
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if any(source != "hipconfig" and version[0] >= 10 for source, version in readings):
+        readings = [(source, version) for source, version in readings if source != "hipconfig"]
+
     if not readings:
         return None
 
@@ -1902,6 +1906,35 @@ def _pick_visible_index(
     return 0
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
@@ -1971,20 +2004,7 @@ def _detect_windows_gfx_arch() -> str | None:
         )
         return _pick
 
-    hipinfo = shutil.which("hipinfo")
-    if not hipinfo:
-        for _env_var in ("HIP_PATH", "ROCM_PATH"):
-            _root = os.environ.get(_env_var)
-            if _root:
-                _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-                if os.path.isfile(_candidate):
-                    hipinfo = _candidate
-                    break
-    if not hipinfo:
-        # AMD torch wheels drop hipInfo.exe into venv Scripts, so driver-only hosts re-detect.
-        _venv_hipinfo = os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")
-        if os.path.isfile(_venv_hipinfo):
-            hipinfo = _venv_hipinfo
+    hipinfo = _hip_sdk_hipinfo()
     if hipinfo:
         try:
             result = subprocess.run(
@@ -7706,6 +7726,7 @@ NO_TORCH_SKIP_PACKAGES = {
 MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
+# claude-agent-sdk wheels bundle a ~150 MB Claude Code CLI Studio never runs.
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
 SDIST_ONLY_PACKAGES = (
@@ -7713,6 +7734,7 @@ SDIST_ONLY_PACKAGES = (
     "argbind",
     "randomname",
     "antlr4-python3-runtime",
+    "claude-agent-sdk",
 )
 
 
@@ -10162,12 +10184,22 @@ def _has_working_git() -> bool:
 
 # The MLX stack, one place; test_mlx_install.py compares it with utils/mlx_repair.py's
 # _MLX_INSTALL_SPECS.
-_MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
+def _mlx_version() -> str:
+    """mlx 0.33.0 has wheels only for Python 3.11+ on macOS 15+; elsewhere 0.32.5, as unsloth-zoo pins."""
+    return (
+        "0.33.0"
+        if sys.version_info >= (3, 11) and (_macos_release_major() or 0) >= 15
+        else "0.32.5"
+    )
+
+
+_MLX_VERSION = _mlx_version()
+_MLX_PINS: tuple[str, ...] = (f"mlx=={_MLX_VERSION}", f"mlx-metal=={_MLX_VERSION}")
 # Oldest zoo mlx pin followed: 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431).
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.4"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.5"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (
@@ -10239,6 +10271,16 @@ def _mlx_spec_for_installed_zoo(spec: str) -> str:
     return f"{spec},{declared}" if declared else spec
 
 
+_APPLE_SILICON_MARKERS = {"extra": "mlx", "sys_platform": "darwin", "platform_machine": "arm64"}
+
+
+def _marker_applies(requirement) -> bool:
+    try:
+        return requirement.marker is None or requirement.marker.evaluate(_APPLE_SILICON_MARKERS)
+    except Exception:  # noqa: BLE001 - a marker this packaging cannot evaluate
+        return False
+
+
 def _zoo_declared_specifier(name: str) -> str:
     try:
         from importlib.metadata import requires
@@ -10256,7 +10298,12 @@ def _zoo_declared_specifier(name: str) -> str:
             requirement = Requirement(raw)
         except Exception:  # noqa: BLE001 - a requirement string packaging cannot parse
             continue
-        if canonicalize_name(requirement.name) == wanted and str(requirement.specifier):
+        if (
+            canonicalize_name(requirement.name) == wanted
+            and str(requirement.specifier)
+            # zoo pins one mlx per Python / macOS range; take the one that applies here.
+            and _marker_applies(requirement)
+        ):
             return str(requirement.specifier)
     return ""
 
@@ -11184,6 +11231,32 @@ def _triton_kernels_step() -> None:
         req = req,
         constrain = False,
     )
+
+
+ZIGLANG_SPEC = "ziglang>=0.13.0"
+USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+
+
+def _host_has_c_compiler() -> bool:
+    return bool(
+        (os.environ.get("CC") or "").strip()
+        or shutil.which("gcc")
+        or shutil.which("clang")
+        or shutil.which("cc")
+    )
+
+
+def _ensure_user_c_compiler() -> None:
+    if not IS_LINUX or _host_has_c_compiler():
+        return
+    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
+        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+        return
+    if _installed_distribution_version("ziglang"):
+        return
+    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
+    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
+        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
 
 
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
@@ -12192,7 +12265,7 @@ def install_python_stack() -> int:
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
-        _hipinfo = shutil.which("hipinfo")
+        _hipinfo = _hip_sdk_hipinfo()
         if _hipinfo:
             try:
                 _wr = subprocess.run(
@@ -12248,6 +12321,8 @@ def install_python_stack() -> int:
     # 5. Triton kernels (no-deps, from source); not on Windows/macOS or without git. Warn only.
     if not IS_WINDOWS and not IS_MACOS:
         _triton_kernels_step()
+        if not NO_TORCH:
+            _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")

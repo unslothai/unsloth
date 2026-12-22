@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { TrashIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import {
@@ -29,6 +29,7 @@ import {
   UserSwitchIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import { useState, type ReactElement } from "react";
 import {
   deleteCharacter,
@@ -60,6 +61,7 @@ export function CharacterActionsMenu({
   onDeleted,
 }: CharacterActionsMenuProps) {
   const t = useT();
+  const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const copyName = () =>
@@ -83,7 +85,17 @@ export function CharacterActionsMenu({
               {t("characters.actions.edit")}
             </DropdownMenuItem>
           ) : null}
-          {onChat || onEdit ? <DropdownMenuSeparator /> : null}
+          {character.assistant ? (
+            <DropdownMenuItem
+              onSelect={() =>
+                void navigate({ to: "/characters/$characterId/settings", params: { characterId: character.id } })
+              }
+            >
+              <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              {t("characters.assistants.settings")}
+            </DropdownMenuItem>
+          ) : null}
+          {onChat || onEdit || character.assistant ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem onSelect={() => void toggleFavorite(character)}>
             <HugeiconsIcon icon={character.favorite ? StarOffIcon : StarIcon} strokeWidth={1.75} />
             {character.favorite ? t("characters.unfavorite") : t("characters.favorite")}

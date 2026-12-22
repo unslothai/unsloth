@@ -195,6 +195,9 @@ function setup(
     // Holds the personalization GET open until it resolves.
     remoteGate?: Promise<void>;
     saveGate?: () => Promise<void>;
+    localPalette?: string;
+    localRestore?: string | null;
+    localRemovedSeason?: string | null;
   } = {},
 ) {
   const runTimers = installWindow();
@@ -203,7 +206,21 @@ function setup(
   const localeCalls: unknown[] = [];
   let customization = sanitizeCustomization(options.localCustomization);
   let replacedRevision = 0;
-  let palette = "standard";
+  let palette = options.localPalette ?? "standard";
+  let restore: string | null = options.localRestore ?? null;
+  let removedSeason: string | null = options.localRemovedSeason ?? null;
+  const holidayStore = Object.assign(
+    (select: (state: { restorePalette: string | null }) => unknown) =>
+      select({ restorePalette: restore }),
+    {
+      getState: () => ({ restorePalette: restore, removedSeason }),
+      setState: (next: { restorePalette?: string | null; removedSeason?: string | null }) => {
+        if ("restorePalette" in next) restore = next.restorePalette ?? null;
+        if ("removedSeason" in next) removedSeason = next.removedSeason ?? null;
+      },
+    },
+  );
+  const HOLIDAY = new Set(["evergreen", "candy-cane", "gingerbread", "frost-night", "fireside"]);
   const replaceAll = (next: unknown) => {
     customization = sanitizeCustomization(next);
     replacedRevision += 1;
@@ -292,6 +309,12 @@ function setup(
       useLocalePreference: () => preference,
     },
     "../greeting": greeting,
+    "../personalization-hydrated": { markPersonalizationHydrated: () => {} },
+    "@/features/holiday/holiday-store": { useHolidayStore: holidayStore },
+    "@/features/settings/lib/color-themes": {
+      isColorThemeId: (value: unknown) => typeof value === "string",
+      isHolidayThemeId: (value: unknown) => HOLIDAY.has(value as string),
+    },
     "../stores/user-profile-store": {
       PROFILE_TEXT_MAX_LENGTH: 200,
       useUserProfileStore: profileStore,
@@ -306,6 +329,12 @@ function setup(
     saves,
     customization: () => customization,
     profile: () => profile,
+    restore: () => restore,
+    removedSeason: () => removedSeason,
+    pickPalette(next: string, nextRestore: string | null) {
+      restore = nextRestore;
+      palette = next;
+    },
     // What a settings control does: a new customization object in the store.
     edit(next: Record<string, unknown>) {
       customization = sanitizeCustomization({ ...customization, ...next });
@@ -994,5 +1023,55 @@ test("hydrating the server customization is not treated as a theme import", asyn
   app.runTimers();
   await settle();
   assert.deepEqual(app.saves[0], { version: 6, profile: { displayName: "Ada" } });
+  app.host.unmount();
+});
+
+test("signing in adopts the account's holiday restore target, never this browser's previous one", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    localPalette: "evergreen",
+    localRestore: "matcha",
+    localRemovedSeason: "2026",
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, palette: "evergreen", restorePalette: "espresso" },
+    } as never,
+  });
+  app.render();
+  await settle();
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.restore(), "espresso");
+  assert.equal(app.removedSeason(), null, "the previous account's Remove now does not apply");
+  assert.equal(app.saves.length, 0, "the previous account's target is never uploaded");
+  app.host.unmount();
+});
+
+test("a holiday palette change uploads its restore target with it", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, palette: "evergreen", restorePalette: "matcha" },
+    } as never,
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.pickPalette("candy-cane", "matcha");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0], {
+    version: 6,
+    appearance: { palette: "candy-cane", restorePalette: "matcha" },
+  });
   app.host.unmount();
 });

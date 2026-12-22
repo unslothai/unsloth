@@ -13,6 +13,7 @@ from .loader_utils import DEFAULT_DEVICE_MAP
 from .llama import *
 from ._cache_kwarg import pop_cache_kwarg
 import os
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import dtype_from_config
@@ -487,6 +488,7 @@ def _FalconH1_fast_forward_inference(
         cache_position = None,
         attention_mask = None,
         mamba_attention_mask = None,
+        **kwargs,
     ):
         input_ids = input_ids[:, : self.max_seq_length]
         bsz, q_len = input_ids.shape
@@ -531,6 +533,7 @@ def _FalconH1_fast_forward_inference(
         for idx, decoder_layer in enumerate(self.model.layers):
             if block_swap is not None:
                 block_swap.enter(idx)
+            onloaded = onload_offloaded(decoder_layer)
             residual.copy_(X)
             X = fast_rms_layernorm_inference(
                 decoder_layer.input_layernorm,
@@ -577,6 +580,7 @@ def _FalconH1_fast_forward_inference(
                 down_multiplier = down_multiplier,
             )
             X += residual
+            release_offloaded(onloaded)
             if block_swap is not None:
                 block_swap.leave(idx)
 

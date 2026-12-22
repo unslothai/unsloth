@@ -3,6 +3,7 @@
 
 import {
   REMOTE_UNSLOTH_PROVIDER_TYPE,
+  getProviderModelCapabilities,
   isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
@@ -508,8 +509,13 @@ export function providerSupportsFastMode(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
 ): boolean {
-  if (providerType !== "anthropic") return false;
   if (!modelId) return false;
+  if (providerType === "openai_codex") {
+    const planFast = getProviderModelCapabilities("openai_codex")?.[modelId]?.fast;
+    if (typeof planFast === "boolean") return planFast;
+    return /^gpt-\d/.test(modelId) && !/-(mini|nano|spark)(-|$)/.test(modelId);
+  }
+  if (providerType !== "anthropic") return false;
   // Family boundary required so ids like "claude-opus-4-70" do not match.
   return ANTHROPIC_FAST_MODE_MODEL_PREFIXES.some(
     (prefix) => modelId === prefix || modelId.startsWith(`${prefix}-`),
@@ -743,6 +749,14 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
   },
   // Reasoning-class ids on /v1/responses reject temperature, top_p and penalties.
   openai_codex: {
+    temperature: false,
+    topP: false,
+    topK: false,
+    minP: false,
+    repetitionPenalty: false,
+    presencePenalty: false,
+  },
+  claude_agent: {
     temperature: false,
     topP: false,
     topK: false,
@@ -1288,12 +1302,6 @@ type ReasoningWire = {
   off: "unified" | "none-level";
 };
 
-const LOCAL_SERVER_WIRE: ReasoningWire = {
-  levels: ["low", "medium", "high"],
-  aliases: { minimal: "low", xhigh: "high", max: "high" },
-  off: "unified",
-};
-
 /** `levels: null` forwards the whole scale; `[]` means on/off only. NVIDIA NIM is absent: its per-model
  * schemas share no reasoning field and reject unknown ones, so the backend sends none. */
 const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
@@ -1317,7 +1325,8 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   ollama: { levels: null, off: "unified" },
   // A vLLM older than 0.21 400s on the wider levels; the backend then leaves them to the template default.
   vllm: { levels: null, off: "unified" },
-  llama_cpp: LOCAL_SERVER_WIRE,
+  // Fitted to the template llama-server reports at /props (a remote Studio fits its own load).
+  llama_cpp: { levels: null, off: "unified" },
 };
 
 function projectCatalogEntry(
@@ -1468,6 +1477,12 @@ export function getExternalReasoningCapabilities(
     }
     case "minimax":
       return resolveMiniMaxReasoningCapabilities(modelForMatching);
+    case "claude_agent":
+      return withReasoningEffortStyle({
+        supportsReasoning: true,
+        supportsReasoningOff: false,
+        reasoningEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+      });
     case "gemini": {
       // Compat gateways drop native thinkingConfig, so hide the ladder.
       if (isGeminiCustomOpenAICompatBase(options?.baseUrl)) {

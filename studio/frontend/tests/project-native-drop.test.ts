@@ -74,6 +74,8 @@ function pageOptions(
   nonce: string,
   store: unknown,
   savedScopes: Map<string, string>,
+  implicitDropTarget: { current: string | null },
+  implicit = false,
 ): DropOptions {
   const keyStart = findNode(
     (node) =>
@@ -96,7 +98,9 @@ function pageOptions(
     `${source.text.slice(keyStart, keyEnd)}\n${names.map(declaration).join("\n")} return nativeModelDropState;`,
     {
       view,
-      search: {},
+      search: implicit ? {} : { thread: view.threadId },
+      useRef: () => implicitDropTarget,
+      createThreadNonce: () => nonce,
       projectNewThreadNonce: nonce,
       nativeAttachmentScopesByThread: { current: savedScopes },
       active: true,
@@ -217,12 +221,14 @@ async function harness(
       select(realStore.getState()),
     { getState: realStore.getState },
   );
-  let options = pageOptions(view, nonce, store, savedScopes);
+  const implicitDropTarget = { current: null };
+  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget);
   const optionsRef = { current: options };
   let overlay: ReturnType<typeof useNativeModelDrop> = { status: "idle" };
   let mounted = false;
   let dispose: (() => void) | undefined;
   const errors: string[] = [];
+  const descriptions: string[] = [];
   let deliver!: (event: {
     payload: {
       type: string;
@@ -242,7 +248,14 @@ async function harness(
     {
       "@/lib/api-base": { isTauri: true },
       "@/lib/toast": {
-        toast: { error: (message: string) => errors.push(message) },
+        toast: {
+          error(message: string, options?: { description?: string }) {
+            errors.push(message);
+            if (options?.description) {
+              descriptions.push(options.description);
+            }
+          },
+        },
       },
       react: {
         useRef: () => optionsRef,
@@ -286,6 +299,7 @@ async function harness(
   return {
     store: realStore,
     errors,
+    descriptions,
     get options() {
       return options;
     },
@@ -294,8 +308,8 @@ async function harness(
     },
     dispatch: (type: string, paths: string[]) =>
       deliver({ payload: { type, paths, position: { x: 0, y: 0 } } }),
-    navigate(nextView: View, nextNonce = nonce) {
-      options = pageOptions(nextView, nextNonce, store, savedScopes);
+    navigate(nextView: View, nextNonce = nonce, implicit = false) {
+      options = pageOptions(nextView, nextNonce, store, savedScopes, implicitDropTarget, implicit);
       hook.useNativeModelDrop(options);
     },
     dispose: () => dispose?.(),
@@ -365,6 +379,79 @@ for (const [label, view] of [
   });
 }
 
+test("a mixed drop queues valid files and names each skipped file", async () => {
+  const registered: string[] = [];
+  const h = await harness(
+    { mode: "single", threadId: "chat" },
+    "draft",
+    (path) => {
+      registered.push(path);
+      if (path.endsWith("locked.pdf")) {
+        return Promise.reject(new Error("Permission denied"));
+      }
+      return Promise.resolve(intent(path));
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const paths = ["/tmp/a.pdf", "/tmp/b.png", "/tmp/locked.pdf"];
+    const batch = [...paths, "/tmp/skip.dmg", "C:\\docs\\other.unknown"];
+    await h.dispatch("enter", batch);
+    assert.deepEqual(h.overlay, { status: "attach" });
+    await h.dispatch("drop", batch);
+    assert.deepEqual(registered.sort(), paths);
+    const state = h.store.getState();
+    assert.deepEqual(
+      state.takeOpenDocumentAttachments(key).map((item) => item.id),
+      paths.slice(0, 2),
+    );
+    assert.equal(state.imageDropFailures[key], 1);
+    assert.deepEqual(h.descriptions, [
+      [
+        "skip.dmg: Unsupported file type",
+        "other.unknown: Unsupported file type",
+        "locked.pdf: Permission denied",
+      ].join("\n"),
+    ]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("a skipped file signals a failed drop only in the original chat", async () => {
+  let release!: () => void;
+  const registering = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = await harness(
+    { mode: "project", projectId: "project" },
+    "draft",
+    async (path) => {
+      await registering;
+      return intent(path);
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const pending = h.dispatch("drop", ["a.wav", "b.mp4", "skip.dmg"]);
+    assert.equal(h.store.getState().registeringAudioDrops, 1);
+    h.navigate({ mode: "single", threadId: "other" });
+    release();
+    await pending;
+    const state = h.store.getState();
+    assert.deepEqual(state.audioDropFailures, { [key]: 1 });
+    assert.deepEqual(state.videoDropFailures, { [key]: 1 });
+    assert.equal(state.registeringAudioDrops + state.registeringVideoDrops, 0);
+    assert.equal(state.takeAudioAttachments(key)[0].id, "a.wav");
+    assert.equal(state.takeVideoAttachments(key)[0].id, "b.mp4");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
 test("Compare rejects attachments and models before registering a path", async () => {
   let registrations = 0;
   const h = await harness(
@@ -379,9 +466,11 @@ test("Compare rejects attachments and models before registering a path", async (
     await h.dispatch("enter", ["/tmp/notes.pdf"]);
     assert.equal(h.overlay.status, "invalid");
     await h.dispatch("drop", ["/tmp/notes.pdf"]);
+    await h.dispatch("drop", ["/tmp/notes.pdf", "/tmp/skip.dmg"]);
     await h.dispatch("drop", ["/tmp/model.gguf"]);
     assert.equal(registrations, 0);
     assert.deepEqual(h.errors, [
+      h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
     ]);
@@ -595,3 +684,57 @@ for (const finishInSavedChat of [true, false]) {
     }
   });
 }
+
+test("a drop begun at bare /chat follows its first save and stays out of the next draft", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single" }, "first", async (path) => {
+    await registration;
+    return intent(path);
+  });
+  try {
+    const original = h.options.attachmentTargetKey!;
+    const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
+    h.navigate({ mode: "single", threadId: "saved" }, "first", true);
+    assert.equal(h.options.attachmentTargetKey, original);
+    h.navigate({ mode: "single", threadId: "saved" });
+    assert.equal(h.options.attachmentTargetKey, original);
+    h.navigate({ mode: "single" }, "next");
+    assert.notEqual(h.options.attachmentTargetKey, original);
+    release();
+    await drop;
+    const store = h.store.getState();
+    assert.deepEqual(store.takeOpenDocumentAttachments(h.options.attachmentTargetKey!), []);
+    h.navigate({ mode: "single", threadId: "saved" });
+    const files = store.takeOpenDocumentAttachments(h.options.attachmentTargetKey!);
+    assert.deepEqual(files.map((item) => item.id), ["/tmp/notes.pdf"]);
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
+test("Compare keeps the background draft's pending drop separate from its own", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single" }, "initial", async (path) => {
+    await registration;
+    return intent(path);
+  });
+  try {
+    const original = h.options.attachmentTargetKey!;
+    const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
+    h.navigate({ mode: "compare", pairId: "pair" });
+    assert.equal(h.options.attachmentTargetKey, "compare:pair");
+    h.navigate({ mode: "single" }, "after-compare");
+    assert.equal(h.options.attachmentTargetKey, original);
+    release();
+    await drop;
+    const store = h.store.getState();
+    assert.deepEqual(store.takeOpenDocumentAttachments("compare:pair"), []);
+    assert.deepEqual(store.takeOpenDocumentAttachments(original).map((item) => item.id), ["/tmp/notes.pdf"]);
+  } finally {
+    release();
+    h.dispose();
+  }
+});

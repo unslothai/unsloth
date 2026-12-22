@@ -43,6 +43,17 @@ _KERNEL_RUNS = _SM80 or (has_real_cuda() and LH._is_rocm_torch(torch))
 
 
 @pytest.fixture(autouse = True)
+def _keep_packed_router_original():
+    # Restore _ORIG_SDPA (ALL_ATTENTION_FUNCTIONS misses it): a stale router breaks dynamo's by-name import.
+    packed = sys.modules.get("unsloth.utils.hf_packed_attention")
+    orig = getattr(packed, "_ORIG_SDPA", None)
+    saved = list(orig) if isinstance(orig, list) else None
+    yield
+    if saved is not None:
+        orig[:] = saved
+
+
+@pytest.fixture(autouse = True)
 def _rocm_opt_in(monkeypatch):
     if _ROCM:
         monkeypatch.setattr(LH, "_ROCM_OPT_IN", [True])

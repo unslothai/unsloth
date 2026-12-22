@@ -2923,6 +2923,7 @@ def last_user_text(messages: list) -> str:
 
 _STRUCTURED_IMAGE_TYPES = ("image", "image_url", "input_image")
 _STRUCTURED_VIDEO_TYPES = ("video", "video_url", "input_video")
+_STRUCTURED_AUDIO_TYPES = ("audio",)
 
 
 def _count_structured_parts(content, types) -> int:
@@ -2939,9 +2940,13 @@ def count_structured_images(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_IMAGE_TYPES)
 
 
-def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Optional[list]:
+def flatten_part_lists(
+    messages: list,
+    image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
+) -> Optional[list]:
     """String content for a template that concatenates ``message['content']``: parts in order, an
-    image as ``image_marker``. None when nothing is a part list or a part has nowhere to go."""
+    image as ``image_marker``, a clip as ``audio_marker``. None when a part has nowhere to go."""
 
     def typed(text):
         # The template never names the marker, so the sweep left a typed one; only images may mark.
@@ -2967,6 +2972,8 @@ def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Op
                 text = typed(part.get("text"))
             elif str(part.get("type", "")).lower() in _STRUCTURED_IMAGE_TYPES and image_marker:
                 text = image_marker
+            elif str(part.get("type", "")).lower() in _STRUCTURED_AUDIO_TYPES and audio_marker:
+                text = audio_marker
             else:
                 return None
             if isinstance(text, str) and text:
@@ -2980,8 +2987,12 @@ def count_structured_videos(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_VIDEO_TYPES)
 
 
+def count_structured_audios(content) -> int:
+    return _count_structured_parts(content, _STRUCTURED_AUDIO_TYPES)
+
+
 def structured_media_reprs(content) -> set:
-    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES
+    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES + _STRUCTURED_AUDIO_TYPES
     if isinstance(content, list):
         values = (
             {str(content), json.dumps(content, ensure_ascii = False)}
@@ -3037,8 +3048,9 @@ def messages_have_tool_history(messages) -> bool:
     )
 
 
-def alternating_turns(messages: list) -> list:
-    """Alternating user/assistant text turns ending on the newest user; same-role: later kept."""
+def alternating_turns(messages: list, keep_reasoning: bool = False) -> list:
+    """Alternating user/assistant text turns ending on the newest user; same-role: later kept.
+    ``keep_reasoning`` carries an assistant turn's ``reasoning_content`` for templates that replay it."""
     from core.inference.message_content import content_to_text, named_turn
 
     messages = list(messages or [])
@@ -3053,10 +3065,23 @@ def alternating_turns(messages: list) -> list:
             if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
                 continue
             text = content_to_text(message.get("content")).strip()
+            reasoning = (
+                message.get("reasoning_content")
+                if keep_reasoning and message["role"] == "assistant"
+                else None
+            )
             # Kept even empty: an earlier recording or picture replays as a user turn with no text.
-            if not text and message["role"] == "assistant":
+            # A reply cut inside its thought keeps that thought only between two user turns, which
+            # would otherwise merge, never in place of the answer before it.
+            if (
+                not text
+                and message["role"] == "assistant"
+                and not (reasoning and turns and turns[-1]["role"] == "user")
+            ):
                 continue
             turn = named_turn({"role": message["role"], "content": text}, message)
+            if reasoning:
+                turn["reasoning_content"] = reasoning
         if turns and turns[-1]["role"] == turn["role"]:
             turns[-1] = turn
         elif turns or turn["role"] == "user":
@@ -3195,7 +3220,8 @@ def messages_with_attached_image(
             content = [*content, {"type": "text", "text": fallback_user_text}]
         conversation[index] = {**message, "content": parts + list(content)}
         return conversation
-    if parts and fallback_user_text:
+    # A clip is the question itself, so it opens a turn even with no text to go with it.
+    if parts and (fallback_user_text or audio is not None):
         conversation.append(
             {"role": "user", "content": parts + [{"type": "text", "text": fallback_user_text}]}
         )
@@ -3319,6 +3345,33 @@ def neutralize_for_render(tokenizer, messages: list, tools: Optional[list]):
     return neutralize_control_markup_in_messages(messages, None, markup), tools, markup
 
 
+def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
+    """One render's kwargs as the template it selects reads them: thinking off sent as effort "none"
+    where that is the template's only off switch, and an effort it does not list fitted to one it does."""
+    if "enable_thinking" not in kwargs and "reasoning_effort" not in kwargs:
+        return kwargs
+    template = "\n".join(_selected_chat_template_strings(tokenizer, kwargs.get("tools")))
+    if kwargs.get("enable_thinking") is False and "reasoning_effort" not in kwargs:
+        from core.inference.llama_cpp import _thinking_off_effort
+
+        # Swapped, not added: a processor rejecting enable_thinking would otherwise drop "none" with it.
+        if _thinking_off_effort(template) == "none":
+            kwargs = {
+                **{k: v for k, v in kwargs.items() if k != "enable_thinking"},
+                "reasoning_effort": "none",
+            }
+    if "reasoning_effort" in kwargs:
+        from core.inference.llama_cpp import _fit_reasoning_effort_to_template
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
+    return kwargs
+
+
 def apply_chat_template_for_generation(
     tokenizer,
     messages: list,
@@ -3329,9 +3382,10 @@ def apply_chat_template_for_generation(
     preserve_thinking: Optional[bool] = None,
     continue_final_message: bool = False,
     image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
 ) -> str:
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
-    A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
+    A template that cannot take part lists is retried on flattened content, media as the markers."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
 
     for template in _selected_chat_template_strings(tokenizer, tools):
@@ -3353,36 +3407,8 @@ def apply_chat_template_for_generation(
     if reasoning_kwargs:
         attempts.append(dict(reasoning_kwargs))
     attempts.append({})
-    if enable_thinking is False and reasoning_effort is None:
-        from core.inference.llama_cpp import _thinking_off_effort
-
-        # Swapped, not added: a processor rejecting enable_thinking would otherwise drop "none" with it.
-        def _off(kw: dict) -> dict:
-            template = "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools")))
-            if "enable_thinking" not in kw or _thinking_off_effort(template) != "none":
-                return kw
-            return {
-                **{k: v for k, v in kw.items() if k != "enable_thinking"},
-                "reasoning_effort": "none",
-            }
-
-        attempts = [_off(kw) for kw in attempts]
-    if any("reasoning_effort" in kw for kw in attempts):
-        from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-
-        # Fit per attempt: sanitizing or a tools-less retry can switch tool_use to default.
-        attempts = [
-            {
-                **kw,
-                "reasoning_effort": _fit_reasoning_effort_to_template(
-                    "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools"))),
-                    kw["reasoning_effort"],
-                ),
-            }
-            if "reasoning_effort" in kw
-            else kw
-            for kw in attempts
-        ]
+    # Fit per attempt: sanitizing or a tools-less retry can switch tool_use to default.
+    attempts = [fit_reasoning_kwargs(tokenizer, kw) for kw in attempts]
 
     # A tools=-less retry selects "default", so its messages need that template's profile.
     _fallback_markup = _UNPARSED
@@ -3525,7 +3551,7 @@ def apply_chat_template_for_generation(
                 return _render_with_fallback(_split_parallel_tool_calls(repaired))
             except Exception:
                 pass
-        flattened = flatten_part_lists(normalized, image_marker)
+        flattened = flatten_part_lists(normalized, image_marker, audio_marker)
         if flattened is not None:
             try:
                 return _render_with_fallback(flattened)

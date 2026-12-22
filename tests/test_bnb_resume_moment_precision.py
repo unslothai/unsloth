@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resuming a bitsandbytes AdamW checkpoint under a different moment precision (8-bit <-> 32-bit, or a
+"""Resuming a bitsandbytes checkpoint under a different moment precision (8-bit <-> 32-bit, or a
 different min_8bit_size) must give the moments this run asked for. bitsandbytes only initialises empty
 slots and picks the update from the restored dtype, so without conversion the old precision silently
 continues. Real flow: FastLanguageModel + LoRA + SFTTrainer on CPU, save at step 2, resume."""
@@ -44,7 +44,8 @@ t.PreTrainedTokenizerFast(tokenizer_object = backend, pad_token = "<pad>", bos_t
                           unk_token = "<unk>").save_pretrained(fixture)
 rows = Dataset.from_list([{"text": f"w{13+i} w31 w122 w{37+i} w57 w{88+i} w98 w{201+i} </s>"} for i in range(16)])
 
-# Optimizer choice per letter: b = adamw_8bit (cutoff 4096), s = AdamW32bit, h = AdamW8bit min_8bit_size 8192.
+# b = 8-bit (cutoff 4096), s = 32-bit, h = 8-bit with min_8bit_size 8192.
+algorithm = sys.argv[4]
 def run(name, dst, resume = None):
     model, tok = FastLanguageModel.from_pretrained(model_name = fixture, max_seq_length = 64, dtype = torch.float32,
                                                    load_in_4bit = False)
@@ -52,11 +53,18 @@ def run(name, dst, resume = None):
     model = FastLanguageModel.get_peft_model(model, r = 64, lora_alpha = 64, target_modules = ["q_proj", "v_proj"],
                                              use_gradient_checkpointing = False, random_state = 3407)
     extra = {}
-    if dst in ("s", "h"):
-        kw = dict(lr = 3e-4, eps = 1e-8)
+    if algorithm != "AdamW" or dst in ("s", "h"):
+        kw = dict(lr = 3e-4)
+        if algorithm == "AdamW":
+            kw["eps"] = 1e-8
         if dst == "h":
             kw["min_8bit_size"] = 8192
-        extra["optimizer_cls_and_kwargs"] = (bnb.optim.AdamW32bit if dst == "s" else bnb.optim.AdamW8bit, kw)
+        cls = getattr(bnb.optim, algorithm + ("32bit" if dst == "s" else "8bit"))
+        if algorithm == "AdEMAMix" and dst == "s":
+            # bitsandbytes 0.50 AdEMAMix32bit is an Optimizer2State without AdEMAMix's (2, *shape) state: as Trainer's
+            # optim="ademamix", build the 32-bit one through AdEMAMix.
+            cls, kw["optim_bits"] = bnb.optim.AdEMAMix, 32
+        extra["optimizer_cls_and_kwargs"] = (cls, kw)
     args = SFTConfig(output_dir = os.path.join(work, name), use_cpu = True, per_device_train_batch_size = 2,
                      max_steps = 4 if resume else 2, max_length = 64, learning_rate = 3e-4, optim = "adamw_8bit",
                      lr_scheduler_type = "linear", warmup_steps = 0, save_strategy = "no" if resume else "steps",
@@ -69,6 +77,8 @@ def run(name, dst, resume = None):
         opt = trainer.optimizer
         while hasattr(opt, "optimizer"):
             opt = opt.optimizer
+        if algorithm != "AdamW":
+            assert isinstance(opt, cls)
         bad, total, kinds = 0, 0, {}
         for gi, group in enumerate(opt.param_groups):
             for pi, p in enumerate(group["params"]):
@@ -94,12 +104,16 @@ def run(name, dst, resume = None):
         worst = 0.0
         for index, raw in saved.items():
             live = opt.state[params[index]]
-            for i in ("1", "2"):
+            for i in (("1",) if algorithm == "Lion" else ("1", "2")):
                 def dense(entry):
                     entry = entry.get("__bnb_optimizer_quant_state__", entry)  # bitsandbytes' FSDP-safe wrapping
                     v = entry["state" + i]
                     if v.dtype != torch.uint8:
                         return v.float()
+                    if algorithm == "AdEMAMix" and i == "1":
+                        # Two independently scaled EMAs. Each LoRA matrix here is block aligned.
+                        scales = entry["absmax1"].repeat_interleave(256, dim = 1)
+                        return entry["qmap1"][v.long()] * scales.reshape_as(v)
                     return F.dequantize_blockwise(v, absmax = entry["absmax" + i], code = entry["qmap" + i],
                                                   blocksize = 256).float()
                 want, got = dense(raw).cpu(), dense(live).cpu()
@@ -133,8 +147,8 @@ print("PROBE_DONE")
 _SPECS = ("bs", "sb", "bh", "bb", "ss")
 
 
-@pytest.fixture(scope = "module")
-def results(tmp_path_factory):
+@pytest.fixture(scope = "module", params = ["AdamW", "Lion", "AdEMAMix", "LAMB"])
+def results(tmp_path_factory, request):
     pytest.importorskip("bitsandbytes")
     pytest.importorskip("trl")
     work = tmp_path_factory.mktemp("bnb_precision_resume")
@@ -151,7 +165,7 @@ def results(tmp_path_factory):
         UNSLOTH_DISABLE_AUTO_UPDATES = "1",
     )
     proc = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(work), str(_ROOT), ",".join(_SPECS)],
+        [sys.executable, "-c", _PROBE, str(work), str(_ROOT), ",".join(_SPECS), request.param],
         env = env,
         capture_output = True,
         text = True,

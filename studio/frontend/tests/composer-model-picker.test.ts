@@ -258,6 +258,17 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
   assert.equal(enText("composerModelPicker.sectionHeader.collapse"), "Collapse");
 });
 
+test("a picker outside Chat expands too, without changing Chat's stored choice", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const noThinking =\s+!modelLoading &&\s+!\(pane\s+\? ownsReasoning && reasoning\.supportsReasoning/,
+  );
+  assert.match(picker, /if \(!pane && noThinking && !expanded\) \{\s+setExpanded\(true\);/);
+});
+
 test("Run settings open inside the composer picker, not the header picker", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
@@ -1091,7 +1102,30 @@ test("the picker caps at 520px on a big screen but keeps its on-screen size zoom
   );
   assert.match(picker, /w-\(--composer-picker-w\)/);
   assert.match(picker, /"--picker-zoom-out": pickerZoomOutState/);
-  assert.match(picker, /pickerWidth\(window\.innerWidth, scale, zoomOut\)/);
+  assert.match(
+    picker,
+    /pickerWidth\(\s+window\.innerWidth,\s+\(scale \* pickerSize\.scale\) \/ 100,\s+zoomOut,\s+pickerSize\.width,\s+\)/,
+  );
+});
+
+test("a set picker width is capped by the window; Element size redeclares every root scale token", () => {
+  assert.equal(pickerWidth(2560, 1, 1, 900), 900);
+  assert.equal(pickerWidth(2560, 1, 2, 900), 1800);
+  assert.equal(pickerWidth(800, 1, 1, 900), 768);
+  const css = readSrc("index.css");
+  const at = css.indexOf(".composer-model-picker[data-picker-scaled] {");
+  assert.ok(at !== -1);
+  const block = css.slice(at, css.indexOf("}", at));
+  const decls = [...block.matchAll(/^\s+(--[a-z0-9-]+): (.+);$/gm)];
+  assert.ok(decls.length > 40);
+  for (const [, name, value] of decls) {
+    if (name === "--ui-font-scale") continue;
+    const elsewhere = css.slice(0, at) + css.slice(at + block.length);
+    assert.ok(elsewhere.includes(`\t${name}: ${value};`), `${name} matches its root definition`);
+  }
+  for (const [, name] of css.matchAll(/^\t(--(?:ui-icon-size[a-z-]*|text-[a-z0-9-]+)): calc\([^;]*var\(--ui-font-scale, 1\)\);$/gm)) {
+    assert.ok(block.includes(`${name}:`), `${name} is redeclared on the scaled picker`);
+  }
 });
 
 test("the Connected tab lists every connection's models, favorites then newest first", () => {

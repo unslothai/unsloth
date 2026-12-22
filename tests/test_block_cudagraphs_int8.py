@@ -73,3 +73,44 @@ def test_native_fsdp2_does_not_keep_gathered_weights_for_an_8bit_block():
     from unsloth.models import fsdp2_native
     assert fsdp2_native._block_never_graphed(_Layer(_Linear8bitLt(8, 8)))
     assert not fsdp2_native._block_never_graphed(_Layer(torch.nn.Linear(8, 8)))
+
+
+def _unsloth_quantized_base(state_cls_name):
+    """A LoRA base as Unsloth's int8 / fp8 attach leaves it: a plain Linear (the 16-bit master stays the
+    weight Parameter) with the quantized state in __dict__["_unsloth_fp8_lora"]. The state is built without
+    __init__ (that quantizes on the GPU); the scan must decide from the module alone."""
+    if state_cls_name == "Int8LoRABaseState":
+        from unsloth.kernels.int8_lora import Int8LoRABaseState as cls
+    else:
+        from unsloth.kernels.fp8_lora import Fp8LoRABaseState as cls
+    proj = torch.nn.Module()
+    proj.base_layer = torch.nn.Linear(8, 8, bias = False)
+    proj.base_layer.__dict__["_unsloth_fp8_lora"] = object.__new__(cls)
+    return proj
+
+
+@pytest.mark.parametrize("state", ["Int8LoRABaseState", "Fp8LoRABaseState"])
+def test_unsloth_int8_and_fp8_lora_bases_are_not_refused(state):
+    # load_in_8bit = "int8" / the GeForce automatic int8 base / fp8 LoRA: auto mode times these like
+    # 16-bit LoRA (measured: RTX 4090 int8 LoRA takes graphs, LR 0 losses bitwise equal).
+    layer = _Layer(_unsloth_quantized_base(state))
+    hidden = torch.zeros(1, 4, 8)
+    assert not bc._graphs_unsafe_int8(layer, note = False)
+    assert bc._auto_call_reason(layer, hidden, (), {}) is None
+
+
+def test_an_int8_tensor_weight_is_not_bitsandbytes():
+    # Only bitsandbytes types are matched, never a dtype: an int8 Parameter alone is not LLM.int8.
+    proj = torch.nn.Module()
+    proj.weight = torch.nn.Parameter(torch.zeros(8, 8, dtype = torch.int8), requires_grad = False)
+    layer = _Layer(proj)
+    hidden = torch.zeros(1, 4, 8)
+    assert bc._auto_call_reason(layer, hidden, (), {}) is None
+
+
+def test_the_bitsandbytes_note_points_to_the_unsloth_int8_base(monkeypatch):
+    seen = []
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: seen.append((key, message)))
+    assert bc._graphs_unsafe_int8(_Layer(_Linear8bitLt(8, 8)))
+    assert seen and seen[0][0] == "int8"
+    assert "bitsandbytes" in seen[0][1] and "load_in_8bit = 'int8'" in seen[0][1]

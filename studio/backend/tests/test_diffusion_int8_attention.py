@@ -17,6 +17,9 @@ import torch
 import torch._dynamo
 import torch.nn.functional as F
 
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
+
 from core.inference import diffusion_int8_attention as I
 from core.inference import diffusion_int8_attention_cuda as K
 
@@ -2891,7 +2894,6 @@ def test_tracers_that_look_like_plain_tensors_still_see_the_op(monkeypatch):
     assert not I._tracing()
 
 
-@pytest.mark.skipif(not hasattr(torch.jit, "trace"), reason = "torch 2.16 removed torch.jit.trace")
 def test_torchscript_tracing_records_the_op(monkeypatch):
     """torch.jit.trace sees plain tensors; tracing the op body would record its allocations but not its launches."""
     I.int8_attention_op()
@@ -2902,7 +2904,7 @@ def test_torchscript_tracing_records_the_op(monkeypatch):
             return I.int8_attention_call(q, k, v)
 
     q = torch.randn(1, 8, 2, 64)
-    traced = torch.jit.trace(Attend(), (q, q, q), check_trace = False)
+    traced = _jit_trace(Attend(), (q, q, q), check_trace = False)
     assert "int8_attention_nhd" in str(traced.graph), traced.graph
     assert not I._tracing()
 

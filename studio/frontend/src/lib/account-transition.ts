@@ -68,6 +68,7 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "unsloth_loaded_models_collapsed",
   "unsloth_loaded_models_dismissed",
   "unsloth-rag-preview-width",
+  "unsloth_holiday",
   "unsloth_window_material",
   // The OS's languages, not the account's: the spell check `--lang` survives a switch.
   SYSTEM_LANGUAGES_STORAGE_KEY,

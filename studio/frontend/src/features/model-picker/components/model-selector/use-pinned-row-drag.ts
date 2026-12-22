@@ -20,8 +20,9 @@ export type PinnedDropEdge = "top" | "bottom";
 const SCOPE_ATTR = "data-pinned-drop-scope";
 const KEY_ATTR = "data-pinned-drop-key";
 
+// A row's own click target still starts a drag.
 const NO_DRAG_SELECTOR =
-  "button:not([data-model-picker-option]), a[href], [role='menuitem']";
+  "button:not([data-model-picker-option]):not([data-pinned-row-press]), a[href], [role='menuitem']";
 
 const ROW_GHOST_CLASS = "model-picker-row-ghost";
 

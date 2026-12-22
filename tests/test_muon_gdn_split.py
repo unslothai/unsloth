@@ -12,6 +12,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -30,6 +31,8 @@ qwen3_5 = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
 LR = 2e-3
+# On a GPU host the gated delta net binds fla's Triton kernels, which cannot read CPU tensors.
+DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _model():
@@ -49,7 +52,7 @@ def _model():
         linear_value_head_dim = 16,
         tie_word_embeddings = False,
     )
-    return qwen3_5.Qwen3_5ForCausalLM(config).float()
+    return qwen3_5.Qwen3_5ForCausalLM(config).float().to(DEVICE)
 
 
 def _args(optim_args):
@@ -102,8 +105,23 @@ def test_gdn_qkv_registered_as_three_row_blocks():
     assert id(weight) not in M.gdn_blocks_for(model)
 
 
+@pytest.fixture
+def _ieee_float32_matmul():
+    # TF32 misses the 1e-4 fp64 oracle bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
+    matmul = torch.backends.cuda.matmul
+    name, value = (
+        ("fp32_precision", "ieee") if hasattr(matmul, "fp32_precision") else ("allow_tf32", False)
+    )
+    previous = getattr(matmul, name)
+    setattr(matmul, name, value)
+    try:
+        yield
+    finally:
+        setattr(matmul, name, previous)
+
+
 @pytest.mark.parametrize("split", [True, False])
-def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split):
+def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split, _ieee_float32_matmul):
     model = _model()
     (gdn,) = _gdn(model)
     weight = gdn.in_proj_qkv.weight
@@ -114,7 +132,7 @@ def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split):
     )
     params = [p for p in model.parameters() if p.requires_grad]
     opt = cls(params, **kwargs)
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1)).to(DEVICE)
     buf = torch.zeros_like(weight, dtype = torch.float64)
     for _ in range(2):
         opt.zero_grad()

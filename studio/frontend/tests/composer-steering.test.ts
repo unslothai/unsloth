@@ -3,6 +3,7 @@ import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
+import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   localPromptQueueModelBoundary,
   shouldAbortPendingQueueForModelBoundary,
@@ -51,6 +52,7 @@ const names = [
   "isPromptQueueTargetRunning",
   "isActivePromptQueueItem",
   "parkUntilTargetIdle",
+  "waitForPromptQueueTargetIdle",
   "dispatchQueuedPrompt",
   "isPromptQueueRunReadyToDispatch",
   "handlePromptQueueRunState",
@@ -90,6 +92,7 @@ function makeTarget(id: string, running = true) {
     getRunningThreadIds: () => (id ? [id] : []),
     getDocumentThreadId: () => id || null,
     running,
+    awaitingAnswer: () => false,
     usesLocalModel: true,
     researchStarted: () => false,
     complete: () => undefined,
@@ -117,6 +120,7 @@ function world() {
   let serial = 0;
   let modelLoading = false;
   let dispatchRetries = 0;
+  let targetPolls = 0;
   let indexing: () => Promise<boolean> = async () => false;
   const noop = () => undefined;
   const deps = {
@@ -141,7 +145,9 @@ function world() {
     requestPromptQueuePump: noop,
     requestPromptQueuePumpIfReady: noop,
     clearPromptQueueRetryTimer: noop,
-    schedulePromptQueueTargetStatePoll: noop,
+    schedulePromptQueueTargetStatePoll: () => {
+      targetPolls += 1;
+    },
     scheduleQueuedPromptDispatch: () => {
       dispatchRetries += 1;
     },
@@ -194,12 +200,32 @@ function world() {
       modelLoading = loading;
     },
     dispatchRetries: () => dispatchRetries,
+    targetPolls: () => targetPolls,
     setIndexing: (probe: () => Promise<boolean>) => {
       indexing = probe;
     },
     run: () => [...runs.values()][0]!,
   };
 }
+
+test("a pending question holds the next prompt without polling", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  target.awaitingAnswer = () => true;
+  w.startPromptQueue(["later"], target);
+  const run = w.run();
+  await w.dispatchQueuedPrompt(run, run.items[0]);
+  assert.deepEqual(w.appended, []);
+  assert.equal(run.waitingForTargetIdle, true);
+  assert.equal(w.dispatchRetries(), 0);
+  assert.equal(w.targetPolls(), 0);
+  target.awaitingAnswer = () => false;
+  w.handlePromptQueueRunState(run, { chat: true });
+  w.handlePromptQueueRunState(run, {});
+  assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
+  await w.dispatchQueuedPrompt(run, run.items[0]);
+  assert.deepEqual(w.appended, ["later"]);
+});
 
 test("steer interrupts the dispatched prompt, preserves later prompts and completed history", async () => {
   const w = world();
@@ -479,6 +505,7 @@ async function targetForSelection(
     hydratePersistedSettings: async () => undefined,
   };
   const deps = {
+    awaitsUserAnswer,
     aui: {
       threads: () => ({}),
       threadListItem: () => ({ getState: () => ({ id: "chat", remoteId: "chat" }) }),

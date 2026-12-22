@@ -39,6 +39,7 @@ h1 { font-size: 24pt; line-height: 1.16; margin: 15pt 0 19pt 0; color: #18191b; 
 .message.user .content, .message.system .content { white-space: pre-wrap; padding-left: 0.5pt; }
 .content { padding-top: 4pt; }
 .assistant .role { color: #212327; }
+.role .quant { font-weight: normal; color: #595c60; }
 .content h1 { font-size: 18pt; margin: 14pt 0 8pt 0; }
 .content h2 { font-size: 15pt; margin: 13pt 0 7pt 0; }
 .content h3, .content h4 { font-size: 12pt; margin: 12pt 0 6pt 0; }
@@ -93,6 +94,22 @@ def _webp_to_supported(match: re.Match[str]) -> str:
     return f'<img src="data:image/{kind};base64,{encoded}"'
 
 
+def _without_code_ligatures(font: bytes) -> bytes:
+    """MuPDF cannot map ligature-only glyphs back to their original text."""
+    from fontTools.ttLib import TTFont
+    with TTFont(io.BytesIO(font), recalcTimestamp = False) as face:
+        if "GSUB" not in face:
+            return font
+        # Fira Code draws operators with contextual alternates. Keep composition,
+        # localized forms and script shaping in the original feature list.
+        for record in face["GSUB"].table.FeatureList.FeatureRecord:
+            if record.FeatureTag in {"calt", "liga", "dlig"}:
+                record.Feature.LookupListIndex = []
+        output = io.BytesIO()
+        face.save(output)
+        return output.getvalue()
+
+
 class ChatPdfTooLong(Exception):
     pass
 
@@ -116,7 +133,7 @@ def render_chat_pdf(
     archive = pymupdf.Archive()
     font_dir = Path(__file__).resolve().parents[1] / "assets/pdf"
     for name in ("Hellix-Regular.ttf", "Hellix-SemiBold.ttf", "FiraCode-Regular.ttf"):
-        archive.add((font_dir.joinpath(name).read_bytes(), name))
+        archive.add((_without_code_ligatures(font_dir.joinpath(name).read_bytes()), name))
     story = pymupdf.Story(html = document, user_css = _PDF_CSS, archive = archive)
     # Backgrounds are painted beneath the text after layout: Story has no inline backgrounds and repeats
     # block ones (pre, th) on every later page. set_attribute, not set_id: set_id scans the document per call.

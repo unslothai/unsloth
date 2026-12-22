@@ -4,6 +4,7 @@
 import ast
 import importlib.util
 import string
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ def _load():
     path = ROOT / "unsloth" / "utils" / "nonfinite_debug.py"
     spec = importlib.util.spec_from_file_location("_unsloth_nonfinite_debug", path)
     module = importlib.util.module_from_spec(spec)
+    # Registered: torch 2.6 Dynamo re-imports a traced hook's module by name.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -300,3 +303,102 @@ def test_healthy_train_removes_hooks_and_retrain_reattaches(monkeypatch, tmp_pat
 def nfd_callback_base():
     from transformers import TrainerCallback
     return TrainerCallback
+
+
+def test_fullgraph_compiled_region_reports_at_its_boundary():
+    torch._dynamo.reset()
+    model = _tiny_llama()
+    for layer in model.model.layers:
+        layer.forward = torch.compile(layer.forward, backend = "eager", fullgraph = True)
+    tracker = nfd.NonFiniteTracker(model)
+    loss = _step(model)
+    assert not torch.isfinite(loss)
+    report = tracker.resolve(step = 3)
+    assert report == {
+        "phase": "forward",
+        "step": 3,
+        "module": "model.layers.2.mlp",
+        "leaf": "model.layers.2.mlp.down_proj",
+    }
+    torch._dynamo.reset()
+
+
+def test_dtensor_output_is_checked_on_its_local_shard(tmp_path):
+    dist = torch.distributed
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch.distributed with gloo unavailable")
+    pytest.importorskip("torch.distributed.tensor")
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Shard
+
+    dist.init_process_group("gloo", init_method = (tmp_path / "pg").as_uri(), rank = 0, world_size = 1)
+    try:
+        mesh = init_device_mesh("cpu", (1,))
+
+        class ToDTensor(torch.nn.Module):
+            def forward(self, x):
+                return DTensor.from_local(x, mesh, [Shard(0)])
+
+        model = torch.nn.Sequential(torch.nn.Linear(4, 4), ToDTensor()).train()
+        with torch.no_grad():
+            model[0].weight.fill_(float("nan"))
+        tracker = nfd.NonFiniteTracker(model)
+        model(torch.randn(2, 4))
+        report = tracker.resolve(step = 1)
+        assert report["module"] == "0"
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_whole_model_compile_names_the_module(fullgraph):
+    torch._dynamo.reset()
+    model = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), torch.nn.Linear(8, 2)
+    ).train()
+    tracker = nfd.NonFiniteTracker(model, mode = "raise")
+    compiled = torch.compile(model, backend = "eager", fullgraph = fullgraph, dynamic = True)
+    x = torch.randn(3, 8, requires_grad = True)
+    compiled(x).sum().backward()
+    assert x.grad is not None
+    assert tracker.resolve(step = 1) is None
+    with torch.no_grad():
+        model[0][0].weight.fill_(float("inf"))
+    compiled(x).sum().backward()
+    with pytest.raises(FloatingPointError, match = r"`0` \(first leaf: 0\.0\)"):
+        tracker.resolve(step = 2)
+    torch._dynamo.reset()
+
+
+class _NaNGrad(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad * float("nan")
+
+
+class _NaNGradLeaf(torch.nn.Module):
+    def forward(self, x):
+        return _NaNGrad.apply(x)
+
+
+@pytest.mark.parametrize("backend", ["eager", "aot_eager"])
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_backward_nonfinite_inside_compiled_region_reports_upstream(fullgraph, backend):
+    torch._dynamo.reset()
+    block = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()),
+        _NaNGradLeaf(),
+        torch.nn.Linear(8, 2),
+    )
+    model = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), block
+    ).train()
+    tracker = nfd.NonFiniteTracker(model)
+    block.forward = torch.compile(block.forward, backend = backend, fullgraph = fullgraph)
+    model(torch.randn(3, 8)).sum().backward()
+    assert tracker.resolve(step = 1) == {"phase": "backward", "step": 1, "module": "0", "leaf": None}
+    torch._dynamo.reset()

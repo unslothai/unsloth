@@ -1588,22 +1588,30 @@ def test_stdio_arguments_update_preserves_untouched_bytes_then_invalidates_once(
     assert closed == [(original_url, env)]
 
 
-def test_update_disable_evicts_tool_cache(tmp_path, monkeypatch):
-    """Disabling a server must drop its cached tools, not leave them unread."""
+def test_update_disable_keeps_tool_cache_out_of_the_catalog(tmp_path, monkeypatch):
     from core.inference import mcp_client
+    from core.inference import tools as tools_mod
     from models.mcp_servers import McpServerUpdate
     import asyncio
     import routes.mcp_servers as routes_mcp
 
     _reset_db(tmp_path, monkeypatch)
 
+    closed: list[tuple] = []
+    monkeypatch.setattr(routes_mcp, "close_mcp_sessions", lambda *args: closed.append(args))
     monkeypatch.setattr(mcp_client, "_tool_cache", {"s1": _one_tool()})
     mcp_servers_db.create_server(id = "s1", display_name = "A", url = "https://x/mcp", is_enabled = True)
+    assert [s["function"]["name"] for s in tools_mod.cached_mcp_tools()[0]] == ["mcp__s1__echo"]
 
     asyncio.run(
         routes_mcp.update_mcp_server("s1", McpServerUpdate(is_enabled = False), current_subject = "u")
     )
-    assert mcp_client.get_cached_tools("s1") is None
+    assert mcp_client.get_cached_tools("s1") == _one_tool()
+    assert routes_mcp.list_mcp_server_tools("s1", current_subject = "u")[0]["name"] == "echo"
+    assert tools_mod.cached_mcp_tools()[0] == []
+    assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+    assert "is disabled" in tools_mod.execute_tool("mcp__s1__echo", {})
+    assert closed == [("https://x/mcp", None)]
 
 
 def test_delete_evicts_tool_cache(tmp_path, monkeypatch):
@@ -2451,8 +2459,13 @@ def test_mcp_listing_lists_a_best_match_that_did_not_fit_before(tmp_path, monkey
 
     first = _thread_listing(tools_mod, searching, [{"role": "user", "content": "first"}])
     assert seen[0] in _names(first) and seen[1] not in _names(first)
-    second, _, matched = _thread_turn(tools_mod, searching, [{"role": "user", "content": "second"}])
+    second, added, matched = _thread_turn(
+        tools_mod, searching, [{"role": "user", "content": "second"}]
+    )
     assert second == first and matched == [seen[1]]
+    # Mistral's templates refuse any other id.
+    call_id = added[0]["tool_calls"][0]["id"]
+    assert len(call_id) == 9 and call_id.isalnum()
 
 
 @pytest.mark.parametrize("how", ["forced", "ran"])

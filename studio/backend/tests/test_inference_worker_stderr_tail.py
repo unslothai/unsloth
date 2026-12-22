@@ -398,23 +398,37 @@ def test_a_worker_holding_a_second_handle_on_stderr_still_exits_promptly(tmp_pat
         )
 
 
+_FORK_WITH_A_LIVE_SINK = """
+import atexit, os, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from utils.worker_stderr import WorkerStderrCapture
+
+capture = WorkerStderrCapture(directory = sys.argv[2], prefix = "unsloth-test-")
+Path(capture.path).write_bytes(b"the parent is still writing here\\n")
+pid = os.fork()
+if pid == 0:
+    try:
+        atexit._run_exitfuncs()
+    finally:
+        os._exit(0)
+assert os.waitpid(pid, 0) == (pid, 0)
+assert os.path.exists(capture.path), "a forked child retired its parent's live sink"
+assert "the parent is still writing here" in capture.tail()
+capture.close()
+"""
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason = "fork is POSIX only")
 def test_a_forked_child_does_not_retire_its_parents_live_sink(tmp_path):
-    capture = WorkerStderrCapture(directory = str(tmp_path), prefix = "unsloth-test-")
-    Path(capture.path).write_bytes(b"the parent is still writing here\n")
-
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
-        import atexit as _atexit
-        try:
-            _atexit._run_exitfuncs()
-        finally:
-            os._exit(0)
-    os.waitpid(pid, 0)
-
-    assert os.path.exists(capture.path), "a forked child retired its parent's live sink"
-    assert "the parent is still writing here" in capture.tail()
-    capture.close()
+    # Own interpreter: a fork here would also run the exit handlers earlier tests left registered.
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_WITH_A_LIVE_SINK, _BACKEND_DIR, str(tmp_path)],
+        capture_output = True,
+        text = True,
+        timeout = 60,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_sink_directory_is_never_swept_by_pattern():
