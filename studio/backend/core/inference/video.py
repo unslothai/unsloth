@@ -19461,6 +19461,11 @@ class VideoBackend:
 
                             # H3's text stream runs once inside this render, dropped after it.
                             stack.enter_context(h3_render_scope(pipe, logger))
+                            if check_h3_boundaries:
+                                from .video_minimax_h3_te import h3_te_stop_scope
+                                stack.enter_context(
+                                    h3_te_stop_scope(pipe, _check_cancel, logger = logger)
+                                )
                         if float_seeds is not None:
                             stack.enter_context(_seed_before_first_forward(float_seeds))
                         if dmd_ts is not None:
