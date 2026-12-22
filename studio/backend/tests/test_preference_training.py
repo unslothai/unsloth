@@ -349,7 +349,8 @@ def test_preference_retains_assistant_reasoning():
     build = _pref().build_preference_dataset
     user = {"role": "user", "content": "2+2?"}
     good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
-    bad = dict(good, reasoning_content = "A guess")
+    good["thinking"] = good["reasoning_content"]
+    bad = dict(good, reasoning_content = "A guess", thinking = "A guess")
     paired = {"chosen": [user, good], "rejected": [user, bad]}
     for example in (paired, dict(paired, prompt = [user])):
         ds = _dataset([example])
@@ -381,6 +382,7 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     datasets = pytest.importorskip("datasets")
     user = {"role": "user", "content": "2+2?"}
     good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
+    good["thinking"] = good["reasoning_content"]
     plain = {"role": "assistant", "content": "4"}
     bad = {"role": "assistant", "content": "5"}
     rows = [{"chosen": [user, plain], "rejected": [user, bad]}] * 1000
@@ -395,6 +397,65 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     dpo = _pref().build_preference_dataset(dataset, "dpo")[0]
     assert dpo[-1]["chosen"] == [good]
     assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
+
+
+def _reasoning_tokenizer(name):
+    from ._chat_template_fixtures import byte_level_tokenizer
+
+    source = (_BACKEND.parent.parent / "unsloth" / "chat_templates.py").read_text(encoding = "utf-8")
+    template = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
+    )
+    return byte_level_tokenizer(template, [], eos_token = "</s>")
+
+
+@pytest.mark.parametrize(
+    "template", ["gptoss_template", "qwen3_template", "gemma4_thinking_template"]
+)
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+def test_reasoning_fields_reach_the_chat_template(field, template):
+    pytest.importorskip("transformers")
+    tokenizer = _reasoning_tokenizer(template)
+    build = _pref().build_preference_dataset
+    user = {"role": "user", "content": "2+2?"}
+    good = {"role": "assistant", "content": "4", field: "Two pairs make four"}
+    bad = {**good, field: "A guess"}
+    plain = {"role": "assistant", "content": "4"}
+
+    def render(row, side):
+        return tokenizer.apply_chat_template(row["prompt"] + row[side], tokenize = False)
+
+    # Reasoning first appears after the first 1,000 row map batch; Arrow fills the rest with None.
+    pairs = [{"prompt": [user], "chosen": [plain], "rejected": [plain]}] * 1000
+    pairs.append({"prompt": [user], "chosen": [good], "rejected": [bad]})
+    for method in ("dpo", "orpo"):
+        rows = build(_dataset(pairs), method)[0]
+        assert render(rows[-1], "chosen").count("Two pairs make four") == 1
+        assert render(rows[-1], "rejected").count("A guess") == 1
+        assert render(rows[0], "chosen") == tokenizer.apply_chat_template(
+            [user, plain], tokenize = False
+        )
+    labelled = [{"completion": [user, plain], "label": True}] * 1000
+    labelled.append({"completion": [user, good], "label": True})
+    labelled.append({"completion": [user, bad], "label": False})
+    for source in (pairs, labelled):
+        rows = build(_dataset(source), "kto")[0]
+        assert render(rows[-2], "completion").count("Two pairs make four") == 1
+        assert render(rows[-1], "completion").count("A guess") == 1
+
+
+def test_reasoning_is_read_once_and_only_from_text():
+    messages = _pref()._messages
+    inline = {"role": "assistant", "content": "<think>\nAdd them\n</think>\n\n4"}
+    assert messages([{**inline, "thinking": "Add them"}]) == [inline]
+    assert messages([{**inline, "reasoning_content": "Add them"}]) == [inline]
+    plain = {"role": "assistant", "content": "4"}
+    for value in (None, "", 7, ["Add them"], {"text": "Add them"}):
+        assert messages([{**plain, "thinking": value, "reasoning": value}]) == [plain]
+    user = {"role": "user", "content": "2+2?"}
+    assert messages([{**user, "thinking": "Add them"}]) == [user]
 
 
 def test_sharegpt_turns_are_normalised():

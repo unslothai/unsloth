@@ -496,6 +496,19 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
+# The names datasets give an assistant's reasoning.
+_REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+
+
+def _reasoning(message: dict, content: str) -> Optional[str]:
+    """The turn's reasoning, or None when its content already holds the same text inline."""
+    for key in _REASONING_KEYS:
+        text = message.get(key)
+        if text and isinstance(text, str):
+            return None if "</think>" in content and text.strip() in content else text
+    return None
+
+
 def _messages(value: Any) -> Optional[list[dict]]:
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
@@ -504,9 +517,10 @@ def _messages(value: Any) -> Optional[list[dict]]:
         role = str(m.get("role") or m.get("from") or "user").strip().lower()
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         message = {"role": role, "content": _message_text(m)}
-        reasoning = m.get("reasoning_content")
-        if role == "assistant" and isinstance(reasoning, str) and reasoning:
-            message["reasoning_content"] = reasoning
+        reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
+        if reasoning:
+            # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
+            message["reasoning_content"] = message["thinking"] = reasoning
         out.append(message)
     return out
 
@@ -520,13 +534,14 @@ def _reasoning_message_features(dataset, columns):
         )
         # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
         untyped = "Json" in (type(column).__name__, type(turn).__name__)
-        if untyped or (isinstance(turn, dict) and "reasoning_content" in turn):
+        if untyped or (isinstance(turn, dict) and any(key in turn for key in _REASONING_KEYS)):
             from datasets import Value
             return [
                 {
                     "role": Value("string"),
                     "content": Value("string"),
                     "reasoning_content": Value("string"),
+                    "thinking": Value("string"),
                 }
             ]
     return None

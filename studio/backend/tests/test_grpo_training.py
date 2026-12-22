@@ -1588,7 +1588,7 @@ def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
     datasets = pytest.importorskip("datasets")
     question = {"role": "user", "content": "2+2?"}
     answer = {"role": "assistant", "content": "4"}
-    history = {"role": "assistant", "content": "Which base?", "reasoning_content": "Ask first."}
+    history = {"role": "assistant", "content": "Which base?", "thinking": "Ask first."}
     rows = [{"messages": [question, answer]}] * 1000
     rows.append({"messages": [question, history, {"role": "user", "content": "Ten."}, answer]})
     path = tmp_path / "chat.jsonl"
@@ -1600,7 +1600,7 @@ def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
         dataset, {"rewards": [{"type": "numeric_match"}]}
     )
     last = info["dataset"][-1]
-    assert last["prompt"][1] == history
+    assert last["prompt"][1] == {**history, "reasoning_content": "Ask first."}
     assert last["answer"] == "4"
 
 
