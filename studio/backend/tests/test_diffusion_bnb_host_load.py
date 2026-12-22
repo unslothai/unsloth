@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A bnb-4bit pipeline that does not fit the card whole is read into host RAM, as its offload plan expects.
-
-The stock 4-bit quantizers place every component on ``cuda`` inside ``from_pretrained``, so
-``unsloth/Qwen-Image-2512-unsloth-bnb-4bit`` (6.4 + 10.7 GiB) ran out of memory on a 16 GB card."""
-
 import json
 import sys
 import types
@@ -16,7 +11,7 @@ from core.inference.diffusion import DiffusionBackend
 
 from .test_diffusion_backend import _FakePipe, _FakePipeline, fake_runtime  # noqa: F401 - fixture
 
-try:  # bound to the real torch at collection: first imported under ``fake_runtime`` it would keep the fake one
+try:  # must import before fake_runtime, or transformers keeps the fake torch
     import transformers.modeling_utils  # noqa: F401
 except ImportError:
     pass
@@ -41,8 +36,6 @@ class _Device:
 
 
 class _StockQuantizer:
-    """The device rule both libraries' 4-bit quantizers share, diffusers' refusal of a cpu entry included."""
-
     pre_quantized = True
 
     def validate_environment(self, *args, **kwargs):
@@ -71,7 +64,6 @@ class _Component:
 
 @pytest.fixture
 def card(fake_runtime, monkeypatch):  # noqa: F811
-    """A card of ``card.gib`` that the fake ``from_pretrained`` fills as the stock loaders do."""
     import torch
 
     card = types.SimpleNamespace(gib = 15.6, used = 0.0, placed = {}, pipe = None)
@@ -190,7 +182,6 @@ def test_a_host_short_of_windows_commit_keeps_the_stock_load(card, monkeypatch, 
 
 
 def test_only_the_loading_thread_sees_the_host_rule(card, monkeypatch):
-    """The quantizer classes are shared with every other load in the process, training included."""
     import threading
 
     from core.inference import diffusion_bnb_host_load as host
@@ -207,7 +198,7 @@ def test_only_the_loading_thread_sees_the_host_rule(card, monkeypatch):
 
     with host.host_bnb_load(object(), "cuda"):
         assert [q.update_device_map(None) for q in quantizers] == [{"": "cpu"}] * 2
-        assert quantizers[0].update_device_map({"": 1}) == {"": 1}  # a caller's own map stands
+        assert quantizers[0].update_device_map({"": 1}) == {"": 1}
         thread = threading.Thread(target = other_load)
         thread.start()
         thread.join()
@@ -227,7 +218,6 @@ def test_quantizers_without_these_methods_keep_the_stock_load(card, monkeypatch)
 
 
 def _save_4bit(model, path, filename, skip):
-    """``model`` with its Linears as double-quantised NF4, written as a published bnb checkpoint."""
     import torch
     from safetensors.torch import save_file
 
@@ -267,7 +257,6 @@ _QUANT = {
 
 @pytest.mark.parametrize("library", ["diffusers", "transformers"])
 def test_the_real_loaders_read_a_4bit_checkpoint_on_the_host(library, tmp_path, monkeypatch):
-    """The installed libraries, not the stand-ins: every packed weight on the host, and the same output."""
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_bnb_host_load as host
 
@@ -324,7 +313,6 @@ def test_the_real_loaders_read_a_4bit_checkpoint_on_the_host(library, tmp_path, 
         config["_class_name"] = cls.__name__
     (tmp_path / "m" / "config.json").write_text(json.dumps(config))
 
-    # A CUDA answer without a CUDA device: only the placement rule runs, nothing may reach the card.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(host, "wanted", lambda plan, device, logger = None: True)
@@ -343,7 +331,6 @@ def test_the_real_loaders_read_a_4bit_checkpoint_on_the_host(library, tmp_path, 
             )
     with torch.no_grad():
         assert torch.equal(call(model), call(got.eval()))
-    # outside the context the stock rule is back
     quantizer = got.hf_quantizer
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -351,7 +338,6 @@ def test_the_real_loaders_read_a_4bit_checkpoint_on_the_host(library, tmp_path, 
 
 
 def test_a_float32_load_gives_the_4bit_denoiser_float32_prompt_embeddings():
-    """An fp16-only card: float32 denoiser layers, but the pre-quantized encoder stays in its stored bf16."""
     torch = pytest.importorskip("torch")
     from core.inference.diffusion_bnb_host_load import match_prompt_dtype
 
@@ -379,7 +365,6 @@ def test_a_float32_load_gives_the_4bit_denoiser_float32_prompt_embeddings():
     embeds, mask = pipe._get_qwen_prompt_embeds("a", None)
     assert mask is None
     pipe.transformer.time(embeds)  # raised "mat1 and mat2 must have the same dtype"
-    # a bf16 card, and a denoiser that is not 4-bit, are left alone
     assert not match_prompt_dtype(Pipe(torch.bfloat16))
     dense = Pipe(torch.float32)
     del dense.transformer.packed

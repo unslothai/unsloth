@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read a pre-quantized bitsandbytes 4-bit pipeline into host RAM when the card cannot hold all of it.
-
-diffusers and transformers send a bnb checkpoint straight to ``cuda`` when no ``device_map`` is given, one component
-after the other, before Studio's offload plan is applied. ``unsloth/Qwen-Image-2512-unsloth-bnb-4bit`` is 6.4 GiB of
-text encoder plus 10.7 GiB of transformer, so a 12-16 GB card runs out of memory inside ``from_pretrained`` although
-the plan offloads both.
-
-Inside ``host_bnb_load`` the two 4-bit quantizers answer ``{"": "cpu"}`` instead. ``settle`` then moves each weight's
-``quant_state`` (scales and lookup tables, about 3% of the weight) to the card, which is where the stock load leaves
-it: group offload re-points ``.data`` only and never moves that state. Loads that fit the card are untouched, and so
-are loads the free host RAM cannot hold: the card's clean out-of-memory error beats a killed process."""
+"""Read a pre-quantized bnb 4-bit pipeline into host RAM, not straight to cuda, when the card is too small and the host can take it."""
 
 from __future__ import annotations
 
@@ -24,7 +14,6 @@ import threading
 from typing import Any, Iterator, Optional
 
 BNB_HOST_LOAD_ENV = "UNSLOTH_DIFFUSION_BNB_HOST_LOAD"
-# Room beside the weights while they load: CUDA context growth, allocator rounding and the loader's staging copies.
 _LOAD_RESERVE_MIB = 1024
 _HOST_MAP = {"": "cpu"}
 _ACTIVE: contextvars.ContextVar[Optional["HostLoad"]] = contextvars.ContextVar(
@@ -46,7 +35,7 @@ class HostLoad:
         pipe: Any,
         logger: Any = None,
     ) -> int:
-        """Move the 4-bit weights' quant states to the card; the packed codes stay on the host. Returns the count."""
+        """Move the 4-bit quant states to the card; group offload re-points ``.data`` only and never moves them."""
         if not self.components:
             return 0
         moved = 0
@@ -70,7 +59,6 @@ class HostLoad:
 
 
 def _host_shortfall(weights_mib: int) -> Optional[str]:
-    """Why the free host RAM (and Windows commit) cannot take ``weights_mib`` beside the usual reserve, or None."""
     from .diffusion_small_host import host_commit_mib, host_ram_mib, host_reserve_mib
 
     total, available = host_ram_mib()
@@ -87,8 +75,6 @@ def wanted(
     device: Any,
     logger: Any = None,
 ) -> bool:
-    """The plan offloads, the card's free memory is short of the pipeline's stored bytes and the free host RAM is not.
-    False when unreadable."""
     if (os.environ.get(BNB_HOST_LOAD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
@@ -110,7 +96,7 @@ def wanted(
         if shortfall is not None and logger is not None:
             logger.info("diffusion.bnb_host_load: stock load kept, %s", shortfall)
         return shortfall is None
-    except Exception:  # noqa: BLE001 - unreadable: the stock load
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -127,7 +113,7 @@ def _patch(cls: type) -> None:
         return dict(_HOST_MAP)
 
     def validate_environment(self: Any, *args: Any, **kwargs: Any) -> Any:
-        # diffusers refuses any "cpu" entry; the map is ours and the whole model goes there, still 4-bit.
+        # diffusers refuses a "cpu" entry; validate the host map as None instead.
         if _ACTIVE.get() is not None and kwargs.get("device_map") == _HOST_MAP:
             kwargs["device_map"] = None
         return validate(self, *args, **kwargs)
@@ -156,7 +142,7 @@ def host_bnb_load(
             with _PATCH_LOCK:
                 for cls in _quantizers():
                     _patch(cls)
-        except Exception as exc:  # noqa: BLE001 - no such quantizer here: the stock load
+        except Exception as exc:  # noqa: BLE001
             armed = False
             if logger is not None:
                 logger.debug("diffusion.bnb_host_load: not armed (%s)", exc)
@@ -171,11 +157,7 @@ _DTYPE_MARK = "_unsloth_bnb_prompt_dtype"
 
 
 def match_prompt_dtype(pipe: Any, logger: Any = None) -> bool:
-    """Hand a Qwen-Image 4-bit denoiser its prompt embeddings in the dtype of its unquantized layers. Idempotent.
-
-    An fp16-only card loads this family in float32. diffusers converts the denoiser's unquantized layers, but
-    transformers keeps a pre-quantized encoder in the bf16 it was stored in, and the pipeline takes the latents' dtype
-    from the embeddings, so the first render failed with "mat1 and mat2 must have the same dtype"."""
+    """Give a 4-bit Qwen-Image denoiser float32 prompt embeddings, matching its float32 plain layers. Idempotent."""
     import torch
 
     original = getattr(pipe, "_get_qwen_prompt_embeds", None)
