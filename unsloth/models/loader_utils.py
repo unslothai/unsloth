@@ -1464,7 +1464,8 @@ def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
     made for other models, larger cards, several GPUs or a placement the caller chose."""
     if (
         offload_embedding != OFFLOAD_EMBEDDING_AUTO
-        or not isinstance(device_map, _DefaultDeviceMap)
+        # The FastModel loaders hand the untouched default on as "unsloth".
+        or not (isinstance(device_map, _DefaultDeviceMap) or device_map == UNSLOTH_DEVICE_MAP)
         or os.environ.get("UNSLOTH_HOST_TABLES", "1").strip().lower() in ("0", "false", "no", "off")
         or DEVICE_TYPE_TORCH != "cuda"
         or is_distributed()

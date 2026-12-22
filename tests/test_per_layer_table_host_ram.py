@@ -55,6 +55,8 @@ def test_table_size():
 
 def test_small_card_asks_for_a_plan(card):
     assert _asks()
+    # What FastModel / FastLanguageModel / FastVisionModel hand to the load when the caller chose nothing.
+    assert _asks(device_map = lu.requested_device_map(lu.DEFAULT_DEVICE_MAP))
 
 
 def test_nothing_changes_elsewhere(card, monkeypatch):
