@@ -358,3 +358,83 @@ def test_several_shapes_in_a_short_run_stay_plain(monkeypatch):
         assert _step(layers, calls, (128, 160, 192, 224)[i % 4]) == {"plain"}
         trainer.state.global_step += 1
     assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+
+
+class _Trainer:
+    data_collator = None
+
+    def __init__(self, steps):
+        self.state = types.SimpleNamespace(max_steps = steps, global_step = 0)
+        self.args = types.SimpleNamespace(gradient_accumulation_steps = 1)
+
+
+def _train(layers, calls, steps):
+    trainer = _Trainer(steps)
+    bc.install_bucket_collator(trainer)  # as its train dataloader is built
+    for _ in range(8):
+        out = _step(layers, calls)
+        trainer.state.global_step += 1
+    return out
+
+
+def test_a_short_run_does_not_keep_graphs_off_in_the_next_one(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    assert _train(layers, calls, 15) == {"plain"}
+    assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+    assert _train(layers, calls, 400) == {"graphs"}
+
+
+def test_other_refusals_stay_for_the_next_run(monkeypatch):
+    layers, calls = _blocks(monkeypatch, host = 1e-3, gpu = 2e-3)
+    for _ in range(2):
+        assert _train(layers, calls, 400) == {"plain"}
+        assert "GPU-bound" in bc._CUDAGRAPH_STATE["auto"]["why"]
+
+
+def test_a_new_model_starts_with_its_own_plan(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    _train(layers, calls, 15)
+    bc._GRAPH_COSTS["compile"] = 100.0
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    assert plan["seen"] and len(plan["layers"]) == 2
+    monkeypatch.setattr(bc, "_enabled", lambda: True)
+    monkeypatch.setattr(bc, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    monkeypatch.setattr(bc, "_watch_hidden_states", lambda model: None)
+
+    class NextDecoderLayer(torch.nn.Module):
+        def forward(self, hidden_states):
+            return hidden_states
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([NextDecoderLayer() for _ in range(2)])
+    assert bc.patch_block_compile(model) == ["NextDecoderLayer"]
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    assert not plan["seen"] and not plan["uses"] and not len(plan["layers"])
+    assert bc._GRAPH_COSTS["compile"] == 0.0
+
+
+def test_a_probe_restarted_for_a_process_group_forgets_the_first_one(monkeypatch):
+    shape = (2, 128, 8)
+    _plan(monkeypatch, {shape: 3}, 2, 1e-3, 10000)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto.update(detail = "one process", passes = 3, first = lambda: None)
+    auto["host"].append(1.0)
+    bc._auto_restart_probe(auto)
+    assert "detail" not in auto and not auto["passes"] and not auto["host"]
+    assert not bc._CUDAGRAPH_STATE["plan"]["uses"]
+
+
+def test_forced_graphs_record_fast_too(monkeypatch):
+    watched = []
+    monkeypatch.setattr(bc, "_watch_graph_captures", lambda: watched.append(1))
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    for on in (False, True):
+        cls = type(
+            "ForcedDecoderLayer",
+            (torch.nn.Linear,),
+            {"forward": lambda self, hidden_states: hidden_states},
+        )
+        bc._wrap(cls, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": on})
+        assert bool(watched) is on

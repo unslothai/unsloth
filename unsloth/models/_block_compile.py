@@ -1031,6 +1031,7 @@ def install_bucket_collator(trainer):
     The caller restores `trainer.data_collator` once the dataloader is built."""
     try:
         _TRAINER[0] = weakref.ref(trainer)
+        _auto_new_run()
         collator = getattr(trainer, "data_collator", None)
         args = getattr(trainer, "args", None)
         if (
@@ -2377,6 +2378,25 @@ def _run_pays_for_graphs():
     return sum(gains) > _SHAPE_PAYBACK * sum(costs) + compiling
 
 
+def _auto_restart_probe(auto):
+    """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
+    for key in ("detail", "saving", "shapes", "note"):
+        auto.pop(key, None)
+    auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
+    auto["host"].clear()
+    auto["gpu"].clear()
+    _CUDAGRAPH_STATE["plan"] = _new_shape_plan()
+
+
+def _auto_new_run():
+    """A verdict about one run's length does not bind the next run of the same model (one process: under DDP every
+    rank already agreed)."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    if auto["phase"] == "off" and auto["why"] == _SHORT_RUN_WHY and not auto["ddp"]:
+        _auto_restart_probe(auto)
+        auto.update(phase = "probe", why = None)
+
+
 def _auto_note(message):
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
         _rank0_note("auto", message)
@@ -2612,9 +2632,7 @@ def _auto_ddp_enroll(ddp):
         _auto_ddp_veto(auto, "process group started after graphs went on")
     elif auto["first"] is not None and auto["phase"] == "probe":
         # A probe started in one process: start again inside DDP.
-        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
-        auto["host"].clear()
-        auto["gpu"].clear()
+        _auto_restart_probe(auto)
 
 
 def _join_enabled(ddp):
@@ -2872,9 +2890,7 @@ def _auto_fsdp2_enroll(
     if auto["phase"] == "on":
         _auto_ddp_veto(auto, "process group started after graphs went on")
     elif auto["first"] is not None and auto["phase"] == "probe":
-        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
-        auto["host"].clear()
-        auto["gpu"].clear()
+        _auto_restart_probe(auto)
 
 
 def _auto_fsdp2_pre_forward(root, args):
@@ -3380,9 +3396,7 @@ def _auto_deepspeed_enroll(engine):
     if auto["phase"] == "on":
         _auto_ddp_veto(auto, "process group started after graphs went on")
     elif auto["first"] is not None and auto["phase"] == "probe":
-        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
-        auto["host"].clear()
-        auto["gpu"].clear()
+        _auto_restart_probe(auto)
 
 
 def _auto_deepspeed_pre_forward(engine, args):
@@ -5378,6 +5392,7 @@ def _wrap(
     if auto:
         _watch_compile_time()
     if graphs:
+        _watch_graph_captures()
         plain = torch.compile(
             original,
             fullgraph = False,
@@ -6722,6 +6737,9 @@ def patch_block_compile(model):
                 state["ours"].clear()
                 state["notes"].difference_update({"off", "auto", "released"})
         state["auto"] = _new_auto_state()
+        state["plan"] = _new_shape_plan()
+        if wrapped:
+            _GRAPH_COSTS["compile"] = 0.0  # an earlier model's blocks
     if wrapped:
         print(f"Unsloth: compiling each transformer block as one region ({', '.join(wrapped)}).")
     return wrapped
