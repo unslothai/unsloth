@@ -1364,8 +1364,7 @@ def _nf4_int8_fits(model, bases, reserve):
         )
     except Exception:
         return False, "free GPU memory is unknown"
-    need = max(grow, 0) + max(int(reserve), peak)
-    need += _INT8_LORA_NF4_HEADROOM
+    need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
     if usable < need:
         return False, (
             f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
