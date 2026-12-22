@@ -444,6 +444,26 @@ def test_other_loads_keep_their_request(monkeypatch, host, requested, speed_mode
     assert _planned_quant(monkeypatch, requested, speed_mode) == requested
 
 
+@pytest.mark.parametrize("requested", [None, "int8"])
+def test_the_load_is_told_who_picked_int8(monkeypatch, requested):
+    _unified_host(monkeypatch)
+    b, seen = V.VideoBackend(), []
+    for name in ("_predownload_base", "_estimate_download_bytes", "_fetch_denoiser_prequant"):
+        monkeypatch.setattr(b, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(b, "load_pipeline", lambda **kw: seen.append(kw))
+    b._load_token = 7
+    b._run_load(
+        repo_id = LTX[0],
+        family_override = LTX[1],
+        model_kind = "pipeline",
+        transformer_quant = requested,
+        _load_token = 7,
+    )
+    assert [(kw["transformer_quant"], kw.get("_int8_auto", False)) for kw in seen] == [
+        ("int8", requested is None)
+    ]
+
+
 def test_auto_keeps_bf16_off_rocm_under_load_anyway_and_with_the_kill_switch(monkeypatch):
     from core.inference.diffusion_memory import UNIFIED_OVERSIZE_ENV
 

@@ -8924,6 +8924,7 @@ class VideoBackend:
                 ltx25_dev = ltx25_dev,
             ):
                 kwargs["transformer_quant"] = TQ_INT8
+                kwargs["_int8_auto"] = True
             # Verify the hosted denoiser here, or keep dense shards: it drops 66 GB unchecked.
             h3_auto_denoiser = (
                 self._h3_planned_auto_denoiser_scheme(
@@ -12641,6 +12642,8 @@ class VideoBackend:
         _video_native_hosted_planned: Optional[str] = None,
         _denoiser_prequant_skipped: tuple[str, ...] = (),
         _te_bf16_auto: bool = False,
+        # auto runs this load as an int8 one: the status says so
+        _int8_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
@@ -12905,7 +12908,7 @@ class VideoBackend:
                 lora_specs = lora_specs,
             )
 
-        transformer_quant_requested = transformer_quant
+        transformer_quant_requested = None if _int8_auto else transformer_quant
         # Unset/auto: hardware ladder (dense bf16 under Speed "off"); none/off: dense bf16; a scheme pins it.
         transformer_quant = video_transformer_quant_request(transformer_quant, speed_mode)
 
