@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
-from core.inference.video_color import copy_color_tags, tagged_rgb_kwargs
+from core.inference.video_color import copy_color_tags, sdr_image, tagged_rgb_kwargs
 from core.inference.video_frames import square_pixels
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -242,7 +242,7 @@ def first_frame_webp(
         target, protocols = source, "none"
     options = {"protocol_whitelist": protocols} if container else {}
     try:
-        with av.open(target, format = container, options = options) as src:
+        with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
             stream = src.streams.video[0]
@@ -260,6 +260,7 @@ def first_frame_webp(
                     (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
                     Image.LANCZOS,
                 )
+            image = sdr_image(image, stream)
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = 85, method = 4)
             return buf.getvalue()

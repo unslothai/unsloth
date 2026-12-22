@@ -7061,6 +7061,10 @@ class FastBaseModel:
             _moe_detect_target = _remapped_moe_targets
         # Auto regex is built after MXFP4 expert stacking, so it no longer names per-expert Linears.
         _auto_targets = target_modules is None or target_modules == "all-linear"
+        if _auto_targets:
+            # Not the regex: its leaves are the model's Linears, where an attention or router one can be the only
+            # gate_proj / down_proj (MuseSpark, Zaya) and would leave the other expert stack frozen.
+            _moe_detect_target = ["gate_proj", "up_proj", "down_proj"]
 
         # get_peft_regex drops these (no attention/MLP ancestor) and LoRA on them never trains, so redirect before scoping, matching FastLanguageModel.
         target_modules, modules_to_save, _moved = _redirect_embedding_targets(
@@ -7253,13 +7257,17 @@ class FastBaseModel:
                 model,
                 _moe_module_detect,
                 moe_module_targets = _moe_module_targets,
+                module_targets = target_modules if _auto_targets else None,
             )
             # Resolve on the core: wrapper config hides thinker experts; full paths stop PEFT hitting talker
             _core_name = getattr(model, "_unsloth_text_core", None)
             _core = getattr(model, _core_name, None) if isinstance(_core_name, str) else None
             if target_parameters is None and _core is not None:
                 _core_parameters = get_moe_target_parameters(
-                    _core, _moe_module_detect, path_prefix = f"{_core_name}."
+                    _core,
+                    _moe_module_detect,
+                    path_prefix = f"{_core_name}.",
+                    module_targets = target_modules if _auto_targets else None,
                 )
                 if _core_parameters:
                     target_parameters = [

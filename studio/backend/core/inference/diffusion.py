@@ -447,6 +447,7 @@ from . import diffusion_cuda_graph as cuda_graph
 from . import diffusion_batch_trace as batch_trace
 from . import diffusion_int8_cutlass_defer as int8_defer
 from . import diffusion_batch_idle_race as batch_idle_race
+from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
 from .diffusion_postprocess import install as install_device_postprocess
@@ -3195,8 +3196,11 @@ def _transformer_folder_complete(folder: Path) -> bool:
     ]
     if indexes:
         for index in indexes:
-            with open(folder / index, encoding = "utf-8") as fh:
-                shards = set((json.load(fh).get("weight_map") or {}).values())
+            try:
+                with open(folder / index, encoding = "utf-8") as fh:
+                    shards = set((json.load(fh).get("weight_map") or {}).values())
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
             if shards and shards <= names:
                 return True
         return False
@@ -5210,7 +5214,7 @@ def _rocm_hosted_int8_route_reason(
             return None
         if auto:
             # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, for measured
-            # rdna_auto_w8a8 families on gfx1151 (rocm_image_hosted_int8_reason enforces ROCM_IMAGE_HOSTED_INT8_ARCHS
+            # rdna_auto_w8a8 families (rocm_image_hosted_int8_reason enforces rocm_hosted_int8_archs_for
             # and hosted ConvRot availability; UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0 keeps arch-free rows at-load).
             if (
                 getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
@@ -5918,9 +5922,14 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
 
     if batch_max() <= 1:
         return
-    race_keys = batch_idle_race.enabled() and bool(
-        getattr(state, "cuda_graphs", ())
-        or "compiled" in (getattr(state, "speed_optims", None) or ())
+    race_keys = (
+        batch_idle_race.enabled()
+        and bool(
+            getattr(state, "cuda_graphs", ())
+            or "compiled" in (getattr(state, "speed_optims", None) or ())
+        )
+        # FLUX.3's idle race reads no copy, and making one slows the first image.
+        and _key_tokenizes(state.family, state.pipe)
     )
     with _KEY_TOKENIZERS_LOCK:
         wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
@@ -13564,7 +13573,10 @@ class DiffusionBackend:
                                     lora_active = _has_active_lora(loras),
                                     local_files_only = local_files_only,
                                 )
-                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                with (
+                                    _custom_pipeline_pread(dtype, None, _load_device(target)),
+                                    host_bnb_load(plan, _load_device(target), logger) as bnb_host,
+                                ):
                                     if fam.name == IDEOGRAM4_FAMILY_NAME:
                                         pipe = load_ideogram4_pipeline(
                                             _ideogram_source,
@@ -13593,6 +13605,7 @@ class DiffusionBackend:
                                             fp8_storage = ideogram_fp8_storage,
                                             **_ideogram_local_kw,
                                         )
+                                bnb_host.settle(pipe, logger)
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -14274,8 +14287,13 @@ class DiffusionBackend:
                                         else None
                                     )
                                     try:
-                                        with _converted_shards_pread(
-                                            dtype, small_host, _load_device(target)
+                                        with (
+                                            _converted_shards_pread(
+                                                dtype, small_host, _load_device(target)
+                                            ),
+                                            host_bnb_load(
+                                                plan, _load_device(target), logger
+                                            ) as bnb_host,
                                         ):
                                             pipe = pipeline_cls.from_pretrained(
                                                 _base_local_dir or fetch_base,
@@ -14287,6 +14305,7 @@ class DiffusionBackend:
                                                     pipeline_cls = pipeline_cls,
                                                 ),
                                             )
+                                        bnb_host.settle(pipe, logger)
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
@@ -15852,6 +15871,7 @@ class DiffusionBackend:
                     from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
 
                     forward_mm_token_type_ids(pipe, logger = logger)
+                    match_prompt_dtype(pipe, logger = logger)
 
                     # After the TE quant, so the cache key reflects the encoders that run.
                     cond_cache.install(

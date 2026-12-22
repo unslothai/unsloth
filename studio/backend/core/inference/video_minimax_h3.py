@@ -55,6 +55,8 @@ H3_TEXT_ENCODER_BF16_GB = 66.7
 H3_TRANSFORMER_BF16_GB = 66.3
 # Video + audio VAE (bf16_components_gb), a floor so a tiny conditioner can't claim an unfit base.
 H3_VAE_RESIDENT_GB = 11.1
+# Both VAEs as this loader builds them (video bf16, audio fp32; measured), against the released fp32 files above.
+H3_VAE_BUILT_GB = 6.2
 # Streamed denoiser's device footprint (running + prefetched group + top-level modules); below the VAE term.
 H3_TRANSFORMER_STREAMED_GB = 3.0
 
@@ -792,30 +794,10 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     import numpy as np
     from PIL import Image
 
+    from .video_color import tagged_rgb_kwargs
+
     name = frame.format.name
-    color = {}
-    if (
-        name.startswith("yuv")
-        and frame.colorspace == 1  # AVCOL_SPC_BT709
-        and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
-    ):
-        # Equal matrices skip sws_setColorspaceDetails (BT.601 result); DEFAULT forces the tagged inverse for RGB.
-        color = dict(
-            src_colorspace = "ITU709",
-            dst_colorspace = "DEFAULT",
-            src_color_range = "JPEG" if frame.color_range == 2 or name.startswith("yuvj") else "MPEG",
-            dst_color_range = "JPEG",
-        )
-    elif (
-        name.startswith("yuv")
-        and not name.startswith("yuvj")
-        and frame.color_range == 2
-        # unspecified, BT.601 (two), SMPTE 240M, BT.2020 (two)
-        and frame.colorspace in (2, 5, 6, 7, 9, 10)
-        and os.environ.get("UNSLOTH_H3_REF_VIDEO_FULL_RANGE", "1") != "0"
-    ):
-        # PyAV 15.1 reads plain YUV as limited whatever its tag; naming only the source range uses the tagged matrix.
-        color = dict(src_color_range = "JPEG")
+    color = tagged_rgb_kwargs(frame)
     if name in _H3_RGB24_FORMATS:
         image = frame.to_image(**color)
         return image if image.mode == "RGB" else image.convert("RGB")
@@ -1020,7 +1002,7 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     # No protocols: a probed concat or HLS playlist would otherwise open the files it names.
     import io
-    return av.open(io.BytesIO(blob), options = {"protocol_whitelist": "none"})
+    return av.open(io.BytesIO(blob), container_options = {"protocol_whitelist": "none"})
 
 
 # The queue may stop this request before the backend has a generation event it can signal.
@@ -1146,6 +1128,7 @@ def _fit_h3_video_frame(
 ) -> tuple[Any, tuple[int, int]]:
     from PIL import Image
 
+    from .video_color import sdr_image
     from .video_frames import pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
@@ -1158,7 +1141,7 @@ def _fit_h3_video_frame(
     image = rotate_h3_video_frame(image, rotation)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
-    return image, fitted_size
+    return sdr_image(image, stream), fitted_size
 
 
 def _h3_video_track(container: Any) -> int:

@@ -22,7 +22,7 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
-from .video_color import tagged_rgb_kwargs
+from .video_color import sdr_image, tagged_rgb_kwargs
 from .video_frames import default_video_track, square_pixels
 
 logger = get_logger(__name__)
@@ -144,7 +144,7 @@ def frames_from_video(
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
@@ -163,6 +163,7 @@ def frames_from_video(
                     fitted = fit_frame(
                         apply_display_rotation(square_pixels(image, stream), theta, Image)
                     )
+                    fitted = sdr_image(fitted, stream)
                 return fitted
 
             for index, frame in enumerate(container.decode(stream)):
@@ -197,7 +198,7 @@ def frames_from_video(
 def video_seconds(data: bytes) -> Optional[float]:
     import av
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
             if container.duration:
                 return container.duration / 1_000_000
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]

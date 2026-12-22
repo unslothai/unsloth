@@ -17126,13 +17126,17 @@ def get_moe_target_parameters(
     target_modules = None,
     moe_module_targets = None,
     path_prefix: str = "",
+    module_targets = None,
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
     *moe_module_targets* is get_moe_target_modules(model, target_modules) when the caller has
     already computed it. It is only read to decide whether the no-experts-resolved warning
     applies, and passing it in is what keeps this function from walking named_modules a
-    second time right before the caller does."""
+    second time right before the caller does.
+
+    *module_targets* is what PEFT matches module names against when that is not *target_modules*
+    (the default targets' regex). Only the no-experts-resolved warning reads it."""
     if not is_moe_model(model):
         return None
 
@@ -17250,7 +17254,7 @@ def get_moe_target_parameters(
         if not moe_module_targets and not _moe_experts_reachable_by_module_name(
             model,
             target_set,
-            target_modules,
+            target_modules if module_targets is None else module_targets,
         ):
             logger.warning(
                 f"Unsloth: MoE model with {num_experts = } resolved no expert parameters for "

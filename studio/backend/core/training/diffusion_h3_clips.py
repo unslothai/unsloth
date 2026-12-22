@@ -210,7 +210,7 @@ def decode_clip(
     import numpy as np
     from PIL import Image
 
-    from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
     from core.inference.video_frames import square_pixels
 
     target_samples = h3_audio_sample_count(num_frames)
@@ -245,7 +245,7 @@ def decode_clip(
             image = square_pixels(image, stream)
             # Before the crop: the canvas is in display orientation.
             image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
-            image = _cover_resize(image, width, height, Image)
+            image = sdr_image(_cover_resize(image, width, height, Image), stream)
             while (
                 int(next_target * source_fps / H3_FPS) <= source_index and len(frames) < num_frames
             ):

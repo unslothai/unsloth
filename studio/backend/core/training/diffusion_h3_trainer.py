@@ -642,6 +642,23 @@ def _pixel_aspect_key(path) -> tuple[str, ...]:
     return () if aspect == 1.0 else (f"par{aspect:.4f}",)
 
 
+def _hdr_key(path) -> tuple[str, ...]:
+    """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
+    import av
+
+    from core.inference.video_color import hdr_transfer
+
+    try:
+        with av.open(str(path)) as container:
+            next(
+                container.decode(video = 0), None
+            )  # some HEVC clips carry the HLG tag only in the frame data
+            transfer = hdr_transfer(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return (f"sdr{transfer}",) if transfer else ()
+
+
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
     """Covers canvas, frames, fps, audio layout, pixel aspect and clip bytes; None if uncached or unreadable."""
     if pcache is None:
@@ -658,6 +675,7 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
             *_pixel_aspect_key(path),
+            *_hdr_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.

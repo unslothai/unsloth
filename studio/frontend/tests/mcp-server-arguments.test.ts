@@ -932,7 +932,7 @@ test("the Decisions row stays hidden while the Decision API is off", () => {
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /const enabledCount = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"/,
+    /const enabledServers = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"[\s\S]*const enabledCount = enabledServers\.length;/,
   );
 });
 
