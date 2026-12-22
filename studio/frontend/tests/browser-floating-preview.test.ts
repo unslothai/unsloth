@@ -126,7 +126,6 @@ test("Escape puts a dragged or resized window back and saves nothing", () => {
     drag(edge, [950, 70], [600, 400], escape);
     assert.deepEqual(placed(), before, edge);
     assert.equal(attributes.has("data-floating-gesture"), false);
-    // The release after it is no click on the title.
     assert.equal(lastPressDragged(), true);
   }
   assert.equal(storage.has("unsloth_browser_floating_preview"), false);

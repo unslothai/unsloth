@@ -371,7 +371,6 @@ export function startFloatingGesture(
     surface.removeAttribute("data-floating-gesture");
     if (edge === "move") surface.style.transform = "none";
     if (!floating()) return;
-    // The chat may have resized under the drag.
     const now = roomFor(surface) ?? room;
     const fits = ROOM_SIDES.every((side) => now[side] === room[side]);
     if (cancelled) latest = start;

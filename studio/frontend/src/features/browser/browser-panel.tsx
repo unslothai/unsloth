@@ -790,9 +790,7 @@ function AddressBar({
   /** Shown in place of the site button. */
   leading?: ReactNode;
   actions?: ReactNode;
-  /** The floating bar's: small, focused as it appears, gone once it is left. */
   onLeave?: () => void;
-  /** It appeared for a click, which its suggestions open on. */
   clicked?: boolean;
 }) {
   const t = useT();
@@ -899,7 +897,6 @@ function AddressBar({
       <Popover open={open}>
         <PopoverAnchor asChild={true}>
           <div ref={pillRef} className={cn("flex items-center gap-0.5 rounded-full transition-colors", onLeave ? "h-6" : "h-8 px-1", URLBAR)}>
-            {/* Icons step aside while typing and come back after. */}
             {editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
             <div className="relative min-w-0 flex-1">
               <input
@@ -1772,7 +1769,6 @@ function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boo
       onDoubleClick={(event) => {
         const target = event.target as Element;
         if (target.closest("button:not([data-floating-handle])")) return;
-        // The first click opened the address; later, a double-click there selects a word.
         if (target.closest("input") && performance.now() - typingSince.current > DOUBLE_CLICK_MS) return;
         setFloating(false);
       }}

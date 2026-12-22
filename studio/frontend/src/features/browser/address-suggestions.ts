@@ -61,7 +61,6 @@ function score(words: string[], title: string, url: string): number | null {
   );
 }
 
-/** Before anything is typed: open tabs, then the latest pages, then bookmarks. */
 export function untypedSuggestions({
   tabs,
   bookmarks,

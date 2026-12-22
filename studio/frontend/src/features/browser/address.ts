@@ -144,7 +144,6 @@ export function displayAddress(address: string, full: boolean): string {
   try {
     shown = decodeURI(shown);
   } catch {
-    // Show it encoded.
   }
   return shown.replace(BIDI_CONTROLS, "");
 }
