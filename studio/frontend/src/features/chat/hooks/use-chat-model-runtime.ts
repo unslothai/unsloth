@@ -719,6 +719,7 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
+  /** Set when New chat takes its model back: what it replaced, and nothing vouches it is still loaded. */
   previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;
@@ -890,7 +891,7 @@ export async function syncInferenceStatusToStore(options?: {
       // persisted Chat pick is stale. Do not clear for a Chat load that this tab
       // started. A TTS load without Keep multiple models loaded takes this same slot.
       if (
-        (wasResident || isSpeechOnlyStatus(statusRes)) &&
+        (wasResident || options?.previous || isSpeechOnlyStatus(statusRes)) &&
         selectedCheckpoint &&
         (!modelLoading || options?.externalChatSlotLoad)
       ) {

@@ -6693,10 +6693,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
   clearCheckpoint: (options) => {
-    if (options?.persist !== false) {
-      const cleared = get().params.checkpoint;
-      forgetNewChatModel((modelId) => modelId === cleared);
-    }
+    if (options?.persist !== false && isOnNewChatModel(get())) forgetNewChatModel();
     const restoredEffort = pinHoldsLiveEffort()
       ? takeEffortDisplacedByPin()
       : null;

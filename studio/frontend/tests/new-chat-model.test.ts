@@ -237,6 +237,18 @@ test("ejecting one quant leaves New chat on the other", () => {
   useChatRuntimeStore.setState({ loadedModels: [] });
 });
 
+test("ejecting a saved chat's quant leaves New chat on its own", () => {
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  openSavedChat();
+  store().setCheckpoint(LOCAL, "Q8_0");
+  store().clearCheckpoint();
+  assert.deepEqual(store().newChatModel, model(LOCAL, "Q4_K_M"));
+
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  store().clearCheckpoint();
+  assert.deepEqual(store().newChatModel, NONE);
+});
+
 test("a local model does not keep the cloud model's hosted tools", () => {
   const hosted = {
     supportsBuiltinWebSearch: true,
@@ -269,4 +281,10 @@ test("the chat page scopes the model before any effect and restores without load
     /handleCheckpointChange\(modelId, \{ source: "external", adoptOnly: true \}\)/,
   );
   assert.doesNotMatch(restore, /selectModel|stageOrLoad/);
+  assert.match(restore, /void refresh\(\{[^}]*previous \}\)/);
+  // Its model may have been replaced and ejected in another chat, so no resident is left to miss.
+  assert.match(
+    readText("../src/features/chat/hooks/use-chat-model-runtime.ts"),
+    /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\) &&\s*selectedCheckpoint/,
+  );
 });
