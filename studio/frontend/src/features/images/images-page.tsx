@@ -4224,8 +4224,7 @@ export function ImagesPage({
     (repoId: string, preserveSelection = false): LoraSpecInput[] => {
       const sameTarget = repoId === (lastLoad.current?.repoId ?? status?.repo_id ?? null);
       if (!sameTarget && !preserveSelection) return [];
-      // The native engine hides the picker for a family it cannot adapt and refuses a load with an adapter, so a kept
-      // selection could not be cleared.
+      // The engine refuses an adapter on a family it cannot adapt, so a kept selection could not be cleared.
       if (sameTarget && status?.loaded && status.engine === "sd_cpp" && !status.supports_lora) return [];
       return loras
         .map((l) => ({ id: l.id.trim(), weight: l.weight }))

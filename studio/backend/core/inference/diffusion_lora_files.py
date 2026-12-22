@@ -100,7 +100,6 @@ def read_lora_metadata(path: str) -> Optional[dict]:
 
 
 def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
-    """``prefix``'s ``LoraConfig`` kwargs in a file's header metadata, or None without a ``lora_alpha``."""
     import json
 
     try:

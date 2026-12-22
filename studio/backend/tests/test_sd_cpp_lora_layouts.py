@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 and MOSS-Image LoRAs on sd.cpp: published file layouts, the diffusers scale, and refusals instead of a plain
-render."""
-
 from __future__ import annotations
 
 import asyncio
@@ -64,20 +61,17 @@ def test_the_native_engine_offers_loras(family):
 @pytest.mark.parametrize(
     "family, key, staged",
     [
-        # already read by sd.cpp: linked, not copied
         ("moss-image", "diffusion_model.layers.0.proj.o", None),
         ("moss-image", "diffusion_model.layers.0.proj.qkv", None),
         ("moss-image", "transformer.layers.0.proj.ffn_down", None),
         ("flux.3-klein", "transformer.mode_blocks.image.0.attn.to_q", None),
         ("flux.3-klein", "diffusion_model.content_mode_blocks.image.0.q_proj", None),
-        # saved from the bare transformer
         ("moss-image", "layers.0.proj.o", "transformer.layers.0.proj.o"),
         (
             "flux.3-klein-base",
             "mode_blocks.image.0.ff.linear_in",
             "transformer.mode_blocks.image.0.ff.linear_in",
         ),
-        # FLUX.3 layers outside the blocks
         ("flux.3-klein-base", "x_embedders.image", "diffusion_model.emb_in.image"),
         ("flux.3-klein", "transformer.context_embedder", "diffusion_model.txt_in"),
         (
@@ -134,7 +128,6 @@ def test_the_final_adaln_rows_change_order_with_the_name(tmp_path, part):
     scale, shift = np.split(original[f"{key}.{part}"].astype(np.float32), 2)
     got = tensors[f"diffusion_model.final_layer.image.adaLN_modulation.1.{part}"]
     assert np.array_equal(got, np.concatenate([shift, scale]))
-    # nothing else moved
     want = original["proj_out.lora_B.weight"].astype(np.float32)
     assert np.array_equal(tensors["diffusion_model.final_layer.image.linear.lora_B.weight"], want)
 
@@ -223,11 +216,9 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     layer = "final_linear_video" if family == "moss-image" else "proj_out"
     with pytest.raises(dl.LoraSelectionError, match = "whole layer"):
         _staged(tmp_path, {**_pair(good), f"{layer}.weight": np.ones((H, H))}, family)
-    # weights of a helper network the model does not have are harmless
     assert _staged(
         tmp_path, {**_pair(good), "transformer.crepa_projector.0.weight": np.ones(H)}, family
     )
-    # other families keep linking whatever they are given
     assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
 
 
@@ -289,7 +280,6 @@ def test_a_damaged_file_is_refused_and_leaves_nothing_behind(tmp_path, header):
     _raw(src, header, b"\0" * 64)
     with pytest.raises(dl.LoraSelectionError, match = "damaged or incomplete"):
         _stage(tmp_path, src, "flux.3-klein")
-    # other families still hand the file to sd.cpp as it is
     assert os.path.samefile(_stage(tmp_path, src, "flux.2")[0].path, src)
     assert not [p for p in tmp_path.rglob("*.partial")]
 

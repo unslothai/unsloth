@@ -26,7 +26,6 @@ export function isLoraReloadRefusal(
   return status === 400 && (refusalHeader ?? "").trim().toLowerCase() === LORA_RELOAD_REFUSAL;
 }
 
-/** A load refused because its engine applies no LoRA to the family (backend: lora_unavailable_reason). */
 export function isLoraEngineRefusal(message: string): boolean {
   return /\bengine cannot apply LoRAs to\b/.test(message);
 }

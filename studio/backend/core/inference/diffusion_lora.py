@@ -929,7 +929,6 @@ def flux1_missing_split_pieces(header: dict) -> dict[str, tuple[str, list[int]]]
 _MOSS_KOHYA_KEY_RE = re.compile(
     r"^lora_unet_layers_(\d+)_proj_(qkv|q|k|v|o|ffn_up_gate|ffn_down)\.(.+)$"
 )
-# FLUX.3 layers outside the blocks, whose diffusers names sd.cpp does not convert.
 _FLUX3_NATIVE_LAYERS = {
     "x_embedders.": "emb_in.",
     "context_embedder.": "txt_in.",
@@ -951,7 +950,6 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-# A layer's own weight, not an adapter factor of it.
 _FULL_WEIGHT_KEY_RE = re.compile(r"^(?!.*\.(?:lora|lokr|hada|loha|oft)_).*\.(?:weight|bias)$")
 _LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.lora_(?:A|down)(?:\.default)?\.weight$")
 
@@ -962,7 +960,6 @@ def _native_lora_family(family: Optional[str]) -> str:
 
 
 def native_lora_key(key: str, family: Optional[str]) -> str:
-    """``key`` as sd.cpp's name conversion reads it, for the MOSS-Image and FLUX.3 layouts it does not know."""
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
@@ -981,7 +978,6 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
             return f"diffusion_model.{name.replace('.linear.', '.lin.')}"
     else:
         return key
-    # files saved from the bare transformer
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
 
 
@@ -1009,8 +1005,7 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
 
 
 def _metadata_scales(header: dict) -> dict[str, float]:
-    """``.scale`` values for what diffusers keeps in ``lora_adapter_metadata``, which sd.cpp does not read. Not
-    ``.alpha``: sd.cpp divides that by the layer width when the rank is 1."""
+    """``.scale`` values from the metadata, not ``.alpha``: sd.cpp divides alpha by the layer width at rank 1."""
     from .diffusion_lora_files import _metadata_scale, _strip, component_lora_config
 
     saved = header.get("__metadata__")
@@ -1039,7 +1034,6 @@ def _metadata_scales(header: dict) -> dict[str, float]:
 
 
 def _rank_one_scales(src: str, data_start: int, header: dict) -> dict[str, float]:
-    """The file's own ``.alpha`` of its rank-1 layers as ``.scale``, for the same sd.cpp rank error."""
     formats = {"F64": "<d", "F32": "<f", "F16": "<e", "BF16": "<f"}
     out: dict[str, float] = {}
     with open(src, "rb") as f:
@@ -1060,7 +1054,6 @@ def _rank_one_scales(src: str, data_start: int, header: dict) -> dict[str, float
 
 
 def _tensor_data_end(header: dict, available: int) -> int:
-    """End of the tensor data; ValueError when a tensor lies outside the ``available`` bytes."""
     end = 0
     for name, info in header.items():
         if name == "__metadata__":
@@ -1083,8 +1076,8 @@ def write_native_lora_copy(
     family: Optional[str],
     name: str = "",
 ) -> bool:
-    """Write ``src`` to ``dst`` with the names, zero split pieces and ``.scale`` values sd.cpp needs; False (nothing
-    written) if the file works as it is. A needed copy that cannot be written is refused, never skipped."""
+    """Write ``src`` to ``dst`` as sd.cpp needs it. False, nothing written, if it works as is.
+    A needed copy that cannot be written raises."""
     name = name or Path(src).name
     strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
     try:
@@ -1113,9 +1106,9 @@ def write_native_lora_copy(
             raise LoraSelectionError(
                 f"{name} is not a readable LoRA file: it is damaged or incomplete."
             ) from exc
-        return False  # sd.cpp reports it itself
-    if not extra and not scales and header.keys() == original.keys():
         return False
+    if not extra and not scales and header.keys() == original.keys():
+        return False  # sd.cpp reports it itself
     # sd.cpp's final adaLN rows are [shift; scale], diffusers' norm_out.linear [scale; shift]
     swapped = [
         info["data_offsets"]
@@ -1197,7 +1190,6 @@ def materialize_native_dir(
     ``real_files``: hard links (copy fallback) instead of symlinks. sd-server (master-982+) canonicalizes
     each file under ``--lora-model-dir`` and skips one that resolves outside it, so a symlink into the
     LoRA cache is never listed and a request naming it is rejected.
-    ``family``: an adapter whose names, fused split or scale sd.cpp would misread is staged as a corrected copy.
     """
     dest.mkdir(parents = True, exist_ok = True)
     used: set[str] = set()
