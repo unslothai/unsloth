@@ -640,6 +640,24 @@ class _FakeModularPipeline:
         return _FakeModularPipeline.instance
 
 
+class _FakeHookedEncoder:
+    """A VAE encoder that runs forward pre-hooks as torch.nn.Module.__call__ does."""
+
+    def __init__(self, calls, tag):
+        self.calls, self.tag, self.hooks = calls, tag, {}
+
+    def register_forward_pre_hook(self, hook):
+        key, hooks = object(), self.hooks
+        hooks[key] = hook
+        return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+    def __call__(self, x):
+        for hook in list(self.hooks.values()):
+            hook(self, (x,))
+        self.calls.append((self.tag, x))
+        return x
+
+
 def _load_h3_modular(backend, *, hf_token = None):
     """Commit the H3 BF16 state exactly as load_pipeline's Modular Diffusers branch does."""
     diffusers = sys.modules["diffusers"]
@@ -6099,6 +6117,41 @@ def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, wh
     backend.generate(prompt = "a fox", steps = 4)
     assert pipe.forwards == before + 4
     assert "set_timesteps" not in vars(pipe.scheduler)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_reference_encode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+    pipe.vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "video"))
+    pipe.audio_vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "audio"))
+    stop_after = [at]
+
+    def encode_references():
+        # The Ref2VA reference encoder step: each tile of each reference chunk, then the soundtrack.
+        for tile in (1, 2, 3):
+            pipe.vae.encoder(tile)
+            if len(calls) == stop_after[0]:
+                assert backend.cancel_generate()
+        pipe.audio_vae.encoder(0)
+
+    pipe.after_encode = encode_references
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [("video", 1), ("video", 2), ("video", 3), ("audio", 0)]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.forwards == int(not enabled)
+    assert pipe.decodes == 0
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
+
+    calls.clear()
+    stop_after[0] = None
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls == complete
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
 
 
 @pytest.mark.parametrize("enabled", [True, False])

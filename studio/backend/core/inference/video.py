@@ -1975,6 +1975,47 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
             del vae._decode_clip
 
 
+@contextlib.contextmanager
+def _h3_encode_stop(pipe: Any, check_cancel: Any):
+    """Stop before each video / audio VAE encoder call (every tile of every reference / keyframe chunk, every
+    soundtrack). A forward pre-hook, so the encoder's forward and the condition latent cache key stay as they are.
+    A call is submitted once the one before the last has finished: the device keeps a call queued, and a Stop does
+    not leave a long queue of encodes running behind it."""
+    handles: list = []
+    previous: list = []
+
+    def before_call(_module: Any, _args: Any) -> None:
+        event = previous.pop() if previous else None
+        while event is not None:
+            check_cancel()
+            try:
+                if event.query():
+                    break
+            except Exception:  # noqa: BLE001 -- an unqueryable marker counts as finished
+                break
+            time.sleep(0.002)
+        check_cancel()
+        previous.append(_record_device_event())
+
+    for name in ("vae", "audio_vae"):
+        encoder = getattr(getattr(pipe, name, None), "encoder", None)
+        register = getattr(encoder, "register_forward_pre_hook", None)
+        if not callable(register):
+            continue
+        try:
+            handles.append(register(before_call))
+        except Exception:  # noqa: BLE001 -- Stop then lands at set_timesteps, as before
+            pass
+    try:
+        yield
+    finally:
+        for handle in handles:
+            try:
+                handle.remove()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _record_device_event() -> Any:
     """Returns a CUDA or MPS event or None; never synchronises, and never records inside a graph capture."""
     try:
@@ -19485,6 +19526,7 @@ class VideoBackend:
                         if stream_session is not None:
                             stack.enter_context(stream_session.hooks())
                         if check_h3_boundaries:
+                            stack.enter_context(_h3_encode_stop(pipe, _check_cancel))
                             stack.enter_context(_h3_decode_stop(pipe, _check_cancel))
                         stack.enter_context(_completed_step_poller(_pump))
                         yield
