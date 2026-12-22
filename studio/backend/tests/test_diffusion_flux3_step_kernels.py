@@ -337,6 +337,10 @@ def test_the_block_traces_in_one_graph(monkeypatch):
         "bf16_scale",
         "no_int8",
         "grad",
+        "attn_hook",
+        "ff_hook",
+        "other_card",
+        "merged_on_other_card",
     ],
 )
 def test_anything_else_keeps_todays_path(monkeypatch, case):
@@ -364,6 +368,15 @@ def test_anything_else_keeps_todays_path(monkeypatch, case):
         block.attn.processor = _Proc(int8 = False)
     elif case == "grad":
         x = x.clone().requires_grad_()
+    elif case == "attn_hook":
+        block.attn._forward_hooks = {0: print}
+    elif case == "ff_hook":
+        block.ff._forward_pre_hooks = {0: print}
+    elif case == "other_card":
+        real = gemm._payload
+        monkeypatch.setattr(gemm, "_payload", lambda k, w: tuple(t.to("meta") for t in real(k, w)))
+    elif case == "merged_on_other_card":
+        block.__dict__[step.REC_QKV] = tuple(t.to("meta") for t in block.__dict__[step.REC_QKV])
     assert step.run(block, ctx, x, cmod, mod, rope) is None
 
 
@@ -385,3 +398,73 @@ def test_flux3_forwards_ask_the_step_kernels_first(monkeypatch):
         "x",
     )
     assert seen == [(None, "x", None, "mod", "rope"), ("ctx", "x", "cmod", "mod", "rope")]
+
+
+class Flux3SingleTransformerBlock(torch.nn.Module):
+    def __init__(
+        self,
+        heads = 24,
+        eps = 1e-6,
+    ):
+        super().__init__()
+        dim = heads * 128
+        lin = lambda i, o: torch.nn.Linear(i, o, bias = False, device = "meta")  # noqa: E731
+        self.norm = torch.nn.LayerNorm(dim, elementwise_affine = False, eps = eps)
+        self.attn, self.ff = torch.nn.Module(), torch.nn.Module()
+        self.attn.to_q, self.attn.to_k, self.attn.to_v = (lin(dim, dim) for _ in range(3))
+        self.attn.to_out = torch.nn.ModuleList([lin(dim, dim)])
+        self.attn.norm_q, self.attn.norm_k = (torch.nn.RMSNorm(128, eps = eps) for _ in range(2))
+        self.attn.heads = heads
+        self.ff.linear_in, self.ff.linear_out = lin(dim, 6 * dim), lin(3 * dim, dim)
+
+
+class Flux3Transformer2DModel(torch.nn.Module):
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList([Flux3SingleTransformerBlock(**kwargs)])
+
+
+@pytest.fixture()
+def installable(card):
+    from core.inference import diffusion_int8_fused as int8_fused
+    from core.inference import diffusion_int8_gemm as gemm
+
+    card.setattr(int8_fused, "resident_cuda_cards", lambda module: (0,))
+    card.setattr(step, "_check", lambda *args: True)
+    card.setattr(gemm, "_swapped_rec", lambda m: ("v2", 256, True, m.weight, True))
+    card.setattr(gemm, "_payload", lambda kind, w: (w, w.new_empty(w.shape[0])))
+    card.setattr(
+        gemm,
+        "merge_payloads",
+        lambda linears, logger = None: (torch.zeros(1), torch.zeros(1), 3, True),
+    )
+    return card
+
+
+def test_only_blocks_of_the_width_the_kernels_are_built_for_are_marked(installable):
+    klein = Flux3Transformer2DModel()
+    assert step.install(klein) == 1
+    assert klein.blocks[0].__dict__[step.REC] == step.LEVERS
+    for other in ({"heads": 48}, {"heads": 8}, {"eps": 1e-5}):
+        model = Flux3Transformer2DModel(**other)
+        assert step.install(model) == 0 and not step.installed(model)
+
+
+def test_a_replica_builds_its_own_records(installable):
+    from core.inference import diffusion_flux_convrot_fused as fused
+    from core.inference.diffusion_multigpu import _copy_module
+
+    source = Flux3Transformer2DModel()
+    step.install(source)
+    kept = source.blocks[0].__dict__[step.REC_QKV]
+    replica = _copy_module(source, torch.device("meta"))
+    assert step.installed(replica)
+    assert replica.blocks[0].__dict__[step.REC_QKV][0] is not kept[0]
+    assert source.blocks[0].__dict__[step.REC_QKV] is kept
+
+    # a card without the kernels: the copy must not keep the source's records
+    installable.setattr(step, "ARCH", {})
+    replica = _copy_module(source, torch.device("meta"))
+    assert not step.installed(replica)
+    assert step.REC_QKV not in replica.blocks[0].__dict__
+    assert fused.rebuild_replica(Flux3Transformer2DModel(), replica) == 0

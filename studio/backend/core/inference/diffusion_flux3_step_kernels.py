@@ -21,7 +21,9 @@ from typing import Any, Optional
 ENV = "UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS"
 LEVERS = ("pre", "qkv", "gate")
 REC = "_unsloth_f3_step"
+REC_QKV = REC + "_qkv"
 GROUP = 256
+DIM, HEAD = 3072, 128  # klein's widths: the ``pre`` kernel is built for them
 _NS = "unsloth_studio"
 _OFF = ("0", "off", "false", "no")
 _EPS = 1e-6
@@ -311,6 +313,18 @@ def _plain_rec(linear: Any) -> Optional[tuple]:
     return rec
 
 
+def _klein_shaped(block: Any, weights: tuple) -> bool:
+    attn = block.attn
+    q, k, v, up, _, out = (tuple(w.shape) for w in weights)
+    return (
+        all(shape == (DIM, DIM) for shape in (q, k, v, out))
+        and up[1] == DIM
+        and up[0] % (2 * GROUP) == 0
+        and attn.heads * HEAD == DIM
+        and all(m.eps == _EPS for m in (block.norm, attn.norm_q, attn.norm_k))
+    )
+
+
 def _card(x: Any) -> bool:
     return x.is_cuda
 
@@ -338,7 +352,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     if torch.is_grad_enabled() and x.requires_grad:
         return None
     attn, recs = block.attn, [_plain_rec(m) for m in _layers(block)]
-    if any(r is None for r in recs):
+    if any(r is None for r in recs) or gemm._hooked(attn) or gemm._hooked(block.ff):
         return None
     proc = attn.processor
     tokens = x.shape[1] + (0 if ctx is None else ctx.shape[1])
@@ -348,7 +362,11 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     route = route(tokens, device = x.device)
     if route is None or not route[1]:
         return None
-    (wq, sq), (wk, sk), (wv, sv), (wi, si), (wo, so), _ = (gemm._payload(r[0], r[3]) for r in recs)
+    parts = [gemm._payload(r[0], r[3]) for r in recs]
+    merged = block.__dict__[REC_QKV] if "qkv" in active else ()
+    if any(w.device != x.device for w in (*merged, *(p[0] for p in parts))):
+        return None
+    (wq, sq), (wk, sk), (wv, sv), (wi, si), (wo, so), _ = parts
     c0, x0 = None if ctx is None else ctx[0], x[0]
     m0, m1 = None if cmod is None else cmod[0, 0], mod[0, 0]
     if "pre" in active:
@@ -365,7 +383,6 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         codes, xs = quant
     cos, sin = rope
     if "qkv" in active:
-        merged = block.__dict__[REC + "_qkv"]
         y = _QKV_OP(
             codes, xs, merged[0], merged[1], attn.norm_q.weight, attn.norm_k.weight, cos, sin
         )
@@ -424,10 +441,10 @@ def install(transformer: Any, logger: Any = None) -> int:
         if attn is None or getattr(attn, "fused_projections", False):
             continue
         recs = [_plain_rec(m) for m in _layers(block)]
-        scales = (
-            [] if any(r is None for r in recs) else [gemm._payload(r[0], r[3])[1] for r in recs]
-        )
-        if not scales or any(s.dtype != torch.float32 for s in scales):
+        if any(r is None for r in recs):
+            continue
+        weights, scales = zip(*(gemm._payload(r[0], r[3]) for r in recs))
+        if any(s.dtype != torch.float32 for s in scales) or not _klein_shaped(block, weights):
             continue
         mine = active
         if "qkv" in mine:
@@ -438,7 +455,7 @@ def install(transformer: Any, logger: Any = None) -> int:
             if merged is None:
                 mine = tuple(v for v in mine if v != "qkv")
             else:
-                block.__dict__[REC + "_qkv"] = (merged[0], merged[1])
+                block.__dict__[REC_QKV] = (merged[0], merged[1])
         if mine:
             block.__dict__[REC] = mine
             count += 1
@@ -447,10 +464,24 @@ def install(transformer: Any, logger: Any = None) -> int:
     return count
 
 
+def try_install(transformer: Any, logger: Any = None) -> int:
+    try:
+        return install(transformer, logger)
+    except Exception as exc:  # noqa: BLE001 - optimisation only: today's kernels stay
+        uninstall(transformer)
+        if logger is not None:
+            logger.info("diffusion.flux3_step_kernels: not installed (%s)", exc)
+        return 0
+
+
+def installed(transformer: Any) -> bool:
+    return any(REC in m.__dict__ for m in transformer.modules())
+
+
 def uninstall(transformer: Any) -> None:
     for block in transformer.modules():
         block.__dict__.pop(REC, None)
-        block.__dict__.pop(REC + "_qkv", None)
+        block.__dict__.pop(REC_QKV, None)
 
 
 _CHECKED: dict = {}

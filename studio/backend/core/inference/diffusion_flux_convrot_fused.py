@@ -222,7 +222,7 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
 
 def is_replica_record(key: str, value: Any) -> bool:
     """The merged QKV buffer lives outside the module tree, so a deep copy would leave it on the source card."""
-    return key in (_QKV_ATTR, _F3_MERGED, _F3_FP8_SHARED)
+    return key in (_QKV_ATTR, _F3_MERGED, _F3_FP8_SHARED, _step.REC, _step.REC_QKV)
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
@@ -231,9 +231,11 @@ def rebuild_replica(source: Any, replica: Any) -> int:
     n = merge_linears(replica) if merged_count(source) or pending else 0
     if shared_count(source) or _SHARED_FIRST_CALL in hooks:
         n += share_linears(replica)
-    if not fused_qkv_count(source):
-        return n
-    return merge_qkv(replica) + n
+    if fused_qkv_count(source):
+        n += merge_qkv(replica)
+    if _step.installed(source):
+        _step.try_install(replica)
+    return n
 
 
 def fused_qkv_count(transformer: Any) -> int:
@@ -1212,12 +1214,7 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: Q / K / V kept as three GEMMs (%s)", exc)
-    try:
-        _step.install(transformer, logger)
-    except Exception as exc:  # noqa: BLE001 - optimisation only: today's kernels stay
-        _step.uninstall(transformer)
-        if logger is not None:
-            logger.info("diffusion.flux_convrot_fused: fused step kernels not installed (%s)", exc)
+    _step.try_install(transformer, logger)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: %d swapped rotated int8 Linears; producer-fused rotation on cards %s",
