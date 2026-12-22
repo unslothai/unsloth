@@ -251,7 +251,6 @@ export const fr = {
       planEmpty: "Aucune liste de tâches dans cette discussion pour l'instant",
       tasksProgress: "{done} sur {total} terminées",
       planCopy: "Copier en Markdown",
-      planCopied: "Copié",
       planSave: "Enregistrer en Markdown",
       planSaveFailed: "Impossible d'enregistrer la liste À faire",
       openResearch: "Ouvrir la recherche ici",
@@ -268,7 +267,6 @@ export const fr = {
       activityFailed: "{count} en échec",
       activityFinished: "{count} terminées",
       activityClear: "Effacer les terminées",
-      edits: "Modifications",
       editsDescription: "Fichiers modifiés par cette discussion dans son projet",
       editsEmpty: "Aucune modification dans cette discussion pour l'instant",
       editsOpenFailed: "Impossible d'ouvrir {name}",
@@ -313,7 +311,6 @@ export const fr = {
       unmute: "Réactiver le son de l’onglet",
       close: "Fermer",
       closeRight: "Fermer les onglets à droite",
-      reopenClosed: "Rouvrir l'onglet fermé",
       pageOptions: "Options de la page",
     },
     siteInfo: {
@@ -1035,10 +1032,6 @@ export const fr = {
   },
   chatFiles: {
     summary: {
-      activity: "Activité",
-      plan: "À faire",
-      planProgress: "{done} sur {total} terminés",
-      running: "En cours",
       memoryFailed: "Impossible de modifier la mémoire",
       back: "Retour au résumé",
       title: "Résumé",

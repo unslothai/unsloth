@@ -256,7 +256,6 @@ export const th = {
       planEmpty: "ยังไม่มีรายการงานในแชตนี้",
       tasksProgress: "เสร็จแล้ว {done} จาก {total}",
       planCopy: "คัดลอกเป็น Markdown",
-      planCopied: "คัดลอกแล้ว",
       planSave: "บันทึกเป็น Markdown",
       planSaveFailed: "บันทึกสิ่งที่ต้องทำไม่ได้",
       openResearch: "เปิดการค้นคว้าที่นี่",
@@ -273,7 +272,6 @@ export const th = {
       activityFailed: "ล้มเหลว {count} รายการ",
       activityFinished: "เสร็จแล้ว {count} รายการ",
       activityClear: "ล้างรายการที่เสร็จ",
-      edits: "การเปลี่ยนแปลง",
       editsDescription: "ไฟล์ที่แชตนี้เปลี่ยนในโปรเจกต์",
       editsEmpty: "ยังไม่มีการเปลี่ยนแปลงในแชตนี้",
       editsOpenFailed: "เปิด {name} ไม่ได้",
@@ -318,7 +316,6 @@ export const th = {
       unmute: "เปิดเสียงแท็บ",
       close: "ปิด",
       closeRight: "ปิดแท็บทางขวา",
-      reopenClosed: "เปิดแท็บที่ปิดไปอีกครั้ง",
       pageOptions: "ตัวเลือกหน้า",
     },
     siteInfo: {
@@ -1082,10 +1079,6 @@ export const th = {
   },
   chatFiles: {
     summary: {
-      activity: "กิจกรรม",
-      plan: "สิ่งที่ต้องทำ",
-      planProgress: "เสร็จ {done} จาก {total}",
-      running: "กำลังทำงาน",
       memoryFailed: "เปลี่ยนหน่วยความจำไม่ได้",
       back: "กลับไปที่สรุป",
       title: "สรุป",

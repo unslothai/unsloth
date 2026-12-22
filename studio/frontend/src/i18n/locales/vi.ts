@@ -259,7 +259,6 @@ export const vi = {
       planEmpty: "Chưa có danh sách việc cần làm trong cuộc trò chuyện này",
       tasksProgress: "Đã xong {done}/{total}",
       planCopy: "Sao chép dạng Markdown",
-      planCopied: "Đã sao chép",
       planSave: "Lưu dạng Markdown",
       planSaveFailed: "Không thể lưu danh sách việc cần làm",
       openResearch: "Mở nghiên cứu tại đây",
@@ -276,7 +275,6 @@ export const vi = {
       activityFailed: "{count} thất bại",
       activityFinished: "{count} đã xong",
       activityClear: "Xóa mục đã xong",
-      edits: "Thay đổi",
       editsDescription: "Các tệp mà cuộc trò chuyện này đã thay đổi trong dự án",
       editsEmpty: "Chưa có thay đổi nào trong cuộc trò chuyện này",
       editsOpenFailed: "Không thể mở {name}",
@@ -322,7 +320,6 @@ export const vi = {
       unmute: "Bật tiếng thẻ",
       close: "Đóng",
       closeRight: "Đóng các thẻ bên phải",
-      reopenClosed: "Mở lại thẻ đã đóng",
       pageOptions: "Tùy chọn trang",
     },
     siteInfo: {
@@ -1130,10 +1127,6 @@ export const vi = {
   },
   chatFiles: {
     summary: {
-      activity: "Hoạt động",
-      plan: "Việc cần làm",
-      planProgress: "Xong {done}/{total}",
-      running: "Đang chạy",
       memoryFailed: "Không thể thay đổi bộ nhớ",
       back: "Quay lại tóm tắt",
       title: "Tóm tắt",

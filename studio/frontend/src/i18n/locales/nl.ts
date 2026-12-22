@@ -259,7 +259,6 @@ export const nl = {
       planEmpty: "Nog geen takenlijst in deze chat",
       tasksProgress: "{done} van {total} klaar",
       planCopy: "Kopiëren als Markdown",
-      planCopied: "Gekopieerd",
       planSave: "Opslaan als Markdown",
       planSaveFailed: "De taken konden niet worden opgeslagen",
       openResearch: "Onderzoek hier openen",
@@ -276,7 +275,6 @@ export const nl = {
       activityFailed: "{count} mislukt",
       activityFinished: "{count} klaar",
       activityClear: "Afgeronde wissen",
-      edits: "Wijzigingen",
       editsDescription: "Bestanden die deze chat in zijn project heeft gewijzigd",
       editsEmpty: "Nog geen wijzigingen in deze chat",
       editsOpenFailed: "Kan {name} niet openen",
@@ -322,7 +320,6 @@ export const nl = {
       unmute: "Geluid van tabblad aan",
       close: "Sluiten",
       closeRight: "Tabbladen rechts sluiten",
-      reopenClosed: "Gesloten tabblad opnieuw openen",
       pageOptions: "Paginaopties",
     },
     siteInfo: {
@@ -1140,10 +1137,6 @@ export const nl = {
   },
   chatFiles: {
     summary: {
-      activity: "Activiteit",
-      plan: "Taken",
-      planProgress: "{done} van {total} klaar",
-      running: "Bezig",
       memoryFailed: "Geheugen kon niet worden gewijzigd",
       back: "Terug naar samenvatting",
       title: "Samenvatting",

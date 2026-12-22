@@ -260,7 +260,6 @@ export const es419 = {
       planEmpty: "Todavía no hay lista de tareas en este chat",
       tasksProgress: "{done} de {total} listos",
       planCopy: "Copiar como Markdown",
-      planCopied: "Copiado",
       planSave: "Guardar como Markdown",
       planSaveFailed: "No se pudieron guardar las tareas",
       openResearch: "Abrir la investigación aquí",
@@ -277,7 +276,6 @@ export const es419 = {
       activityFailed: "{count} con error",
       activityFinished: "{count} terminadas",
       activityClear: "Borrar terminadas",
-      edits: "Cambios",
       editsDescription: "Archivos que este chat cambió en su proyecto",
       editsEmpty: "Todavía no hay cambios en este chat",
       editsOpenFailed: "No se pudo abrir {name}",
@@ -323,7 +321,6 @@ export const es419 = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
-      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -1137,10 +1134,6 @@ export const es419 = {
   },
   chatFiles: {
     summary: {
-      activity: "Actividad",
-      plan: "Tareas",
-      planProgress: "{done} de {total} hechos",
-      running: "En curso",
       memoryFailed: "No se pudo cambiar la memoria",
       back: "Volver al resumen",
       title: "Resumen",

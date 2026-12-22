@@ -251,7 +251,6 @@ export const ar = {
       planEmpty: "لا توجد قائمة مهام في هذه المحادثة بعد",
       tasksProgress: "{done} من {total} مكتملة",
       planCopy: "نسخ بتنسيق Markdown",
-      planCopied: "تم النسخ",
       planSave: "حفظ بتنسيق Markdown",
       planSaveFailed: "تعذّر حفظ المهام",
       openResearch: "فتح البحث هنا",
@@ -268,7 +267,6 @@ export const ar = {
       activityFailed: "فشل {count}",
       activityFinished: "{count} مكتملة",
       activityClear: "مسح المكتملة",
-      edits: "التغييرات",
       editsDescription: "الملفات التي غيّرتها هذه المحادثة في مشروعها",
       editsEmpty: "لا توجد تغييرات في هذه المحادثة بعد",
       editsOpenFailed: "تعذّر فتح {name}",
@@ -313,7 +311,6 @@ export const ar = {
       unmute: "إلغاء كتم علامة التبويب",
       close: "إغلاق",
       closeRight: "إغلاق علامات التبويب على اليمين",
-      reopenClosed: "إعادة فتح علامة التبويب المغلقة",
       pageOptions: "خيارات الصفحة",
     },
     siteInfo: {
@@ -1033,10 +1030,6 @@ export const ar = {
   },
   chatFiles: {
     summary: {
-      activity: "النشاط",
-      plan: "المهام",
-      planProgress: "تم {done} من {total}",
-      running: "قيد التشغيل",
       memoryFailed: "تعذّر تغيير الذاكرة",
       back: "العودة إلى الملخص",
       title: "الملخص",
