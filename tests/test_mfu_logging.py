@@ -873,3 +873,98 @@ def test_every_table_name_resolves_to_its_own_entry(monkeypatch):
     for key, value in mfu._PEAK_TFLOPS_16BIT:
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda device = None, n = key: "NVIDIA " + n)
         assert mfu.get_peak_tflops(dtype = torch.float16) == value, key
+
+
+def test_collective_device_on_torch_26_accelerator_spelling(monkeypatch):
+    import types
+
+    import torch.distributed as dist
+
+    fake = types.SimpleNamespace(
+        is_available = lambda: True,
+        current_accelerator = lambda: torch.device("xpu"),
+        current_device_idx = lambda: 3,
+    )
+    monkeypatch.setattr(dist, "get_backend", lambda *a, **k: "xccl")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch, "accelerator", fake, raising = False)
+    assert mfu._collective_device() == torch.device("xpu", 3)
+
+
+def _windowed(kind):
+    from transformers import (
+        LlamaConfig,
+        LlamaForCausalLM,
+        MistralConfig,
+        MistralForCausalLM,
+        Qwen3Config,
+        Qwen3ForCausalLM,
+    )
+
+    common = dict(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        vocab_size = 64,
+        tie_word_embeddings = False,
+        max_position_embeddings = 64,
+    )
+    torch.manual_seed(0)
+    if kind == "mistral":
+        return MistralForCausalLM(MistralConfig(sliding_window = 4, head_dim = 4, **common))
+    if kind == "qwen3":
+        return Qwen3ForCausalLM(
+            Qwen3Config(
+                use_sliding_window = True,
+                sliding_window = 4,
+                head_dim = 4,
+                layer_types = ["full_attention", "sliding_attention"],
+                **common,
+            )
+        )
+    return LlamaForCausalLM(LlamaConfig(**common))
+
+
+@pytest.mark.parametrize(
+    "kind,pairs_per_layer",
+    [
+        # 10 tokens: a causal layer has 10 * 11 / 2 = 55 query-key pairs; a 4-token window drops the
+        # triangle of side 10 - 4 = 6 (21 pairs), leaving 34.
+        ("llama", [55, 55]),
+        ("mistral", [34, 34]),
+        ("qwen3", [55, 34]),
+    ],
+)
+def test_sliding_window_attention_counts_only_pairs_in_the_window(
+    monkeypatch, kind, pairs_per_layer
+):
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    model = _windowed(kind)
+    callback = mfu.UnslothMFUCallback()
+    callback.on_train_begin(None, _State(), None, model = model)
+    model.train()
+    ids = torch.arange(1, 11).unsqueeze(0)
+    model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    # QK^T and AV, 2 FLOPs per multiply add, head_dim 4, 4 heads; forward + backward = 3x.
+    per_layer_pair = 3 * 2 * 2 * 4 * 4
+    assert (
+        int(callback._pairs) * callback._attention_per_pair == sum(pairs_per_layer) * per_layer_pair
+    )
+    callback.on_train_end(None, None, None)
+
+
+def test_unsloth_qwen_forward_counts_the_full_causal_triangle(monkeypatch):
+    # The fast forward drops the 2D mask on unpadded batches, so every layer attends causally.
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    monkeypatch.setattr(mfu, "_runs_unsloth_head_window", lambda m: True)
+    model = _windowed("qwen3")
+    callback = mfu.UnslothMFUCallback()
+    callback.on_train_begin(None, _State(), None, model = model)
+    assert callback._causal_window is None
+    model.train()
+    ids = torch.arange(1, 11).unsqueeze(0)
+    model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    assert int(callback._pairs) * callback._attention_per_pair == 2 * 55 * 3 * 2 * 2 * 4 * 4
+    callback.on_train_end(None, None, None)

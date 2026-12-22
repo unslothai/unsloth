@@ -428,7 +428,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backport sentence-transformers 6.0's trust gate (CVE-2026-68770): before 6.0 a cached
+    """Backport sentence-transformers 6.0's trust gate: before 6.0 a cached
     model's modules.json could import repo-hosted classes without trust_remote_code."""
     try:
         import inspect

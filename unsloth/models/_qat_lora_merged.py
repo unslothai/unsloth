@@ -825,6 +825,27 @@ class MergedLoRAWeightFakeQuantizer(torch.nn.Module):
         return _residual_op(W.detach(), A.detach(), B.detach(), float(scale), self.__dict__["_key"])
 
 
+class _MergedAdapterGrad(torch.autograd.Function):
+    """The merged base already includes B. Only the two derivatives of B(z) are needed."""
+
+    @staticmethod
+    def forward(ctx, out, z, weight, scale):
+        ctx.save_for_backward(z, weight)
+        ctx.scale = scale
+        # The old `out + 0`: a fresh tensor (in-place consumers) and -0.0 becomes +0.0, bitwise.
+        return out + 0.0
+
+    @staticmethod
+    def backward(ctx, grad):
+        z, weight = ctx.saved_tensors
+        g = grad.to(z.dtype).reshape(-1, weight.shape[0])
+        if ctx.scale != 1:
+            g = g * ctx.scale
+        dz = (g @ weight).view_as(z) if ctx.needs_input_grad[1] else None
+        dw = g.t() @ z.reshape(-1, z.shape[-1]) if ctx.needs_input_grad[2] else None
+        return grad, dz, dw, None
+
+
 def _exact_lora_forward(self, x, *args, **kwargs):
     """LoRA Linear over an activation quantized base (fake quant int8 / fp8 activations): the base forward, whose
     weight quantizer returns Q(W + s B A) here, is bit for bit the exported layer; the adapter branch is added with
@@ -841,7 +862,37 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     A, _, scale = adapter
     out = base(x)
     name = next(a for a in self.active_adapters if a in self.lora_A)
-    lora = self.lora_B[name](self.lora_A[name](x.detach().to(A.dtype))) * scale
+    proj = self.lora_B[name]
+    z = self.lora_A[name](x.detach().to(A.dtype))
+    # Keep module calls for customized or instrumented adapters. Preserve FP16
+    # overflow behavior and leave sharded weights to their normal dispatch.
+    hooks = torch.nn.modules.module
+    if (
+        type(proj) is torch.nn.Linear
+        and "forward" not in proj.__dict__
+        and type(proj.weight) is torch.nn.Parameter
+        and proj.bias is None
+        and proj.weight.device == z.device
+        and type(scale) in (int, float)
+        and z.dtype in (torch.float32, torch.bfloat16)
+        and (
+            torch.get_autocast_dtype(z.device.type) == z.dtype
+            if torch.is_autocast_enabled(z.device.type)
+            else proj.weight.dtype == z.dtype
+        )
+        and not (
+            proj._forward_hooks
+            or proj._forward_pre_hooks
+            or proj._backward_hooks
+            or proj._backward_pre_hooks
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+            or hooks._global_backward_hooks
+            or hooks._global_backward_pre_hooks
+        )
+    ):
+        return _MergedAdapterGrad.apply(out, z, proj.weight.to(z.dtype), scale)
+    lora = proj(z) * scale
     return out + (lora - lora.detach()).to(out.dtype)
 
 
@@ -853,6 +904,40 @@ def _clearing(method):
             clear_merged_weight_cache(self.get_base_layer().weight)
 
     return wrapper
+
+
+def _unwrap_merged_quantizers(model):
+    live_layers = {m for m in model.modules() if hasattr(m, "base_layer")}
+    for module in model.modules():
+        quantizer = module._modules.get("weight_fake_quantizer")
+        if (
+            isinstance(quantizer, MergedLoRAWeightFakeQuantizer)
+            and quantizer.__dict__.get("_lora_layer") not in live_layers
+        ):
+            module.weight_fake_quantizer = quantizer.inner
+            weight = module._parameters.get("weight")
+            if weight is not None:
+                clear_merged_weight_cache(weight)
+
+
+def _patch_peft_unload():
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return False
+    original_unload = BaseTuner._unload_and_optionally_merge
+    if getattr(original_unload, "_unsloth_qat_lora_merged_unload", False):
+        return True
+
+    @functools.wraps(original_unload)
+    def _unload_and_optionally_merge(self, *args, **kwargs):
+        model = original_unload(self, *args, **kwargs)
+        _unwrap_merged_quantizers(model)
+        return model
+
+    _unload_and_optionally_merge._unsloth_qat_lora_merged_unload = True
+    BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
+    return True
 
 
 def _refuse_mixed_batch(self, *args, **kwargs):
@@ -1016,7 +1101,12 @@ def install_qat_lora_merged(model, strict = True):
     count = microscaling = 0
     for layer, base, quantizer, weight_forward in layers:
         if quantizer is not None:
-            if not isinstance(quantizer, MergedLoRAWeightFakeQuantizer):
+            if isinstance(quantizer, MergedLoRAWeightFakeQuantizer):
+                if quantizer.__dict__.get("_lora_layer") is not layer:
+                    base.weight_fake_quantizer = MergedLoRAWeightFakeQuantizer(
+                        quantizer.inner, layer
+                    )
+            else:
                 base.weight_fake_quantizer = MergedLoRAWeightFakeQuantizer(quantizer, layer)
             if base._modules.get("activation_fake_quantizer") is not None:
                 # Never on the fused LoRA kernels (they skip activation quantized layers): exact path.
@@ -1040,6 +1130,7 @@ def install_qat_lora_merged(model, strict = True):
     _STATS["layers"] = count
     _STATS["microscaling"] = microscaling
     if count:
+        _patch_peft_unload()
         _install_cache_hook()
         _CACHE_STATE["steps"] = 0  # a new model profiles its own first step uncached
     if count:

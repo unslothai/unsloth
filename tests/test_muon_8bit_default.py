@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import types
 
 import pytest
 import torch
@@ -46,6 +47,15 @@ def test_cpu_weights_keep_float32_momentum(tmp_path, monkeypatch):
     monkeypatch.delenv("UNSLOTH_MUON_8BIT_DEFAULT", raising = False)
     _, kwargs = M.get_muon_cls_and_kwargs(_args(tmp_path), _big_model())
     assert "momentum_8bit" not in kwargs
+
+
+@pytest.mark.parametrize(
+    "kind, expected",
+    [("cuda", True), ("xpu", True), ("cpu", False), ("mps", False), ("meta", False)],
+)
+def test_8bit_default_follows_the_kernel_devices(kind, expected):
+    weight = types.SimpleNamespace(device = torch.device(kind), is_cuda = kind == "cuda")
+    assert M._on_gpu(weight) is expected
 
 
 @pytest.mark.parametrize(

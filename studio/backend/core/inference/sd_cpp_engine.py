@@ -27,6 +27,7 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils import binary_scan
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
@@ -425,13 +426,9 @@ _IDENTITY_MEMO_MAX = 32
 _IDENTITY_MEMO_TTL_S = 60.0
 
 
-def _identity_key(binary: str) -> Optional[tuple[str, int, int, int]]:
-    """Keyed on st_mtime and st_ctime, since restored mtimes hide same-size replacements on POSIX; None when unreadable, so that candidate is never memoized."""
-    try:
-        st = os.stat(binary)
-    except OSError:
-        return None
-    return (str(Path(binary).resolve(strict = False)), st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity_key(binary: str) -> Optional[tuple]:
+    """(realpath, dev, ino, size, mtime_ns, ctime_ns), since restored mtimes hide same-size replacements; None when unreadable, so that candidate is never memoized."""
+    return binary_scan.file_identity(binary)
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:
@@ -641,6 +638,28 @@ def find_sd_server_binary() -> Optional[str]:
     )
 
 
+def _run_version(binary: str, env: dict, timeout: float) -> Optional[str]:
+    try:
+        with windows_loader_error_boxes_suppressed():
+            res = subprocess.run(
+                [binary, "--version"],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = timeout,
+                check = False,
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return text.splitlines()[0] if text else ""
+
+
 class SdCppEngine:
     """A thin handle over a located ``sd-cli`` binary. Holds no process: each generation is an
     independent one-shot run, so there is nothing to leak or clean up."""
@@ -660,25 +679,16 @@ class SdCppEngine:
             return None
         if self._version is not None:
             return self._version
-        try:
-            with windows_loader_error_boxes_suppressed():
-                res = subprocess.run(
-                    [self.binary, "--version"],
-                    capture_output = True,
-                    text = True,
-                    encoding = "utf-8",
-                    errors = "replace",
-                    timeout = timeout,
-                    check = False,
-                    env = runtime_env(self.binary),
-                    **windows_hidden_subprocess_kwargs(),
-                )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if res.returncode != 0:
-            return None
-        text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        self._version = text.splitlines()[0] if text else ""
+        env = runtime_env(self.binary)
+        # Shared across instances (the router builds a fresh engine per check); keyed on the
+        # binary's version and env, and only a success is kept so a repaired install is seen at once.
+        self._version = binary_scan.probe(
+            self.binary,
+            "sd_cli_version",
+            lambda: _run_version(self.binary, env, timeout),
+            extra = binary_scan.env_key(env),
+            keep = lambda value: value is not None,
+        )
         return self._version
 
     def generate(

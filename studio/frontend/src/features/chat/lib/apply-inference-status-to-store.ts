@@ -12,13 +12,17 @@ import {
   savedContextPin,
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import {
   modelDisplayName,
   withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
@@ -129,6 +133,7 @@ function ensureActiveModelInStoreList(
     hasAudioInput: status.has_audio_input ?? false,
     hasVideoInput: status.has_video_input ?? false,
     speaks: status.speaks ?? false,
+    chatAudio: status.chat_audio ?? false,
   };
   const existing = store.models.find((model) => model.id === checkpointId);
   if (existing) {
@@ -170,6 +175,8 @@ function residentEngineParams(status: InferenceStatusResponse) {
     engineKvCacheDtype: status.engine_kv_cache_dtype ?? "auto",
     engineSeed: status.engine_seed ?? null,
     engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
+    engineMtp: status.engine_mtp ?? "auto",
+    engineParallelRequests: status.engine_parallel_requests ?? null,
     // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
     // record false because they take engine_precision instead, so they leave the choice alone.
     ...((status.engine ?? "auto") === "auto"
@@ -377,6 +384,7 @@ export function applyActiveModelStatusToStore(
       (status.is_mlx ?? false) ||
       (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
     // Both fields: older records still carry the MLX pin in maxSeqLength.
@@ -775,26 +783,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
+    });
   }
 
   noteLoadedModelReasoningMode(

@@ -11,12 +11,14 @@ export {
 } from "./constants";
 export {
   addScanFolder,
+  checkCheckpointUpdate,
   listCachedDatasets,
   listCachedGguf,
   listCachedModels,
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
   deleteUploadedDataset,
   revealLocalModel,

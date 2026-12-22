@@ -40,7 +40,8 @@ _spec.loader.exec_module(fsdp2_perf)
 
 def _stage_layers():
     """inkling2.inkling2_stage_layers by source (importing unsloth.models would import unsloth)."""
-    tree = ast.parse(open(INKLING2).read())
+    with open(INKLING2, encoding = "utf-8") as f:
+        tree = ast.parse(f.read(), filename = INKLING2)
     fn = next(
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "inkling2_stage_layers"
     )

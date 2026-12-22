@@ -213,7 +213,7 @@ _FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
 # A comma not followed by a key token is part of a bare Gemma value (New York, NY).
-_GEMMA_NEXT_KEY_RE = re.compile(r"\s*[A-Za-z_][\w.\-]*\s*:")
+_GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
 
 # A candidate starting inside a think block is a rehearsal; "$" accepts an unclosed block mid-stream.
 _THINK_TAG_RE = re.compile(r"<think>.*?(?:</think>|$)|\[THINK\].*?(?:\[/THINK\]|$)", re.DOTALL)
@@ -263,12 +263,14 @@ _TOOL_TAG_PREFIXES = (
     "</arg_",
     "<minimax:",
     "</minimax:",
+    "<seed:",
+    "</seed:",
     "<|",
     "<｜",
     "[",
 )
 _TOOL_TAG_HINT_RE = re.compile(
-    r"</?(?:tool|function|param|arg_|minimax:)|<[|｜]|\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\]"
+    r"</?(?:tool|function|param|arg_|minimax:|seed:)|<[|｜]|\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\]"
 )
 
 
@@ -1291,6 +1293,7 @@ def parse_tool_calls_from_text(
     allow_incomplete: bool = True,
     enabled_tool_names = None,
     with_spans: bool = False,
+    client_calls: bool = False,
 ):
     """Rehearsals in think blocks are skipped, not run; the block stays so literal tags in args survive."""
     _think_spans = _think_spans_outside_tool_markup(content)
@@ -1344,7 +1347,9 @@ def parse_tool_calls_from_text(
         if not allow_incomplete:
             tail = content[brace_end + 1 :].lstrip()
             close_re = _TC_END_TAG_RE if kind == "json" else _TC_GEMMA_END_TAG_RE
-            if close_re.match(tail) is None:
+            if close_re.match(tail) is None and not (
+                client_calls and kind == "json" and tail.startswith("{")
+            ):
                 continue
         try:
             if kind == "json":
@@ -1356,6 +1361,13 @@ def parse_tool_calls_from_text(
                     raise
                 if relaxed_end is not None:
                     covered_until = max(covered_until, relaxed_end + 1)
+                if (
+                    client_calls
+                    and obj.get("type", "function") == "function"
+                    and isinstance(obj.get("function"), dict)
+                    and obj.keys() <= {"type", "id", "index", "function"}
+                ):
+                    obj = obj["function"]
                 name = obj.get("name", "")
                 # Accept "parameters" (Llama-3.2) and "args" (TML Inkling) as aliases.
                 arguments = obj.get("arguments")
@@ -1392,7 +1404,7 @@ def parse_tool_calls_from_text(
             span_end = close_m.end()
         glued = None
         if (
-            allow_incomplete
+            (allow_incomplete or client_calls)
             and kind == "json"
             and close_m is None
             and name
@@ -1405,6 +1417,8 @@ def parse_tool_calls_from_text(
             for g_idx, (g_start, g_name, g_args) in enumerate(glued):
                 g_end = glued[g_idx + 1][0] if g_idx + 1 < len(glued) else coverage[idx][1]
                 parsed_items.append((g_start, g_end, g_name, g_args))
+            continue
+        if not allow_incomplete and close_m is None:
             continue
         parsed_items.append((start, span_end, name, arguments))
 
@@ -1786,28 +1800,11 @@ def _remember_last(fn):
 @_remember_last
 def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     """A think tag opening inside a tool-call span is argument data, so it is not a reasoning block."""
-    think_spans = (
-        [m.span() for m in _THINK_TAG_RE.finditer(text)]
-        if "<think>" in text or "[THINK]" in text
-        else []
-    )
-    # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
-    close = _THINK_CLOSE_RE.search(text) if "</think>" in text or "[/THINK]" in text else None
-    if not think_spans and close is None:
-        return think_spans
+    has_open = "<think>" in text or "[THINK]" in text
+    has_close = "</think>" in text or "[/THINK]" in text
+    if not has_open and not has_close:
+        return []
     call_spans = _tool_call_markup_spans(text)
-    if close is not None:
-        opener = _THINK_OPEN_RE.search(text)
-        if (
-            (opener is None or close.start() < opener.start())
-            and not any(cs <= close.start() < ce for cs, ce in call_spans)
-            and any(cs >= close.end() for cs, ce in call_spans)
-        ):
-            think_spans = [(0, close.end())] + think_spans
-    if not think_spans:
-        return think_spans
-    if not call_spans:
-        return think_spans
     # Merged and bisected: a pairwise scan is quadratic on long output.
     merged: list[list[int]] = []
     for cs, ce in sorted(call_spans):
@@ -1816,12 +1813,94 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         else:
             merged.append([cs, ce])
     starts = [cs for cs, _ in merged]
-    kept = []
-    for s, e in think_spans:
-        i = bisect.bisect_right(starts, s) - 1
-        if i < 0 or s >= merged[i][1]:
-            kept.append((s, e))
-    return kept
+
+    def _call_end(pos: int) -> int:
+        i = bisect.bisect_right(starts, pos) - 1
+        return merged[i][1] if i >= 0 and pos < merged[i][1] else -1
+
+    next_at: dict[str, int] = {}
+    # Unclosed: end where _THINK_TAG_RE's $ does, before a final newline.
+    unclosed_end = len(text) - text.endswith("\n")
+
+    def _span_end(opener) -> int:
+        close_tag = "</think>" if text[opener.start()] == "<" else "[/THINK]"
+        # Queries per tag only move forward, so a cached hit at or past start is still the next one.
+        at = next_at.get(close_tag, -2)
+        if at != -1 and at < opener.end():
+            at = text.find(close_tag, opener.end())
+            next_at[close_tag] = at
+        return at + len(close_tag) if at != -1 else unclosed_end
+
+    tail_table: list[list[int]] = []
+
+    def _unopened_call_close(start: int) -> int:
+        # First call closer at or after start with no call opener between: an argument tail ends there.
+        if not tail_table:
+            closers = ("</tool_call>", "<tool_call|>", "</function>")
+            tags = []
+            for token in ("<tool_call>", "<|tool_call>", "<function=") + closers:
+                at = text.find(token)
+                while at != -1:
+                    tags.append((at, token in closers))
+                    at = text.find(token, at + len(token))
+            tags.sort()
+            answers = [-1] * len(tags)
+            unmatched: list[int] = []
+            for k in range(len(tags) - 1, -1, -1):
+                if tags[k][1]:
+                    unmatched.append(tags[k][0])
+                elif unmatched:
+                    unmatched.pop()
+                answers[k] = unmatched[-1] if unmatched else -1
+            tail_table.extend(([at for at, _ in tags], answers))
+        k = bisect.bisect_left(tail_table[0], start)
+        return tail_table[1][k] if k < len(tail_table[1]) else -1
+
+    think_spans: list[tuple[int, int]] = []
+    # Openers in a region _THINK_TAG_RE would drop may be argument text past a quoted call closer.
+    suspect_until = -1
+    first_suspect = -1
+    if has_open:
+        if not merged:
+            think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
+        else:
+            # An opener inside a call is argument data; pairing it would swallow the next real block.
+            pos = 0
+            while (opener := _THINK_OPEN_RE.search(text, pos)) is not None:
+                start = opener.start()
+                call_end = _call_end(start)
+                if call_end != -1:
+                    if start >= suspect_until:
+                        suspect_until = _span_end(opener)
+                        if first_suspect == -1:
+                            first_suspect = start
+                    # Later openers in this call before suspect_until are skipped alike, so jump past them.
+                    pos = min(call_end, max(suspect_until, opener.end()))
+                    continue
+                # Step past only this opener: the closer found may lie beyond a later, real reasoning block.
+                if start < suspect_until and _unopened_call_close(opener.end()) != -1:
+                    pos = opener.end()
+                    continue
+                pos = _span_end(opener)
+                think_spans.append((start, pos))
+
+    # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
+    if has_close and merged:
+        close = _THINK_CLOSE_RE.search(text)
+        if (
+            close is not None
+            # Starts are sorted, so the last one decides whether any call follows the closer.
+            and merged[-1][0] >= close.end()
+            # First opener outside calls, not a literal one in a rehearsed argument.
+            and (not think_spans or close.start() < think_spans[0][0])
+            and _call_end(close.start()) == -1
+            # Output that opens with a call did not start inside reasoning.
+            and _call_end(0) == -1
+            # Only a suspect opener before the closer can reach it; the first closer ends the first region.
+            and not (-1 < first_suspect < close.start() and _unopened_call_close(close.end()) != -1)
+        ):
+            think_spans = [(0, close.end())] + think_spans
+    return think_spans
 
 
 def strip_outside_think(text: str, strip_segment) -> str:

@@ -1,32 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
-import { composerShortcutLabels } from "@/features/chat/utils/composer-preferences";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
+  createHaystackCache,
   haystackHasTerms,
-  searchHaystack,
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import {
+  Edit03Icon,
   EnergyRectangleIcon,
+  PlusSignIcon,
   Search01Icon,
   UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  memo,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -39,11 +48,11 @@ import {
   SHORTCUT_SLOTS,
   type ShortcutBinding,
   type ShortcutDef,
+  type ShortcutGroupId,
   type ShortcutId,
   type ShortcutSlot,
   bindingFromEvent,
   bindingMatchesQuery,
-  defaultBindingFor,
   formatBindingLabel,
   formatBindingValue,
   isAcceptableBinding,
@@ -54,6 +63,7 @@ import {
   parseBinding,
   unrecordableModifier,
 } from "../lib/keyboard-shortcuts";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import {
   assignedBinding,
   findConflicts,
@@ -69,7 +79,55 @@ interface RecordingTarget {
   slot: ShortcutSlot;
 }
 
-export function KeyboardShortcutsTab() {
+const ICON_BUTTON =
+  "inline-flex size-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+function IconButton({
+  icon,
+  label,
+  onClick,
+  className,
+}: {
+  icon: typeof Edit03Icon;
+  label: string;
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={onClick}
+          className={cn(ICON_BUTTON, className)}
+        >
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function Chord({ label, note }: { label: string; note?: string }) {
+  const cap = (
+    <span className="inline-flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center rounded-full bg-muted px-[calc(11px*var(--ui-space-scale,1))] text-ui-13 font-medium tabular-nums text-muted-foreground">
+      {label}
+    </span>
+  );
+  if (!note) return cap;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>{cap}</TooltipTrigger>
+      <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] leading-snug">
+        {note}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function useShortcutEditor() {
   const t = useT();
   const overrides = useKeyboardShortcutsStore((s) => s.overrides);
   const setBinding = useKeyboardShortcutsStore((s) => s.setBinding);
@@ -84,22 +142,15 @@ export function KeyboardShortcutsTab() {
     null,
   );
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
-  const [query, setQuery] = useState("");
-  // Search the list by pressing a chord instead of typing its name.
-  const [byKeystroke, setByKeystroke] = useState(false);
-  const [keystroke, setKeystroke] = useState<ShortcutBinding | null>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-
+  const setSendShortcut = useChatPreferencesStore((s) => s.setSendShortcut);
   const mac = isMacPlatform();
   const conflicts = useMemo(() => findConflicts(overrides), [overrides]);
 
-  const stopRecording = () => {
+  const stopRecording = useCallback(() => {
     setRecording(null);
     setRecordingError(null);
-  };
+  }, []);
 
-  // Capture phase, so the chord being recorded reaches this listener before the
-  // shortcut it is replacing fires and before Radix's Escape-to-close.
   useEffect(() => {
     if (!recording) return;
     const def = SHORTCUT_DEFS.find((entry) => entry.id === recording.id);
@@ -132,7 +183,6 @@ export function KeyboardShortcutsTab() {
       }
       const binding = bindingFromEvent(event);
       if (!binding) {
-        // A real key with the Windows key or AltGr, which cannot be bound; else still assembling.
         const refused = unrecordableModifier(event);
         if (refused) {
           setRecordingError(
@@ -168,85 +218,50 @@ export function KeyboardShortcutsTab() {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [recording, setBinding, clearBinding, t]);
 
-  // Capture phase like the recorder; stands down while recording, which owns the keyboard.
-  useEffect(() => {
-    if (!byKeystroke || recording) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (document.activeElement !== searchRef.current) return;
-      // Through the binding so the no-code fallback covers Tab and Escape.
-      const binding = bindingFromEvent(event);
-      if (!binding) return;
-      const bare = !binding.mod && !binding.ctrl && !binding.alt;
-      // Tab still moves focus, or the keyboard would be trapped here.
-      if (binding.code === "Tab" && bare) return;
-      event.preventDefault();
-      event.stopPropagation();
-      // Escape clears the chord, then the mode, never the dialog; decline's bare Escape is found by name.
-      if (binding.code === "Escape" && bare && !binding.shift) {
-        if (keystroke) setKeystroke(null);
-        else setByKeystroke(false);
-        return;
-      }
-      setKeystroke(binding);
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () =>
-      window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [byKeystroke, recording, keystroke]);
-
-  const toggleByKeystroke = () => {
-    // Both searches filter the same list, so switching clears the other.
-    setByKeystroke((on) => !on);
-    setQuery("");
-    setKeystroke(null);
-    searchRef.current?.focus();
+  const rowProps = {
+    t, mac, overrides, conflicts, setEnabled, clearBinding, resetAction,
+    sendShortcut, setSendShortcut, setRecording, setRecordingError,
+    setJustRecorded, stopRecording,
   };
 
-  // Matched on assigned chords, so a switched-off row is still found by its keys.
-  const matches = useMemo(() => {
-    if (byKeystroke) {
-      if (!keystroke) return null;
-      return new Set(
-        SHORTCUT_DEFS.filter((def) =>
-          SHORTCUT_SLOTS.some((slot) => {
-            const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
-            return parsed ? keystrokeMatchesBinding(keystroke, parsed) : false;
-          }),
-        ).map((def) => def.id),
-      );
-    }
-    const q = query.trim().toLowerCase();
-    if (!q) return null;
-    const terms = searchTerms(q);
-    return new Set(
-      SHORTCUT_DEFS.filter((def) => {
-        const haystack = searchHaystack(t(def.labelKey), t(def.descriptionKey));
-        if (haystackHasTerms(haystack, terms)) return true;
-        return SHORTCUT_SLOTS.some((slot) => {
-          const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
-          return parsed ? bindingMatchesQuery(parsed, q, mac) : false;
-        });
-      }).map((def) => def.id),
-    );
-  }, [query, t, overrides, mac, byKeystroke, keystroke]);
+  return { rowProps, recording, recordingError, justRecorded, resetAll };
+}
 
+type ShortcutRowProps = ReturnType<typeof useShortcutEditor>["rowProps"] & {
+  def: ShortcutDef;
+  recording: RecordingTarget | null;
+  recordingError: string | null;
+  justRecorded: RecordingTarget | null;
+};
+
+const ShortcutRow = memo(function ShortcutRow({
+  def, t, mac, overrides, conflicts, setEnabled, clearBinding, resetAction,
+  sendShortcut, setSendShortcut, setRecording, setRecordingError, setJustRecorded,
+  stopRecording, recording, recordingError, justRecorded,
+}: ShortcutRowProps) {
   const startRecording = (def: ShortcutDef, slot: ShortcutSlot) => {
     setRecordingError(null);
     setJustRecorded(null);
     setRecording({ id: def.id, slot });
   };
 
-  const builtInKey = (id: ShortcutId): string | null => {
-    if (id === "clearChatSelection") return "Esc";
-    if (id !== "sendMessage") return null;
-    const label = (draft: string) => {
-      const send = composerShortcutLabels(sendShortcut, mac, draft).send;
-      return mac ? send.replace("Enter", "↩") : send;
-    };
-    return sendShortcut === "mod-enter-multiline"
-      ? `${label("")} / ${label("\n")}`
-      : label("");
+  const removeShortcut = (id: ShortcutId) => {
+    if (recording?.id === id) stopRecording();
+    setJustRecorded(null);
+    for (const slot of SHORTCUT_SLOTS) clearBinding(id, slot);
+    setEnabled(id, true);
   };
+
+  const addShortcut = (def: ShortcutDef, slot: ShortcutSlot) => {
+    // A row switched off by the old per-row switch would bring its other chord back on record.
+    if (!isShortcutEnabled(overrides, def.id)) {
+      for (const other of SHORTCUT_SLOTS) clearBinding(def.id, other);
+      setEnabled(def.id, true);
+    }
+    startRecording(def, slot);
+  };
+
+  const modLabel = mac ? "⌘" : "Ctrl";
 
   const conflictingLabels = (id: ShortcutId): string => {
     const values = new Set(
@@ -266,64 +281,122 @@ export function KeyboardShortcutsTab() {
       .join(", ");
   };
 
-  const renderSlot = (
-    def: ShortcutDef,
-    slot: ShortcutSlot,
-    enabled: boolean,
-  ): ReactNode => {
-    const label = t(def.labelKey);
-    if (recording?.id === def.id && recording.slot === slot) {
-      return (
-        <input
-          key={slot}
-          readOnly={true}
-          // biome-ignore lint/a11y/noAutofocus: the box exists only once the user picked this chord.
-          autoFocus={true}
-          onBlur={stopRecording}
-          placeholder={t("settings.keyboardShortcuts.recording")}
-          aria-label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
-          className="h-8 w-[calc(12.5rem*var(--ui-space-scale,1))] rounded-xl border border-control-accent bg-background px-3 text-ui-13p5 text-foreground caret-transparent outline-none ring-1 ring-control-accent placeholder:text-muted-foreground"
-        />
-      );
-    }
-    const value = assignedBinding(overrides, def.id, slot);
-    const parsed = parseBinding(value);
-    const builtIn = slot === "primary" ? builtInKey(def.id) : null;
-    const text = parsed
-      ? formatBindingLabel(parsed, mac)
-      : (builtIn ?? t("settings.keyboardShortcuts.unassigned"));
-    const chord = (
+  const renderRecorder = (label: string): ReactNode => (
+    <div className="flex items-center gap-3">
+      <input
+        readOnly={true}
+        // biome-ignore lint/a11y/noAutofocus: the box exists only once the user picked this chord.
+        autoFocus={true}
+        onBlur={stopRecording}
+        placeholder={t("settings.keyboardShortcuts.recording")}
+        aria-label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
+        className="h-[calc(36px*var(--ui-space-scale,1))] w-[calc(13rem*var(--ui-space-scale,1))] min-w-0 rounded-xl border border-control-accent bg-background px-3 text-ui-13p5 text-foreground caret-transparent outline-none placeholder:text-foreground"
+      />
       <button
-        key={slot}
         type="button"
-        onClick={() => startRecording(def, slot)}
-        aria-label={`${t("settings.keyboardShortcuts.edit")}: ${label}, ${text}`}
-        className={cn(
-          "inline-flex h-[calc(30px*var(--ui-space-scale,1))] min-w-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full px-[calc(11px*var(--ui-space-scale,1))] text-ui-13p5 tabular-nums text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          // A built-in key keeps working with the switch off; only assigned chords dim.
-          parsed && !enabled && "opacity-50",
-        )}
+        // Keeps focus in the box until the click lands, so blur does not unmount this button first.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={stopRecording}
+        className="shrink-0 rounded-md px-1 text-ui-13p5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
-        {text}
+        {t("common.cancel")}
       </button>
+    </div>
+  );
+
+  const renderSendRow = (def: ShortcutDef) => {
+    const label = t(def.labelKey);
+    // Dropdown-only, but a chord saved before that still fires, so it stays editable and removable.
+    const legacySlots = SHORTCUT_SLOTS.filter(
+      (slot) =>
+        (recording?.id === def.id && recording.slot === slot) ||
+        resolveBinding(overrides, def.id, slot),
     );
-    if (isTauri || !isBrowserReservedBinding(value, mac)) return chord;
     return (
-      <Tooltip key={slot}>
-        <TooltipTrigger asChild={true}>{chord}</TooltipTrigger>
-        <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] leading-snug">
-          {t("settings.keyboardShortcuts.browserReserved")}
-        </TooltipContent>
-      </Tooltip>
+      <div
+        key={def.id}
+        data-settings-label={label}
+        className="flex items-center gap-6 py-4"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-ui-14 font-medium text-foreground">
+            {label}
+          </span>
+          <span className="text-ui-13 leading-snug text-muted-foreground">
+            {sendShortcut === "mod-enter-multiline"
+              ? t("settings.keyboardShortcuts.sendMultilineDescription", {
+                  mod: mac ? "⌘⏎" : "Ctrl+Enter",
+                })
+              : t(
+                  sendShortcut === "mod-enter"
+                    ? "composerSettings.sendAlwaysDescription"
+                    : "composerSettings.sendEnterDescription",
+                  { mod: modLabel },
+                )}
+          </span>
+        </div>
+        {legacySlots.length > 0 ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {legacySlots.map((slot) => {
+              if (recording?.id === def.id && recording.slot === slot) {
+                return <div key={slot}>{renderRecorder(label)}</div>;
+              }
+              const parsed = parseBinding(resolveBinding(overrides, def.id, slot));
+              return (
+                <div key={slot} className="flex items-center gap-1.5">
+                  <Chord label={parsed ? formatBindingLabel(parsed, mac) : ""} />
+                  <IconButton
+                    icon={Edit03Icon}
+                    label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
+                    onClick={() => startRecording(def, slot)}
+                  />
+                </div>
+              );
+            })}
+            {recording?.id === def.id ? null : (
+              <IconButton
+                icon={TrashIcon}
+                label={`${t("settings.keyboardShortcuts.remove")}: ${label}`}
+                onClick={() => removeShortcut(def.id)}
+              />
+            )}
+          </div>
+        ) : null}
+        <Select
+          value={sendShortcut}
+          onValueChange={(value) =>
+            setSendShortcut(
+              value === "mod-enter" || value === "mod-enter-multiline"
+                ? value
+                : "enter",
+            )
+          }
+        >
+          <SelectTrigger
+            className="w-auto max-w-72"
+            aria-label={t("composerSettings.sendShortcut")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="enter">Enter</SelectItem>
+            <SelectItem value="mod-enter-multiline">
+              {t("composerSettings.sendMultiline", { mod: modLabel })}
+            </SelectItem>
+            <SelectItem value="mod-enter">
+              {t("composerSettings.sendAlways", { mod: modLabel })}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
     );
   };
 
-  const renderRow = (def: ShortcutDef) => {
+  const renderRow = () => {
+    if (def.id === "sendMessage") return renderSendRow(def);
     const label = t(def.labelKey);
-    const enabled = isShortcutEnabled(overrides, def.id);
     const isRecording = recording?.id === def.id;
     const conflicted = conflicts.has(def.id) && !isRecording;
-    // Only the owner of a clash runs.
     const shadowed =
       conflicted &&
       SHORTCUT_SLOTS.every((slot) => {
@@ -351,13 +424,16 @@ export function KeyboardShortcutsTab() {
       !isTauri &&
       isBrowserReservedBinding(recordedValue, mac) &&
       !isBrowserUnreachableBinding(recordedValue, mac);
-    // Anything this action ships an alternate for keeps its chord, cleared or not: hiding a cleared
-    // slot would take its restore control with it.
-    const hasAlternate =
-      defaultBindingFor(def, "alternate", mac) !== null ||
-      assignedBinding(overrides, def.id, "alternate") !== null ||
-      (recording?.id === def.id && recording.slot === "alternate");
 
+    const recordingSlot = isRecording ? recording.slot : null;
+    const shownSlots = SHORTCUT_SLOTS.filter(
+      (slot) =>
+        slot === recordingSlot || resolveBinding(overrides, def.id, slot),
+    );
+    const freeSlot = SHORTCUT_SLOTS.find((slot) => !shownSlots.includes(slot));
+    const hasChord = inForce.some(Boolean);
+
+    const description = t(def.descriptionKey);
     const note: ReactNode = isRecording ? (
       recordingError ? (
         <span className="text-destructive">{recordingError}</span>
@@ -375,156 +451,330 @@ export function KeyboardShortcutsTab() {
       `${desktopOnly}: ${t("settings.keyboardShortcuts.desktopOnly")}`
     ) : null;
 
+    const lines: ReactNode[] = [];
+    if (def.id === "clearChatSelection") {
+      lines.push(<Chord key="builtin" label="Esc" />);
+    }
+    for (const slot of shownSlots) {
+      if (slot === recordingSlot) {
+        lines.push(<div key={slot}>{renderRecorder(label)}</div>);
+        continue;
+      }
+      const value = resolveBinding(overrides, def.id, slot);
+      const parsed = parseBinding(value);
+      lines.push(
+        <div key={slot} className="flex items-center gap-1.5">
+          <Chord
+            label={parsed ? formatBindingLabel(parsed, mac) : ""}
+            note={
+              !isTauri && isBrowserReservedBinding(value, mac)
+                ? t("settings.keyboardShortcuts.browserReserved")
+                : undefined
+            }
+          />
+          <IconButton
+            icon={Edit03Icon}
+            label={`${t("settings.keyboardShortcuts.edit")}: ${label}`}
+            onClick={() => startRecording(def, slot)}
+          />
+        </div>,
+      );
+    }
+    if (freeSlot && !isRecording) {
+      const plus = (
+        <IconButton
+          key="add"
+          icon={PlusSignIcon}
+          label={`${t("settings.keyboardShortcuts.addShortcut")}: ${label}`}
+          onClick={() => addShortcut(def, freeSlot)}
+          className={
+            lines.length > 0
+              ? "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
+              : undefined
+          }
+        />
+      );
+      const last = lines.length - 1;
+      if (last >= 0) {
+        lines[last] = (
+          <div key="last" className="flex items-center gap-1.5">
+            {lines[last]}
+            {plus}
+          </div>
+        );
+      } else {
+        lines.push(plus);
+      }
+    }
+
     return (
       <div
         key={def.id}
         data-settings-label={label}
-        className="group/row flex flex-col gap-1 py-2.5"
+        className="group/row flex items-center gap-6 py-4"
       >
-        <div className="flex min-h-8 items-center gap-2.5">
-          <Switch
-            size="sm"
-            checked={enabled}
-            onCheckedChange={(on) => setEnabled(def.id, on)}
-            aria-label={label}
-          />
-          <Tooltip>
-            <TooltipTrigger asChild={true}>
-              <span className="min-w-0 flex-1 truncate text-ui-13p5 text-foreground">
-                {label}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="top" align="start">
-              {t(def.descriptionKey)}
-            </TooltipContent>
-          </Tooltip>
-          {Object.hasOwn(overrides, def.id) && !isRecording ? (
-            <Tooltip>
-              <TooltipTrigger asChild={true}>
-                <button
-                  type="button"
-                  aria-label={`${t("settings.keyboardShortcuts.reset")}: ${label}`}
-                  onClick={() => {
-                    setJustRecorded(null);
-                    resetAction(def.id);
-                  }}
-                  className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[color,background-color,opacity] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-hover/row:opacity-100"
-                >
-                  <HugeiconsIcon
-                    icon={UndoIcon}
-                    strokeWidth={1.75}
-                    className="size-3.5"
-                  />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t("settings.keyboardShortcuts.reset")}
-              </TooltipContent>
-            </Tooltip>
+        <div className="flex min-w-0 flex-1 basis-0 flex-col gap-1">
+          <span className="text-ui-14 font-medium text-foreground">
+            {label}
+          </span>
+          <span className="text-ui-13 leading-snug text-muted-foreground">
+            {description}
+          </span>
+          {note ? (
+            <span className="text-xs leading-snug text-muted-foreground">
+              {note}
+            </span>
           ) : null}
-          <div className="flex shrink-0 items-center gap-2">
-            {renderSlot(def, "primary", enabled)}
-            {hasAlternate ? renderSlot(def, "alternate", enabled) : null}
-          </div>
         </div>
-        {note ? (
-          <p className="text-xs leading-snug text-muted-foreground">{note}</p>
-        ) : null}
+        <div className="flex min-w-0 flex-1 basis-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+            {lines}
+          </div>
+          {Object.hasOwn(overrides, def.id) && !isRecording ? (
+            <IconButton
+              icon={UndoIcon}
+              label={`${t("settings.keyboardShortcuts.reset")}: ${label}`}
+              onClick={() => {
+                setJustRecorded(null);
+                resetAction(def.id);
+              }}
+              className="opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
+            />
+          ) : null}
+          {hasChord ? (
+            <IconButton
+              icon={TrashIcon}
+              label={`${t("settings.keyboardShortcuts.remove")}: ${label}`}
+              onClick={() => removeShortcut(def.id)}
+            />
+          ) : (
+            <span aria-hidden={true} className={cn(ICON_BUTTON, "invisible")} />
+          )}
+        </div>
       </div>
     );
   };
 
-  const visibleGroups = SHORTCUT_GROUPS.map((group) => ({
-    group,
-    defs: group.ids
-      .map((id) => SHORTCUT_DEF_BY_ID[id])
-      .filter(
-        // A web-only row on the desktop build would bind a chord whose handler
-        // returns, so it is left out rather than shown as a key that does nothing.
-        (def) =>
-          (!matches || matches.has(def.id)) && !(isTauri && def.webOnly),
-      ),
-  })).filter(({ defs }) => defs.length > 0);
+  return renderRow();
+});
+
+export function KeyboardShortcutsTab() {
+  const { rowProps, recording, recordingError, justRecorded, resetAll } =
+    useShortcutEditor();
+  const {
+    t, mac, overrides, sendShortcut, setSendShortcut, setJustRecorded, stopRecording,
+  } = rowProps;
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<ShortcutGroupId | "all">("all");
+
+  const [byKeystroke, setByKeystroke] = useState(false);
+  const [keystroke, setKeystroke] = useState<ShortcutBinding | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!byKeystroke || recording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.activeElement !== searchRef.current) return;
+
+      const binding = bindingFromEvent(event);
+      if (!binding) return;
+      const bare = !binding.mod && !binding.ctrl && !binding.alt;
+      // Tab still moves focus, or the keyboard would be trapped here.
+      if (binding.code === "Tab" && bare) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Escape steps back rather than closing the dialog.
+      if (binding.code === "Escape" && bare && !binding.shift) {
+        if (keystroke) setKeystroke(null);
+        else setByKeystroke(false);
+        return;
+      }
+      setKeystroke(binding);
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [byKeystroke, recording, keystroke]);
+
+  const toggleByKeystroke = () => {
+    setByKeystroke((on) => !on);
+    setQuery("");
+    setKeystroke(null);
+    searchRef.current?.focus();
+  };
+
+  const haystackFor = useMemo(
+    () => createHaystackCache<ShortcutDef>((def) => [
+      t(def.labelKey),
+      t(def.descriptionKey),
+    ]),
+    [t],
+  );
+  const matches = useMemo(() => {
+    if (byKeystroke) {
+      if (!keystroke) return null;
+      return new Set(
+        SHORTCUT_DEFS.filter((def) =>
+          SHORTCUT_SLOTS.some((slot) => {
+            const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
+            return parsed ? keystrokeMatchesBinding(keystroke, parsed) : false;
+          }),
+        ).map((def) => def.id),
+      );
+    }
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const terms = searchTerms(q);
+    return new Set(
+      SHORTCUT_DEFS.filter((def) => {
+        if (haystackHasTerms(haystackFor(def), terms)) return true;
+        return SHORTCUT_SLOTS.some((slot) => {
+          const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
+          return parsed ? bindingMatchesQuery(parsed, q, mac) : false;
+        });
+      }).map((def) => def.id),
+    );
+  }, [query, haystackFor, overrides, mac, byKeystroke, keystroke]);
+
+  const visibleGroups = SHORTCUT_GROUPS.filter(
+    (group) => category === "all" || group.id === category,
+  )
+    .map((group) => ({
+      group,
+      defs: group.ids
+        .map((id) => SHORTCUT_DEF_BY_ID[id])
+        .filter(
+          (def) =>
+            (!matches || matches.has(def.id)) && !(isTauri && def.webOnly),
+        ),
+    }))
+    .filter(({ defs }) => defs.length > 0);
+
+  const pristine =
+    Object.keys(overrides).length === 0 && sendShortcut === "enter";
+
+  const categories: { id: ShortcutGroupId | "all"; label: string }[] = [
+    { id: "all", label: t("settings.keyboardShortcuts.all") },
+    ...SHORTCUT_GROUPS.map((group) => ({
+      id: group.id,
+      label: t(group.labelKey),
+    })),
+  ];
 
   return (
-    <div className="settings-page px-4">
-      {/* -mx-4 undoes px-4 so the heading lines up with every other tab's. */}
-      <header className="-mx-4 flex flex-col gap-1">
-        <h1
-          data-settings-label={t("settings.keyboardShortcuts.title")}
-          className="text-xl font-semibold font-heading"
-        >
-          {t("settings.keyboardShortcuts.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.keyboardShortcuts.intro")}
-        </p>
+    <div className="settings-page">
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <h1
+            data-settings-label={t("settings.keyboardShortcuts.title")}
+            className="text-2xl font-semibold font-heading"
+          >
+            {t("settings.keyboardShortcuts.title")}
+          </h1>
+          <p className="text-ui-14 text-muted-foreground">
+            {t("settings.keyboardShortcuts.intro")}
+          </p>
+        </div>
+        <SettingsResetButton
+          pristine={pristine}
+          label={t("settings.keyboardShortcuts.resetAll")}
+          onReset={() => {
+            stopRecording();
+            setJustRecorded(null);
+            resetAll();
+            setSendShortcut("enter");
+          }}
+        />
       </header>
 
-      <div className="relative">
-        <HugeiconsIcon
-          icon={Search01Icon}
-          strokeWidth={2}
-          className="pointer-events-none absolute left-4 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          ref={searchRef}
-          // Read-only in chord mode; the capture listener fills it.
-          value={
-            byKeystroke
-              ? keystroke
-                ? formatBindingLabel(keystroke, mac)
-                : ""
-              : query
-          }
-          onChange={(e) => setQuery(e.target.value)}
-          readOnly={byKeystroke}
-          placeholder={t(
-            byKeystroke
-              ? "settings.keyboardShortcuts.keystrokePlaceholder"
-              : "settings.keyboardShortcuts.searchPlaceholder",
-          )}
-          className={cn(
-            "h-10 rounded-full pl-10 pr-12 text-ui-13p5",
-            byKeystroke && "font-medium tabular-nums",
-          )}
-          aria-label={t(
-            byKeystroke
-              ? "settings.keyboardShortcuts.keystrokePlaceholder"
-              : "settings.keyboardShortcuts.searchPlaceholder",
-          )}
-        />
-        <Tooltip>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              aria-pressed={byKeystroke}
-              aria-label={t(
+      <div className="flex flex-col gap-4">
+        <div className="relative">
+          <HugeiconsIcon
+            icon={Search01Icon}
+            strokeWidth={2}
+            className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            ref={searchRef}
+            value={
+              byKeystroke
+                ? keystroke
+                  ? formatBindingLabel(keystroke, mac)
+                  : ""
+                : query
+            }
+            onChange={(e) => setQuery(e.target.value)}
+            readOnly={byKeystroke}
+            placeholder={t(
+              byKeystroke
+                ? "settings.keyboardShortcuts.keystrokePlaceholder"
+                : "settings.keyboardShortcuts.searchPlaceholder",
+            )}
+            className={cn(
+              "h-11 rounded-full bg-muted/50 pl-11 pr-12 text-ui-14",
+              byKeystroke && "font-medium tabular-nums",
+            )}
+            aria-label={t(
+              byKeystroke
+                ? "settings.keyboardShortcuts.keystrokePlaceholder"
+                : "settings.keyboardShortcuts.searchPlaceholder",
+            )}
+          />
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-pressed={byKeystroke}
+                aria-label={t(
+                  byKeystroke
+                    ? "settings.keyboardShortcuts.searchByName"
+                    : "settings.keyboardShortcuts.searchByKeystrokes",
+                )}
+                onClick={toggleByKeystroke}
+                className={cn(
+                  "absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  byKeystroke && "bg-muted text-foreground",
+                )}
+              >
+                <HugeiconsIcon
+                  icon={EnergyRectangleIcon}
+                  strokeWidth={1.75}
+                  className="size-4"
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t(
                 byKeystroke
                   ? "settings.keyboardShortcuts.searchByName"
                   : "settings.keyboardShortcuts.searchByKeystrokes",
               )}
-              onClick={toggleByKeystroke}
-              className={cn(
-                "absolute right-2 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                byKeystroke && "bg-muted text-foreground",
-              )}
-            >
-              <HugeiconsIcon
-                icon={EnergyRectangleIcon}
-                strokeWidth={1.75}
-                className="size-3.5"
-              />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {t(
-              byKeystroke
-                ? "settings.keyboardShortcuts.searchByName"
-                : "settings.keyboardShortcuts.searchByKeystrokes",
-            )}
-          </TooltipContent>
-        </Tooltip>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {categories.map(({ id, label }) => {
+            const selected = category === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                data-shortcut-category={id}
+                aria-pressed={selected}
+                onClick={() => setCategory(id)}
+                className={cn(
+                  "inline-flex h-[calc(34px*var(--ui-space-scale,1))] items-center rounded-full border px-4 text-ui-13p5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  selected
+                    ? "border-transparent bg-foreground text-background"
+                    : "border-border text-foreground hover:bg-accent",
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {visibleGroups.length === 0 ? (
@@ -533,39 +783,30 @@ export function KeyboardShortcutsTab() {
         </p>
       ) : null}
 
-      {visibleGroups.map(({ group, defs }) => {
-        return (
-          <section
-            key={group.id}
-            data-settings-label={t(group.labelKey)}
-            className="flex flex-col"
-          >
-            <h2 className="settings-heading mb-1 text-ui-13 font-medium">
-              {t(group.labelKey)}
-            </h2>
-            <div className="divide-y divide-border/60">
-              {defs.map(renderRow)}
-            </div>
-          </section>
-        );
-      })}
-
-      {/* Same footer as Appearance: Reset sits after the list, not floating over it. */}
-      <div className="mt-auto flex justify-end border-t border-border/60 pt-4">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={Object.keys(overrides).length === 0}
-          onClick={() => {
-            stopRecording();
-            setJustRecorded(null);
-            resetAll();
-          }}
+      {visibleGroups.map(({ group, defs }) => (
+        <section
+          key={group.id}
+          data-settings-label={t(group.labelKey)}
+          className="flex flex-col"
         >
-          {t("settings.keyboardShortcuts.resetAll")}
-        </Button>
-      </div>
+          <h2 className="border-b border-border/60 pb-4 text-ui-17 font-medium text-foreground">
+            {t(group.labelKey)}
+          </h2>
+          <div className="divide-y divide-border/60">
+            {defs.map((def) => (
+              <ShortcutRow
+                key={def.id}
+                {...rowProps}
+                def={def}
+                recording={recording?.id === def.id ? recording : null}
+                recordingError={recording?.id === def.id ? recordingError : null}
+                justRecorded={justRecorded?.id === def.id ? justRecorded : null}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+
     </div>
   );
 }

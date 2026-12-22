@@ -279,6 +279,62 @@ def share_mapped_weights(
     return moved, moved_bytes
 
 
+class SharedCopySources:
+    """Read-only shared views for one copy's source, never kept on a module; never raises (None = private source).
+    ``/proc/self/maps`` is reread per view: a cached map resolves reused window addresses to stale offsets. pagemap
+    is opened per view, so an interrupted build holds no descriptor."""
+
+    def __init__(self) -> None:
+        self._ready: Optional[bool] = None
+        self._pagemap = False
+        self._dirty: Optional[list] = None
+        self._cache: dict = {}
+        self.views = 0
+        self.bytes = 0
+
+    def _open(self) -> bool:
+        if self._ready is None:
+            self._ready = False
+            try:
+                if shared_mapping_wanted():
+                    try:
+                        os.close(os.open("/proc/self/pagemap", os.O_RDONLY))
+                        self._pagemap = True
+                    except OSError:
+                        self._dirty = _dirty_ranges()
+                    self._ready = self._pagemap or self._dirty is not None
+            except Exception:  # noqa: BLE001
+                self._ready = False
+        return bool(self._ready)
+
+    def view(self, tensor: Any) -> Optional[Any]:
+        if not self._open():
+            return None
+        fd: Optional[int] = None
+        try:
+            maps = _private_file_maps()
+            if not maps:
+                return None
+            if self._pagemap:
+                fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+            got = _shared_view(_plain(tensor), maps, fd, self._cache, self._dirty)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if got is not None:
+            self.views += 1
+            self.bytes += got.numel() * got.element_size()
+        return got
+
+    def close(self) -> None:
+        self._cache.clear()
+        self._ready = None
+        self._pagemap = False
+        self._dirty = None
+
+
 def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, int]:
     components = getattr(pipe, "components", None)
     if not isinstance(components, dict) or not shared_mapping_wanted():
@@ -290,4 +346,8 @@ def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, i
     state = getattr(pipe, _MERGED_ATTR, None)
     layers = state.get("layers") if isinstance(state, dict) else None
     skip = [getattr(e, "module", None) for e in layers or ()]
-    return share_mapped_weights(components.values(), logger, skip = skip)
+    modules = list(components.values())
+    upsampler = getattr(pipe, "_unsloth_ltx25_upsampler", None)
+    if upsampler is not None and all(upsampler is not m for m in modules):
+        modules.append(upsampler)
+    return share_mapped_weights(modules, logger, skip = skip)

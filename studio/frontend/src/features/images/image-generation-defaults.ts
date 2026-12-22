@@ -73,6 +73,9 @@ const MODEL_DEFAULTS: Array<{
   { match: "hidream-i1-dev", steps: 28, guidance: 0 },
   { match: "hidream-i1-fast", steps: 16, guidance: 0 },
   { match: "hidream", steps: 50, guidance: 5 },
+  // Must precede the generic "ideogram" key.
+  { match: "ideogram-4.6", steps: 12, guidance: 1 },
+  { match: "ideogram4.6", steps: 12, guidance: 1 },
   { match: "ideogram", steps: 20, guidance: 7 },
   { match: "minimax-h3-image", steps: 6, guidance: 1 },
   { match: "minimax_h3_image", steps: 6, guidance: 1 },

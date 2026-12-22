@@ -394,6 +394,24 @@ def _stage_class(adjacent, train, schedule_cls):
 
 
 @functools.lru_cache(maxsize = None)
+def _static_metadata_stage_class(base):
+    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
+    if not hasattr(base, "_post_metadata_inference_cleanup"):
+        return base
+    try:
+        from torch.distributed.pipelining._utils import InferenceMode
+    except ImportError:
+        return base
+
+    class _StaticMetadataStage(base):
+        def _post_metadata_inference_cleanup(self):
+            if getattr(self, "_inference_mode", None) is not InferenceMode.STATIC:
+                return super()._post_metadata_inference_cleanup()
+
+    return _StaticMetadataStage
+
+
+@functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
     """A PipelineStage for two adjacent stages on one rank (V schedules, loop schedules at pp 1).
     torch < 2.12 (no PipelineStage._is_same_rank) warms up with a send / recv to the neighbour stages' rank even
@@ -1488,6 +1506,19 @@ def _refuse_unsupported(
             "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
             "last stage would each update their own copy). Freeze them, or untie them before splitting."
         )
+    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match params by id.
+    embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
+    if (
+        not at_load
+        and embed_trainables
+        and any(id(p) in embed_trainables for p in parts.lm_head.parameters())
+    ):
+        raise ValueError(
+            "Unsloth: pipeline parallelism cannot train token rows shared by tied input / output embeddings "
+            "(trainable_token_indices on a model with tie_word_embeddings): the first and last stage would each "
+            "update their own copy, and the saved adapter keeps only one. Drop trainable_token_indices (LoRA "
+            "alone trains fine), or train these rows without UNSLOTH_PP_SIZE (one GPU, DDP or UNSLOTH_FSDP2=1)."
+        )
     _check_loss_normalization(inner)
     return moe
 
@@ -1844,6 +1875,11 @@ class _PPLayerTableSlice(nn.Module):
         if scale is not None:
             self.register_buffer("embed_scale", scale.detach().clone(), persistent = False)
         self.padding_idx = getattr(source, "padding_idx", None)
+        self.register_buffer(
+            "_pp_owned",
+            torch.tensor(owned, dtype = torch.long, device = weight.device),
+            persistent = False,
+        )
         self.__dict__["_pp_layers"] = (tuple(owned), layers, width)
         self.__dict__["_pp_out_dtype"] = _embedding_output_dtype(source)
 
@@ -1857,8 +1893,11 @@ class _PPLayerTableSlice(nn.Module):
         if scale is not None:
             rows = rows * scale.to(dtype)
         out = rows.new_zeros((*input_ids.shape, layers, width))
-        index = torch.tensor(owned, dtype = torch.long, device = rows.device)
-        return out.index_copy(-2, index, rows.view(*input_ids.shape, len(owned), width))
+        index = self._pp_owned
+        if index.device != rows.device:
+            index = index.to(rows.device)
+        # In place: the table is frozen and `out` is fresh, so an out-of-place copy only adds a second slab.
+        return out.index_copy_(-2, index, rows.view(*input_ids.shape, len(owned), width))
 
     def extra_repr(self):
         owned, layers, width = self._pp_layers
@@ -1897,15 +1936,19 @@ def _ple_project(
     else:
         received = ctx.ple_input
         received = received.view(*received.shape[:2], layers - ctx.start, width)
-        head = received.new_zeros((*received.shape[:2], ctx.start, width))
-        projection = torch.cat([head, received], dim = 2)
+        projection = torch.nn.functional.pad(received, (0, 0, ctx.start, 0))
     if not ctx.is_last:
         ctx.ple_output = projection[:, :, ctx.end :]
     if per_layer_inputs is None:
         return projection
     # As the model's own project_per_layer_inputs: no cast, so float16 projections meet forced float32 per-layer
     # inputs in float32 (a float16 sum rounds every layer's input and moved Gemma-4 T4 step-1 gradients 2x).
-    return (projection + per_layer_inputs) * decoder.per_layer_input_scale
+    mixed = projection + per_layer_inputs
+    scale = decoder.per_layer_input_scale
+    if type(scale) in (int, float) and mixed.is_floating_point():
+        # A plain number scales the fresh sum in place (one slab less); `projection` itself is still sent unscaled.
+        return mixed.mul_(scale)
+    return mixed * scale
 
 
 def _install_per_layer_inputs(pp_stage, parts, owned, kept):
@@ -2641,6 +2684,28 @@ def _refuse_generate(*args, **kwargs):
     )
 
 
+def _refuse_peft_unload(level, name):
+    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
+
+    def refused(*args, **kwargs):
+        from . import tp_replica
+        if tp_replica._ACTIVE:
+            if hasattr(type(level), name):
+                return getattr(type(level), name)(level, *args, **kwargs)
+            # getattr(level, name) would find this override again: resolve via the class __getattr__.
+            return type(level).__getattr__(level, name)(*args, **kwargs)
+        raise RuntimeError(
+            f"Unsloth: `{name}()` is not supported on a pipeline parallel model: each rank holds only its own "
+            "stage's trained LoRA weights, so the other stages would keep untrained adapters (or be missing). "
+            "Save a merged model with `model.save_pretrained_merged(...)` (or push_to_hub_merged), called on "
+            "every rank, which gathers every stage first, then load it on one GPU; or generate with "
+            "`model.generate(...)` on the pipeline parallel model directly."
+        )
+
+    refused._unsloth_pp_refuses_unload = True
+    return refused
+
+
 def _batch_kwargs(kwargs, bsz, device, what):
     """Size-1 batch dims (broadcast position_ids) are expanded so they split per micro-batch."""
     out = {}
@@ -2917,6 +2982,8 @@ class PipelineParallel:
             from torch.distributed.pipelining import ScheduleGPipe
             cls = ScheduleGPipe
         stage_cls = _stage_class(adjacent, train, cls)
+        if self.dp_mesh is not None:
+            stage_cls = _static_metadata_stage_class(stage_cls)
         for index, module in zip(self.local_stages, self.stage_modules):
             if index == 0:
                 example_in = torch.empty((mb, seq), dtype = torch.long, device = "meta")
@@ -3603,15 +3670,18 @@ class PipelineParallel:
         import torch.distributed as dist
 
         from . import frozen_table_provenance as provenance
+        from .lora_init import fast_pissa_adapters, write_fast_pissa_markers
 
         provenance.install()
         cast_lora = kwargs.pop("_unsloth_cast_lora", False)
-        # Each stage holds its own frozen tables: the file next to the adapter lists every stage's.
+        # The writer may own neither the frozen tables nor any layer initialized with PiSSA.
         tables = provenance.table_provenance(self.model)
+        fast = fast_pissa_adapters(self.model)
         if self.num_stages > 1:
             parts = [None] * self.num_stages
-            dist.all_gather_object(parts, tables, group = self.group)
-            tables = provenance.merge_provenance(parts)
+            dist.all_gather_object(parts, (tables, fast), group = self.group)
+            tables = provenance.merge_provenance([part[0] for part in parts])
+            fast = set().union(*(part[1] for part in parts))
         merged = self.adapter_state_dict(**kwargs)
 
         def write():
@@ -3645,6 +3715,10 @@ class PipelineParallel:
                 finally:
                     peft_model.get_peft_model_state_dict = selection
                 if kwargs.get("is_main_process", True):
+                    # The class call above bypasses record_fast_pissa's instance save wrapper.
+                    selected = kwargs.get("selected_adapters")
+                    written = merged if selected is None else selected
+                    write_fast_pissa_markers(save_directory, fast.intersection(written))
                     # Every stage's tables, next to each adapter PEFT wrote ("default" here, others in <name>/),
                     # replacing the writer stage's own record that PEFT's save wrote there.
                     provenance.write_adapter_provenance(
@@ -4015,6 +4089,9 @@ def apply_pipeline_parallel(
                 level.__dict__["generate"] = replica_generate(level, level.__dict__.get("generate"))
             else:
                 level.__dict__["generate"] = _refuse_generate
+        for name in ("merge_and_unload", "unload"):
+            if callable(getattr(level, name, None)):
+                level.__dict__[name] = _refuse_peft_unload(level, name)
     del inner
     if kept is not None:
         from .pp_env import offload_kept

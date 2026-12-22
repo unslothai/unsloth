@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Studio launch plan guard
+
+on:
+  pull_request:
+    paths:
+      - 'studio/backend/core/inference/**'
+      - 'studio/backend/routes/inference.py'
+      - 'studio/backend/models/inference.py'
+      - 'studio/backend/utils/**'
+      - 'studio/backend/tests/_launch_plan_harness.py'
+      - 'studio/backend/tests/test_launch_plan_guard.py'
+      - 'studio/backend/tests/fixtures/launch_plan/**'
+      - '.github/workflows/studio-launch-plan-guard.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'studio/backend/core/inference/**'
+      - 'studio/backend/routes/inference.py'
+      - 'studio/backend/models/inference.py'
+      - 'studio/backend/utils/**'
+      - 'studio/backend/tests/_launch_plan_harness.py'
+      - 'studio/backend/tests/test_launch_plan_guard.py'
+      - 'studio/backend/tests/fixtures/launch_plan/**'
+      - '.github/workflows/studio-launch-plan-guard.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # PRs run latest-only; on main a running run is never killed (see studio-backend-ci.yml).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  launch-plan:
+    name: launch plan matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Studio backend dependencies (CPU only)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r studio/backend/requirements/studio.txt
+          python -m pip install psutil pyyaml jinja2 requests 'numpy<3' 'pytest<9.2' pytest-timeout
+          # Same CPU torch range as Backend CI.
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.11'
+
+      - name: Launch plan guard
+        working-directory: studio/backend
+        run: python -m pytest tests/test_launch_plan_guard.py -v --tb=short -p no:cacheprovider

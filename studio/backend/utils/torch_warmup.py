@@ -179,7 +179,16 @@ def _run_stage(name: str, fn) -> None:
 
 def _warm_hardware(epoch: Optional[int] = None) -> None:
     from utils.hardware import ensure_hardware_detected
-    ensure_hardware_detected(epoch)
+
+    # Retired passes return None without importing torch; only CUDA/ROCm hosts can seed.
+    if ensure_hardware_detected(epoch) != "cuda":
+        return
+    # MIOpen reads MIOPEN_USER_DB_PATH only on the process's first conv.
+    try:
+        from core.inference.diffusion_rocm_miopen_db import seed_process as _seed_miopen_db
+        _seed_miopen_db(logger = logger)
+    except Exception as exc:  # noqa: BLE001 -- MIOpen keeps its own db on failure
+        logger.debug("rocm miopen db startup seed skipped: %r", exc)
 
 
 def _warm_transformers() -> None:

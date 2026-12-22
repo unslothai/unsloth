@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import types as _types
 from pathlib import Path
@@ -1066,10 +1067,15 @@ class TestPerDeviceSplitReserve:
         assert "+_cc_bytes(effective_ctx,n_gpus)//n_gpus," in compact
         # The cap runs only on gate failure, and the pooled price is redone after it
         # (the walk's body is a helper since #14492, so a rejected subset returns None).
+        # Keyword arguments after the three positionals (drops= since #24564) do not change the wiring.
         assert (
-            compact.count(
-                "capped=self._cap_ctx_to_per_device_reserve("
-                "capped,_usable_mib,_reserve_at)ifcapped<=0:returnNone"
+            len(
+                re.findall(
+                    r"capped=self\._cap_ctx_to_per_device_reserve\("
+                    r"capped,_usable_mib,_reserve_at(?:,[a-z_]+=[^()]*(?:\([^()]*\))?)*,?\)"
+                    r"ifcapped<=0:returnNone",
+                    compact,
+                )
             )
             == 1
         )

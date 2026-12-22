@@ -12,6 +12,7 @@ import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -37,6 +38,7 @@ export type BrowserEntry =
       /** the tab's openKey while this entry shows, so Back restores it. */
       openKey?: string;
       chatPage?: boolean;
+      diff?: string;
     };
 
 export type InternalPage = "history" | "downloads" | "bookmarks" | "editor";
@@ -52,7 +54,7 @@ export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[])
 
 export type AttachToChat = (file: File) => Promise<boolean>;
 
-export type FileViewMode = "preview" | "source";
+export type FileViewMode = "preview" | "source" | "changes";
 
 export type FileViewState = {
   mode: FileViewMode;
@@ -119,6 +121,7 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
+  diff?: string;
 };
 
 // Blobs live outside the store; documents can be 50 MB.
@@ -747,7 +750,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -761,6 +764,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         plainText,
         ...(openKey ? { openKey } : {}),
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
+        ...(diff ? { diff } : {}),
       };
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
@@ -772,8 +776,22 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const next = previous.then(async () => {
           const tab = get().tabs.find((candidate) => candidate.id === existing.id);
           const shown = tab && currentEntry(tab);
-          if (!tab || shown?.kind !== "file" || (await sameBytes(files.get(shown.fileId), blob))) {
+          if (!tab || shown?.kind !== "file") {
             files.delete(fileId);
+            return;
+          }
+          if (await sameBytes(files.get(shown.fileId), blob)) {
+            files.delete(fileId);
+            // Same bytes can still bring a diff the open tab lacks.
+            if (entry.diff && shown.diff !== entry.diff) {
+              const withDiff = { ...shown, diff: entry.diff };
+              set({
+                tabs: patchTab(get().tabs, tab.id, (current) => ({
+                  ...current,
+                  history: current.history.map((item) => (item === shown ? withDiff : item)),
+                })),
+              });
+            }
             return;
           }
           const tabs = patchTab(get().tabs, tab.id, (current) => ({
@@ -801,6 +819,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const shown = tab && currentEntry(tab);
       if (shown?.kind !== "file") return;
+      const previous = files.get(shown.fileId);
+      const origin = previous && sandboxHtmlOrigins.get(previous);
+      if (origin) sandboxHtmlOrigins.set(blob, origin);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.

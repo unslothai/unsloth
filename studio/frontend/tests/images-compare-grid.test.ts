@@ -436,7 +436,9 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(page, /^import ComparePanel from "\.\/compare\/compare-panel";$/m);
   // The panel and the rest of compare/ are reached only through the Images page, never from the startup graph.
   const root = readSrc("app/routes/__root.tsx");
-  assert.match(root, /lazy\(\(\) =>\s*import\("@\/features\/images"\)/);
+  assert.match(root, /lazy\(\(\) =>\s*loadImagesPage\(\)/);
+  const loaders = readSrc("app/media-page-loaders.ts");
+  assert.match(loaders, /once\(\(\) => import\("@\/features\/images"\)\)/);
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
   assert.match(page, /generateDiffusionImage\(requestFor\(i\), { id: sequenceId, more: i < runTotal - 1 }\)/);

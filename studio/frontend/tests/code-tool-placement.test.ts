@@ -228,6 +228,8 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
   const off = {
     toolsEnabled: false,
     codeToolsEnabled: false,
+    mcpEnabledForChat: false,
+    enabledMcpServers: 0,
     deepResearchEnabled: false,
     external: true,
     supportsStudioTools: true,
@@ -251,6 +253,11 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
     false,
   );
   assert.equal(selectedToolsRunInStudio(off), false);
+  assert.equal(selectedToolsRunInStudio({ ...off, mcpEnabledForChat: true }), false);
+  const mcpOnly = { ...off, mcpEnabledForChat: true, enabledMcpServers: 1 };
+  assert.equal(selectedToolsRunInStudio(mcpOnly), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, external: false, supportsStudioTools: false }), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
 });
 
 test("both the single and the compare composer show the tool-calls-paused notice", () => {
@@ -261,6 +268,11 @@ test("both the single and the compare composer show the tool-calls-paused notice
   );
   assert.match(
     readSrc("features/chat/tool-calls-paused-notice.tsx"),
-    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
+  assert.match(readSrc("features/chat/tool-calls-paused-notice.tsx"), /useEnabledMcpServersStore\(\(s\) => s\.count\)/);
+  assert.match(
+    readSrc("features/chat/mcp-composer-button.tsx"),
+    /if \(serversLoaded\) useEnabledMcpServersStore\.setState\(\{ count: enabledCount \}\)/,
   );
 });

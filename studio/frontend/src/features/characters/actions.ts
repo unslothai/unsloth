@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
@@ -28,6 +31,10 @@ export async function startCharacterChat(
   // Not swallowed: unloaded personas would address the stored greetings to the account instead.
   if (store.personasStatus !== "ready") await store.refreshPersonas();
   const persona = resolvePersona(null, useCharactersStore.getState().personas);
+  const missing = [...new Set(characterIds)].filter((id) => !useCharactersStore.getState().characters[id]);
+  for (const full of await Promise.all(missing.map((id) => charactersApi.getCharacter(id).catch(() => null)))) {
+    if (full) useCharactersStore.getState().upsert(full);
+  }
   // Resolved here, where the user's clock and locale are, and stored once so history never rerolls.
   const { characters } = useCharactersStore.getState();
   const cast = [...new Set(characterIds)].map((id) => characters[id]).filter((c): c is Character => Boolean(c));
@@ -49,8 +56,12 @@ export async function startCharacterChat(
       ),
     ]),
   );
+  // The selected model's levels: the server only knows what it has loaded, not a connection.
+  const runtime = useChatRuntimeStore.getState();
+  const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
   const created = await charactersApi.createCharacterChat({
     characterIds,
+    reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
     personaId: persona.id,
     userName: persona.name,
     projectId: options.projectId ?? null,
@@ -200,8 +211,12 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from.
-      description: applyNameMacros(character.description, "{{user}}", "{{char}}"),
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card (any-case <BOT>/<CHAR>/<USER> too).
+      description: applyNameMacros(
+        character.description.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
+        "{{user}}",
+        "{{char}}",
+      ),
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();
@@ -234,6 +249,30 @@ export async function deleteCharacter(character: Character, t: T): Promise<boole
     toast.error(t("characters.deleteFailed"), { description: errorMessage(error) });
     return false;
   }
+}
+
+export async function deleteCharacters(characters: readonly Character[], t: T): Promise<string[]> {
+  const deleted: string[] = [];
+  let failure: unknown = null;
+  for (const character of characters) {
+    try {
+      await charactersApi.deleteCharacter(character.id);
+      useCharactersStore.getState().remove(character.id);
+      deleted.push(character.id);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (deleted.length > 0) {
+    toast.success(
+      deleted.length === 1
+        ? t("characters.deleted", { name: characters.find((c) => c.id === deleted[0])?.name ?? "" })
+        : t("characters.deletedMany", { count: deleted.length }),
+    );
+    notifyChatHistoryUpdated();
+  }
+  if (failure) toast.error(t("characters.deleteFailed"), { description: errorMessage(failure) });
+  return deleted;
 }
 
 export async function toggleFavorite(character: Character): Promise<void> {

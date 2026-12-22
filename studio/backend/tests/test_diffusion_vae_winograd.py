@@ -1351,3 +1351,79 @@ def test_a_conv_bound_without_a_load_keeps_live_routing(monkeypatch, wino):
     assert wino.maybe_conv(conv, _X()) is None
     wino._WARM.add((0, "bfloat16"))
     assert wino.maybe_conv(conv, _X()) == "wino-out"
+
+
+def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch, wino):
+    """The real ``_apply`` reads the norms' device tensors (``act_bound``): a render that starts capturing as the
+    timed race ends must not see that read, nor the cache release, inside its open capture window."""
+    import threading
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    entered, release = threading.Event(), threading.Event()
+    ops, threads = [], []
+
+    def capture():
+        try:
+            with cg._capturing(0):
+                entered.set()
+                release.wait(5.0)
+        except cg.CaptureRefused:
+            pass
+
+    def race(*a, **k):
+        t = threading.Thread(target = capture, daemon = True)
+        t.start()
+        threads.append(t)
+        return {"winograd": True, "ms": {}}
+
+    _idle_job_env(monkeypatch, wino, race)
+    wino._WARM.add((0, "bfloat16"))
+    real_bound = wino.act_bound
+    monkeypatch.setattr(
+        wino, "act_bound", lambda n: ops.append(("act_bound", cg._CAPTURE_DEPTH)) or real_bound(n)
+    )
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: ops.append(("empty", cg._CAPTURE_DEPTH)))
+
+    def put(c, k, v):
+        entered.wait(2.0)  # the store write is host-only: a capture may enter by now
+        return True
+
+    monkeypatch.setattr(
+        wino, "_store", lambda: types.SimpleNamespace(get = lambda c, k: None, put = put)
+    )
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    skey = wino._skey(torch.bfloat16, 8, 4, 16, 16, 8)
+    conv, norm = _conv_norm()
+    plan = {skey: [(8, 4, 16, 16, 8), [(conv, norm)], 256]}
+    job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
+    try:
+        wino.run_idle_job(job)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5.0)
+    assert entered.is_set() and ("act_bound", 0) in ops
+    assert [o for o in ops if o[1]] == []  # no device read or release inside the capture window
+    assert (
+        getattr(conv, wino._ATTR)[3] is not None
+    )  # the verdict was bound with its activation bound
+
+
+def test_idle_cache_release_syncs_the_other_cards_and_skips_a_capture(monkeypatch, wino):
+    """The idle job's empty_cache goes through the peer-synced release, and never runs while a capture records."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    events = []
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda i = None: 1 << 20)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda i = None: events.append(("sync", i)))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty"))
+    wino._empty_cache_outside_capture()
+    assert events == [("sync", 1), "empty"]
+    events.clear()
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 1)
+    wino._empty_cache_outside_capture()
+    assert events == []

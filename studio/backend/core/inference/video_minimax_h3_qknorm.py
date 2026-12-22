@@ -6,7 +6,6 @@
 ``fused`` reproduces torch's ``_fused_rms_norm`` row-kernel reduction order; ``rope`` keeps ``F.rms_norm`` and
 fuses only the rotation. ``UNSLOTH_H3_QK_ROPE_MODE=fused|rope`` forces one. Unchecked shapes / alignments and a
 first call during CUDA graph capture take the stock math.
-
 Rotation rounding: ``eager`` is diffusers' chain (each product and the sum rounded to the activation dtype);
 ``once`` is the MiniMax-H3 reference kernel's (the normed values and the rotation table in the activation dtype,
 the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
@@ -26,7 +25,13 @@ from typing import Any, Optional
 from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
-from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
+from .diffusion_probe_cache import (
+    TRITON_KERNEL_ENVS,
+    CardStore,
+    RaceRecheck,
+    race_clear,
+    race_recheck_enabled,
+)
 
 QK_ROPE_ENV = "UNSLOTH_H3_QK_ROPE"
 QK_ROPE_MODE_ENV = "UNSLOTH_H3_QK_ROPE_MODE"
@@ -42,6 +47,7 @@ _OP_ONCE = "unsloth_h3::qk_norm_rope_once"
 
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
+_RECHECK = RaceRecheck()
 _BATCH_VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
 # Bump when the check changes in a way the source digest does not see.
@@ -753,9 +759,59 @@ def _persisted_check(
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim, rot, rounding)
-        if _CHECK_ERRORS[0] == errors and isinstance(found, dict) and _race_settled(found):
-            _STORE.put(index, slot, found)
+        if _CHECK_ERRORS[0] == errors and isinstance(found, dict):
+            if _lost_exact(found) and race_recheck_enabled():
+                return {**found, "order": _optimistic_order(found), "recheck": True}
+            if _race_settled(found):
+                _STORE.put(index, slot, found)
     return found
+
+
+def _lost_exact(found: Any) -> bool:
+    if not isinstance(found, dict):
+        return False
+    return _optimistic_order(found) != list(found.get("order") or [])
+
+
+def _optimistic_order(found: dict) -> list:
+    ms = found.get("ms")
+    if not isinstance(ms, dict):
+        return []
+    return _pick_order({m: bool(found.get(m)) for m in MODES}, {**ms, "stock": float("inf")})
+
+
+def _recheck(key: tuple, x: Any, found: dict) -> dict:
+    import torch
+    if not _RECHECK.due(key):
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return found
+        with _LOCK:
+            found = _VERDICTS.get(key, found)
+            if not (found.get("recheck") and _RECHECK.due(key)):
+                return found
+            index, dtype, dim, rot, rounding = key
+            errors = _CHECK_ERRORS[0]
+            try:
+                again = _check(x.device, dtype, dim, rot, rounding)
+            except torch.OutOfMemoryError:
+                # an optional re-probe must not fail the render: keep the first race's order, never stored
+                _RECHECK.clear(key)
+                again = {k: v for k, v in found.items() if k != "recheck"}
+                again["order"] = _pick_order(again, again["ms"])
+                _VERDICTS[key] = again
+                return again
+            if _CHECK_ERRORS[0] != errors:
+                _RECHECK.clear(key)
+            elif _lost_exact(again) and _RECHECK.lost_again(key):
+                again = {**again, "order": _optimistic_order(again), "recheck": True}
+            else:
+                _RECHECK.clear(key)
+                if _race_settled(again):
+                    _STORE.put(index, f"{dtype}|{int(dim)}|{int(rot)}|{rounding}", again)
+            _VERDICTS[key] = again
+            return again
 
 
 def verdict(
@@ -763,14 +819,15 @@ def verdict(
     rot: int,
     rounding: str = ROUNDING_EAGER,
 ) -> Optional[dict]:
-    """``_check`` cached per (device, dtype, head dim, rotary dim, rounding); None while capturing a CUDA graph before
-    it ran."""
+    """``_check`` cached per (device, dtype, head dim, rotary dim, rounding); None while capturing a CUDA graph before it ran."""
     import torch
 
     index = x.device.index if x.device.index is not None else torch.cuda.current_device()
     key = (index, x.dtype, int(x.shape[-1]), int(rot), rounding)
     found = _VERDICTS.get(key)
     if found is not None:
+        if _RECHECK and found.get("recheck"):
+            return _recheck(key, x, found)
         return found
     # capture query reads the current device: ask on the operand's card
     with torch.cuda.device(x.device):
@@ -779,9 +836,13 @@ def verdict(
     with _LOCK:
         if key not in _VERDICTS:
             with torch.cuda.device(x.device):
-                _VERDICTS[key] = _persisted_check(
+                found = _persisted_check(
                     index, x.device, x.dtype, int(x.shape[-1]), int(rot), rounding
                 )
+            if found.get("recheck") and not _RECHECK.arm(key):
+                found = {k: v for k, v in found.items() if k != "recheck"}
+                found["order"] = _pick_order(found, found["ms"])
+            _VERDICTS[key] = found
     return _VERDICTS[key]
 
 

@@ -461,7 +461,11 @@ def test_rollout_park_and_int8_decode_compose(monkeypatch, decode):
     from unsloth.kernels import int8_decode
     from unsloth.models import float8_training
 
+    from unsloth.kernels import utils as kernel_utils
+
     monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", decode)
+    # The dispatch reads the flag at import; retention follows it.
+    monkeypatch.setattr(kernel_utils, "_INT8_DECODE", decode == "1")
     monkeypatch.delenv("UNSLOTH_FP8_LORA_ROLLOUT_PARK", raising = False)
     decoding = decode == "1" and int8_decode.device_supported(torch.device("cuda"))
     owner = torch.nn.Module()

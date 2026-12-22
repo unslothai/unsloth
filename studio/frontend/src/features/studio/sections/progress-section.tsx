@@ -32,6 +32,8 @@ import {
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
+import { formatTemperature } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { useGpuUtilization } from "@/hooks";
 import type { RunParallelInfo } from "@/features/training/types/parallel";
 import type { GpuUtilization } from "@/hooks/use-gpu-utilization";
@@ -501,6 +503,7 @@ function LiveGpuPanel({
   parallel: RunParallelInfo | null;
 }): ReactElement {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   // null: follow the run's first GPU until the user picks one.
   const [selectedGpu, setSelectedGpu] = useState<number | null>(null);
   const gpuData = useGpuUtilization(isTrainingRunning);
@@ -567,7 +570,9 @@ function LiveGpuPanel({
           label={t("studio.progress.temperature")}
           icon={<HugeiconsIcon icon={TemperatureIcon} className="size-3.5" />}
           value={
-            currentGpu.temperature_c != null ? `${currentGpu.temperature_c}°C` : "--"
+            currentGpu.temperature_c != null
+              ? formatTemperature(currentGpu.temperature_c, temperatureUnit)
+              : "--"
           }
           pct={currentGpu.temperature_c ?? 0}
           max={100}

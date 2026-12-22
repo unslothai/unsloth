@@ -475,9 +475,11 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       name={entry.name}
       contentType={entry.contentType}
       plainText={entry.plainText}
+      chatPage={entry.chatPage}
       scale={tab.zoom}
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
+      diff={entry.diff}
     />
   );
 }

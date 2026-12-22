@@ -110,7 +110,7 @@ def test_an_apu_unreadable_card_other_families_and_the_kill_switch_keep_the_flat
     rocm, monkeypatch
 ):
     klein = types.SimpleNamespace(name = "flux.3-klein")
-    assert d._calibrated_activation(types.SimpleNamespace(name = "z-image"), _rocm_target()) is None
+    assert d._calibrated_activation(types.SimpleNamespace(name = "flux.1"), _rocm_target()) is None
     for unified in (True, None):
         monkeypatch.setattr(lsp, "_rocm_card_unified", lambda ordinal, u = unified: u)
         assert d._calibrated_activation(klein, _rocm_target()) is None

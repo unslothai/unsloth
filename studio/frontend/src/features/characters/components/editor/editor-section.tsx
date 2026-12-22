@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { rememberedSectionOpen, rememberSectionOpen, type SectionScope } from "../../section-memory";
 import { cn } from "@/lib/utils";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -43,21 +44,27 @@ export function EditorSection({
   icon,
   badge,
   defaultOpen = false,
+  memory,
   children,
 }: {
   title: string;
   icon: IconSvgElement;
   badge?: string;
   defaultOpen?: boolean;
+  memory?: { scope: SectionScope; id: string };
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(() => (memory && rememberedSectionOpen(memory.scope, memory.id)) ?? defaultOpen);
   return (
     <section className="rounded-[24px] bg-muted/45 dark:bg-card">
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (memory) rememberSectionOpen(memory.scope, memory.id, next);
+        }}
         className="flex w-full cursor-pointer items-center gap-3 px-5 py-4 text-left"
       >
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon shrink-0 text-muted-foreground" />
@@ -66,7 +73,7 @@ export function EditorSection({
         <HugeiconsIcon
           icon={ChevronDownStandardIcon}
           strokeWidth={1.75}
-          className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-180")}
+          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !open && "-rotate-90 rtl:rotate-90")}
         />
       </button>
       {open ? <div className="flex flex-col gap-4 px-5 pb-5">{children}</div> : null}

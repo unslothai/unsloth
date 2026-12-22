@@ -46,8 +46,8 @@ test("run settings uses one aligned toggle in both states", async () => {
   ]);
 
   const toggles = [
-    buttonAtMarker(page, 'aria-label="Open run settings"'),
-    buttonAtMarker(panel, 'aria-label="Close run settings"'),
+    buttonAtMarker(page, 'aria-label={t("chatPage.runSettingsButton")}'),
+    buttonAtMarker(panel, 'aria-label={t("runSettings.close")}'),
   ];
   for (const toggle of toggles) {
     const classes = buttonClasses(toggle);
@@ -88,4 +88,11 @@ test("settings chrome hover shapes: round dialog close, rounded-square cog", asy
   assert.ok(settingsCogClasses.has("size-[32px]"));
   assert.ok(settingsCogClasses.has("rounded-[10px]"));
   assert.ok(!settingsCogClasses.has("rounded-full"));
+});
+
+test("a settings section that fails to load offers Reload with the refresh icon before its label", () => {
+  assert.match(
+    readSrc("features/settings/settings-dialog.tsx"),
+    /<HugeiconsIcon icon=\{Refresh01Icon\} className="size-3\.5" \/>\s*\{this\.props\.reloadLabel\}/,
+  );
 });

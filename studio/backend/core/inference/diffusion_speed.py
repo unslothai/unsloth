@@ -639,6 +639,8 @@ def apply_speed_optims(
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
+            # Windows: the first conv's MIOpen library load runs on a background thread during the load
+            rocm_miopen_db.start_conv_warmup(getattr(target, "device", None), logger)
         except Exception as exc:  # noqa: BLE001 - keep MIOpen's own solver pick
             _warn(logger, "rocm miopen db", exc)
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later

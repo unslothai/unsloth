@@ -79,8 +79,8 @@ test("the compare composer strip takes the wallpaper wash, not an opaque backgro
 test("LoRA compare's pane headers carry each side's thinking", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const lora = page.slice(page.indexOf("const LoraCompareContent"), page.indexOf("composerModelChipShown"));
-  assert.match(lora, /Base Model\s*<\/span>\s*<ComparePaneThinking pane="base" modelId=\{checkpoint\} align="start" \/>/);
-  assert.match(lora, /Fine-tuned\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
+  assert.match(lora, /\{t\("chatCompare\.baseModel"\)\}\s*<\/span>\s*<ComparePaneThinking pane="base" modelId=\{checkpoint\} align="start" \/>/);
+  assert.match(lora, /\{t\("chatCompare\.fineTuned"\)\}\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
   const control = readSrc("features/chat/compare-pane-thinking.tsx");
   assert.match(control, /useComposerReasoning\(\{ key: pane, id: modelId \}\)/);
 });

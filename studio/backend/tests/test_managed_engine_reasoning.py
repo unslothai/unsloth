@@ -536,7 +536,7 @@ def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
             sent.append(kwargs["json"])
             return _Stream()
 
-    async def fitter(messages):
+    async def fitter(messages, tools = None):
         return messages[1:], None, None
 
     engine = _Engine()
@@ -828,6 +828,29 @@ def test_managed_tool_fit_counts_template_and_tools_with_a_window_sized_cap():
     assert cap is None and "context_truncated" in line
 
 
+def test_managed_tool_fit_counts_the_tools_each_pass_sends():
+    import asyncio
+
+    from routes.managed_engine_chat import _message_fitter
+
+    engine = _Engine()
+    listed = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
+    loaded = listed + [{"type": "function", "function": {"name": "big", "parameters": {}}}]
+    seen = []
+
+    def count_tokens(messages, **kwargs):
+        seen.append([t["function"]["name"] for t in kwargs["tools"]])
+        return 100, "m"
+
+    engine.count_tokens = count_tokens
+    fit = _message_fitter(_tool_payload(context_overflow = "truncate_oldest"), engine, "m", listed)
+    messages = [{"role": "user", "content": "q"}]
+    asyncio.run(fit(messages))
+    asyncio.run(fit(messages, loaded))
+    assert seen[0] == ["mcp_tool_search"]
+    assert seen[-1] == ["mcp_tool_search", "big"]
+
+
 def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     import asyncio
 
@@ -844,8 +867,9 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
         count_tokens = None,
         branch = None,
         tool_loop = False,
+        refits = None,
     ):
-        seen.append((list(branch), tool_loop))
+        seen.append((list(branch), tool_loop, refits))
         return messages, None, 64
 
     monkeypatch.setattr(api, "_fit_external_context", fake_fit)
@@ -860,7 +884,8 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     )
     asyncio.run(fit(first))
     asyncio.run(fit(later))
-    assert seen == [(first, True), (first, True)]
+    assert [(branch, loop) for branch, loop, _ in seen] == [(first, True), (first, True)]
+    assert seen[0][2] is seen[1][2] is not None
 
 
 def test_tool_loop_honors_the_server_default_overflow(monkeypatch):
@@ -1017,3 +1042,33 @@ def test_the_managed_fit_counts_a_continuation_as_one(monkeypatch):
     fit = _message_fitter(payload, engine, "m", None)
     asyncio.run(fit([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "The"}]))
     assert seen and all(seen)
+
+
+@pytest.mark.parametrize("engine,parser", [("vllm", "deepseek_r1"), ("sglang", "deepseek-r1")])
+@pytest.mark.parametrize(
+    "model,always_on",
+    [
+        ("unsloth/Qwen3-4B-Instruct-2507", False),
+        ("unsloth/Qwen3-30B-A3B-Instruct-2507-unsloth-bnb-4bit", False),
+        ("/models/Qwen3-235B-A22B-Instruct-2507-MLX-4bit", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, False),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", True),
+        ("janhq/Jan-v1-4B", True),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", True),
+    ],
+)
+def test_qwen3_instruct_2507_needs_no_reasoning_parser(tmp_path, engine, parser, model, always_on):
+    # Unsloth's 30B Thinking-2507 ships the same template as the 4B Instruct GGUF.
+    template = (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    config = _model_dir(tmp_path, template)
+    config.identifier = model
+    options = validate_model(config, engine = engine)
+    if always_on:
+        assert options["reasoning_parser"] == parser
+        assert options["reasoning_flags"]["reasoning_always_on"] is True
+    else:
+        assert "reasoning_parser" not in options
