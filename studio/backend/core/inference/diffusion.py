@@ -6071,6 +6071,8 @@ def _flux2_pair_coalesce(
     pipe = getattr(state, "pipe", None)
     if not _flux2_klein_distilled(pipe):
         return False  # guided: the two branches already take the two cards
+    if not _zimage_rows_nvidia(pipe):
+        return False  # two ROCm cards: not measured
     try:
         if guidance is not None and _negative_prompt_engaged(state.family, guidance):
             return False

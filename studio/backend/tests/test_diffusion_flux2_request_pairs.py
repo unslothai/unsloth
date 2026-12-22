@@ -61,6 +61,7 @@ def _engine(
     router = "ok",
     cache_auto = True,
     steps = 4,
+    nvidia = True,
 ):
     engine = D.DiffusionBackend()
     pipe = _Pipe(distilled)
@@ -81,6 +82,7 @@ def _engine(
         mg._DEFAULT_REQUESTS, pipe, types.SimpleNamespace(steps = steps, guided = False)
     )
     monkeypatch.setattr(D, "coalesce_prompt_key", lambda family, p, prompt: KEY)
+    monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda p: nvidia)
     return engine
 
 
@@ -98,7 +100,16 @@ def test_two_waiting_requests_pair_on_a_two_card_load(monkeypatch):
 
 @pytest.mark.parametrize(
     "case",
-    ["one_card", "refused", "guided_model", "kill", "step_cache", "other_family", "batch_max_1"],
+    [
+        "one_card",
+        "refused",
+        "guided_model",
+        "kill",
+        "step_cache",
+        "other_family",
+        "batch_max_1",
+        "not_nvidia",
+    ],
 )
 def test_every_other_load_renders_each_request_alone(monkeypatch, case):
     kw = {
@@ -107,6 +118,7 @@ def test_every_other_load_renders_each_request_alone(monkeypatch, case):
         "guided_model": {"distilled": False},
         "step_cache": {"steps": 50},
         "other_family": {"name": "flux.2-dev"},
+        "not_nvidia": {"nvidia": False},
     }.get(case, {})
     if case == "step_cache":
         monkeypatch.setattr(D, "_step_cache_couples_rows", lambda state, steps: steps == 50)
