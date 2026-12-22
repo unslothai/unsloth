@@ -1,22 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read and copy clips by their BT.709 tag (MiniMax-H3 exports, most phone and camera video)."""
-
 from __future__ import annotations
 
 import os
 from typing import Any
 
-# "0" restores swscale's default (BT.601) matrix.
 DECODE_BT709_ENV = "UNSLOTH_VIDEO_DECODE_BT709"
 _BT709 = 1
 _RANGE_JPEG = 2
 
 
 def tagged_rgb_kwargs(frame: Any) -> dict:
-    """``to_image`` / ``reformat`` arguments for a BT.709 frame, else empty. PyAV < 17 ignores the matrix tag unless
-    both matrices are named."""
+    """PyAV < 17 ignores the matrix tag unless both matrices are named."""
     if os.environ.get(DECODE_BT709_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return {}
     try:

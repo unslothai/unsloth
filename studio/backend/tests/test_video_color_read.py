@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's own readers follow a clip's BT.709 tag (MiniMax-H3 exports, phone video); other clips decode as before."""
-
 from __future__ import annotations
 
 import io
@@ -22,7 +20,7 @@ _BANDS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (200, 60, 60), (230, 180, 140),
 _BAND = 32
 _HEIGHT, _WIDTH = _BAND * len(_BANDS), 128
 _KR_KB = {1: (0.2126, 0.0722), 6: (0.299, 0.114), 9: (0.2627, 0.0593)}
-# name -> (matrix of the pixels, matrix tag, range tag, pixel format)
+# name -> (pixel matrix, matrix tag, range tag, pix_fmt)
 _CLIPS = {
     "bt709": (1, 1, 1, "yuv420p"),
     "bt709_full": (1, 1, 2, "yuvj420p"),
