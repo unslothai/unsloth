@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from core.rag import captioner
 from core.rag.parsers import Page, ParsedImage
 
@@ -341,7 +343,21 @@ def test_caption_none_follows_config(rag_conn, stub_embeddings, monkeypatch, tmp
     assert seen
 
 
-def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
+def _describe(caplog, png, endpoint):
+    """describe_image, failing with the error it logs: a caption that raised reads as None to ingestion."""
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger = captioner.logger.name):
+        text = captioner.describe_image(png, endpoint)
+    raised = [
+        repr(r.exc_info[1])
+        for r in caplog.records
+        if r.name == captioner.logger.name and r.exc_info
+    ]
+    assert not raised, raised
+    return text
+
+
+def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
     import contextvars
     import io
     from types import SimpleNamespace
@@ -362,20 +378,20 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
     Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
 
     endpoint, _ = captioner.vision_endpoint(), caller.set("account")
-    assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
+    assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
     [call] = calls
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
     assert call.get("enable_thinking") is None and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
     for control in ("enable_thinking", "reasoning_effort"):
         backend.models["mlx-vlm"]["chat_template_info"] = {"template": "{{ " + control + " }}"}
-        assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
+        assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
         assert calls[-1]["enable_thinking"] is False
     backend.models["mlx-vlm"]["is_vision"] = False
     assert captioner.vision_endpoint() is None
     switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
     backend.generate_chat_response = switch
-    assert captioner.describe_image(png.getvalue(), endpoint) is None
+    assert _describe(caplog, png.getvalue(), endpoint) is None
 
 
 def test_mlx_ocr_indexes_only_the_answer(monkeypatch):

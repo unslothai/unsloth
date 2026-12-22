@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_color import tagged_rgb_kwargs
 from .video_frames import default_video_track
 
 logger = get_logger(__name__)
@@ -157,7 +158,8 @@ def frames_from_video(
                 nonlocal fitted
                 if fitted is None:
                     theta = display_rotation_degrees(prev, stream)
-                    fitted = fit_frame(apply_display_rotation(prev.to_image(), theta, Image))
+                    image = prev.to_image(**tagged_rgb_kwargs(prev))
+                    fitted = fit_frame(apply_display_rotation(image, theta, Image))
                 return fitted
 
             for index, frame in enumerate(container.decode(stream)):
