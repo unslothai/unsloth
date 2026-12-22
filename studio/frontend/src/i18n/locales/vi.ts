@@ -1272,6 +1272,7 @@ export const vi = {
       library: "Thư viện",
       hub: "Trung tâm mô hình",
       train: "Huấn luyện",
+      notebooks: "Sổ tay",
       recipes: "Công thức",
       images: "Hình ảnh",
       video: "Video",
@@ -6034,6 +6035,55 @@ export const vi = {
       datasetStreaming:
         "Tập dữ liệu: truyền trực tuyến (không tải xuống toàn bộ)",
       modelWeights: "Trọng số mô hình",
+    },
+  },
+  notebooks: {
+    routeTitle: "Sổ tay",
+    title: "Sổ tay Unsloth",
+    subtitle:
+      "Công thức tinh chỉnh chính thức từ unslothai/notebooks. Mở trong Colab hoặc điền sẵn vào Fine-tuning Studio.",
+    searchPlaceholder: "Tìm sổ tay…",
+    pickerPlaceholder: "Tìm và chọn một sổ tay…",
+    pickerEmpty: "Không có sổ tay nào khớp với tìm kiếm của bạn.",
+    pickedSection: "Sổ tay đã chọn",
+    resultsCount: "{count} sổ tay",
+    allCategories: "Tất cả",
+    featured: "Nổi bật",
+    featuredSection: "Sổ tay nổi bật",
+    allSection: "Tất cả sổ tay",
+    loading: "Đang tải sổ tay…",
+    loadFailed: "Không tải được sổ tay",
+    emptyTitle: "Không tìm thấy sổ tay nào",
+    emptyDescription: "Hãy thử tìm kiếm khác hoặc bộ lọc danh mục khác.",
+    useInStudio: "Dùng trong Studio",
+    openInColab: "Mở trong Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Điền sẵn vào Studio: {model}",
+    studioManualConfigure:
+      "Mở Fine-tuning Studio: hãy chọn mô hình phù hợp với sổ tay này.",
+    studioOpenedWithoutModel:
+      "Đã mở Fine-tuning Studio. Hãy chọn mô hình phù hợp với sổ tay này.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Huấn luyện cần MLX. Chạy `unsloth studio update` để bật “Dùng trong Studio”.",
+      intelMac:
+        "Huấn luyện cần Apple Silicon hoặc GPU. Máy Mac dùng chip Intel chỉ hỗ trợ trò chuyện.",
+      noGpu: "Huấn luyện cần GPU NVIDIA hoặc AMD.",
+      generic: "Không thể huấn luyện trên thiết bị này.",
+      unsupportedMethod:
+        "Studio tinh chỉnh bằng SFT. Mở sổ tay này trong Colab để chạy học tăng cường.",
+    },
+    categories: {
+      sft: "Tinh chỉnh",
+      vision: "Thị giác",
+      grpo: "GRPO / RL",
+      audio: "Âm thanh / TTS",
+      embedding: "Nhúng",
+      reasoning: "Suy luận",
+      code: "Mã",
+      inference: "Chạy suy luận",
+      raft: "RAFT",
+      classification: "Phân loại",
     },
   },
   modelMemory: {

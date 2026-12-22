@@ -1267,6 +1267,7 @@ export const tr = {
       library: "Kitaplık",
       hub: "Model merkezi",
       train: "Eğit",
+      notebooks: "Not defterleri",
       recipes: "Tarifler",
       images: "Görseller",
       video: "Video",
@@ -6037,6 +6038,55 @@ export const tr = {
       dataset: "Veri kümesi",
       datasetStreaming: "Veri kümesi: akış (tam indirme yok)",
       modelWeights: "Model ağırlıkları",
+    },
+  },
+  notebooks: {
+    routeTitle: "Not defterleri",
+    title: "Unsloth not defterleri",
+    subtitle:
+      "unslothai/notebooks deposundaki resmi ince ayar tarifleri. Colab'da açın veya Fine-tuning Studio'yu önceden doldurun.",
+    searchPlaceholder: "Not defterlerinde ara…",
+    pickerPlaceholder: "Bir not defteri arayın ve seçin…",
+    pickerEmpty: "Aramanızla eşleşen not defteri yok.",
+    pickedSection: "Seçili not defteri",
+    resultsCount: "{count} not defteri",
+    allCategories: "Tümü",
+    featured: "Öne çıkanlar",
+    featuredSection: "Öne çıkan not defterleri",
+    allSection: "Tüm not defterleri",
+    loading: "Not defterleri yükleniyor…",
+    loadFailed: "Not defterleri yüklenemedi",
+    emptyTitle: "Not defteri bulunamadı",
+    emptyDescription: "Farklı bir arama veya kategori filtresi deneyin.",
+    useInStudio: "Studio'da kullan",
+    openInColab: "Colab'da aç",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Studio'yu önceden doldurur: {model}",
+    studioManualConfigure:
+      "Fine-tuning Studio'yu açar: bu not defteriyle eşleşen bir model seçin.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio açıldı. Bu not defteriyle eşleşen bir model seçin.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Eğitim için MLX gerekir. “Studio'da kullan” seçeneğini etkinleştirmek için `unsloth studio update` komutunu çalıştırın.",
+      intelMac:
+        "Eğitim için Apple Silicon veya bir GPU gerekir. Intel Mac'lerde yalnızca sohbet kullanılabilir.",
+      noGpu: "Eğitim için NVIDIA veya AMD GPU gerekir.",
+      generic: "Bu cihazda eğitim kullanılamıyor.",
+      unsupportedMethod:
+        "Studio, SFT ile ince ayar yapar. Pekiştirmeli öğrenme çalıştırmak için bu not defterini Colab'da açın.",
+    },
+    categories: {
+      sft: "İnce ayar",
+      vision: "Görü",
+      grpo: "GRPO / RL",
+      audio: "Ses / TTS",
+      embedding: "Gömme",
+      reasoning: "Akıl yürütme",
+      code: "Kod",
+      inference: "Çıkarım",
+      raft: "RAFT",
+      classification: "Sınıflandırma",
     },
   },
   modelMemory: {

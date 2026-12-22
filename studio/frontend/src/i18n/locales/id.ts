@@ -1273,6 +1273,7 @@ export const id = {
       library: "Pustaka",
       hub: "Hub model",
       train: "Latih",
+      notebooks: "Notebook",
       recipes: "Resep",
       images: "Gambar",
       video: "Video",
@@ -6039,6 +6040,55 @@ export const id = {
       dataset: "Dataset",
       datasetStreaming: "Dataset: streaming (tanpa unduhan penuh)",
       modelWeights: "Bobot model",
+    },
+  },
+  notebooks: {
+    routeTitle: "Notebook",
+    title: "Notebook Unsloth",
+    subtitle:
+      "Resep fine-tuning resmi dari unslothai/notebooks. Buka di Colab atau isi otomatis Fine-tuning Studio.",
+    searchPlaceholder: "Cari notebook…",
+    pickerPlaceholder: "Cari dan pilih notebook…",
+    pickerEmpty: "Tidak ada notebook yang cocok dengan pencarian Anda.",
+    pickedSection: "Notebook terpilih",
+    resultsCount: "{count} notebook",
+    allCategories: "Semua",
+    featured: "Unggulan",
+    featuredSection: "Notebook unggulan",
+    allSection: "Semua notebook",
+    loading: "Memuat notebook…",
+    loadFailed: "Gagal memuat notebook",
+    emptyTitle: "Notebook tidak ditemukan",
+    emptyDescription: "Coba pencarian atau filter kategori lain.",
+    useInStudio: "Gunakan di Studio",
+    openInColab: "Buka di Colab",
+    viewOnGitHub: "GitHub",
+    studioModelReady: "Mengisi otomatis Studio: {model}",
+    studioManualConfigure:
+      "Membuka Fine-tuning Studio: pilih model yang cocok dengan notebook ini.",
+    studioOpenedWithoutModel:
+      "Fine-tuning Studio telah dibuka. Pilih model yang cocok dengan notebook ini.",
+    studioDisabled: {
+      mlxUnavailable:
+        "Pelatihan memerlukan MLX. Jalankan `unsloth studio update` untuk mengaktifkan “Gunakan di Studio”.",
+      intelMac:
+        "Pelatihan memerlukan Apple Silicon atau GPU. Mac Intel hanya mendukung chat.",
+      noGpu: "Pelatihan memerlukan GPU NVIDIA atau AMD.",
+      generic: "Pelatihan tidak tersedia di perangkat ini.",
+      unsupportedMethod:
+        "Studio melakukan fine-tuning dengan SFT. Buka notebook ini di Colab untuk menjalankan reinforcement learning.",
+    },
+    categories: {
+      sft: "Fine-tuning",
+      vision: "Vision",
+      grpo: "GRPO / RL",
+      audio: "Audio / TTS",
+      embedding: "Embedding",
+      reasoning: "Penalaran",
+      code: "Kode",
+      inference: "Inferensi",
+      raft: "RAFT",
+      classification: "Klasifikasi",
     },
   },
   modelMemory: {
