@@ -1368,6 +1368,7 @@ def serve(spec):
     """Import Studio once, then plan every run in forks of this process, ``jobs`` cells at a time.
     Returns the runs left out because their environment has to be there at import."""
     first, models_dir, jobs = spec["runs"][0], spec["models"], spec["jobs"]
+    PROFILES.update(spec["profiles"])
     _scrub_env()
     environ = dict(os.environ)
     os.environ.update(first["env"])
@@ -2041,6 +2042,7 @@ def run_plans(
     models_dir,
     workdir,
     jobs,
+    profiles = None,
     timeout = 1800,
 ):
     """Plan [(cells, Studio variables, harness variables)] and return one {cell id: row} per entry.
@@ -2068,7 +2070,16 @@ def run_plans(
     while todo:
         spec = os.path.join(workdir, "runs.json")
         with open(spec, "w") as f:
-            json.dump(dict(runs = todo, models = models_dir, workdir = workdir, jobs = jobs), f)
+            json.dump(
+                dict(
+                    runs = todo,
+                    models = models_dir,
+                    workdir = workdir,
+                    jobs = jobs,
+                    profiles = profiles or {},
+                ),
+                f,
+            )
         r = subprocess.run(
             [sys.executable, os.path.abspath(__file__), "--serve", spec],
             capture_output = True,
@@ -2108,21 +2119,25 @@ def usable_cpus(lo = 2, hi = 8):
     return max(lo, min(hi, cpus))
 
 
-def plan_variants(workdir, variants):
+def plan_variants(
+    workdir,
+    variants,
+    profiles = None,
+):
     """Plan cells under several environments with one Studio import. ``variants`` holds
-    (cell ids, Studio variables[, harness variables]); returns, per variant, {cell id: (row, summary,
-    argv)} with this run's own paths taken out."""
+    (cell ids or cells, Studio variables[, harness variables]) and ``profiles`` adds to PROFILES;
+    returns, per variant, {cell id: (row, summary, argv)} with this run's own paths taken out."""
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
     if not os.path.exists(models_dir):
         materialize(models_dir)
     runs = [
-        ([cell_from_id(cid) for cid in cids], env, dict(*harness_env))
+        ([cell_from_id(c) if isinstance(c, str) else c for c in cids], env, dict(*harness_env))
         for cids, env, *harness_env in variants
     ]
     own = re.compile(re.escape(workdir) + r"/(?!models/)[^/]+(/home)?[0-9]*")
     out = []
-    for results in run_plans(runs, models_dir, workdir, usable_cpus()):
+    for results in run_plans(runs, models_dir, workdir, usable_cpus(), profiles):
         out.append({})
         for cid, row in results.items():
             for key in ("env_added", "retry_env_added"):
