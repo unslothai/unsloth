@@ -316,6 +316,7 @@ from .loader_utils import (
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
     requested_device_map,
+    load_may_need_host_tables,
     resolve_auto_block_swap,
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
@@ -5539,6 +5540,12 @@ class FastBaseModel:
                 ),
             )
 
+        # Before the default map loses its marker: a Gemma 3n / 4 E model may fit only with its per-layer table in RAM.
+        _host_tables = (
+            not (_offload_layers or fast_inference or full_finetuning or _gguf_packed_load)
+            and user_quantization_config is None
+            and load_may_need_host_tables(auto_config, torch_dtype, device_map, offload_embedding)
+        )
         if not _auto_offload_multi_gpu:
             device_map = _resolve_device_map(device_map)
 
@@ -5555,37 +5562,27 @@ class FastBaseModel:
                 _offload_layers,
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
             )
-        _embedding_needed = None
-        _ddp_auto_swap = False
-        _expert_lora_note = None
-        _expert_lora_rank = None
-        _offload_layers_auto = _offload_layers == "auto"
-        if _offload_layers == "auto":
-            _gguf_plan_kwargs, _gguf_plan_skip = (
-                gguf_packed_auto_offload_plan(
-                    model_name,
-                    kwargs.get("gguf_file"),
-                    auto_config,
-                    torch_dtype,
-                    **_gguf_hub_kwargs,
-                )
-                if _gguf_packed_load
-                else ({}, None)
-            )
-            _nf4_hybrid_wanted, _nf4_hybrid_skip = _nf4_hybrid_before_auto_plan()
-            _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
-            _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
+
+        def _auto_plan(
+            device_map,
+            hybrid_skip,
+            gguf_kwargs = None,
+            gguf_skip = None,
+            tables_only = False,
+        ):
+            gguf_kwargs = gguf_kwargs or {}
+            return resolve_auto_block_swap(
                 requested_device_map(device_map),
                 model_name,
                 max_seq_length = max_seq_length,
                 offload_embedding = bool(offload_embedding),
                 planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
                 placement = "spread",
-                skip_reason = _gguf_plan_skip
+                skip_reason = gguf_skip
                 or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None and not _gguf_plan_kwargs
+                    if _planner_config is not None and not gguf_kwargs
                     else None
                 ),
                 **planner_config_overrides(kwargs),
@@ -5606,10 +5603,34 @@ class FastBaseModel:
                         auto_config,
                         SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + hybrid_skip)
                     or None,
                 ),
-                **_gguf_plan_kwargs,
+                **gguf_kwargs,
+                tables_only = tables_only,
+            )
+
+        _embedding_needed = None
+        _ddp_auto_swap = False
+        _expert_lora_note = None
+        _expert_lora_rank = None
+        _offload_layers_auto = _offload_layers == "auto"
+        if _offload_layers == "auto":
+            _gguf_plan_kwargs, _gguf_plan_skip = (
+                gguf_packed_auto_offload_plan(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype,
+                    **_gguf_hub_kwargs,
+                )
+                if _gguf_packed_load
+                else ({}, None)
+            )
+            _nf4_hybrid_wanted, _nf4_hybrid_skip = _nf4_hybrid_before_auto_plan()
+            _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
+            _offload_layers, device_map, _embedding_needed = _auto_plan(
+                device_map, _nf4_hybrid_skip, _gguf_plan_kwargs, _gguf_plan_skip
             )
             _nf4_hybrid_skip = _nf4_hybrid_after_auto_plan(
                 _nf4_hybrid_wanted, _offload_layers, device_map, _embedding_needed
@@ -5624,6 +5645,8 @@ class FastBaseModel:
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
+        if _host_tables:
+            _embedding_needed = _auto_plan(device_map, _nf4_hybrid_skip, tables_only = True)[2]
         _block_swap_device = block_swap_load_device(device_map)
         if (_offload_layers or _embedding_needed) and _block_swap_device is not None:
             # A placement strategy would spill the host-bound weights to the CPU, which 4-bit loads refuse.

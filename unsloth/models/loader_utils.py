@@ -1287,6 +1287,7 @@ def resolve_auto_block_swap(
     planner_kwargs = None,
     skip_reason = None,
     placement = "tail",
+    tables_only = False,
     **config_kwargs,
 ):
     """`from_pretrained(offload_layers = "auto")`: `(layers, device_map, embedding)`, the trailing
@@ -1294,9 +1295,12 @@ def resolve_auto_block_swap(
     the rest with, and whether to move the input embedding to host RAM first (one GPU, when
     `offload_embedding` allows; None when nothing was planned). 0, the map unchanged and no move when
     everything fits, so nothing slows down. `device_map = "unsloth"` / `"unsloth_balanced"` sizes every
-    card through the multi-GPU planner; anything else sizes the one card the load uses."""
+    card through the multi-GPU planner; anything else sizes the one card the load uses. `tables_only`: the caller
+    asked for no offload, so only the third value may change, and nothing is printed (load_needs_host_tables)."""
 
     def _none(reason):
+        if tables_only:
+            return 0, device_map, None
         print(f"Unsloth: offload_layers = 'auto' loads every layer onto the GPU: {reason}.")
         return 0, device_map, None
 
@@ -1383,6 +1387,11 @@ def resolve_auto_block_swap(
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
         options["placement"] = placement
+    if tables_only:
+        needed = _plan_host_tables(
+            plan_block_swap, model_name, max_memory, max_seq_length, {**options, **config_kwargs}
+        )
+        return 0, device_map, needed or None
     plan = plan_block_swap(
         model_name,
         max_memory = max_memory,
@@ -1427,6 +1436,79 @@ def resolve_auto_block_swap(
             )
         return plan.layers, device_map, embedding
     return plan.layers, {"": target}, embedding
+
+
+def per_layer_table_bytes(config, dtype = None):
+    """Bytes of the per-layer embedding table of Gemma 3n / 4 E models (5.25 GiB for E4B in 16-bit), else 0."""
+    text = getattr(config, "text_config", None) or config
+    sizes = [
+        getattr(text, name, None)
+        for name in (
+            "vocab_size_per_layer_input",
+            "hidden_size_per_layer_input",
+            "num_hidden_layers",
+        )
+    ]
+    if not all(isinstance(size, int) and size > 0 for size in sizes):
+        return 0
+    width = dtype.itemsize if isinstance(dtype, torch.dtype) else 2
+    return sizes[0] * sizes[1] * sizes[2] * width
+
+
+# The 16-bit E models are 2 to 3 times their table: a card with this many times it free needs no plan.
+_HOST_TABLE_PLAN_BELOW = 4
+
+
+def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
+    """Whether a load nobody asked to offload could fit only with its per-layer table in host RAM. Cheap: no plan is
+    made for other models, larger cards, several GPUs or a placement the caller chose."""
+    if (
+        offload_embedding != OFFLOAD_EMBEDDING_AUTO
+        or not isinstance(device_map, _DefaultDeviceMap)
+        or os.environ.get("UNSLOTH_HOST_TABLES", "1").strip().lower() in ("0", "false", "no", "off")
+        or DEVICE_TYPE_TORCH != "cuda"
+        or is_distributed()
+    ):
+        return False
+    table = per_layer_table_bytes(config, dtype)
+    if not table:
+        return False
+    try:
+        from unsloth_zoo.block_swap import tables_load_straight_to_host
+
+        from ._utils import usable_cuda_bytes
+        return (
+            tables_load_straight_to_host()
+            and torch.cuda.device_count() == 1
+            and usable_cuda_bytes(torch.cuda.current_device()) < _HOST_TABLE_PLAN_BELOW * table
+        )
+    except Exception:
+        return False
+
+
+def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
+    """True when the model fits its card only with the token tables in host RAM: with a training step's reserve, or at
+    least its weights (then training may still need offload_layers = "auto"). False leaves the load as it was."""
+
+    def plan(**extra):
+        try:
+            return plan_block_swap(
+                model_name, max_memory = max_memory, seq_len = seq_len, **{**options, **extra}
+            )
+        except Exception:  # DeviceMapInfeasible, or a config the planner cannot rebuild
+            return None
+
+    full = plan()
+    if full is not None and not full.layers:
+        return bool(full.offload_embedding)
+    weights = plan(reserve_bytes = 0)
+    if weights is None or weights.layers or not weights.offload_embedding:
+        return False
+    print(
+        "Unsloth: this GPU holds the model's weights but may be short of memory for training. "
+        'Pass `offload_layers = "auto"` to from_pretrained if training runs out of memory.'
+    )
+    return True
 
 
 def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
