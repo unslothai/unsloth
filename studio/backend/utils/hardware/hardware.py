@@ -4648,6 +4648,11 @@ def _windows_amd_adapter_records_or_none(
                             has_dedicated_memory = True
                         except (OSError, TypeError, ValueError):
                             pass
+                    try:
+                        shared_memory, _ = winreg.QueryValueEx(adapter_key, "SharedSystemMemory")
+                        shared_memory = int(shared_memory)
+                    except (OSError, TypeError, ValueError):
+                        shared_memory = None
                 name = str(description).strip()
                 if not name:
                     return None
@@ -4657,6 +4662,8 @@ def _windows_amd_adapter_records_or_none(
                     record["gfx"] = gfx
                 if has_dedicated_memory:
                     record["dedicated_memory_bytes"] = dedicated_memory_bytes
+                if shared_memory is not None and shared_memory > 0:
+                    record["shared_memory_bytes"] = shared_memory
                 driver = _parse_windows_driver_version(driver_version)
                 if driver is not None:
                     record["driver_version"] = _format_driver_version(driver)
@@ -8413,13 +8420,19 @@ def _smi_inference_device(
     }
 
 
-def _nvidia_inference_devices() -> list[Dict[str, Any]]:
+def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict[str, Any]]:
+    """``launcher_orders_pci``: the launcher sets PCI_BUS_ID on the child, so the parent need not."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     from . import nvidia
 
     # The mask llama.cpp's own nvidia-smi probe applies: hidden cards are not llama-server's.
     allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
+    mask_order: Optional[list[int]] = None
+    if launcher_orders_pci and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        # CUDA's mask rules: a -1 ends it, a repeat empties it.
+        mask_order = _get_parent_visible_gpu_spec().get("numeric_ids")
+        allowed = set(mask_order) if mask_order is not None else None
     if allowed is None and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return []  # a UUID / MIG mask names cards nvidia-smi rows cannot be matched to
     physical = [
@@ -8429,16 +8442,28 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     ]
     # nvidia-smi rows are PCI order; CUDA ordinals (and numeric masks) only match them under PCI_BUS_ID.
     if os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" and (
-        allowed is not None or len(physical) > 1
+        allowed is not None or (len(physical) > 1 and not launcher_orders_pci)
     ):
         return []
+    if mask_order is not None:
+        # CUDA stops at the first ordinal with no card: 0,9,1 exposes only GPU 0.
+        physical_ids = {row["index"] for row in physical}
+        allowed = set()
+        for index in mask_order:
+            if index not in physical_ids:
+                break
+            allowed.add(index)
     rows = [row for row in physical if allowed is None or row["index"] in allowed]
     if not rows:
         return []
     if allowed is not None:
         # visible_ordinal is the child's numbering, which follows the mask's order.
         try:
-            order = [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            order = (
+                list(mask_order)
+                if mask_order is not None
+                else [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            )
         except ValueError:
             order = nvidia.resolve_uuid_mask(os.environ["CUDA_VISIBLE_DEVICES"].strip()) or []
         rows.sort(
@@ -8461,6 +8486,70 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     return devices
 
 
+def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
+    """A CUDA llama.cpp on a host whose torch sees no GPU (--no-torch, or a CPU build)."""
+    if IS_ROCM or get_device() != DeviceType.CPU:
+        return False
+    if llama_backend is None:
+        try:
+            llama_backend = _installed_llama_backend()
+        except Exception as e:
+            logger.debug("Could not read the installed llama.cpp backend: %s", e)
+            return False
+    return llama_backend == "cuda"
+
+
+def _torchless_cuda_ids_are_physical() -> bool:
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        from . import mig
+
+        # An unusable ROCm torch still makes the launcher renumber the pin from 0.
+        return not LlamaCppBackend._host_torch_is_rocm() and mig.smi_ids_name_cuda_cards()
+    except Exception as e:
+        logger.debug("MIG probe failed; not offering torchless GPU picks: %s", e)
+        return False
+
+
+def _torchless_cuda_can_pin() -> bool:
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    # llama.cpp reopens cards hidden by CUDA_VISIBLE_DEVICES through Vulkan.
+    return "vulkan" not in LlamaCppBackend._installed_ggml_backends()
+
+
+def torchless_cuda_gpu_ids() -> Optional[list[int]]:
+    """None delegates to torch. An empty list rejects all explicit picks."""
+    if not torchless_cuda_llama_host():
+        return None
+    # Falling back to torch here would accept an inherited numeric mask as proof of a valid pin.
+    if not _torchless_cuda_ids_are_physical() or not _torchless_cuda_can_pin():
+        return []
+    try:
+        devices = _nvidia_inference_devices(launcher_orders_pci = True)
+    except Exception as e:
+        logger.debug("CUDA inference GPU query failed: %s", e)
+        return []
+    return [d["index"] for d in devices]
+
+
+def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:
+    requested = list(gpu_ids)
+    if len(set(requested)) != len(requested):
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: duplicate GPU IDs are not allowed. "
+            f"Available GPUs: {available}"
+        )
+    unknown = [gpu_id for gpu_id in requested if gpu_id not in available]
+    if unknown:
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: requested GPUs {unknown} are not among the "
+            f"GPUs llama.cpp can use here: {available}"
+        )
+    return requested
+
+
 def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
     """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
     llama.cpp without ROCm torch asks llama-server itself (#22093)."""
@@ -8473,8 +8562,9 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
+    torchless = torchless_cuda_llama_host(llama_backend) and _torchless_cuda_ids_are_physical()
     try:
-        devices = _nvidia_inference_devices()
+        devices = _nvidia_inference_devices(launcher_orders_pci = torchless)
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
         return None
@@ -8488,6 +8578,8 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        # Beside a ROCm / XPU torch these ids would clash with torch's numbering.
+        "gguf_gpu_ids_supported": torchless and _torchless_cuda_can_pin(),
     }
 
 

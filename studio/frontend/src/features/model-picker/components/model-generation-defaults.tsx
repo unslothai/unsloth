@@ -290,10 +290,10 @@ export function ModelGenerationDefaults({
       className="flex flex-col gap-5"
     >
       <div>
-        <h3 className="text-ui-14 font-semibold text-foreground">
+        <h3 className="text-ui-20 font-semibold leading-tight tracking-tight text-foreground">
           Prompt and generation
         </h3>
-        <p className="mt-1 text-ui-12 leading-snug text-muted-foreground">
+        <p className="mt-1.5 text-ui-13 leading-snug text-muted-foreground">
           Applies to every quantization of this model. A chat with its own
           system prompt keeps it.
         </p>

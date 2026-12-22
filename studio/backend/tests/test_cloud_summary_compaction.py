@@ -18,7 +18,10 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import cloud_compaction
 from core.inference import external_provider as ep_mod
-from core.inference.context_window import estimate_message_tokens_without_unpriced_media
+from core.inference.context_window import (
+    estimate_message_tokens_without_unpriced_media,
+    prompt_budget,
+)
 from core.inference.providers import PROVIDER_REGISTRY
 from storage import studio_db
 
@@ -53,7 +56,7 @@ class _SummarisingHandler(_Handler):
     overflow_chars: int | None = None
     summary_finish_reason = "stop"
     summary_text = _SUMMARY
-    summary_delay_s = 0.0
+    summary_stalls = False
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -77,8 +80,10 @@ class _SummarisingHandler(_Handler):
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
         else:
-            if summary:
-                time.sleep(self.summary_delay_s)
+            if summary and self.summary_stalls:
+                self.rfile.read(1)  # returns once the client hangs up
+                self.close_connection = True
+                return
             payload = _sse(self.summary_text, self.summary_finish_reason) if summary else _sse("ok")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -108,7 +113,7 @@ class _LongSummaryAfterCutOff(_CutOffOnce):
 
 
 class _StalledSummary(_SummarisingHandler):
-    summary_delay_s = 1.0
+    summary_stalls = True
 
 
 class _SlowlyStreamedSummary(_SummarisingHandler):
@@ -335,20 +340,27 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
     assert studio_db.list_chat_thread_summaries(thread)
 
 
-def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+def _limit_first_line(monkeypatch) -> None:
+    """Keep 3 s: the limit also covers delivering the request, so a tighter one flakes on a busy machine."""
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 3.0)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+
+
+def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
     thread = _saved_thread("thread-timed-out-summary")
     chat = _long_chat()
     options = dict(thread_id = thread, **_SMALL_TRIGGER)
-    chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
     assert summaries
     [truncation] = _truncations(chunks)
     assert truncation["summary_failed"] is True and "summarized" not in truncation
 
     later = [*chat, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
-    chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
     assert summaries == []
     assert sent["messages"][-1]["content"] == "next"
     [truncation] = _truncations(chunks)
@@ -432,7 +444,7 @@ class _VerySlowlyStreamedSummary(_SlowlyStreamedSummary):
 
 def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 1_000.0)
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 500.0)
     thread = _saved_thread("thread-slow-decoder")
     chunks, summaries, [sent] = _bodies(
         _VerySlowlyStreamedSummary, thread_id = thread, **_SMALL_TRIGGER
@@ -441,7 +453,7 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     [truncation] = _truncations(chunks)
     assert truncation["summarized"] is True and not truncation.get("summary_failed")
     assert cloud_compaction.summary_total_timeout(None) == 0.3
-    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
+    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(8.192)
 
 
 @pytest.fixture(params = [False, True], ids = ["native", "py310"])
@@ -674,8 +686,8 @@ _COMPACT_CUSTOM = dict(
 )
 def test_a_failed_compact_tells_the_client_why(handler, reason, monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+    if reason == "timed_out":
+        _limit_first_line(monkeypatch)
     thread = _saved_thread(f"thread-compact-fails-{reason}")
     chat = _long_chat()
     chunks, summaries, [sent] = _bodies(handler, messages = chat, thread_id = thread, **_COMPACT_CUSTOM)
@@ -1142,13 +1154,42 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
     real = ri._fit_external_context
 
     def spy(messages, payload, **kwargs):
-        seen["threshold"] = payload.compaction_threshold
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
         return real(messages, payload, **kwargs)
 
     monkeypatch.setattr(ri, "_fit_external_context", spy)
     chat = [{"role": "user", "content": "hello"}]
     _proxy("vllm", chat, context_overflow = "truncate_oldest", compaction_percent = 50)
-    assert seen["threshold"] == 20_000
+    assert seen["budget"] == 20_000
+
+
+@pytest.mark.parametrize(
+    "window, percent, expected", [(262_144, None, 196_608), (2_000_000, 90, 1_800_000)]
+)
+def test_compaction_reserves_reply_space_above_the_prompt_trigger(
+    monkeypatch, window, percent, expected
+):
+    async def served(self, model):
+        return window
+
+    monkeypatch.setattr(ep_mod.ExternalProviderClient, "served_context_window", served)
+    seen = {}
+    real = ri._fit_external_context
+
+    def spy(messages, payload, **kwargs):
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
+        return real(messages, payload, **kwargs)
+
+    monkeypatch.setattr(ri, "_fit_external_context", spy)
+    chat = [{"role": "user", "content": "hello"}]
+    _proxy(
+        "vllm",
+        chat,
+        context_overflow = "truncate_oldest",
+        max_tokens = None,
+        compaction_percent = percent,
+    )
+    assert seen["budget"] == expected
 
 
 def test_a_prompt_squeezed_by_fixed_overhead_summarises_up_to_the_newest_turn():
@@ -1466,15 +1507,13 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Every chat connection: native Anthropic and OpenAI have their own tests, Lemonade is a managed
-# engine. Subscription logins (an `auth_kind`: the ChatGPT and GitHub Copilot subscriptions) need a
-# saved login and route to a fixed host, so this proxy cannot point them at the fake server.
+# Native Anthropic, OpenAI and Claude Agent (local CLI) have their own tests; Lemonade is a managed
+# engine. Subscription logins (`auth_kind`) route to a fixed host this fake server cannot stand in for.
+_NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name
     for name, info in PROVIDER_REGISTRY.items()
-    if not info.get("decisions_only")
-    and not info.get("auth_kind")
-    and name not in {"anthropic", "openai", "lemonade"}
+    if not info.get("decisions_only") and not info.get("auth_kind") and name not in _NATIVE_PATHS
 )
 
 
@@ -1483,8 +1522,7 @@ def test_the_summarised_set_skips_only_subscription_logins_and_native_paths():
     skipped -= set(_SUMMARISED_PROVIDERS)
     assert {"openai_codex", "github_copilot"} <= skipped
     assert all(
-        PROVIDER_REGISTRY[name].get("auth_kind") or name in {"anthropic", "openai", "lemonade"}
-        for name in skipped
+        PROVIDER_REGISTRY[name].get("auth_kind") or name in _NATIVE_PATHS for name in skipped
     ), skipped
     assert "openrouter" in _SUMMARISED_PROVIDERS and "custom" in _SUMMARISED_PROVIDERS
 

@@ -31,6 +31,9 @@ def test_a_paused_queue_is_not_a_running_chat_in_the_stop_dialog():
 def test_resume_clears_the_stale_running_edge_so_it_cannot_skip_a_prompt():
     resume = THREAD.split("function resumePromptQueueRun(threadIds?: string[])", 1)[1]
     resume = resume.split("function stopPromptQueueRun", 1)[0]
+    assert "unpausePromptQueueRun(run)" in resume
+    resume = THREAD.split("function unpausePromptQueueRun(run: PromptQueueRun)", 1)[1]
+    resume = resume.split("function resumePromptQueueRun", 1)[0]
     assert "run.prevStoreRunning = false" in resume
     assert "run.waitingForTargetIdle = false" in resume
     assert "clearPromptQueueRetryTimer(run)" in resume

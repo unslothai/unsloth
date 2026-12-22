@@ -2828,7 +2828,13 @@ def _wrap_grpo_ddp_gradient_sync(trainer_cls):
 
     def training_step(self, model, *args, **kwargs):
         ddp = _unsloth_find_ddp(model)
-        if ddp is not None:
+        if ddp is None:
+            device_map = getattr(model, "hf_device_map", None)
+            if isinstance(device_map, dict) and len(_accelerator_indices(device_map)) > 1:
+                # Concurrent multi-GPU replays race the compiler's trace state and shared activation buffers.
+                with torch.autograd.grad_mode.set_multithreading_enabled(False):
+                    return original_training_step(self, model, *args, **kwargs)
+        else:
             if not getattr(ddp, "_unsloth_ddp_forward_hooked", False):
                 ddp.register_forward_pre_hook(_unsloth_note_ddp_forward)
                 ddp._unsloth_ddp_forward_hooked = True
@@ -3207,15 +3213,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             if k == "self":
                 continue
             v = v.default
-            if v == "\n":
-                v = re.escape("\n")
             if v is EMPTY:
                 arguments.append(k)
-            elif type(v) is str and v != re.escape("\n") and ("\n" in v or "'" in v):
-                # A newline or quote ends the bare '...' literal early (SDFT's teacher_prompt_template).
-                arguments.append(f"{k} = {v!r}")
             elif type(v) is str:
-                arguments.append(f"{k} = '{v}'")
+                # repr: a newline (PRM's step_separator), quote or backslash must survive in the generated source.
+                arguments.append(f"{k} = {v!r}")
             elif type(v) in types:
                 arguments.append(f"{k} = {v}")
             else:
@@ -8270,6 +8272,9 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         fix_trl_fused_lm_head_backbone()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch trl add_fused_lm_head's backbone lookup: {e}")
+    from ..import_fixes import fix_transformers_trainer_removed_attributes
+
+    fix_transformers_trainer_removed_attributes()
     try:
         patch_trl_fused_lm_head_devices()
     except Exception as e:

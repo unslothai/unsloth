@@ -163,6 +163,15 @@ export function rankMenuConnectors<T extends { server: McpServerConfig }>(
     .map(({ row }) => row);
 }
 
+export function hiddenActiveConnectors<T extends { server: McpServerConfig }>(
+  rows: readonly T[],
+  shown: readonly T[],
+  isActive: (server: McpServerConfig) => boolean,
+  revealed: readonly string[] = [],
+): T[] {
+  return rows.filter((row) => !shown.includes(row) && (revealed.includes(row.server.id) || isActive(row.server)));
+}
+
 const MENU_DEFAULT_IDS = ["gmail", "google-drive", "telegram", "google-calendar", "google-docs", "slack", "discord"];
 
 export function menuSuggestedConnectors(

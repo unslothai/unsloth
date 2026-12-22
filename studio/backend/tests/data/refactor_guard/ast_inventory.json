@@ -347,6 +347,9 @@
       "_SPEC_KIND_CAPABILITY": {
         "kind": "assign"
       },
+      "_STREAM_JSON_DATA": {
+        "kind": "assign"
+      },
       "_SWA_CACHE": {
         "kind": "assign"
       },
@@ -355,6 +358,9 @@
       },
       "_SWA_PATTERN_SOURCE_RE": {
         "kind": "assign"
+      },
+      "_StreamingJsonData": {
+        "kind": "class"
       },
       "_TARGET_KV_EXCLUDES_NEXTN_ARCHS": {
         "kind": "assign"
@@ -1859,6 +1865,10 @@
             "decorators": [],
             "signature": "self, text: str, start: int"
           },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
+          },
           "unchanged": {
             "decorators": [],
             "signature": "self, text: str"
@@ -3124,7 +3134,7 @@
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
-        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False"
+        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False, client_calls: bool=False"
       },
       "strip_outside_think": {
         "decorators": [],

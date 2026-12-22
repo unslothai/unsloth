@@ -135,11 +135,11 @@ function ItemRow({
         onPointerDown={(e) => controls.start(e)}
       />
       {section ? null : (
-        <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+        <span className="ml-2 flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
           {meta.icon}
         </span>
       )}
-      <span className={section ? "font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
+      <span className={section ? "ml-2 font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
         {meta.label}
       </span>
       <Switch
@@ -213,7 +213,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
@@ -276,12 +276,12 @@ export function ChatMenuOrderList({
     <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-lg border border-border/70 p-2.5"
+      className="flex flex-col rounded-[22px] border border-border/70 p-2.5"
     >
       <button
         type="button"
         onClick={addHeading}
-        className="mb-1 flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground text-ui-13 transition-colors hover:bg-muted hover:text-foreground"
+        className="mb-1 flex h-9 items-center gap-2.5 rounded-full px-3 text-muted-foreground text-ui-13 transition-colors hover:bg-muted hover:text-foreground"
       >
         <HugeiconsIcon
           icon={PlusSignIcon}
@@ -341,7 +341,7 @@ function PlusMenuKeyHints() {
     { keys: ["Esc"], label: t(`${K}.close`) },
   ];
   return (
-    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/70 p-3">
+    <div className="mb-3 flex flex-col gap-3.5 rounded-[22px] border border-border/70 px-6 py-5">
       <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
         {hints.map(({ keys, label }) => (

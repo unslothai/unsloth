@@ -132,6 +132,30 @@ def test_nonzero_exit_is_reported(thread_id):
 
 
 @posix_only
+def test_wait_links_the_original_output(thread_id, tmp_path, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
+    result, _ = _run(
+        "terminal",
+        {"command": "sleep 1.5; echo FIRST; seq 30000; echo LAST"},
+        thread_id,
+        session_id = thread_id,
+        timeout = 1,
+        result_budget_tokens = 700,
+    )
+    task = _task(thread_id, _label(result))
+    assert task.done.wait(10)
+    status = execute_tool(
+        "background_task", {"task_id": task.label}, thread_id = thread_id, result_budget_tokens = 700
+    )
+    link = re.search(r"\.unsloth_tool_output/\w+\.txt", status)
+    assert link and link[0] in task.result
+    saved = (tmp_path / link[0]).read_text()
+    assert "FIRST" in saved and "LAST" in saved
+
+
+@posix_only
 def test_a_sandbox_limit_note_survives_the_handoff(thread_id, monkeypatch):
     from core.inference import tools
 

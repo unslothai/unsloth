@@ -108,6 +108,7 @@ export function ConnectionRow({
     <>
       <ApiProviderLogo
         providerType={provider.providerType}
+        providerId={provider.id}
         className="size-5"
         title={provider.name}
       />
