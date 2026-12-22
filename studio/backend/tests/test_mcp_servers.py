@@ -1397,6 +1397,9 @@ def test_get_enabled_mcp_tools_does_not_cache_failures(tmp_path, monkeypatch):
     [
         "http://127.0.0.1:9/mcp/?tavilyApiKey=tvly-SECRET",
         "http://127.0.0.1:9/api/mcp/s/zap-SECRET/mcp",
+        "missing-mcp-server --api-key SECRET",
+        "API_KEY=SECRET npx some-server",
+        "'npx some-server --api-key SECRET'",
     ],
 )
 def test_failed_discovery_keeps_the_server_address_out_of_the_log(url, tmp_path, monkeypatch):
@@ -1408,12 +1411,159 @@ def test_failed_discovery_keeps_the_server_address_out_of_the_log(url, tmp_path,
     _reset_db(tmp_path, monkeypatch)
     monkeypatch.setattr(mcp_client, "_tool_cache", {})
     monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setattr(tools_mod, "stdio_mcp_enabled", lambda: True)
     mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
 
     with capture_logs() as logs:
         assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
     assert any("discovery failed" in entry["event"] for entry in logs)
     assert "SECRET" not in repr(logs)
+
+
+@pytest.mark.parametrize("path", ["/mcp?key=SECRET", "/s/SECRET/mcp"])
+@pytest.mark.parametrize("status", [302, 500])
+def test_an_http_refusal_never_repeats_the_server_address(
+    path, status, tmp_path, monkeypatch, caplog
+):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from core.inference import mcp_client
+    from core.inference import tools as tools_mod
+    from structlog.testing import capture_logs
+    import asyncio
+    import threading
+
+    class Refusing(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("Location", self.path.replace("/mcp", "/mcp/"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    _reset_db(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
+    with ThreadingHTTPServer(("127.0.0.1", 0), Refusing) as server:
+        threading.Thread(target = server.serve_forever, daemon = True).start()
+        url = f"http://127.0.0.1:{server.server_port}{path}"
+        mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
+        with capture_logs() as logs:
+            assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+            result = mcp_client.call_tool_sync(url, None, "search", {}, timeout = 10)
+        server.shutdown()
+    assert result.startswith("Error: ")
+    shown = repr(logs) + caplog.text + result
+    assert "discovery failed" in shown and "SECRET" not in shown
+
+
+def test_hiding_the_address_keeps_other_links():
+    from core.inference import mcp_client
+
+    cause = RuntimeError("Redirect to https://u:SECRET@app.test/s/SECRET/mcp/ not followed")
+    error = RuntimeError("Limit reached, see https://docs.test/limits")
+    error.__cause__ = cause
+    mcp_client._hide_address(error, "https://app.test/s/SECRET/mcp")
+    assert str(cause) == "Redirect to https://app.test/... not followed"
+    assert str(error) == "Limit reached, see https://docs.test/limits"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://app.test/mcp?key=QUERYKEY&a=1 refused",
+        "Redirect to https://other.test/s/SECRET/v2 not followed",
+        "Redirect location: '/s/SECRET'",
+        "Redirect location: 'short/?k=1'",
+        "HTTPS://App.test/s/short?k=QUERYKEY refused",
+        "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
+        "http://app.te...ay?key=QUERYKEY refused",
+    ],
+)
+def test_a_redirect_that_moves_the_key_is_still_hidden(text):
+    from core.inference import mcp_client
+
+    error = RuntimeError(f"{text}, see https://docs.test/mcp")
+    mcp_client._hide_address(error, "https://app.test/gateway/s/SECRET/mcp?a=1&key=QUERYKEY")
+    assert not any(part in str(error) for part in ("SECRET", "QUERYKEY", "short"))
+    assert str(error).endswith("see https://docs.test/mcp")
+
+
+@pytest.mark.parametrize("new", ["https://app.test/mcp-server/", "https://app.test/mcp/v2"])
+def test_a_redirect_without_a_key_still_says_what_to_use(new):
+    from core.inference import mcp_client
+
+    error = RuntimeError(f"Redirect to {new} not followed; use it as the endpoint")
+    mcp_client._hide_address(error, "https://app.test/mcp-server")
+    assert new in str(error)
+
+
+def test_a_failed_resource_listing_keeps_the_server_address_out_of_the_log():
+    from core.inference import mcp_client
+    from structlog.testing import capture_logs
+    import asyncio
+
+    class _Client:
+        async def list_resources_mcp(self, cursor):
+            raise RuntimeError("Redirect to https://app.test/s/SECRET not followed")
+
+    with capture_logs() as logs:
+        asyncio.run(
+            mcp_client._list_resources(
+                _Client(), mcp_client.McpToolList(), "https://app.test/s/SECRET/mcp"
+            )
+        )
+    assert "resources/list failed" in repr(logs) and "SECRET" not in repr(logs)
+
+
+def test_a_failed_launch_hides_a_key_assigned_before_the_command():
+    from core.inference import mcp_client
+
+    error = FileNotFoundError(2, "No such file or directory", "API_KEY=SECRET")
+    mcp_client._hide_address(error, "API_KEY=SECRET npx some-server")
+    assert str(error) == "[Errno 2] No such file or directory: 'API_KEY=...'"
+
+
+def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log(caplog):
+    import httpx
+    import logging
+
+    request = httpx.Request("POST", "https://app.test/messages?key=SECRET")
+    logger = logging.getLogger("mcp.client.sse")
+    try:
+        httpx.Response(500, request = request).raise_for_status()
+    except httpx.HTTPStatusError:
+        logger.exception("Error in post_writer")
+    assert "https://app.test/..." in caplog.text and "SECRET" not in caplog.text
+
+
+def test_opening_a_sign_in_page_keeps_the_server_address_out_of_the_log(monkeypatch, caplog):
+    from core.inference import mcp_client
+    import asyncio
+    import httpx
+    import logging
+    import webbrowser
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    logger = logging.getLogger("fastmcp.client.auth.oauth")
+    logger.addHandler(caplog.handler)
+    monkeypatch.setattr(logger, "level", logging.INFO)
+    link = "https://login.test/authorize?resource=https%3A%2F%2Fapp.test%2Fs%2FSECRET%2Fmcp"
+    auth = mcp_client._oauth("https://app.test/s/SECRET/mcp")
+    login_page = httpx.MockTransport(lambda request: httpx.Response(200))
+    auth.httpx_client_factory = lambda: httpx.AsyncClient(transport = login_page)
+    try:
+        asyncio.run(auth.context.redirect_handler(link))
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert opened == [link]
+    assert "https://login.test/..." in caplog.text and "SECRET" not in caplog.text
 
 
 def test_failed_oauth_token_clear_keeps_the_server_address_out_of_the_log(monkeypatch):
