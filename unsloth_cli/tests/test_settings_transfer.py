@@ -556,9 +556,12 @@ def test_a_local_rag_default_named_only_by_its_resolution_stays_on_its_machine(t
     assert _transfer(tmp_path, source, dest) == dest
 
 
-def test_an_existing_relative_path_is_a_local_model(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "outputs" / "embed").mkdir(parents = True)
+@pytest.mark.parametrize("studio_dir", ["work", "home/.unsloth"])
+def test_an_existing_relative_path_is_a_local_model(tmp_path, monkeypatch, studio_dir):
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    (tmp_path / studio_dir / "outputs" / "embed").mkdir(parents = True)
     settings = {"rag_embedding_model": "outputs/embed", "chat_image_swap_model": "org/model"}
     document = settings_cmd.build_export_document(settings, portable_only = False)
     assert document["portable"] == {"chat_image_swap_model": "org/model"}

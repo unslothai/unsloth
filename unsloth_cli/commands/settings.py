@@ -293,8 +293,10 @@ def _is_local_model(entry: Any) -> bool:
     if _LOCAL_MODEL.match(entry):
         return True
     try:
-        return Path(entry).exists()  # Studio's own rule for a relative path such as outputs/embed.
-    except (OSError, ValueError):
+        # Studio's own rule for a relative path such as outputs/embed. The database doesn't say where
+        # Studio ran, so this looks from here and from the folder the desktop app starts it in.
+        return Path(entry).exists() or (Path.home() / ".unsloth" / entry).exists()
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
