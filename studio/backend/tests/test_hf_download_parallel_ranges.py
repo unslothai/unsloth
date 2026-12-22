@@ -49,11 +49,13 @@ class _Server:
         honour_range = True,
         slow_chunk_start = None,
         redirect_to = None,
+        connection_bps = None,
     ):
         self.payload = payload
         self.honour_range = honour_range
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
+        self.connection_bps = connection_bps
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
         outer = self
@@ -91,6 +93,13 @@ class _Server:
                     return
                 if outer.slow_chunk_start is not None and start == outer.slow_chunk_start:
                     time.sleep(1.5)
+                if outer.connection_bps:
+                    began = time.monotonic()
+                    for sent in range(0, len(body), 32 * 1024):
+                        self.wfile.write(body[sent : sent + 32 * 1024])
+                        due = began + (sent + 32 * 1024) / outer.connection_bps
+                        time.sleep(max(0.0, due - time.monotonic()))
+                    return
                 self.wfile.write(body)
 
             def do_HEAD(self):
@@ -173,6 +182,23 @@ def test_a_slow_chunk_is_overtaken_and_order_is_kept(patched):
         server.close()
     assert data == _PAYLOAD
     assert sum(1 for start, _ in server.ranges() if start == 256 * 1024) >= 2
+
+
+@pytest.mark.parametrize("stuck", [None, 9 << 20])
+def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, monkeypatch, stuck):
+    monkeypatch.setattr(parallel_http, "CHUNK", 1 << 20)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.4)
+    payload = os.urandom(12 << 20)
+    server = _Server(payload, connection_bps = 512 * 1024, slow_chunk_start = stuck)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    starts = [start for start, _ in server.ranges()]
+    repeated = {start for start in starts if starts.count(start) > 1}
+    assert repeated == ({stuck} if stuck else set())
 
 
 def test_server_without_range_falls_back_to_the_stock_writer(patched):

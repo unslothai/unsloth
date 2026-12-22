@@ -18,8 +18,10 @@ import copy
 import inspect
 import logging
 import os
+import statistics
 import threading
 import time
+from collections import deque
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +34,9 @@ SLOW_LINK_BPS = (
 SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
-HEDGE_AFTER = 5.0  # a chunk near the write head this old and slower than HEDGE_BPS is raced on another connection
+HEDGE_AFTER = 5.0  # a chunk near the write head this old and under both limits below is raced on another connection
 HEDGE_BPS = 1 << 20
+HEDGE_SHARE = 0.5  # of its peers' speed: on a slow line every chunk is under HEDGE_BPS
 MAX_HEAD_FETCHERS = 3
 NO_PROGRESS_LIMIT = 180.0
 CDN_URL_TTL = 1800.0
@@ -289,6 +292,7 @@ def _parallel(
     inflight: dict[int, int] = {}
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
+    speeds: deque[float] = deque(maxlen = 8)
     cond = threading.Condition()
     state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
     link = {"at": time.monotonic(), "bytes": 0}
@@ -342,11 +346,22 @@ def _parallel(
         attempt_at[i] = time.monotonic()
         return i
 
+    def peer_speed(j, now):
+        # Finished chunks first: once the window is full, the lagging chunk can be the only one in flight.
+        peers = speeds or [
+            received.get(k, 0) / max(now - attempt_at[k], 0.001)
+            for k, count in inflight.items()
+            if count and k != j
+        ]
+        return statistics.median(peers) if peers else HEDGE_BPS / HEDGE_SHARE
+
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
             return False
         age = now - attempt_at.get(j, now)
-        return age > HEDGE_AFTER and received.get(j, 0) < HEDGE_BPS * age
+        return age > HEDGE_AFTER and received.get(j, 0) < age * min(
+            HEDGE_BPS, HEDGE_SHARE * peer_speed(j, now)
+        )
 
     def take():
         # Failed chunks first, then lagging chunks right after the write head, then new ones.
@@ -370,9 +385,12 @@ def _parallel(
                 cond.wait(0.25)
 
     def run(i):
+        started = time.monotonic()
         try:
             data = fetch(i)
             with cond:
+                if data:
+                    speeds.append(len(data) / max(time.monotonic() - started, 0.001))
                 if data and i not in done and i >= state["head"]:
                     done[i] = data
                 cond.notify_all()
