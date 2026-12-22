@@ -15165,6 +15165,90 @@ def test_h3_unified_refusal_names_what_the_smallest_placement_needs(fake_runtime
     assert int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1)) > 40
 
 
+@pytest.mark.parametrize("te_in_memory", [False, True])
+def test_h3_unified_guard_does_not_plan_around_an_encoder_already_in_memory(
+    fake_runtime, monkeypatch, te_in_memory
+):
+    """A hosted denoiser that fell back to bf16 is priced beside the encoder that was already loaded."""
+    import core.inference.video as video_mod
+
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+
+    def guard():
+        return VideoBackend._raise_on_modular_unified_shortfall(
+            fam,
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            memory_mode = None,
+            scheme = None,
+            te_scheme = "int8",
+            te_in_memory = te_in_memory,
+        )
+
+    if te_in_memory:
+        with pytest.raises(RuntimeError, match = "unified memory"):
+            guard()
+    else:
+        assert guard() is True
+
+
+def test_h3_load_refuses_a_dense_denoiser_beside_a_resident_encoder(fake_runtime, monkeypatch):
+    import core.inference.diffusion_prequant as prequant_mod
+    import core.inference.video as video_mod
+    import core.inference.video_minimax_h3_te as te_mod
+
+    class Pipe:
+        def get_component_spec(self, _name):
+            return types.SimpleNamespace(pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3")
+
+        def update_components(self, **_kwargs):
+            pass
+
+        def load_components(self, **_kwargs):
+            pytest.fail("the dense denoiser must not be opened")
+
+    from_file = []
+
+    def load_encoder(*_a, **kwargs):
+        from_file.append(bool(kwargs.get("from_file")))
+        return object()
+
+    diffusers = types.SimpleNamespace(
+        ComponentsManager = lambda: object(),
+        ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *_a, **_kw: Pipe()),
+        MiniMaxH3Transformer3DModel = object,
+    )
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+    monkeypatch.setattr(video_mod, "precision_fallback_allowed", lambda: True)
+    monkeypatch.setattr(
+        prequant_mod,
+        "resolve_prequant_source",
+        lambda *_a, **_kw: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(prequant_mod, "load_prequantized_transformer", lambda *_a, **_kw: None)
+    monkeypatch.setattr(te_mod, "load_h3_quantized_text_encoder", load_encoder)
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    with pytest.raises(RuntimeError, match = "unified memory"):
+        VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = sys.modules["torch"],
+            fam = fam,
+            repo_id = fam.base_repo,
+            base = fam.base_repo,
+            kind = "pipeline",
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "fp8",
+            text_encoder_quant = "int8",
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+        )
+    assert from_file == [False]
+
+
 @pytest.mark.parametrize("total_gib, from_file", [(64, True), (128, False)])
 @pytest.mark.parametrize("device", ["cuda", "mps"])
 def test_h3_unified_load_places_everything_but_the_conditioner(

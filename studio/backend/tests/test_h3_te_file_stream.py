@@ -254,6 +254,50 @@ def test_a_stop_in_the_middle_ends_the_read_and_the_next_prompt_is_whole(load, a
     assert torch.equal(_text(encoder, [1, 2, 3]), want)
 
 
+@pytest.mark.parametrize("vision", [False, True])
+def test_stop_scope_frees_the_reader_and_every_buffer(load, monkeypatch, vision):
+    """The render's own Stop, with the exception still alive as it is while the request unwinds."""
+
+    class Stopped(Exception):
+        pass
+
+    encoder = load(from_file = True)
+    pipe = types.SimpleNamespace(text_encoder = encoder)
+    run = _image if vision else (lambda e: _text(e, [1, 2, 3]))
+    want = run(load())
+    made, warnings, checks = [], [], []
+    real = torch.empty
+
+    def empty(*args, **kwargs):
+        out = real(*args, **kwargs)
+        if kwargs.get("dtype") is torch.uint8:
+            made.append(weakref.ref(out))
+        return out
+
+    def check():
+        checks.append(1)
+        if len(checks) == (1 if vision else 20):
+            raise Stopped
+
+    logger = types.SimpleNamespace(
+        warning = lambda message, *args: warnings.append(message % args),
+        info = lambda *_a: None,
+    )
+    monkeypatch.setattr(torch, "empty", empty)
+    with pytest.raises(Stopped) as stopped:
+        with te.h3_te_stop_scope(pipe, check, logger = logger):
+            run(encoder)
+    monkeypatch.setattr(torch, "empty", real)
+    gc.collect()
+    assert stopped.value is not None and made
+    assert [ref() for ref in made] == [None] * len(made)
+    assert _reader_threads() == [] and _weight_bytes(encoder) == {}
+    assert te_file.h3_te_file_stream(encoder)._run is None
+    assert warnings == []
+    with te.h3_te_stop_scope(pipe, lambda: None):
+        assert torch.equal(run(encoder), want)
+
+
 def test_a_failed_read_names_the_problem_and_the_next_prompt_reads_again(load, monkeypatch):
     encoder = load(from_file = True)
     want = _text(encoder, [1, 2, 3])

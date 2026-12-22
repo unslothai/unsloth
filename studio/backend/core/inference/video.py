@@ -15365,11 +15365,13 @@ class VideoBackend:
         te_scheme: Optional[str] = None,
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
+        te_in_memory: bool = False,
     ) -> bool:
         """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
 
         True when the whole set does not fit but everything except the conditioner does, so the conditioner has to
-        be read from its file for each prompt; False keeps the normal placement."""
+        be read from its file for each prompt; False keeps the normal placement. ``te_in_memory``: it is already
+        loaded, so that way out is gone."""
         components = getattr(fam, "bf16_components_gb", None)
         if not components:
             return False
@@ -15414,7 +15416,11 @@ class VideoBackend:
         from .diffusion_memory import unified_memory_shortfall
         from .video_minimax_h3_te import h3_te_file_stream_supported
 
-        from_file = h3_te_file_stream_supported(te_scheme) and unified_memory_shortfall(plan)
+        from_file = (
+            not te_in_memory
+            and h3_te_file_stream_supported(te_scheme)
+            and unified_memory_shortfall(plan)
+        )
         if from_file:
             from .video_minimax_h3 import H3_VAE_BUILT_GB
             from .video_minimax_h3_te_file import H3_TE_FILE_STREAM_GB
@@ -15886,6 +15892,7 @@ class VideoBackend:
                 te_scheme = text_encoder_quant_engaged,
                 pipe = pipe,
                 device_memory = preseed_memory,
+                te_in_memory = not te_from_file,
             )
         # Without cache_dir components resolve against the import-time HF_HUB_CACHE.
         from .diffusion_offline_source import offline_component_sources
