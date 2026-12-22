@@ -1106,9 +1106,9 @@ def write_native_lora_copy(
             raise LoraSelectionError(
                 f"{name} is not a readable LoRA file: it is damaged or incomplete."
             ) from exc
-        return False
-    if not extra and not scales and header.keys() == original.keys():
         return False  # sd.cpp reports it itself
+    if not extra and not scales and header.keys() == original.keys():
+        return False
     # sd.cpp's final adaLN rows are [shift; scale], diffusers' norm_out.linear [scale; shift]
     swapped = [
         info["data_offsets"]
