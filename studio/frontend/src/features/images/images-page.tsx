@@ -446,7 +446,7 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
-import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, loraReloadReason } from "./lib/lora-reload";
+import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
@@ -4282,6 +4282,18 @@ export function ImagesPage({
     ],
   );
 
+  // With the picker hidden, a restored selection the engine refuses would block every retry.
+  const dropRefusedLoras = useCallback(
+    (err: unknown) => {
+      if (loraCapable || !(err instanceof Error) || !isLoraEngineRefusal(err.message)) return;
+      setLoras([]);
+      toast.info("LoRA selection cleared", {
+        description: "Load the model or press Generate again to continue without LoRAs.",
+      });
+    },
+    [loraCapable],
+  );
+
   const handleLoad = useCallback(
     async (
       repoId: string,
@@ -4415,6 +4427,7 @@ export function ImagesPage({
         setEngineSeed("");
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
@@ -4441,7 +4454,7 @@ export function ImagesPage({
       void pollLoadProgress();
       return settle(true);
     },
-    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, status],
+    [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, dropRefusedLoras, status],
   );
 
   const handleInitChange = useCallback((dataUrl: string | null) => {
@@ -4942,6 +4955,7 @@ export function ImagesPage({
           toast.error("Could not plan the download", {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
+          dropRefusedLoras(error);
           return true;
         }
         // A dialog or staging error must never fall through to an unapproved inline download.
@@ -4980,7 +4994,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {

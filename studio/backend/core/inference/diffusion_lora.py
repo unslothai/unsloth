@@ -9,6 +9,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -988,9 +989,7 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     """Refuse a file sd.cpp would skip with only a log line, leaving the plain (or half-applied) model."""
     from .diffusion_lora_files import _strip
 
-    layers = _NATIVE_LORA_LAYER_RE.get(_native_lora_family(family))
-    if layers is None:
-        return
+    layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
     if any(".dora_scale" in key or ".lora_magnitude_vector" in key for key in header):
         raise LoraSelectionError(
             f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
@@ -998,6 +997,10 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
+    if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
+        raise LoraSelectionError(
+            f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
+        )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
         raise LoraSelectionError(
@@ -1005,14 +1008,19 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
         )
 
 
-def _metadata_alphas(header: dict) -> dict[str, float]:
-    """``.alpha`` values for the scales diffusers keeps in ``lora_adapter_metadata``, which sd.cpp does not read."""
+def _metadata_scales(header: dict) -> dict[str, float]:
+    """``.scale`` values for what diffusers keeps in ``lora_adapter_metadata``, which sd.cpp does not read. Not
+    ``.alpha``: sd.cpp divides that by the layer width when the rank is 1."""
     from .diffusion_lora_files import _metadata_scale, _strip, component_lora_config
 
     saved = header.get("__metadata__")
     if not isinstance(saved, dict) or "alpha" in saved or "baked_scale" in saved:
         return {}
     configs = {p: component_lora_config(saved, p) for p in ("transformer.", "unet.")}
+    for config in configs.values():
+        # The keys are regexes from the file: a repeated group can backtrack for hours holding the GIL.
+        if config and any(re.search(r"\)[*+{]", key) for key in config.get("alpha_pattern") or ()):
+            raise ValueError("alpha_pattern repeats a group")
     out: dict[str, float] = {}
     for key, info in header.items():
         down = _LORA_DOWN_KEY_RE.match(key)
@@ -1020,63 +1028,113 @@ def _metadata_alphas(header: dict) -> dict[str, float]:
             continue
         stem = down.group(1)
         config = configs["unet." if key.startswith("unet.") else "transformer."]
-        if config is None or stem + ".alpha" in header:
+        if config is None or stem + ".alpha" in header or stem + ".scale" in header:
             continue
-        rank = int(info["shape"][0]) or 1
-        scale = _metadata_scale(config, _strip(stem), rank)
+        scale = _metadata_scale(config, _strip(stem), int(info["shape"][0]) or 1)
+        if not math.isfinite(scale):
+            raise ValueError("the stored scale is not a number")
         if scale != 1.0:
-            out[stem + ".alpha"] = scale * rank
+            out[stem + ".scale"] = scale
     return out
 
 
-def write_native_lora_copy(src: str, dst: Path, family: Optional[str]) -> bool:
-    """Write ``src`` to ``dst`` with the names, zero split pieces and ``.alpha`` values sd.cpp needs; False (nothing
-    written) if the file works as it is or is unreadable."""
+def _rank_one_scales(src: str, data_start: int, header: dict) -> dict[str, float]:
+    """The file's own ``.alpha`` of its rank-1 layers as ``.scale``, for the same sd.cpp rank error."""
+    formats = {"F64": "<d", "F32": "<f", "F16": "<e", "BF16": "<f"}
+    out: dict[str, float] = {}
+    with open(src, "rb") as f:
+        for key, info in header.items():
+            down = _LORA_DOWN_KEY_RE.match(key)
+            if down is None or info["shape"][0] != 1 or down.group(1) + ".scale" in header:
+                continue
+            alpha = header.get(down.group(1) + ".alpha")
+            if alpha is None or alpha["dtype"] not in formats:
+                continue
+            f.seek(data_start + alpha["data_offsets"][0])
+            raw = f.read(_SAFETENSORS_DTYPE_BYTES[alpha["dtype"]])
+            value = struct.unpack(
+                formats[alpha["dtype"]], b"\0\0" + raw if alpha["dtype"] == "BF16" else raw
+            )[0]
+            out[down.group(1) + ".scale"] = value
+    return out
+
+
+def _tensor_data_end(header: dict, available: int) -> int:
+    """End of the tensor data; ValueError when a tensor lies outside the ``available`` bytes."""
+    end = 0
+    for name, info in header.items():
+        if name == "__metadata__":
+            continue
+        first, last = info["data_offsets"]
+        if type(first) is not int or type(last) is not int or not 0 <= first <= last <= available:
+            raise ValueError(f"{name} lies outside the file")
+        end = max(end, last)
+    return end
+
+
+_BAD_HEADER_ERRORS = (
+    ValueError, TypeError, LookupError, ArithmeticError, AttributeError, RecursionError, re.error, struct.error,
+)  # fmt: skip
+
+
+def write_native_lora_copy(
+    src: str,
+    dst: Path,
+    family: Optional[str],
+    name: str = "",
+) -> bool:
+    """Write ``src`` to ``dst`` with the names, zero split pieces and ``.scale`` values sd.cpp needs; False (nothing
+    written) if the file works as it is. A needed copy that cannot be written is refused, never skipped."""
+    name = name or Path(src).name
+    strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
     try:
         header_len, original = _read_safetensors_header(src)
+        data_end = _tensor_data_end(original, os.path.getsize(src) - 8 - header_len)
         header = {native_lora_key(key, family): info for key, info in original.items()}
         if len(header) != len(original):
-            return False
+            raise ValueError("two tensors name the same layer")
+        if strict:
+            _check_native_lora(original, family, name)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
-        alphas = _metadata_alphas(header)
-        if not extra and not alphas and header.keys() == original.keys():
-            return False
-        # sd.cpp's final adaLN rows are [shift; scale], diffusers' norm_out.linear [scale; shift]
-        swapped = (
-            [
-                info["data_offsets"]
-                for key, info in original.items()
-                if "norm_out.linear.lora_B" in key or "norm_out.linear.lora_up" in key
-            ]
-            if _native_lora_family(family) == "flux.3"
-            else []
+        scales = {
+            **_metadata_scales(header),
+            **_rank_one_scales(src, 8 + header_len, header),
+        }
+        scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())
+        pad_bytes = sum(
+            _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1] for dtype, shape in extra.values()
         )
-        data_end = 0
-        for name, info in header.items():
-            if name == "__metadata__" or not isinstance(info, dict):
-                continue
-            offsets = info.get("data_offsets") or [0, 0]
-            data_end = max(data_end, int(offsets[1]))
-    except (OSError, ValueError, TypeError, IndexError, KeyError):
+        if pad_bytes > _FLUX1_MAX_SPLIT_PAD_BYTES:
+            raise ValueError("implausible layer sizes")
+    except LoraSelectionError:
+        raise
+    except (OSError, *_BAD_HEADER_ERRORS) as exc:
+        if strict:
+            raise LoraSelectionError(
+                f"{name} is not a readable LoRA file: it is damaged or incomplete."
+            ) from exc
+        return False  # sd.cpp reports it itself
+    if not extra and not scales and header.keys() == original.keys():
         return False
-    pad_bytes = sum(
-        _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1] for dtype, shape in extra.values()
-    )
-    if pad_bytes > _FLUX1_MAX_SPLIT_PAD_BYTES:
-        return False
+    # sd.cpp's final adaLN rows are [shift; scale], diffusers' norm_out.linear [scale; shift]
+    swapped = [
+        info["data_offsets"]
+        for key, info in original.items()
+        if _native_lora_family(family) == "flux.3"
+        and ("norm_out.linear.lora_B" in key or "norm_out.linear.lora_up" in key)
+    ]
     new_header = dict(header)
     cursor = data_end
-    for name, (dtype, shape) in extra.items():
+    for key, (dtype, shape) in extra.items():
         nbytes = _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1]
-        new_header[name] = {
+        new_header[key] = {
             "dtype": dtype,
             "shape": shape,
             "data_offsets": [cursor, cursor + nbytes],
         }
         cursor += nbytes
-    pad_end = cursor
-    for name in alphas:
-        new_header[name] = {"dtype": "F32", "shape": [1], "data_offsets": [cursor, cursor + 4]}
+    for key in scales:
+        new_header[key] = {"dtype": "F32", "shape": [1], "data_offsets": [cursor, cursor + 4]}
         cursor += 4
     blob = json.dumps(new_header, separators = (",", ":")).encode("utf-8")
     blob += b" " * (-len(blob) % 8)
@@ -1090,24 +1148,27 @@ def write_native_lora_copy(src: str, dst: Path, family: Optional[str]) -> bool:
             while remaining > 0:
                 chunk = fin.read(min(remaining, 16 * 1024 * 1024))
                 if not chunk:
-                    raise ValueError("truncated safetensors data")
+                    raise OSError("the file ended early")
                 fout.write(chunk)
                 remaining -= len(chunk)
-            pad = pad_end - data_end
+            pad = pad_bytes
             zeros = b"\0" * min(pad, 1024 * 1024)
             while pad > 0:
                 fout.write(zeros[: min(pad, len(zeros))])
                 pad -= len(zeros)
-            fout.write(struct.pack(f"<{len(alphas)}f", *alphas.values()))
+            fout.write(scale_bytes)
             for start, end in swapped:
                 fin.seek(8 + header_len + start)
                 rows = fin.read(end - start)
                 fout.seek(8 + len(blob) + start)
                 fout.write(rows[len(rows) // 2 :] + rows[: len(rows) // 2])
         os.replace(tmp, dst)
-    except (OSError, ValueError):
+    except OSError as exc:
         _unlink_quietly(tmp)
-        return False
+        raise LoraSelectionError(
+            f"Could not write the temporary copy of {name} that the native sd.cpp engine needs: "
+            f"{exc.strerror or exc}."
+        ) from exc
     except BaseException:
         _unlink_quietly(tmp)
         raise
@@ -1144,24 +1205,18 @@ def materialize_native_dir(
     for r in resolved:
         alias = r.alias
         n = 1
-        while alias in used:
+        # Windows and macOS fold case: the second file would replace the first.
+        while alias.lower() in used:
             n += 1
             alias = f"{r.alias}_{n}"
-        used.add(alias)
+        used.add(alias.lower())
         ext = os.path.splitext(r.path)[1].lower() or (
             ".gguf" if r.fmt == "gguf" else ".safetensors"
         )
         link = dest / f"{alias}{ext}"
         if link.exists() or link.is_symlink():
             link.unlink()
-        if ext == ".safetensors":
-            try:
-                _, header = _read_safetensors_header(r.path)
-            except (OSError, ValueError):
-                header = None  # sd.cpp reports an unreadable file itself
-            if header is not None:
-                _check_native_lora(header, family, r.id)
-        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family):
+        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id):
             out.append(ResolvedLora(r.id, alias, str(link), r.fmt, r.weight))
             continue
         try:

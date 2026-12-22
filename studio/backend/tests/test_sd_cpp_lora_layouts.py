@@ -7,9 +7,11 @@ render."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import math
 import os
+import struct
 
 import numpy as np
 import pytest
@@ -153,16 +155,16 @@ def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix):
 
 @pytest.mark.parametrize("family", ["flux.2", "flux.3-klein", "moss-image", "z-image"])
 @pytest.mark.parametrize(
-    "fields, alpha",
+    "fields, scale",
     [
         ({"lora_alpha": RANK, "r": RANK}, None),
-        ({"lora_alpha": 1, "r": RANK}, 1.0),
-        ({"lora_alpha": 8, "r": RANK}, 8.0),
-        ({"lora_alpha": 8, "r": RANK, "use_rslora": True}, 8 * math.sqrt(RANK)),
-        ({"lora_alpha": 8, "r": RANK, "alpha_pattern": {"layers.0.proj.o": 6}}, 6.0),
+        ({"lora_alpha": 1, "r": RANK}, 0.5),
+        ({"lora_alpha": 8, "r": RANK}, 4.0),
+        ({"lora_alpha": 8, "r": RANK, "use_rslora": True}, 8 / math.sqrt(RANK)),
+        ({"lora_alpha": 8, "r": RANK, "alpha_pattern": {"layers.0.proj.o": 6}}, 3.0),
     ],
 )
-def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, alpha):
+def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, scale):
     key = "transformer.layers.0.proj.o"
     if family.startswith("flux.3"):
         key = "transformer.mode_blocks.image.0.attn.to_q"
@@ -171,10 +173,32 @@ def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, alph
             for k, v in fields.items()
         }
     linked, tensors = _staged(tmp_path, _pair(key), family, _config(**fields))
-    if alpha is None:
+    if scale is None:
         assert linked
     else:
-        assert tensors[f"{key}.alpha"] == pytest.approx(alpha)
+        assert tensors[f"{key}.scale"] == pytest.approx(scale)
+        assert f"{key}.alpha" not in tensors
+
+
+@pytest.mark.parametrize(
+    "dtype, raw", [("F32", "<f"), ("F16", "<e"), ("BF16", None), ("F64", "<d")]
+)
+def test_the_alpha_of_a_rank_one_layer_is_stored_as_a_scale(tmp_path, dtype, raw):
+    """sd.cpp reads the rank of a [1, width] matrix as its width, so the alpha alone would all but disable it."""
+    key = "transformer.layers.0.proj.o"
+    data = struct.pack("<f", 0.5)[2:] if raw is None else struct.pack(raw, 0.5)
+    header = {
+        f"{key}.lora_A.weight": _entry(0, 32, shape = (1, 8)),
+        f"{key}.lora_B.weight": _entry(32, 64, shape = (8, 1)),
+        f"{key}.alpha": {**_entry(64, 64 + len(data), shape = ()), "dtype": dtype},
+    }
+    src = tmp_path / "a.safetensors"
+    _raw(src, header, b"\0" * 64 + data)
+    staged = _stage(tmp_path, src, "moss-image")[0].path
+    header_len, got = dl._read_safetensors_header(staged)
+    start, end = got[f"{key}.scale"]["data_offsets"]
+    with open(staged, "rb") as f:
+        assert struct.unpack("<f", f.read()[8 + header_len + start :][: end - start]) == (0.5,)
 
 
 @pytest.mark.parametrize("extra", [{"alpha": "4"}, {"baked_scale": "1"}])
@@ -205,6 +229,117 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     )
     # other families keep linking whatever they are given
     assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
+
+
+def _raw(
+    path,
+    header,
+    data = b"",
+):
+    blob = header if isinstance(header, bytes) else json.dumps(header).encode()
+    path.write_bytes(len(blob).to_bytes(8, "little") + blob + data)
+
+
+def _entry(*offsets, shape = (2, 8)):
+    return {"dtype": "F32", "shape": list(shape), "data_offsets": list(offsets)}
+
+
+DOWN = "norm_out.linear.lora_A.weight"
+UP = "norm_out.linear.lora_B.weight"
+BAD_HEADERS = {
+    "truncated data": {DOWN: _entry(0, 64), UP: _entry(64, 1 << 40)},
+    "negative start": {DOWN: _entry(-64, 0), UP: _entry(-32, 64)},
+    "end before start": {DOWN: _entry(0, 64), UP: _entry(64, 8)},
+    "fractional offset": {DOWN: _entry(0, 64), UP: _entry(0.5, 64)},
+    "no offsets": {DOWN: {"dtype": "F32", "shape": [2, 8]}},
+    "not an object": {DOWN: 3},
+    "a list": [1, 2],
+    "not json": b"{" * 64,
+    "deeply nested": b"[" * 200_000,
+    "infinite rank": {
+        "__metadata__": _config(lora_alpha = 8),
+        DOWN: _entry(0, 64, shape = (float("inf"), 8)),
+    },
+    "bad pattern": {
+        "__metadata__": _config(lora_alpha = 8, alpha_pattern = {"(": 6}),
+        DOWN: _entry(0, 64),
+    },
+    "backtracking pattern": {
+        "__metadata__": _config(lora_alpha = 8, alpha_pattern = {"([a-z_.]+)+!": 6}),
+        DOWN: _entry(0, 64),
+    },
+    "scale too large": {
+        "__metadata__": _config(lora_alpha = 1e300),
+        DOWN: _entry(0, 64),
+    },
+    "scale not a number": {
+        "__metadata__": _config(lora_alpha = float("nan")),
+        DOWN: _entry(0, 64),
+    },
+    "two names for one layer": {
+        "proj_out.lora_A.weight": _entry(0, 64),
+        "transformer.proj_out.lora_A.weight": _entry(0, 64),
+    },
+}
+
+
+@pytest.mark.parametrize("header", BAD_HEADERS.values(), ids = BAD_HEADERS)
+def test_a_damaged_file_is_refused_and_leaves_nothing_behind(tmp_path, header):
+    src = tmp_path / "a.safetensors"
+    _raw(src, header, b"\0" * 64)
+    with pytest.raises(dl.LoraSelectionError, match = "damaged or incomplete"):
+        _stage(tmp_path, src, "flux.3-klein")
+    # other families still hand the file to sd.cpp as it is
+    assert os.path.samefile(_stage(tmp_path, src, "flux.2")[0].path, src)
+    assert not [p for p in tmp_path.rglob("*.partial")]
+
+
+def test_a_header_larger_than_the_limit_is_not_read(tmp_path):
+    src = tmp_path / "a.safetensors"
+    src.write_bytes((1 << 62).to_bytes(8, "little") + b"{}")
+    with pytest.raises(dl.LoraSelectionError, match = "damaged or incomplete"):
+        _stage(tmp_path, src, "moss-image")
+
+
+@pytest.mark.parametrize("family", ["flux.2", "flux.3-klein"])
+def test_a_full_disk_is_reported_instead_of_using_the_uncorrected_file(
+    tmp_path, monkeypatch, family
+):
+    def full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    src = tmp_path / "a.safetensors"
+    key = "transformer.mode_blocks.image.0.attn.to_q"
+    _write_safetensors(src, _pair(key), _config(lora_alpha = 8, r = RANK))
+    monkeypatch.setattr(dl.os, "replace", full)
+    with pytest.raises(dl.LoraSelectionError, match = "No space left on device"):
+        _stage(tmp_path, src, family)
+    assert not [p for p in tmp_path.rglob("*.partial")]
+
+
+def test_a_lokr_on_the_final_adaln_under_its_diffusers_name_is_refused(tmp_path):
+    key = "transformer.norm_out.linear"
+    tensors = {f"{key}.lokr_w1": np.ones((2, 2)), f"{key}.lokr_w2": np.ones((H, H))}
+    with pytest.raises(dl.LoraSelectionError, match = "norm_out"):
+        _staged(tmp_path, tensors, "flux.3-klein")
+
+
+@pytest.mark.parametrize("real_files", [False, True])
+def test_two_adapters_keep_their_own_file_and_scale(tmp_path, real_files):
+    """Names that differ only in case are one file on Windows and macOS."""
+    key = "transformer.mode_blocks.image.0.attn.to_q"
+    resolved = []
+    for n, (alias, alpha) in enumerate((("Style", 1), ("style", 8), ("style_2", RANK))):
+        src = tmp_path / f"{n}.safetensors"
+        _write_safetensors(src, _pair(key), _config(lora_alpha = alpha, r = RANK))
+        resolved.append(dl.ResolvedLora(f"o/{alias}", alias, str(src), "safetensors", 0.5 + n))
+    out = dl.materialize_native_dir(
+        resolved, tmp_path / "stage", real_files = real_files, family = "flux.3-klein"
+    )
+    assert len({m.alias.lower() for m in out}) == 3
+    assert [m.weight for m in out] == [0.5, 1.5, 2.5]
+    scales = [_read_safetensors(m.path)[1].get(f"{key}.scale") for m in out]
+    assert scales[:2] == [pytest.approx(0.5), pytest.approx(4.0)] and scales[2] is None
 
 
 UNSUPPORTED = [
