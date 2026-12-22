@@ -7325,6 +7325,13 @@ def _evict_xformers_requiring_another_torch() -> bool:
     return True
 
 
+# With no usable GPU `import mslk` succeeds without its library and logs an error at every start.
+_MSLK_LOAD_CHECK = (
+    "import os, sys, mslk, torch; root = os.path.dirname(mslk.__file__); "
+    "sys.exit(not any(str(p).startswith(root) for p in torch.ops.loaded_libraries))"
+)
+
+
 def _mslk_importable() -> bool:
     """False for PyPI's empty 0.0.0 too."""
     importlib.invalidate_caches()
@@ -7332,7 +7339,7 @@ def _mslk_importable() -> bool:
         return False
     try:
         result = subprocess.run(
-            [sys.executable, "-I", "-c", "import mslk"],
+            [sys.executable, "-I", "-c", _MSLK_LOAD_CHECK],
             stdout = subprocess.DEVNULL,
             stderr = subprocess.DEVNULL,
             timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT,

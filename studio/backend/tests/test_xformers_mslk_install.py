@@ -82,7 +82,7 @@ class _Venv:
         return True
 
     def _import(self, cmd, **_kwargs):
-        assert cmd[-1] == "import mslk"
+        assert "import os, sys, mslk" in cmd[-1]
         self.imports += 1
         return subprocess.CompletedProcess(cmd, 0 if self.loads else 1)
 
@@ -107,6 +107,22 @@ def test_only_a_404_skips_the_wheel(ips, monkeypatch, answer, installed):
     monkeypatch.setattr(ips, "url_exists", lambda url: answer)
     ips._ensure_xformers_mslk()
     assert venv.installed == installed
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_an_mslk_that_skips_its_library_is_not_loaded(ips, tmp_path, loaded):
+    (tmp_path / "mslk").mkdir()
+    (tmp_path / "mslk" / "__init__.py").write_text(
+        "import os, torch\n"
+        + (
+            "torch.ops.loaded_libraries.add(os.path.join(os.path.dirname(__file__), 'mslk.so'))\n"
+            if loaded
+            else ""
+        )
+    )
+    (tmp_path / "torch.py").write_text("class ops:\n    loaded_libraries = set()\n")
+    code = f"import sys; sys.path.insert(0, {str(tmp_path)!r}); " + ips._MSLK_LOAD_CHECK
+    assert (subprocess.run([sys.executable, "-c", code]).returncode == 0) is loaded
 
 
 def test_an_offline_setup_downloads_nothing(ips, monkeypatch):
