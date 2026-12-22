@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { sameFolder } from "../src/features/chat/lib/folder-path.ts";
+import { isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @hugeicons/react @tanstack/react-router
@@ -18,6 +19,7 @@ async function pick(selection: object, workingFolder?: string, refuse = false, w
     {
       ...Object.fromEntries(UNUSED.map((name) => [name, {}])),
       "../lib/folder-path": { sameFolder },
+      "../utils/composer-draft": { isQueryDraftId },
       "../api/chat-api": {
         listChatProjects: async () => (workingFolder ? [{ id: "p1", workingFolder, workingFolderStatus }] : []),
         setChatProjectWorkingFolderPath: async (id: string, path: string) => {
@@ -53,4 +55,35 @@ test("folders match by their own system's rules", () => {
     ["\\\\nas\\Code", "\\\\?\\UNC\\nas\\code\\", true],
   ] as const)
     assert.equal(sameFolder(a, b), same, `${a} ${b}`);
+});
+
+test("picking a project keeps a link's unsent prompt, and only that", async () => {
+  type Search = { new?: string; project?: string };
+  let search: Search = {};
+  const store = { getState: () => ({ setActiveThreadId() {}, setActiveProjectId() {} }) };
+  const { useStartInProject } = loadWithStubs<{ useStartInProject: () => (id: string | null) => Promise<void> }>(
+    new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url),
+    {
+      ...Object.fromEntries(UNUSED.map((name) => [name, {}])),
+      "../lib/folder-path": {},
+      "../api/chat-api": {},
+      "../hooks/use-chat-projects": {},
+      "../utils/composer-draft": { isQueryDraftId },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "@tanstack/react-router": {
+        useNavigate: () => async (to: { search: (from: Search) => Search }) => {
+          search = to.search(search);
+        },
+      },
+    },
+  );
+  const start = async (from: Search, id: string | null) => {
+    search = from;
+    await useStartInProject()(id);
+    return search;
+  };
+  assert.deepEqual(await start({ new: "query-1" }, "p1"), { new: "query-1", project: "p1" });
+  assert.deepEqual(await start({ new: "query-1", project: "p1" }, null), { new: "query-1" });
+  assert.deepEqual(await start({ new: "abc" }, "p1"), { project: "p1" });
+  assert.deepEqual(await start({ new: "abc", project: "p1" }, null), {});
 });
