@@ -12,6 +12,7 @@ import { ChatMessagesMissingError, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
+  isThreadIncognito,
   saveStoredChatMessage,
   syncStoredChatMessages,
 } from "./chat-history-storage";
@@ -152,9 +153,12 @@ export async function syncExportedRepositoryToBackend(
       exportedItemToRecord(remoteId, parentId, message),
     );
     const sent = new Set(items);
+    const reconciled = await withStoredResearchMessages(remoteId, records);
+    // A temporary chat's save writes nothing.
+    const written = !isThreadIncognito(remoteId);
     await syncStoredChatMessages(
       remoteId,
-      await withStoredResearchMessages(remoteId, records),
+      reconciled,
       {
         pruneMissing: options.pruneMissing,
         deletedMessageIds: options.deletedMessageIds,
@@ -164,7 +168,7 @@ export async function syncExportedRepositoryToBackend(
           .map(({ message }) => message.id),
       },
     );
-    noteMessagesStored(remoteId, items);
+    if (written) noteMessagesStored(remoteId, items);
   };
   const whole =
     deletes ||

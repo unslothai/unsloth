@@ -185,6 +185,7 @@ function exportHarness() {
       "../api/chat-api": { listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
+        isThreadIncognito: () => false,
         saveStoredChatMessage: async (record: Record_) => record,
         syncStoredChatMessages: async (_id: string, records: Record_[], opts: SyncOptions) => {
           options.push(opts);

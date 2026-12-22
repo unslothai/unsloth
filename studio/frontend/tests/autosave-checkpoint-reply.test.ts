@@ -30,6 +30,7 @@ function harness() {
   const synced: Record<string, unknown>[][] = [];
   const leftOut: string[][] = [];
   const fail: Error[] = [];
+  const temporary = new Set<string>();
   const module = loadWithStubs<{ syncExportedRepositoryToBackend: Sync; noteMessagesStored: Note }>(
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
@@ -37,6 +38,7 @@ function harness() {
       "../api/chat-api": { ChatMessagesMissingError, listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
+        isThreadIncognito: (id: string) => temporary.has(id),
         saveStoredChatMessage: async (record: Record<string, unknown>) => {
           saved.push(record);
           return record;
@@ -59,7 +61,7 @@ function harness() {
   );
   const sent = () => synced.map((records) => records.map((record) => record.id));
   const { syncExportedRepositoryToBackend: sync, noteMessagesStored: note } = module;
-  return { sync, note, saved, synced, sent, leftOut, fail };
+  return { sync, note, saved, synced, sent, leftOut, fail, temporary };
 }
 
 const image = { type: "image", image: `data:image/png;base64,${"A".repeat(400_000)}` };
@@ -185,6 +187,18 @@ test("a chat the backend lost messages of is saved whole, then and from then on"
   const all = ["u0", "a0", "u1", "a1"];
   assert.deepEqual(h.sent(), [all, [], all, all]);
   assert.deepEqual(h.leftOut, [[], all, [], []]);
+});
+
+test("a temporary chat's messages are all sent once it is kept", async () => {
+  const h = harness();
+  const exp = chat("assistant");
+  h.temporary.add("remote-1");
+  const during = h.sync("remote-1", exp);
+  await Promise.resolve();
+  h.temporary.delete("remote-1");
+  await during;
+  await h.sync("remote-1", exp);
+  assert.deepEqual(h.sent()[1], ["u0", "a0", "u1", "a1"]);
 });
 
 test("a save that prunes still sends the whole chat", async () => {
