@@ -156,6 +156,37 @@ def test_preference_prompt_keeps_the_alpaca_input():
     assert chosen["prompt"][0] == [{"role": "user", "content": "Translate."}]
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"instruction": "Hi.", "input": 7},
+        {"instruction": "Hi.", "input": ["a", "b"]},
+        {"instruction": "Hi.", "input": {"id": 3}},
+        {"instruction": [{"role": "user", "content": "Hi."}], "input": "note"},
+        {"prompt": "Hi.", "instruction": "Other", "input": "note"},
+    ],
+)
+def test_input_that_is_not_alpaca_context_is_left_out(row):
+    pairs = _dataset([{**row, "chosen": "a", "rejected": "b"}])
+    for method in ("dpo", "orpo", "kto"):
+        mapped, cols = _pref().build_preference_dataset(pairs, method)
+        assert mapped[0]["prompt"] == [{"role": "user", "content": "Hi."}]
+        assert "context" not in cols
+
+
+def test_a_named_prompt_column_ignores_the_alpaca_input():
+    pairs = _dataset(
+        [{"instruction": "A", "input": "B", "mine": "C", "chosen": "a", "rejected": "b"}]
+    )
+    for column, text in (("instruction", "A"), ("input", "B"), ("mine", "C")):
+        for method in ("dpo", "orpo", "kto"):
+            mapped, cols = _pref().build_preference_dataset(
+                pairs, method, {"prompt_column": column}
+            )
+            assert mapped[0]["prompt"] == [{"role": "user", "content": text}]
+            assert "context" not in cols
+
+
 def test_alpaca_input_keeps_multi_turn_responses_that_repeat_the_instruction():
     build = _pref().build_preference_dataset
 
@@ -167,7 +198,8 @@ def test_alpaca_input_keeps_multi_turn_responses_that_repeat_the_instruction():
             {"role": "assistant", "content": "It is French."},
         ]
 
-    row = {"instruction": "Translate.", "input": "Good day"}
+    # Stray newlines around the cells must not hide the repeated prompt.
+    row = {"instruction": "Translate.\n", "input": "\nGood day\n"}
     for prompt in ("Translate.", "Translate.\n\nGood day"):
         good, bad = talk("Salut"), talk("No")
         good[0]["content"] = bad[0]["content"] = prompt

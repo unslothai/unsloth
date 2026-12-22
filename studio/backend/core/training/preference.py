@@ -210,7 +210,7 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
 def _prompt_cell(example: dict, cols: dict) -> Any:
     value, context = example[cols["prompt"]], example.get(cols.get("context"))
     if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
-        return f"{value or ''}\n\n{context}".strip()
+        return f"{(value or '').strip()}\n\n{context.strip()}".strip()
     return value
 
 
@@ -293,7 +293,11 @@ def build_preference_dataset(
     if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
         context = next((c for c in columns if c.lower() == "input"), None)
-        if context is not None and context not in cols.values():
+        first_row = dataset[0] if len(dataset) else {}
+        text_pair = all(
+            isinstance(first_row.get(c), (str, type(None))) for c in (cols["prompt"], context)
+        )
+        if context is not None and context not in cols.values() and text_pair:
             cols["context"] = context
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
