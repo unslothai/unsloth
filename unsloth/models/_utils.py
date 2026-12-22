@@ -13694,6 +13694,9 @@ class _AutoCheckpointSkip:
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_bytes_min = None
+        self.kind_bytes = {}  # layer kind -> activations one layer of it keeps, at the measured shape
+        self.order = None  # eligible layers in groups of equal cost, cheapest first
+        self.held = None  # held[n]: bytes the first n kept layers hold, at the measured shape
         self.plan_shape = None
         self.layer_rows = 1
         self.layer_batch = 1
@@ -13974,18 +13977,7 @@ class _AutoCheckpointSkip:
         layer holds (the non-reentrant forward keeps nothing, its recompute is inside backward and not a module
         call on 5.23+). So the rest of this first training forward runs one later eligible layer of each kind
         unchecked, and its forward is measured as the reentrant recompute is."""
-        kinds = {}
-        for i in self._eligible():
-            if i > after:
-                layer = self.layers[i]
-                # Hybrid decoders use one layer class for every mixer (Qwen3.5: gated delta or attention), named by
-                # layer_type / block_type or by the submodules only. One kind missed here is a kind never measured.
-                names = (
-                    getattr(layer, n, None) for n in ("attention_type", "layer_type", "block_type")
-                )
-                parts = (f"{n}:{type(m).__name__}" for n, m in layer.named_children())
-                kinds[(type(layer).__name__, *map(str, names), *parts)] = i
-        self.unchecked = set(kinds.values())
+        self.unchecked = set({self._kind(i): i for i in self._eligible() if i > after}.values())
         for i in self.unchecked:
             layer = self.layers[i]
             current = layer.__dict__.pop("gradient_checkpointing", None)
@@ -13993,6 +13985,14 @@ class _AutoCheckpointSkip:
             if current is not None:
                 layer.__dict__["_unsloth_gc_flag"] = current
             layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    def _kind(self, index):
+        """Layers of one kind keep the same activations. Hybrid decoders use one layer class for every mixer (Qwen3.5:
+        gated delta or attention), named by layer_type / block_type or by the submodules only."""
+        layer = self.layers[index]
+        names = (getattr(layer, n, None) for n in ("attention_type", "layer_type", "block_type"))
+        parts = (f"{n}:{type(m).__name__}" for n, m in layer.named_children())
+        return (type(layer).__name__, *map(str, names), *parts)
 
     def _recheck_probes(self):
         for i in self.unchecked:
@@ -14012,8 +14012,9 @@ class _AutoCheckpointSkip:
             cost -= kept - self.before[3]
         cost = max(0, cost)
         self.measured.add(index)
-        # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
+        kind = self._kind(index)
+        self.kind_bytes[kind] = max(self.kind_bytes.get(kind, 0), cost)
         self.layer_bytes_min = (
             cost if self.layer_bytes_min is None else min(self.layer_bytes_min, cost)
         )
@@ -14206,12 +14207,11 @@ class _AutoCheckpointSkip:
         headroom = usable - activation_peak - optimizer
         # Under torchrun the ranks agree: MIN over the world (DDP / TP / FSDP2), over each stage (PP).
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
-        budget = headroom * self.FRACTION - margin
-        free_budget = budget
         cap = _gc_keep_max_bytes(device)
-        if cap is not None:
-            budget = min(budget, cap)
         per_layer = self.layer_bytes * scale * in_flight
+        self._order_layers(single)
+        free_budget = headroom * self.FRACTION - margin
+        budget = free_budget if cap is None else min(free_budget, cap)
         if multi is not None:
             counts = self._stage_counts(
                 [len(eligible) for eligible in self._stage_eligible(multi)],
@@ -14223,12 +14223,12 @@ class _AutoCheckpointSkip:
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
         else:
-            count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+            count = self._count(headroom, margin, scale * in_flight, cap)
             count = self._loop_limited(count, per_layer, cap, headroom - margin)
             if vote_only:
                 count = 0
             count = count if single else self._agree_across_ranks(count, device)
-            self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+            self.kept = self._mark(count)
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
@@ -14262,8 +14262,13 @@ class _AutoCheckpointSkip:
             self._install_step_hooks(device)
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
-        spent = len(self.kept) * per_layer / 2**30
-        held = self._kept_calls(self.kept) * per_layer / 2**30
+        if multi is None:
+            spent = self.held[len(self.kept)] * scale * in_flight / 2**30
+        else:
+            spent = len(self.kept) * per_layer / 2**30
+        # The usual share can be passed, for as many layers as it was thought to hold when every layer cost the least.
+        budget = max(budget, spent * 2**30)
+        held = max(spent, self._kept_calls(self.kept) * per_layer / 2**30 if self._looped() else 0)
         budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
             f" (capped by UNSLOTH_GC_KEEP_MAX_GB; free VRAM allowed {max(0, free_budget) / 2**30:.2f} GB)"
             if capped
@@ -14287,7 +14292,7 @@ class _AutoCheckpointSkip:
         if not self.quiet:
             print(
                 f'Unsloth: checkpoint_skip_layers = "auto" keeps {len(self.kept)} of {len(self.layers)} '
-                f"decoder layers un-checkpointed ({per_layer / 2**30:.2f} GB each, "
+                f"decoder layers un-checkpointed (up to {per_layer / 2**30:.2f} GB each, "
                 f"{max(0, headroom) / 2**30:.1f} GB headroom; {budgeted})"
                 + ("; shorter batches keep more. " if self.sizing is not None else ". ")
                 + hint
@@ -14304,6 +14309,62 @@ class _AutoCheckpointSkip:
                 + hint
             )
         return self.kept
+
+    def _looped(self):
+        return any(r > 1 for r in self._call_ratio().values())
+
+    def _order_layers(self, single):
+        """Which layers a count keeps, and what they hold: the cheapest kind first, evenly spaced within a kind. Several
+        processes must keep the same layers (a recompute runs collectives) but may measure different costs, and a looped
+        model counts calls: there every kind mixes, evenly spaced."""
+        eligible, most = self._eligible(), self.layer_bytes or 0
+        kinds = {} if self._looped() else self.kind_bytes
+        cost = {i: kinds.get(self._kind(i), most) for i in eligible}
+        groups = []
+        for i in sorted(eligible, key = lambda i: (cost[i], i)):
+            # Within 5% is the same cost: sliding and full attention layers, allocator rounding.
+            if not groups or (single and cost[i] > 1.05 * cost[groups[-1][0]]):
+                groups.append([])
+            groups[-1].append(i)
+        self.order = [sorted(group) for group in groups]
+        self.held = [sum(cost[i] for i in self._chosen(n)) for n in range(len(eligible) + 1)]
+        # Kinds were once told apart by attention_type alone, so a hybrid's last layer sized every kept layer.
+        last = {(type(self.layers[i]).__name__, str(getattr(self.layers[i], "attention_type", None))): i for i in eligible}
+        self.usual = max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
+        # What measuring the other kinds added to the first step's peak.
+        measured = [i for i in self.measured if i in cost and i not in last.values()]
+        self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
+
+    def _chosen(self, count):
+        chosen = []
+        for group in self.order:
+            n = max(0, min(int(count) - len(chosen), len(group)))
+            chosen += [group[(k + 1) * len(group) // n - 1] for k in range(n)]
+        return sorted(chosen)
+
+    def _mark(self, count):
+        chosen = self._chosen(count) if count > 0 else []
+        for i in chosen:
+            _mark_layer_kept(self.layers[i])
+        return chosen
+
+    def _fit(self, budget, scale):
+        """Most layers whose activations stay within `budget`."""
+        if budget <= 0 or self.layer_bytes <= 0:
+            return 0
+        return max(n for n, held in enumerate(self.held) if held * scale <= budget)
+
+    def _count(self, headroom, margin, scale, cap):
+        """Layers that fit FRACTION of the headroom."""
+        capped = (lambda b: b) if cap is None else (lambda b: min(b, cap))
+        share = headroom * self.FRACTION - margin
+        count = self._fit(capped(share), scale)
+        usual = share + self.extra * scale * self.FRACTION
+        if (self.usual < self.layer_bytes or self.extra) and usual > 0:
+            # The share held this many layers when all were charged as the last one. Not fewer while they do fit.
+            fits = self._fit(capped(headroom - margin), scale)
+            count = max(count, min(int(capped(usual) // (max(1, self.usual) * scale)), fits))
+        return count
 
     def _install_step_hooks(self, device):
         """A gradient reaching a trainable weight marks the backward of the last forward (two training forwards
@@ -14431,16 +14492,12 @@ class _AutoCheckpointSkip:
         if last is not None:
             # The forward that peaked must give back the shortfall, even when it kept every eligible layer.
             shape, kept = last
-            activation_peak, per_layer = self._terms(*shape)
-            if per_layer > 0:
-                fit = max(0, kept - int(math.ceil(shortfall / per_layer)))
-                cap = (
-                    ((fit + 1) * per_layer + s["margin"]) / self.FRACTION
-                    + activation_peak
-                    + s["optimizer"]
-                    - 1
-                )
-                usable = min(usable, cap)
+            activation_peak, scale = self._terms(*shape)[0], self._scale(*shape)
+            if self.layer_bytes > 0:
+                fit = self._fit(self.held[kept] * scale - shortfall, scale)
+                over = self.held[min(fit + 1, len(self.held) - 1)] * scale + s["margin"]
+                share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
+                usable = min(usable, over / share + activation_peak + s["optimizer"] - 1)
         s["usable"] = max(0, int(usable))
         planned = self.count_for(*s["target"])
         if planned < self.planned:
@@ -14458,7 +14515,7 @@ class _AutoCheckpointSkip:
         the call-blind count."""
         s = self.sizing
         last = getattr(self, "last_forward", None)
-        if s is None or last is None or not any(r > 1 for r in self._call_ratio().values()):
+        if s is None or last is None or not self._looped():
             return
         shape, kept = last
         activation_peak, per_layer = self._terms(*shape)
@@ -14484,7 +14541,7 @@ class _AutoCheckpointSkip:
         return s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
 
     def _spaced(self, count):
-        """The eligible layers _mark_checkpoint_skips keeps for `count` (evenly spaced)."""
+        """The eligible layers a looped model keeps for `count` (evenly spaced)."""
         eligible = self._eligible()
         n = len(eligible)
         count = max(0, min(int(count), n))
@@ -14492,7 +14549,9 @@ class _AutoCheckpointSkip:
 
     def _apply(self, count):
         self.unmark()
-        self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+        if self.order is None:
+            self._order_layers(self._single_process())
+        self.kept = self._mark(count)
         self.applied = count
 
     def _stop_resizing(self, count):
@@ -14849,24 +14908,23 @@ class _AutoCheckpointSkip:
         except Exception:
             pass
 
-    def _terms(self, batch, seq):
+    def _scale(self, batch, seq):
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
         seq = max(rows, int(seq))
         batch = max(measured_batch, int(batch))
-        scale = batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
+        return batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
+
+    def _terms(self, batch, seq):
+        s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
     def count_for(self, batch, seq):
         """Layers that fit a batch x seq training forward (never sized below the measured shape)."""
         s = self.sizing
-        activation_peak, per_layer = self._terms(batch, seq)
-        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(
-            "margin", self.MARGIN
-        )
-        if s.get("cap") is not None:
-            budget = min(budget, s["cap"])
-        count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+        (activation_peak, per_layer), scale = self._terms(batch, seq), self._scale(batch, seq)
+        fixed, margin = activation_peak + s["optimizer"], s.get("margin", self.MARGIN)
+        count = self._count(s["usable"] - fixed, margin, scale, s.get("cap"))
         free = self._loop_free(activation_peak)
         # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
         room = s.get("loop_room")

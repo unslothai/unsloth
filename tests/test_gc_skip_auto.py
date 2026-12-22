@@ -593,8 +593,79 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
         layer(hidden)
     assert planner.non_reentrant and memory["allocated"] == gib + gib // 8  # one layer of each kind
     model(hidden)
-    # 0.75 * (10 - 1.125 GiB for the step) - 1 GiB of margin = 5.66 GiB: five of the dear layers, not all eight.
-    assert planner.layer_bytes == gib and len(planner.kept) == 5
+    # 0.75 * (10 - 1.125 GiB for the step) - 1 GiB of margin = 5.66 GiB: both cheap layers and five dear ones. Where
+    # the last layer alone sized the plan it kept all eight, 6.25 GiB, and they do fit the free 7.88 GiB.
+    assert planner.layer_bytes == gib and planner.held[8] == 6.25 * gib
+    assert len(planner.kept) == (7 if names_kind == "attention_type" else 8)
+    assert {3, 7} <= set(planner.kept)
+    monkeypatch.undo()
+
+
+def _hybrid_planned(monkeypatch, ns, usable, card, peak, retries, costs = (1, 8, 8, 8) * 2, other = 0):
+    """A planner after its planning forward. Layer costs in eighths of a GiB, one kind per cost."""
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = int(usable * gib))
+    _fake_card(monkeypatch, int(card * gib), peak, other = other)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(
+        _HybridLayer(c * gib // 8, memory, c, "block_type") for c in costs
+    )
+    for layer, c in zip(model.model.layers, costs):
+        layer.block_type = f"kind_{c}"
+        layer.adapter = torch.nn.Parameter(torch.zeros(1))
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    planner.retries = retries
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: memory["allocated"])
+    model(hidden)
+    return model, planner
+
+
+def _next_forward(model, planner, rows = 16, stepped = True):
+    _backward(model)
+    if stepped and planner.sizing is not None:
+        planner.sizing["stepped"] = True  # what the optimizer hook records
+    model(torch.zeros(1, rows, 4))
+    return len(planner.kept)
+
+
+def test_auto_never_keeps_fewer_layers_than_one_size_for_all_did(monkeypatch):
+    """The plan that charged every layer as the last one: int((0.75 * headroom - margin) / last layer)."""
+    import random
+
+    rng, gib = random.Random(0), 1 << 30
+    more = 0
+    for case in range(60):
+        costs = [rng.choice((1, 2, 4, 8)) for _ in range(rng.randint(2, 12))]
+        costs.insert(1, costs[0])  # the first layer itself is not measured
+        usable, retries = rng.uniform(1.5, 16), rng.choice((None, 0, 1, 2))
+        ns, _ = _load()
+        model, planner = _hybrid_planned(monkeypatch, ns, usable, 20, [0], retries, costs)
+        headroom = usable * gib - (planner.sizing["step"] + planner.sizing["optimizer"])
+        held = lambda n: sum(sorted(costs)[:n]) * gib / 8
+        # It measured the last layer only, so its first step peaked lower by the other kinds' layers.
+        extra = sum(set(costs)) * gib / 8 - costs[-1] * gib / 8
+        old = min(len(costs), max(0, int((0.75 * (headroom + extra) - gib) // (costs[-1] * gib / 8))))
+        while old and held(old) > headroom - gib:
+            old -= 1  # what it kept did not fit
+        assert len(planner.kept) >= old, (costs, usable, retries)
+        assert held(len(planner.kept)) <= max(0, headroom - gib) + 1
+        more += len(planner.kept) > old
+        monkeypatch.undo()
+    assert more > 10
+
+
+def test_keep_max_gb_caps_what_the_layers_really_hold(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "2.3")
+    ns, _ = _load()
+    peak = [1 << 30]
+    model, planner = _hybrid_planned(monkeypatch, ns, 20, 24, peak, 2)
+    assert len(planner.kept) == 4 and planner.held[4] == 2.25 * (1 << 30)
+    peak[0] = 2 << 30
+    assert _next_forward(model, planner) == 4  # nor does a correction pass it
     monkeypatch.undo()
 
 
