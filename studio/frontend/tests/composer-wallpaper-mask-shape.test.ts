@@ -125,6 +125,11 @@ test("the cover paints exactly what the mask hides: header, composer box with ro
   assert.equal(decl("background-repeat"), "no-repeat");
 });
 
+test("the cover gets the measured scrollbar gutter wherever the viewport does: the property does not inherit", () => {
+  assert.match(css, /@property --thread-scrollbar-gutter \{\s*syntax: "<length>";\s*inherits: false;/);
+  assert.match(readSrc("app/provider.tsx"), /":is\(\.aui-thread-viewport, \.thread-glass-cover, [^"]*\{\}"/);
+});
+
 test("the cover sits over the thread and under the composer, on the viewport's own box", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const viewport = thread.indexOf('"aui-thread-viewport aui-stream-viewport');
