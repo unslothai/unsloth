@@ -7969,6 +7969,8 @@ export const ko = {
     previous: "이전",
     next: "다음",
     scrollToBottom: "맨 아래로 스크롤",
+    newRepliesOne: "새 답변 1개",
+    newRepliesMany: "새 답변 {count}개",
     cancelled: "취소되었습니다.",
     continuingAutomatically: "자동으로 계속하는 중입니다.",
     forkedFrom: "{title}에서 포크됨",

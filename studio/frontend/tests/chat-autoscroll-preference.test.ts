@@ -119,15 +119,24 @@ test("the hold outlives runEnd briefly, so the last chunk still parks", () => {
 
 test("turning auto-scroll on mid-run releases a park", () => {
   const park = body("const parkIfHeld = (): boolean => {");
-  assert.match(park, /detach\(\);\s*parked = true;/);
+  assert.match(park, /detach\(\);\s*parkedRef\.current = true;/);
   const at = HOOK.indexOf("useChatPreferencesStore.subscribe(");
   assert.notEqual(at, -1);
   const listener = HOOK.slice(at, HOOK.indexOf("\n      );", at));
-  assert.match(listener, /!parked \|\|/);
+  assert.match(listener, /!parkedRef\.current \|\|/);
   assert.match(listener, /prev\.autoScrollWhileGenerating/);
   assert.match(
     listener,
     /userDetachedRef\.current = false;\s*extendFollow\(\);/,
   );
   assert.match(HOOK, /unsubscribePreferences\(\);/);
+});
+
+test("a queued prompt sent behind a reply leaves a reader who scrolled up in place", () => {
+  const at = HOOK.indexOf('useAuiEvent("thread.runStart"');
+  const runStart = HOOK.slice(at, HOOK.indexOf("\n  });", at));
+  assert.match(
+    runStart,
+    /if \(\s*userDetachedRef\.current &&\s*!parkedRef\.current &&\s*isQueuedRunStart\([^;]*\{[^}]*return;\s*\}[\s\S]*pinToBottom\("instant"\);/,
+  );
 });

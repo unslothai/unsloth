@@ -8128,6 +8128,8 @@ export const fr = {
     previous: "Précédent",
     next: "Suivant",
     scrollToBottom: "Aller en bas",
+    newRepliesOne: "1 nouvelle réponse",
+    newRepliesMany: "{count} nouvelles réponses",
     cancelled: "Annulé.",
     continuingAutomatically: "Poursuite automatique.",
     forkedFrom: "Bifurqué depuis {title}",

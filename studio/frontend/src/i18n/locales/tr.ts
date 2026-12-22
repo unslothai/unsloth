@@ -8425,6 +8425,8 @@ export const tr = {
     previous: "Önceki",
     next: "Sonraki",
     scrollToBottom: "En alta kaydır",
+    newRepliesOne: "1 yeni yanıt",
+    newRepliesMany: "{count} yeni yanıt",
     cancelled: "İptal edildi.",
     continuingAutomatically: "Otomatik olarak devam ediliyor.",
     forkedFrom: "Çatallandığı sohbet: {title}",

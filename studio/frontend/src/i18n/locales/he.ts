@@ -8100,6 +8100,8 @@ export const he = {
     previous: "הקודם",
     next: "הבא",
     scrollToBottom: "גלול לתחתית",
+    newRepliesOne: "תשובה חדשה אחת",
+    newRepliesMany: "{count} תשובות חדשות",
     cancelled: "בוטל.",
     continuingAutomatically: "ממשיך אוטומטית.",
     forkedFrom: "פוצל מתוך {title}",

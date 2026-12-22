@@ -8056,6 +8056,8 @@ export const ru = {
     previous: "Предыдущий",
     next: "Следующий",
     scrollToBottom: "Прокрутить вниз",
+    newRepliesOne: "1 новый ответ",
+    newRepliesMany: "Новых ответов: {count}",
     cancelled: "Отменено.",
     continuingAutomatically: "Продолжается автоматически.",
     forkedFrom: "Ответвлено от чата «{title}»",

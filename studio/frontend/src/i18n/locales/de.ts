@@ -8117,6 +8117,8 @@ export const de = {
     previous: "Zurück",
     next: "Weiter",
     scrollToBottom: "Nach unten scrollen",
+    newRepliesOne: "1 neue Antwort",
+    newRepliesMany: "{count} neue Antworten",
     cancelled: "Abgebrochen.",
     continuingAutomatically: "Wird automatisch fortgesetzt.",
     forkedFrom: "Abgezweigt von {title}",

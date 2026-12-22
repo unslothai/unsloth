@@ -8426,6 +8426,8 @@ export const vi = {
     previous: "Trước",
     next: "Tiếp",
     scrollToBottom: "Cuộn xuống cuối",
+    newRepliesOne: "1 câu trả lời mới",
+    newRepliesMany: "{count} câu trả lời mới",
     cancelled: "Đã hủy.",
     continuingAutomatically: "Đang tự động tiếp tục.",
     forkedFrom: "Rẽ nhánh từ {title}",

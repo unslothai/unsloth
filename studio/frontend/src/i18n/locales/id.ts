@@ -8431,6 +8431,8 @@ export const id = {
     previous: "Sebelumnya",
     next: "Berikutnya",
     scrollToBottom: "Gulir ke bawah",
+    newRepliesOne: "1 balasan baru",
+    newRepliesMany: "{count} balasan baru",
     cancelled: "Dibatalkan.",
     continuingAutomatically: "Melanjutkan secara otomatis.",
     forkedFrom: "Dicabangkan dari {title}",
