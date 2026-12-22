@@ -106,6 +106,10 @@ function loadProjects(
   return request;
 }
 
+export function refreshChatProjects(): void {
+  void loadProjects(true, true).catch(() => undefined);
+}
+
 function retryProjects(): void {
   window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));
 }

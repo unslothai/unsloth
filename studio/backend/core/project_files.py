@@ -475,7 +475,7 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
-_DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"]
+_DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
 
@@ -507,13 +507,54 @@ def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Op
     return None
 
 
-def _line_counts(root: str, numstat: bytes, changes: list[dict]) -> None:
-    counts = {}
-    for record in numstat.split(b"\0"):
+def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
+    """Line counts by path, and each renamed path's old one. A rename is "counts, NUL, old, NUL, new"."""
+    counts, renames = {}, {}
+    records = iter(numstat.split(b"\0"))
+    for record in records:
         fields = record.split(b"\t", 2)
-        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
-            path = fields[2].decode("utf-8", "replace")
+        if len(fields) != 3:
+            continue
+        path = fields[2].decode("utf-8", "replace")
+        if not path:
+            old, path = (next(records, b"").decode("utf-8", "replace") for _ in range(2))
+            renames[path] = old
+        if fields[0].isdigit() and fields[1].isdigit():
             counts[path] = (int(fields[0]), int(fields[1]))
+    return counts, renames
+
+
+def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -> list[dict]:
+    """The list as the diffs show it: git status can pair files its diff against the commit does not."""
+    for new in [new for new, old in renames.items() if not _shows_rename(root, old)]:
+        # Its diff is the whole file, so the rename's few changed lines are not its counts.
+        counts.pop(new, None)
+        del renames[new]
+    listed = {c["path"] for c in changes}
+    gone = {old for new, old in renames.items() if new in listed}
+    out = []
+    for change in changes:
+        path = change["path"]
+        if path in renames:
+            change = {"path": path, "status": "renamed", "oldPath": renames[path]}
+        elif change["status"] == "renamed":
+            change = {"path": path, "status": "added"}
+        elif path in gone and change["status"] == "deleted":
+            continue
+        out.append(change)
+    return out
+
+
+def _shows_rename(root: str, old: str, skip_names: frozenset = frozenset()) -> bool:
+    """A hidden file's old name and lines stay hidden; a folder there now would match the files below it."""
+    return not (
+        old in skip_names
+        or any(_hidden_name(part) for part in old.split("/"))
+        or os.path.isdir(os.path.join(root, old))
+    )
+
+
+def _line_counts(root: str, counts: dict, changes: list[dict]) -> None:
     budget = COUNT_MAX_BYTES
     for change in changes:
         if change["path"] in counts:
@@ -541,6 +582,7 @@ def _changes_since(git: str, root: str, commit: str, filters: list[str], deadlin
             *_worktree_args(root),
             "diff",
             *_DIFF_FLAGS,
+            "--no-renames",
             "--ignore-submodules=dirty",
             "--name-status",
             "-z",
@@ -602,8 +644,7 @@ def git_changes(
             )
     except (OSError, subprocess.SubprocessError, ValueError):
         return none
-    changes = [c for c in found if not any(_hidden_name(part) for part in c["path"].split("/"))]
-    truncated = len(changes) > CHANGES_MAX
+    tallies: dict = {}
     if counts:
         since = base[1] if base and scope == "branch" else "HEAD"
         try:
@@ -614,6 +655,7 @@ def git_changes(
                     *_worktree_args(root),
                     "diff",
                     *_DIFF_FLAGS,
+                    "-M",
                     "--ignore-submodules=dirty",
                     "--numstat",
                     "-z",
@@ -623,9 +665,14 @@ def git_changes(
                 filters,
                 deadline,
             )
+            tallies, renames = _parse_numstat(numstat)
+            found = _with_renames(root, found, tallies, renames)
         except (OSError, subprocess.SubprocessError):
-            numstat = b""
-        _line_counts(root, numstat, changes[:CHANGES_MAX])
+            pass
+    changes = [c for c in found if not any(_hidden_name(part) for part in c["path"].split("/"))]
+    truncated = len(changes) > CHANGES_MAX
+    if counts:
+        _line_counts(root, tallies, changes[:CHANGES_MAX])
     return {
         "repo": True,
         "branch": git_head_branch(root),
@@ -658,6 +705,40 @@ def _added_diff(root: str, path: str) -> dict:
     }
 
 
+def _renamed_from(
+    git: str,
+    root: str,
+    rel: str,
+    since: str,
+    skip_names: frozenset,
+    filters: list[str],
+    deadline: float,
+) -> Optional[str]:
+    out = _run_git(
+        git,
+        root,
+        [
+            *_worktree_args(root),
+            "diff",
+            *_DIFF_FLAGS,
+            "-M",
+            "--diff-filter=R",
+            "--ignore-submodules=dirty",
+            "--name-status",
+            "-z",
+            since,
+            "--",
+        ],
+        filters,
+        deadline,
+    )
+    fields = out.decode("utf-8", "replace").split("\0")
+    for old, new in zip(fields[1::3], fields[2::3]):
+        if new == rel:
+            return old if _shows_rename(root, old, skip_names) else None
+    return None
+
+
 def git_file_diff(
     root: str,
     path: str,
@@ -676,6 +757,8 @@ def git_file_diff(
     here = _worktree_args(root)
     filters = _disabled_filters(git, root, deadline)
     base = _branch_base(git, root, filters, deadline) if scope == "branch" else None
+    since = base[1] if base else "HEAD"
+    old = None
     try:
         names = _run_git(
             git,
@@ -683,10 +766,10 @@ def git_file_diff(
             [
                 *here,
                 "diff",
-                "--name-only",
+                "--name-status",
                 "--no-renames",
                 "-z",
-                base[1] if base else "HEAD",
+                since,
                 "--",
                 rel,
             ],
@@ -694,8 +777,11 @@ def git_file_diff(
             deadline,
         )
         # A folder matches every file below it, ones the listing hides included.
-        if any(name != rel.encode() for name in names.split(b"\0") if name):
+        fields = names.split(b"\0")
+        if any(name != rel.encode() for name in fields[1::2]):
             raise ProjectPathError(path)
+        if fields[0] == b"A":
+            old = _renamed_from(git, root, rel, since, skip_names, filters, deadline)
         out = _run_git(
             git,
             root,
@@ -703,10 +789,12 @@ def git_file_diff(
                 *here,
                 "diff",
                 *_DIFF_FLAGS,
+                "-M" if old else "--no-renames",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
-                base[1] if base else "HEAD",
+                since,
                 "--",
+                *([old] if old else []),
                 rel,
             ],
             filters,
@@ -721,5 +809,7 @@ def git_file_diff(
     if not known:
         return _added_diff(root, rel)
     text, truncated = _capped_text(out)
-    binary = "\n@@ " not in text and "\nBinary files " in text
-    return {"diff": "" if binary else text, "binary": binary, "truncated": truncated}
+    lines = "\n@@ " in text
+    binary = not lines and "\nBinary files " in text
+    plain = binary or (old is not None and not lines)
+    return {"diff": "" if plain else text, "binary": binary, "truncated": truncated}

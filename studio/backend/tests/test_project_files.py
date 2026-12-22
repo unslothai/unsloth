@@ -448,6 +448,43 @@ def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
     assert (out["base"], len(out["changes"])) == ("trunk", 2)
 
 
+@needs_git
+def test_a_renamed_file_names_its_old_path_and_shows_only_its_changes(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    body = "".join(f"line {n}\n" for n in range(30))
+    for name in ("plan.md", "notes.md", ".ngc"):
+        (repo / name).write_text(body + name)
+    _git(repo, "add", "-f", ".")
+    _git(repo, "commit", "-qm", "docs")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    for old, new in (("plan.md", "roadmap.md"), ("notes.md", "log.md"), (".ngc", "config.txt")):
+        _git(repo, "mv", old, new)
+    (repo / "log.md").write_text(body.replace("line 3\n", "line three\n") + "notes.md")
+    root = str(repo)
+    renamed = {
+        "log.md": {"path": "log.md", "status": "renamed", "oldPath": "notes.md", "added": 1, "removed": 1},
+        "roadmap.md": {
+            "path": "roadmap.md", "status": "renamed", "oldPath": "plan.md", "added": 0, "removed": 0,
+        },
+        # Its old name and lines are hidden, so it reads as a new file.
+        "config.txt": {"path": "config.txt", "status": "added"},
+    }
+
+    def check(scope):
+        out = project_files.git_changes(root, scope, counts = True)
+        assert {c["path"]: c for c in out["changes"]} == renamed
+        assert project_files.git_file_diff(root, "roadmap.md", scope = scope)["diff"] == ""
+        diff = project_files.git_file_diff(root, "log.md", scope = scope)["diff"]
+        assert "rename from notes.md" in diff and "-line 3\n+line three\n" in diff
+        assert "+line 9\n" not in diff
+        assert "rename from" not in project_files.git_file_diff(root, "config.txt", scope = scope)["diff"]
+
+    check("uncommitted")
+    _git(repo, "commit", "-qam", "move")
+    check("branch")
+
+
 def _refused(call, *args, **kwargs):
     with pytest.raises(project_files.ProjectPathError):
         call(*args, **kwargs)
