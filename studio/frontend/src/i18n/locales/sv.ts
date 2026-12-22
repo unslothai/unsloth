@@ -1216,8 +1216,6 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
-      returnToChat: "Tillbaka till chatten",
-      returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",
@@ -4595,6 +4593,11 @@ export const sv = {
       requestUsage: {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
+      remoteToolsOnly: {
+        label: "Kör aldrig verktyg på den här datorn",
+        description:
+          "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",

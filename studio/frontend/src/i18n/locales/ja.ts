@@ -1163,8 +1163,6 @@ export const ja = {
     },
     navigation: {
       newChat: "新規チャット",
-      returnToChat: "チャットに戻る",
-      returnToChats: "{count} 件のチャットに戻る",
       chatGenerating: "生成中",
       chatAwaitingApproval: "承認待ち",
       chatUnread: "未読",
@@ -4375,6 +4373,11 @@ export const ja = {
       requestUsage: {
         label: "トークン使用量を報告",
         description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
+      },
+      remoteToolsOnly: {
+        label: "このコンピューターではツールを実行しない",
+        description:
+          "リモートの Unsloth がツールを実行できない場合、メッセージは送信されません。",
       },
       firstTokenWait: {
         useSettings: "設定の上限",

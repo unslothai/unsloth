@@ -1162,8 +1162,6 @@ export const ar = {
     },
     navigation: {
       newChat: "محادثة جديدة",
-      returnToChat: "العودة إلى المحادثة",
-      returnToChats: "العودة إلى المحادثات قيد التشغيل ({count})",
       chatGenerating: "جارٍ الإنشاء",
       chatAwaitingApproval: "بانتظار الموافقة",
       chatUnread: "غير مقروءة",
@@ -4416,6 +4414,11 @@ export const ar = {
       requestUsage: {
         label: "الإبلاغ عن استخدام الرموز",
         description: "يطلب من نقطة النهاية أعداد الرموز الدقيقة ليعرض شريط السياق الاستخدام الفعلي. أوقفه إذا رفضت نقطة النهاية الطلبات.",
+      },
+      remoteToolsOnly: {
+        label: "عدم تشغيل الأدوات على هذا الكمبيوتر أبدًا",
+        description:
+          "إذا تعذّر على Unsloth البعيد تشغيل أداة، فلن تُرسَل رسالتك.",
       },
       firstTokenWait: {
         useSettings: "حد الإعدادات",

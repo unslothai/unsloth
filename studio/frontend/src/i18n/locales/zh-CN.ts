@@ -1159,8 +1159,6 @@ export const zhCN = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 个聊天",
       chatGenerating: "生成中",
       chatAwaitingApproval: "等待批准",
       chatUnread: "未读",
@@ -4343,6 +4341,11 @@ export const zhCN = {
       requestUsage: {
         label: "报告 token 用量",
         description: "向端点请求精确的 token 数，让上下文栏显示真实用量。如果端点拒绝请求，请关闭此项。",
+      },
+      remoteToolsOnly: {
+        label: "绝不在此电脑上运行工具",
+        description:
+          "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",

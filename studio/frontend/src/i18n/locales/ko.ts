@@ -1161,8 +1161,6 @@ export const ko = {
     },
     navigation: {
       newChat: "새 채팅",
-      returnToChat: "채팅으로 돌아가기",
-      returnToChats: "채팅 {count}개로 돌아가기",
       chatGenerating: "생성 중",
       chatAwaitingApproval: "승인 대기 중",
       chatUnread: "읽지 않음",
@@ -4388,6 +4386,11 @@ export const ko = {
       requestUsage: {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
+      },
+      remoteToolsOnly: {
+        label: "이 컴퓨터에서 도구를 실행하지 않기",
+        description:
+          "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",

@@ -1211,8 +1211,6 @@ export const th = {
     },
     navigation: {
       newChat: "แชทใหม่",
-      returnToChat: "กลับไปที่แชท",
-      returnToChats: "กลับไปที่แชท {count} รายการ",
       chatGenerating: "กำลังสร้าง",
       chatAwaitingApproval: "กำลังรอการอนุมัติ",
       chatUnread: "ยังไม่ได้อ่าน",
@@ -4442,6 +4440,11 @@ export const th = {
       requestUsage: {
         label: "รายงานการใช้โทเค็น",
         description: "ขอจำนวนโทเค็นที่แน่นอนจากเอนด์พอยต์ เพื่อให้แถบบริบทแสดงการใช้งานจริง ปิดหากเอนด์พอยต์ปฏิเสธคำขอ",
+      },
+      remoteToolsOnly: {
+        label: "ไม่เรียกใช้เครื่องมือบนคอมพิวเตอร์นี้",
+        description:
+          "หาก Unsloth ระยะไกลเรียกใช้เครื่องมือไม่ได้ ข้อความของคุณจะไม่ถูกส่ง",
       },
       firstTokenWait: {
         useSettings: "ขีดจำกัดจากการตั้งค่า",
