@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Knowledge-base searches spend the message's tool budget (#24943); nothing else stops them."""
-
 import json
 import sys
 import threading
@@ -90,7 +88,6 @@ def _search(
     context = 131072,
     words = 20,
 ):
-    """``first_chunk(n)`` is the first of the five passages search ``n`` returns; None matches nothing."""
     ran = []
 
     def fake(arguments, _scope):

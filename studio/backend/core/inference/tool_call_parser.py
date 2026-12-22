@@ -138,7 +138,7 @@ BUDGET_EXHAUSTED_NUDGE = (
 )
 
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-# The exact-args dup guard misses paraphrased re-searches, so nudge after this many in a row find nothing new.
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
 RAG_STALE_SEARCH_LIMIT = 3
 RAG_STALE_SEARCH_NUDGE = (
     "\n\nYour last few searches found no new passages. Answer the question using "

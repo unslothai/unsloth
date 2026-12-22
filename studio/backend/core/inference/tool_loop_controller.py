@@ -1233,8 +1233,6 @@ def strip_result_for_model(
 
 
 class RagSearchProgress:
-    """Nudges a model whose searches stopped finding new passages; never blocks a search."""
-
     __slots__ = ("_seen", "_stale")
 
     def __init__(self) -> None:
