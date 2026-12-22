@@ -3578,6 +3578,9 @@ _DEFAULT_STREAM_STALL_TIMEOUT_S = 120.0  # 2 min
 _MAX_TOOL_CALLS_PER_TURN = 8
 # The first retry already runs with thinking off; more attempts rarely help.
 _MAX_LENGTH_CONTINUATIONS = 2
+# Cut replies go on past those two while what they wrote stays under this: in a small window two
+# replies are only a few thousand tokens. A large window passes it within the two.
+_CUT_REPLY_TOKENS = 32_768
 # Cut tool calls in a row with no call completed between them. Each one leaves its text saved.
 _MAX_CUT_CALLS_IN_A_ROW = 6
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
@@ -63355,6 +63358,49 @@ class LlamaCppBackend:
                 return None
             return max(0, max_tokens - _accumulated_completion_tokens - spent_this_attempt)
 
+        _reopens_thoughts = bool(
+            self._supports_reasoning
+            and getattr(self, "_resumes_thoughts", False)
+            and context_overflow == "truncate_oldest"
+            and self._effective_context_length
+            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
+        )
+
+        def _cut_replies_go_on():
+            return (
+                _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                or _cut_reply_tokens < _CUT_REPLY_TOKENS
+            )
+
+        def _thoughts_go_on():
+            """Whether a thought the window cuts is taken up where it stopped, so none is forced shut."""
+            return bool(
+                _reopens_thoughts
+                and requested_choice == "auto"
+                and _edit_draft is None
+                and _cut_replies_go_on()
+            )
+
+        def _with_open_thought(thought, usage, spent):
+            """The conversation ending in the thought, still open, and the part it keeps of it, or
+            None when no window holds it."""
+            kept = open_thought(
+                thought,
+                written = len(reasoning_accum),
+                spent = spent,
+                prompt_tokens = int((usage or {}).get("prompt_tokens") or 0),
+                window = self._effective_context_length,
+            )
+            grown = conversation[:-1] if _resumed_reasoning else list(conversation)
+            grown.append({"role": "assistant", "content": "", "reasoning_content": kept})
+            if not _loop_continuation_fits(grown, safe_tools, _reasoning_kw, True):
+                grown = _evict_until_it_fits(grown, safe_tools, _reasoning_kw, True)
+                if grown is None or not _loop_continuation_fits(
+                    grown, safe_tools, _reasoning_kw, True
+                ):
+                    return None, ""
+            return grown, kept
+
         def _after_cut_calls(calls, text, thought, spent):
             """The conversation with the cut calls and their results, or None when no window holds it."""
             from core.inference.tools import save_cut_call
@@ -63407,12 +63453,12 @@ class LlamaCppBackend:
         # Resent on the final pass with tool_choice "none": tools head the system prompt.
         _last_sent_tools = None
         _handoff_enabled = os.environ.get("UNSLOTH_WARM_HANDOFF") == "1"
-        from core.inference.cut_calls import ReplyRoom, cut_turn, thought_tail
+        from core.inference.cut_calls import ReplyRoom, cut_turn, open_thought, thought_tail
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
 
         _edit_draft = None
         _reply_room = ReplyRoom(self._effective_context_length)
-        _cut_calls_in_a_row = 0
+        _cut_calls_in_a_row = _cut_reply_tokens = 0
         _retry_pins = ()
         iteration = -1
         # Cap is across the whole conversation, seeded with already promoted images.
@@ -64133,25 +64179,29 @@ class LlamaCppBackend:
                                     _reply_target,
                                     _where,
                                 )
-                _budget = self._window_thinking_budget(
-                    conversation,
-                    safe_tools,
-                    _iteration_max_tokens,
-                    thinking_budget_tokens,
-                    enable_thinking,
-                    payload.get("chat_template_kwargs"),
-                    bool(payload.get("continue_final_message")),
-                    cancel_event,
-                    recoverable = (
-                        record_cut_thought
-                        and _preflight_succeeded
-                        and not _archive_health.get("degraded")
-                        and _iteration_can_reset
-                        and not _edit_draft
-                        and _request_uses_checkpoint(context_policy)
-                    ),
-                    auto_resume = requested_choice == "auto"
-                    and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
+                _budget = (
+                    thinking_budget_tokens
+                    if _thoughts_go_on()
+                    else self._window_thinking_budget(
+                        conversation,
+                        safe_tools,
+                        _iteration_max_tokens,
+                        thinking_budget_tokens,
+                        enable_thinking,
+                        payload.get("chat_template_kwargs"),
+                        bool(payload.get("continue_final_message")),
+                        cancel_event,
+                        recoverable = (
+                            record_cut_thought
+                            and _preflight_succeeded
+                            and not _archive_health.get("degraded")
+                            and _iteration_can_reset
+                            and not _edit_draft
+                            and _request_uses_checkpoint(context_policy)
+                        ),
+                        auto_resume = requested_choice == "auto"
+                        and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
+                    )
                 )
                 if _budget is not None:
                     payload["thinking_budget_tokens"] = _budget
@@ -64882,7 +64932,7 @@ class LlamaCppBackend:
                             _iter_finish_reason == "length"
                             and _partial_answer
                             and not tool_calls_acc
-                            and _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                            and _cut_replies_go_on()
                         ):
                             # Refuse to continue repetitive output, or the echo is stitched into the answer.
                             if is_repetition_dominated(_partial_answer):
@@ -64946,6 +64996,7 @@ class LlamaCppBackend:
                                     _accumulated_completion_tokens += _fu_c.get(
                                         "completion_tokens", 0
                                     )
+                                    _cut_reply_tokens += _spent_c
                                     _it_c = _iter_timings or {}
                                     _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
                                     _accumulated_predicted_n += _it_c.get("predicted_n", 0)
@@ -64957,6 +65008,52 @@ class LlamaCppBackend:
                                         "text": _CONTINUE_TRUNCATED_ANSWER_STATUS,
                                     }
                                     continue
+
+                        if (
+                            _iter_finish_reason == "length"
+                            and not content_accum.strip()
+                            and reasoning_accum.strip()
+                            and _thoughts_go_on()
+                            and not is_repetition_dominated(reasoning_accum)
+                        ):
+                            _fu_t = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                            _spent_t = _fu_t.get("completion_tokens", 0) or int(
+                                payload.get("max_tokens") or 0
+                            )
+                            _thought = _resumed_reasoning + reasoning_accum
+                            _cap_left_t = _loop_budget_left(_spent_t)
+                            _grown, _kept = (
+                                _with_open_thought(_thought, _fu_t, _spent_t)
+                                if _cap_left_t != 0
+                                else (None, "")
+                            )
+                            if _grown is not None:
+                                logger.info(
+                                    "Thought cut off after %d tokens; going on from its last %d characters",
+                                    _spent_t,
+                                    len(_kept),
+                                )
+                                _length_continuations += 1
+                                _cut_reply_tokens += _spent_t
+                                _reply_room.replied(_spent_t, cut = True)
+                                conversation[:] = _grown
+                                continue_final_message = True
+                                # What was let go; the part kept comes back with the next attempt.
+                                _thought_before_retries = _join_thoughts(
+                                    _thought_before_retries,
+                                    _thought.rstrip()[: -len(_kept) or None],
+                                )
+                                if _cap_left_t is not None:
+                                    _continuation_max_tokens = _cap_left_t
+                                _accumulated_completion_tokens += _fu_t.get("completion_tokens", 0)
+                                _it_t = _iter_timings or {}
+                                _accumulated_predicted_ms += _it_t.get("predicted_ms", 0)
+                                _accumulated_predicted_n += _it_t.get("predicted_n", 0)
+                                if _continuation_credits < _MAX_CONTINUATION_CREDITS:
+                                    _continuation_credits += 1
+                                yield {"type": "status", "text": ""}
+                                yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
+                                continue
 
                         if (
                             _iter_finish_reason == "length"
@@ -65536,7 +65633,7 @@ class LlamaCppBackend:
                     return
 
                 # Progress made: reset stall counters and restore thinking.
-                _length_continuations = _cut_calls_in_a_row = 0
+                _length_continuations = _cut_calls_in_a_row = _cut_reply_tokens = 0
                 _thought_before_retries = ""
                 _last_progress = None
                 # Captured before the reset: later records must merge into a resumed partial.
@@ -67035,14 +67132,18 @@ class LlamaCppBackend:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
-        _budget = self._window_thinking_budget(
-            conversation,
-            _final_tools,
-            _final_max_tokens,
-            thinking_budget_tokens,
-            enable_thinking,
-            _reasoning_kw,
-            cancel_event = cancel_event,
+        _budget = (
+            thinking_budget_tokens
+            if _reopens_thoughts
+            else self._window_thinking_budget(
+                conversation,
+                _final_tools,
+                _final_max_tokens,
+                thinking_budget_tokens,
+                enable_thinking,
+                _reasoning_kw,
+                cancel_event = cancel_event,
+            )
         )
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
@@ -67190,19 +67291,7 @@ class LlamaCppBackend:
                             )
                         )
                     _final_respawn_truncations.append(truncation)
-                stream_payload.pop("thinking_budget_tokens", None)
-                budget = self._window_thinking_budget(
-                    stream_payload["messages"],
-                    _final_tools,
-                    stream_payload["max_tokens"],
-                    thinking_budget_tokens,
-                    enable_thinking,
-                    _reasoning_kw,
-                    bool(stream_payload.get("continue_final_message")),
-                    cancel_event,
-                )
-                if budget is not None:
-                    stream_payload["thinking_budget_tokens"] = budget
+                _final_thinking_budget()
             except Exception as exc:
                 logger.warning("Could not refit rolling context after respawn: %s", exc)
                 raise
@@ -67290,8 +67379,36 @@ class LlamaCppBackend:
             )
             return False
 
+        _cut_reply_tokens = 0
+
+        def _final_replies_go_on():
+            return (
+                _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
+                or _cut_reply_tokens < _CUT_REPLY_TOKENS
+            )
+
+        def _final_thinking_budget():
+            """As in the loop: a thought is closed for the answer only once no cut one goes on."""
+            stream_payload.pop("thinking_budget_tokens", None)
+            budget = thinking_budget_tokens
+            if not (_reopens_thoughts and _final_replies_go_on()):
+                budget = self._window_thinking_budget(
+                    stream_payload["messages"],
+                    _final_tools,
+                    stream_payload["max_tokens"],
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    _reasoning_kw,
+                    bool(stream_payload.get("continue_final_message")),
+                    cancel_event,
+                )
+            if budget is not None:
+                stream_payload["thinking_budget_tokens"] = budget
+
         # Per-attempt mark: emitted state is cumulative across continuations.
         _attempt_started_at = ""
+        # The part of a cut thought the running attempt goes on from.
+        _taken_up = ""
         while True:
             _thought_start = len(reasoning_text)
             try:
@@ -67495,7 +67612,7 @@ class LlamaCppBackend:
                         _metadata_finish_reason == "length"
                         and has_content_tokens
                         and _shown_this_attempt.strip()
-                        and _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
+                        and _final_replies_go_on()
                         and not is_repetition_dominated(_last_emitted)
                     ):
                         from core.inference.chat_template_helpers import (  # noqa: PLC0415
@@ -67561,6 +67678,9 @@ class LlamaCppBackend:
                                 or {}
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
+                            _cut_reply_tokens += _fu_f.get("completion_tokens", 0) or int(
+                                stream_payload.get("max_tokens") or 0
+                            )
                             _it_f = _metadata_timings or {}
                             _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_f.get("predicted_n", 0)
@@ -67589,7 +67709,77 @@ class LlamaCppBackend:
                         and reasoning_text[_thought_start:].strip()
                     ):
                         progress = _unfinished_thought_progress(reasoning_text[_thought_start:])
+                        _open = None
                         if (
+                            _reopens_thoughts
+                            and _final_replies_go_on()
+                            and _remaining_output_budget() != 0
+                            and not is_repetition_dominated(reasoning_text[_thought_start:])
+                        ):
+                            _fu_o = (
+                                _backfill_usage_from_timings(_metadata_usage, _metadata_timings)
+                                or {}
+                            )
+                            _spent_o = _fu_o.get("completion_tokens", 0) or int(
+                                stream_payload.get("max_tokens") or 0
+                            )
+                            _written = reasoning_text[_thought_start:]
+                            _open = {
+                                "role": "assistant",
+                                "content": "",
+                                "reasoning_content": open_thought(
+                                    _taken_up + _written,
+                                    written = len(_written),
+                                    spent = _spent_o,
+                                    prompt_tokens = int(_fu_o.get("prompt_tokens") or 0),
+                                    window = self._effective_context_length,
+                                ),
+                            }
+                            # Neutralize: it is the model's own text.
+                            _candidate_o = neutralize_control_markup_in_messages(
+                                [
+                                    *(stream_payload["messages"][: -1 if _taken_up else None]),
+                                    _open,
+                                ],
+                                None,
+                                self.markup_profile,
+                            )
+                            if not _continuation_would_be_served(_candidate_o, True):
+                                _candidate_o = _evict_until_it_fits(
+                                    _candidate_o,
+                                    _final_tools,
+                                    stream_payload.get("chat_template_kwargs"),
+                                    True,
+                                )
+                                if _candidate_o is None or not _continuation_would_be_served(
+                                    _candidate_o, True
+                                ):
+                                    _open = None
+                        if _open is not None:
+                            _final_length_continuations += 1
+                            _cut_reply_tokens += _spent_o
+                            _next_cap_o = _remaining_output_budget()
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _candidate_o
+                            )
+                            _refit_tail, _refit_tail_merged = [_candidate_o[-1]], False
+                            _taken_up = _open["reasoning_content"]
+                            stream_payload["continue_final_message"] = True
+                            stream_payload["add_generation_prompt"] = False
+                            if _next_cap_o is not None:
+                                stream_payload["max_tokens"] = _next_cap_o
+                            _final_thinking_budget()
+                            _accumulated_completion_tokens += _fu_o.get("completion_tokens", 0)
+                            _it_o = _metadata_timings or {}
+                            _accumulated_predicted_ms += _it_o.get("predicted_ms", 0)
+                            _accumulated_predicted_n += _it_o.get("predicted_n", 0)
+                            _stream_done = False
+                            _metadata_finish_reason = _metadata_usage = _metadata_timings = None
+                            _attempt_started_at = _last_emitted
+                            _continue_final = True
+                            # No blank status here: it would replay what was already streamed.
+                            yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
+                        elif (
                             _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
                             and _last_progress != progress
                         ):

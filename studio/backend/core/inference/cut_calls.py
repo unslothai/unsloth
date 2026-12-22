@@ -90,6 +90,15 @@ def thought_tail(thought: str, limit: int) -> str:
     return tail[re.match(r"\S*\s*", tail).end() :] or tail
 
 
+def open_thought(thought: str, *, written: int, spent: int, prompt_tokens: int, window: int) -> str:
+    """What stays of a thought the window cut, for the model to go on from: its end, as long as half
+    the room the thought had. ``written`` characters of it, the last ones, took ``spent`` tokens."""
+    per_token = max(1, written) / max(1, spent)
+    taken_up = int((len(thought) - written) / per_token)
+    room = window - max(0, prompt_tokens - taken_up)
+    return thought_tail(thought, int(max(room, window // 4) // 2 * per_token))
+
+
 def _result(raw: str, save, room_chars: int) -> str:
     text = written(raw)
     parts = [_NOT_RUN]
