@@ -77,7 +77,9 @@ const ERROR_PREFIXES = [
   "No query provided",
 ];
 
-const RUN_FAILED = /^Exit code -?\d+:|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
+// A run that worked returns what it printed, "Error: 0.02" included, so only the app's own wordings count.
+const RUN_FAILED =
+  /^(?:Exit code -?\d+:|Execution error:|Blocked command\(s\) for safety:|Error: (?:unsafe code detected|the (?:code|command)\b))|(?:^|\n)Execution timed out after \d+ seconds\.\s*$/;
 const RUN_TOOLS = new Set(["python", "code_execution", "terminal"]);
 
 function resultText(result: unknown): string {
@@ -92,7 +94,7 @@ function resultText(result: unknown): string {
 function failed(part: PartLike): boolean {
   if (part.isError === true) return true;
   const text = resultText(part.result).trimStart();
-  if (RUN_TOOLS.has(part.toolName as string) && RUN_FAILED.test(text)) return true;
+  if (RUN_TOOLS.has(part.toolName as string)) return RUN_FAILED.test(text);
   return ERROR_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
 
