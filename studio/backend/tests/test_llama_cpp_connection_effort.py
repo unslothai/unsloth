@@ -132,7 +132,6 @@ def test_deepseek_v4_high_stays_below_max_whatever_the_server_id(model, picked, 
 
 
 EFFORT_ONLY_TEMPLATE = "{{- 'Reasoning: ' + (reasoning_effort | default('medium')) }}"
-# Mistral Small 4's guard: off is a level, and the default.
 MISTRAL4_TEMPLATE = (
     "{%- if reasoning_effort is not defined or reasoning_effort is none -%}"
     "{%- set reasoning_effort = 'none' -%}{%- endif -%}"
@@ -234,7 +233,6 @@ GLM_TEMPLATE = (
         (EFFORT_ONLY_TEMPLATE, "medium"),
         (MISTRAL4_TEMPLATE, "none"),
         (NO_THINK_TEMPLATE, "none"),
-        # Every level renders alike, so none of them is the default.
         (QWEN4_TEMPLATE, None),
     ],
 )

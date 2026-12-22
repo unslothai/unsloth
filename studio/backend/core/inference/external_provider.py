@@ -966,7 +966,6 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
 
 
 def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
-    """The level that turns thinking off in a template with no enable_thinking switch."""
     from core.inference.llama_cpp import _template_off_alias
 
     if flags["reasoning_style"] != "reasoning_effort":

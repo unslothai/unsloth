@@ -6497,7 +6497,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
                 (isExternalModelId(checkpoint) ? externalDisplayCap(checkpoint) ?? undefined : state.loadedContextLength ?? undefined),
             )
           : null;
-      // Until the user picks a level, a new chat starts at the one the connected model reports.
       const unpickedEffort =
         !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
