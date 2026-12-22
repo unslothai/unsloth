@@ -68,12 +68,14 @@ def _server(write, refuses = False):
     def _post(_self, path, body):
         if path != "/apply-template" or (refuses and body.get("continue_final_message")):
             return None
-        last = body["messages"][-1]
-        calls = last.get("tool_calls")
+        _question, last, *results = body["messages"]
+        calls = last.get("tool_calls") or []
         assert body["add_generation_prompt"] is False
-        assert not (calls and body.get("continue_final_message"))
-        prompt = f"<|user|>x<|assistant|>{last['content']}{write(calls) if calls else ''}"
-        return {"prompt": prompt + ("" if body.get("continue_final_message") else "<|end|>")}
+        # The server answers 400 to a prompt that would end in an assistant message with calls.
+        assert [result["tool_call_id"] for result in results] == [call["id"] for call in calls]
+        assert not calls or not body.get("continue_final_message")
+        prompt = f"<|user|>x<|assistant|>{last['content']}{write(calls)}"
+        return {"prompt": prompt + ("<|end|><|tool|>ok<|end|>" * len(results))}
 
     return _post
 

@@ -62506,7 +62506,17 @@ class LlamaCppBackend:
     def _prompt_ending_in(self, message: dict, payload: dict, **resumed) -> Optional[str]:
         """The prompt llama-server makes of a question and this reply, None where it refuses it."""
         body = {key: payload[key] for key in ("tools", "chat_template_kwargs") if key in payload}
-        body["messages"] = [{"role": "user", "content": "x"}, message]
+        # The server renders no prompt that ends in a call, and some templates none without results.
+        results = [
+            {
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "name": call["function"]["name"],
+                "content": "ok",
+            }
+            for call in message.get("tool_calls") or ()
+        ]
+        body["messages"] = [{"role": "user", "content": "x"}, message, *results]
         reply = self._llama_post_json(
             "/apply-template", {**body, "add_generation_prompt": False, **resumed}
         )
