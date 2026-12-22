@@ -117,6 +117,25 @@ def test_low_memory_and_no_local_model_skip(warm, monkeypatch):
     assert warm == []
 
 
+def test_the_local_models_of_the_account_that_opened_the_page_decide(warm, monkeypatch):
+    import contextvars
+
+    account = contextvars.ContextVar("account", default = "owner")
+    monkeypatch.setattr(
+        torch_warmup,
+        "_a_local_model_would_load_through_diffusers",
+        lambda: account.get() == "guest",
+    )
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    _join()
+    assert warm == []
+    contextvars.copy_context().run(
+        lambda: (account.set("guest"), torch_warmup.warm_media_imports_on_page_open())
+    )
+    _join()
+    assert warm.count("dynamo") == 1
+
+
 def test_an_install_without_torch_or_diffusers_imports_nothing(warm, monkeypatch):
     monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: False)
     assert torch_warmup.warm_media_imports_on_page_open() is True

@@ -6,6 +6,7 @@ never half-initialised; get_device() blocks until hardware stage ends, so use as
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import importlib.machinery
 import importlib.util
@@ -861,7 +862,11 @@ def warm_media_imports_on_page_open() -> bool:
         if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
             return False
         _media_page_warm_thread = threading.Thread(
-            target = _warm_media_page, name = "media-page-warm", daemon = True
+            # The request's context: local models are listed per account.
+            target = contextvars.copy_context().run,
+            args = (_warm_media_page,),
+            name = "media-page-warm",
+            daemon = True,
         )
         _media_page_warm_thread.start()
     return True
