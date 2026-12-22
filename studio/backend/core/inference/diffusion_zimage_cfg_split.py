@@ -25,7 +25,6 @@ _COMPILED_ONLY_ATTR = "_unsloth_zimage_cfg_split_compiled_only"
 _EAGER_ATTR = "_unsloth_zimage_cfg_eager"
 _OOM_ATTR = "_unsloth_zimage_cfg_oom"
 _POLICY_ATTR = "_unsloth_zimage_cfg_policy"
-# During a render whose two rows are two single images: each step runs one row per card at batch 1 (render(rows_pair)).
 _ROWS_PAIR_ATTR = "_unsloth_zimage_rows_pair"
 # diffusion_memory._keep_groups_resident / release_resident_groups keep {"streamed": <groups not resident>} here.
 _STREAM_STATE_ATTR = "_unsloth_stream_state"
@@ -278,8 +277,7 @@ def _restore_static_skip(slots: dict, state: Optional[tuple]) -> None:
 
 
 def _row_signature(part: tuple) -> tuple:
-    """What compiled code sees of one image's call: Z-Image pads each caption to a 32-token multiple before its first
-    layer, so prompts of one bucket are one shape and only a new bucket's first step may compile."""
+    """Z-Image pads each caption to a 32-token multiple, so prompts of one bucket share one compiled shape."""
     from .diffusion_sequence_parallel import ZIMAGE_SEQ_MULTIPLE, _padded
 
     (latent,), _t, (caption,) = part
@@ -298,7 +296,6 @@ def _make_call(orig_call: Any) -> Any:
         if parts is None:
             return orig_call(self, *args, **kwargs)
         if slots.get(_ROWS_PAIR_ATTR) and _streams_now(self, slots):
-            # A large canvas streamed blocks out after the rows were paired: each row takes its own call, as alone.
             first, second, kw = parts
             return _join(orig_call(self, *first, **kw), orig_call(self, *second, **kw))
         if _declined_now(self) is not None:
@@ -494,12 +491,10 @@ PAIR_KEY = ("z-image pair",)
 
 
 def is_pair_key(prompt_key: Any) -> bool:
-    """A coalesce key of requests that run as one user's prompts list, two rows at a time, one per card."""
     return prompt_key == PAIR_KEY
 
 
 def rows_pair_refusal(pipe: Any) -> Optional[str]:
-    """Why an unguided call of two rows cannot run one row per card at batch 1 through this split, or None."""
     denoiser = getattr(pipe, "transformer", None)
     slots = getattr(denoiser, "__dict__", None)
     if not isinstance(slots, dict) or not slots.get(_ARMED_ATTR) or zimage_cfg_split_disabled():
@@ -511,7 +506,6 @@ def rows_pair_refusal(pipe: Any) -> Optional[str]:
 
 @contextlib.contextmanager
 def _sliced_decode(vae: Any):
-    """Decode the pair's latents one at a time: the single image's decode, at its memory."""
     if vae is None or getattr(vae, "use_slicing", None) is not False:
         yield
         return
@@ -528,8 +522,7 @@ def render(
     samples: int,
     rows_pair: bool = False,
 ):
-    """For one pipeline call whose guidance-off transformer call carries ``samples`` images. ``rows_pair``: its two
-    images are two single renders, so every phase runs them at batch 1 and each step puts one on each card."""
+    """``rows_pair``: the two images are two single renders, so every phase runs them at batch 1, one per card."""
     denoiser = getattr(pipe, "transformer", None)
     slots = getattr(denoiser, "__dict__", {}) if denoiser is not None else {}
     armed = bool(slots.get(_ARMED_ATTR))

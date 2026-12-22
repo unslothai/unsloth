@@ -199,7 +199,6 @@ _SOLO_ROWS: contextvars.ContextVar = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def solo_rows():
-    """Batch rows in scope are encoded one prompt at a time, as each prompt's own render encodes it."""
     token = _SOLO_ROWS.set(True)
     try:
         yield

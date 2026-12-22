@@ -62566,7 +62566,7 @@ async def _coalesced_image_generate(
             call.update(_live_preview_kwarg(backend.generate, False))
         runner = _image_generate_on_reserved_turn if "turn" in lead else _image_generate_in_thread
         # A user's call never records a batch-size graph (only an idle race does): an unrecorded size runs eager.
-        # Pair keys run as one user's prompts list (rows one per card), which batch_rows would batch instead.
+        # Pair keys skip batch_rows, which would batch both rows on the first card.
         rows = nullcontext() if rows_one_per_card else batch_rows(len(seeds))
         with generation_ticket(ticket), _reserved_turn(lead.get("turn")), rows:
             try:

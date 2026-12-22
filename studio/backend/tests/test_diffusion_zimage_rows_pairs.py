@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unguided Z-Image on one card plus a CFG replica (Kaggle 2xT4 Auto): the images of one request, and two waiting
-requests, run two at a time with one whole image per card, each equal to its one-card render. A real tiny pipeline
-goes through ``DiffusionBackend.generate`` with both "cards" on the CPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -73,7 +69,6 @@ def _pipe():
     transformer = diffusers.ZImageTransformer2DModel(**{**_CONFIG, "cap_feat_dim": 32}).eval()
     scheduler = diffusers.FlowMatchEulerDiscreteScheduler(shift = 3.0)
     with pytest.MonkeyPatch.context() as mp:
-        # The fake tokenizer is not a transformers class; nothing else is relaxed.
         mp.setattr(diffusers.DiffusionPipeline, "register_modules", _register_modules, raising = True)
         return diffusers.ZImagePipeline(
             scheduler = scheduler,
@@ -107,7 +102,7 @@ def _backend(monkeypatch, *, two_cards):
         mg.note_default_request(pipe, guided = False, steps = STEPS)
     zs.install_zimage_cfg_split(pipe, offload_policy = "none", compiled_only = True)
     backend = D.DiffusionBackend()
-    # cache_auto: a default load may switch the step cache on for a long render, so it carries the flag at any count
+    # cache_auto: a default load may switch the step cache on at any step count.
     backend._state = D._LoadState(
         pipe, _family(), "r/z", "r/z", "cpu", "float32", False, cache_auto = True
     )
@@ -143,7 +138,6 @@ def _render(backend, **kw):
 
 
 def _solo(monkeypatch, jobs):
-    """Every image alone on one card: what each paired image must equal bit for bit."""
     backend, _pipe_, _router = _backend(monkeypatch, two_cards = False)
     return [_render(backend, prompt = p, seed = s)[0] for p, s in jobs]
 
@@ -151,9 +145,6 @@ def _solo(monkeypatch, jobs):
 def _equal(got, want):
     assert len(got) == len(want)
     assert all((a == b).all() for a, b in zip(got, want))
-
-
-# ------------------------------------------------------------------------------------------- one request, many images
 
 
 def test_a_four_image_request_runs_one_whole_image_per_card(monkeypatch):
@@ -166,7 +157,6 @@ def test_a_four_image_request_runs_one_whole_image_per_card(monkeypatch):
     assert router.disabled_reason is None
     _equal(got, want)
     assert zs.zimage_cfg_split_status(pipe)["rows_paired"] == 2 * STEPS
-    # nothing stays set for the next render
     assert zs._ROWS_PAIR_ATTR not in pipe.transformer.__dict__
     assert zs._SAMPLES_ATTR not in pipe.transformer.__dict__
     assert pipe.vae.use_slicing is False
@@ -189,8 +179,6 @@ def test_prompts_of_different_lengths_pair_and_each_is_its_solo_render(monkeypat
 
 
 def test_a_new_prompt_length_in_the_same_text_bucket_is_warm_on_both_cards(monkeypatch):
-    """A call new to a card runs alone, as it may compile. Captions reach the first layer padded to 32 tokens, so other
-    word counts must not make the cards take turns again."""
     backend, _pipe_, router = _backend(monkeypatch, two_cards = True)
     turns = []
     submit = mg._ReplicaWorker.submit
@@ -205,7 +193,7 @@ def test_a_new_prompt_length_in_the_same_text_bucket_is_warm_on_both_cards(monke
         return job
 
     monkeypatch.setattr(mg._ReplicaWorker, "submit", spy)
-    # collecting a finished half also waits on its event: count only waits before or inside the source's half
+    # collecting a finished half also waits on its event: leave those waits out
     collect = mg._ReplicaWorker.wait
 
     def quiet(job):
@@ -217,7 +205,7 @@ def test_a_new_prompt_length_in_the_same_text_bucket_is_warm_on_both_cards(monke
 
     monkeypatch.setattr(mg._ReplicaWorker, "wait", staticmethod(quiet))
     _render(backend, prompts = ["a red fox", "tea"], seeds = [1, 2])
-    assert turns  # the first step of a new shape: one card after the other
+    assert turns
     turns.clear()
     _render(backend, prompts = ["a castle at night by a lake", "a lighthouse"], seeds = [3, 4])
     assert router.stats["pairs_parallel"] == 2 * STEPS
@@ -236,13 +224,9 @@ def test_the_odd_image_and_the_next_single_keep_the_token_split(monkeypatch):
     monkeypatch.setattr(router, "_sequence_split", spy)
     _render(backend, seed = 1, batch_size = 3)
     assert router.stats["pairs_parallel"] == STEPS
-    # offered from its first step: a pair counts as single-branch steps
     assert tails == [1] * STEPS
     _render(backend, seed = 1)
     assert tails == [1] * (2 * STEPS)
-
-
-# ------------------------------------------------------------------------------------------- what keeps today's path
 
 
 @pytest.mark.parametrize(
@@ -298,12 +282,8 @@ def test_blocks_streamed_out_after_the_pairing_run_each_row_alone(monkeypatch):
     monkeypatch.setattr(zs, "_sliced_decode", released)
     got = _render(backend, seed = 7, batch_size = 2)
     assert router.stats["pairs_parallel"] == 0
-    # never two rows in one call on the first card
     assert rows and set(rows) == {1}
     _equal(got, want)
-
-
-# ------------------------------------------------------------------------------------------- two users
 
 
 def test_two_waiting_users_share_one_pair_call(monkeypatch):
@@ -315,9 +295,8 @@ def test_two_waiting_users_share_one_pair_call(monkeypatch):
     assert backend.coalesce_batch_sizes(SIDE, SIDE, guidance = 0.0, steps = STEPS) == {2}
     # at a step count that switches the step cache on, one image would decide the other's skips
     assert backend.coalesce_batch_sizes(SIDE, SIDE, guidance = 0.0, steps = 50) == frozenset()
-    # an explicitly seeded request still renders alone: its token-split image is the one it had before
+    # a seeded request still renders alone: its image is the token-split one it had before
     assert not backend.coalesce_seeded_sizes(SIDE, SIDE, 0.0, 1, STEPS)
-    # a load whose default is guided, or unknown, never coalesces on the key alone
     mg.note_default_request(pipe, guided = True, steps = STEPS)
     assert backend.coalesce_plan("a red fox", False) is None
 
@@ -352,17 +331,12 @@ def test_the_route_runs_the_pair_as_one_users_list(studio):  # noqa: F811
     assert rows == [None]
 
 
-# ------------------------------------------------------------------ two users, the real engine behind the real route
-
-
 def _two_users(
     monkeypatch,
     studio,  # noqa: F811
     prompts,
     on_pair_step = None,
 ):
-    """Alice (who leads) and Bob wait behind Carol's render, then share a pair call. ``on_pair_step(engine)`` runs in
-    the pair's first step. Returns the engine, the router, both responses, what was saved and every call's prompts."""
     app, _fake, saved = studio
     engine, pipe, router = _backend(monkeypatch, two_cards = True)
     engine.status = lambda: {
@@ -460,7 +434,7 @@ def test_one_users_stop_during_a_pair_leaves_the_other_picture(
     assert status == {stopper: 409, other: 200}, [r.text for r in responses]
     assert set(saved) == {"carol", other}
     assert saved[other]["prompt"] == prompts[other]
-    # Alice leads: her Stop ends the shared call and Bob renders again, alone. Bob only rides in it.
+    # Alice leads: her Stop ends the shared call; Bob renders again, alone.
     assert later == ([[CAT]] if stopper == "alice" else [])
     if stopper == "bob":
         _is_solo_render(monkeypatch, saved["alice"])

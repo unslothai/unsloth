@@ -2116,7 +2116,6 @@ def _generation_chunks(
     # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
     if rows_alone:
         if any_pairs:
-            # _zimage_rows_pairs: a list per sample goes in, so any two prompts pair; each card sees batch 1.
             return [list(jobs[i : i + 2]) for i in range(0, len(jobs), 2)]
         if not rows_pairs:
             return [[job] for job in jobs]
@@ -6069,9 +6068,6 @@ def _zimage_pair_coalesce(
     height: Any = None,
     steps: Any = None,
 ) -> bool:
-    """As :func:`_flux3_pair_coalesce` for unguided Z-Image: two waiting requests render one per card at batch 1
-    (``DiffusionBackend._zimage_rows_pairs``) instead of one after the other on the token split. ``guidance`` and
-    ``steps`` None: the load's defaults (coalesce_plan runs before the request's own are known)."""
     if getattr(getattr(state, "family", None), "name", None) != "z-image":
         return False
     try:
@@ -6087,7 +6083,7 @@ def _zimage_pair_coalesce(
         return engine._flux3_rows_alone(state, guidance) and engine._zimage_rows_pairs(
             state, guidance, width, height, steps
         )
-    except Exception:  # noqa: BLE001 - unknown: render alone
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -20652,7 +20648,6 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
-                    # a Z-Image pair runs every phase at batch 1 on each card
                     guard_batch = 1 if zimage_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
@@ -21968,9 +21963,7 @@ class DiffusionBackend:
         height: Any = None,
         steps: Optional[int] = None,
     ) -> bool:
-        """With :meth:`_flux3_rows_alone`: unguided Z-Image rows on one card plus a CFG replica go two at a time, one
-        whole image per card, instead of each image token-split over both cards. A whole image per card has no
-        exchange between the cards, so both finish sooner than two split images; a lone image keeps the split."""
+        """One whole image per card, not a token split: the cards never exchange data, so both finish sooner."""
         family = getattr(state, "family", None)
         if getattr(family, "name", None) != "z-image" or _rows_guided(family, guidance):
             return False
@@ -21980,7 +21973,7 @@ class DiffusionBackend:
 
         try:
             why = zimage_rows_pair_refusal(getattr(state, "pipe", None), width, height)
-        except Exception as exc:  # noqa: BLE001 - one image per call
+        except Exception as exc:  # noqa: BLE001
             why = f"{type(exc).__name__}: {exc}"
         if (
             why is not None

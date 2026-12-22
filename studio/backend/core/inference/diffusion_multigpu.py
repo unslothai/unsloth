@@ -5001,7 +5001,6 @@ class CfgParallelRouter:
         self.warm_primary: set = set()
         self.warm_replica: set = set()
         self._pair_job: Optional[dict] = None
-        # the source half's warm key while a caller of run_pair names it (``signatures``)
         self._pair_sig: Optional[tuple] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
@@ -5340,7 +5339,6 @@ class CfgParallelRouter:
         return joined
 
     def note_single_branch(self) -> None:
-        """A step run through :meth:`run_pair` carried two single images: the next render still token-splits its first."""
         self.singles = max(1, self.singles)
 
     def rows_pair_refusal(
@@ -5349,8 +5347,6 @@ class CfgParallelRouter:
         own_split: bool = False,
         tokens: Optional[int] = None,
     ) -> Optional[str]:
-        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None.
-        ``own_split``: the family halves its call itself (Z-Image); ``tokens``: price a whole row of that size."""
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
@@ -5362,7 +5358,7 @@ class CfgParallelRouter:
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
         if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return "denoiser carries root hooks"  # run_pair declines them outside the denoiser's own call
+            return "denoiser carries root hooks"
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5560,10 +5556,8 @@ class CfgParallelRouter:
         lend_for_pair: bool = False,
         tokens: Optional[int] = None,
     ) -> Optional[str]:
-        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
-        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
-        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
-        sticky CUDA launch failure."""
+        """Why the replica cannot take this share, or None. A call bigger than the copy is priced on free memory now:
+        an OOM there can surface as a sticky CUDA launch failure."""
         if module is None:
             return None
         tokens = tokens or latent_tokens(module, latent)
@@ -5581,7 +5575,6 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
-        # A paired Klein call puts one complete row on each card. Reprice after the move.
         if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
             return self._split_room_refusal(module, latent)
         return (
@@ -5621,10 +5614,9 @@ class CfgParallelRouter:
         inside_call: bool = False,
         signatures: Optional[tuple] = None,
     ) -> Optional[tuple]:
-        """Second half on the replica, ``primary_call`` on the source. ``(first, second)``; None = run both on source;
-        ``second`` None = replica failed. ``inside_call``: called from within the denoiser's own ``__call__`` (batch
-        split), whose root hooks already ran around the whole call. ``signatures``: the two halves' own warm keys,
-        for a caller that knows which input shapes reach compiled code (default: every input's shape)."""
+        """Second half on the replica, ``primary_call`` on the source. None: run both on source.
+        ``second`` None: replica failed. ``inside_call``: called from the denoiser's ``__call__``, root hooks already run.
+        ``signatures``: the halves' warm keys, for a caller that knows which shapes reach compiled code."""
         if self.disabled_reason is not None or _background_compile_call():
             return None
         module = self.module_ref()
@@ -5652,7 +5644,7 @@ class CfgParallelRouter:
             r_kwargs = self._to_replica(kwargs)
         except _KVMirrorDeclined:
             return None  # the prefix cache does not fit on the replica card: both halves run on the source
-        except Exception as exc:  # noqa: BLE001 - e.g. no room left on the replica card: both halves run on the source
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
         finally:
@@ -5680,7 +5672,7 @@ class CfgParallelRouter:
                 _mirror_hook_state(self.pairs)
                 second = self.worker.call(_replica_call(self.replica, r_args, r_kwargs))
             second = _to_primary(second, self.primary)
-        except Exception as exc:  # noqa: BLE001 - the caller recomputes the second half on the source
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica call failed: {type(exc).__name__}: {exc}")
             return first, None
         _note_warm(self.warm_replica, sig)
@@ -6399,7 +6391,6 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
-# "0": an unguided multi-image Z-Image request on two cards goes back to one image per call (the token split).
 ZIMAGE_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_PAIRS"
 
 
@@ -6408,9 +6399,6 @@ def zimage_rows_pair_refusal(
     width: Any = None,
     height: Any = None,
 ) -> Optional[str]:
-    """Why unguided Z-Image rows cannot run two at a time, one image per card at batch 1, or None. The call split is
-    the CFG split's (diffusion_zimage_cfg_split); a canvas whose whole row does not fit the replica card keeps the
-    token split, which puts half a row there."""
     if (os.environ.get(ZIMAGE_ROWS_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return f"{ZIMAGE_ROWS_PAIRS_ENV}=0"
     try:
@@ -6431,7 +6419,6 @@ def zimage_rows_pair_refusal(
     return router.rows_pair_refusal(own_split = True, tokens = tokens)
 
 
-# "0" restricts the loan back to square 1536 / 2048 canvases.
 FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
 _FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
 
