@@ -1845,6 +1845,8 @@ class _AsyncLogFile:
 
     def flush(self):
         # Non-blocking by design: logging calls flush() after every record, often on the event loop.
+        if not self._closed:
+            return
         with self._cond:
             if self._direct_locked():
                 try:
