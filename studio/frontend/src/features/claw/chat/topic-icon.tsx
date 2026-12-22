@@ -4,7 +4,6 @@
 import type { ReactElement } from "react";
 import { publicAssetUrl } from "@/components/mascot-img";
 
-// First match wins.
 const LOGOS: [RegExp, string][] = [
   [/\btelegram\b/i, "telegram"],
   [/\bslack\b/i, "slack"],

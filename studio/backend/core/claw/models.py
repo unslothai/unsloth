@@ -176,7 +176,6 @@ class ModelKeeper:
 
     async def _loading_pick(self) -> None:
         claw = self.claw
-        # A turn that waits for the pick itself sets pick_wanted.
         while self.picked and claw.running and claw.lane.turn_active and not self.pick_wanted:
             await asyncio.sleep(0.5)
         while claw.running and (model := self.picked):

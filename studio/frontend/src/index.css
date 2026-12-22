@@ -331,7 +331,7 @@
 	/* Shared by toasts; palettes may override it. */
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 
-	/* For a page that shades its own --background, which cannot be mixed from itself. */
+	/* A page's own --background cannot be mixed from itself. */
 	--page-base: var(--background);
 	--background: #fefefd;
 	--foreground-base: #0f1114;
@@ -5472,7 +5472,7 @@ html[data-chat-font] .aui-root {
 		--background: color-mix(in oklab, var(--page-base) 80%, black);
 		--claw-bubble: color-mix(in oklab, var(--page-base) 96%, white);
 	}
-	/* Over an image. No blur: the thread viewport's mask is a backdrop root. The floor keeps text readable at any strength. */
+	/* No blur: the thread viewport's mask is a backdrop root. */
 	:is(html:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html[data-glass="macos"]) [data-claw-bubble-page] {
 		--claw-fill: clamp(62%, calc(66% * var(--glass-opacity, 1)), 92%);
 		--claw-bubble: color-mix(in srgb, var(--glass-page-card) var(--claw-fill), transparent);
@@ -5482,11 +5482,9 @@ html[data-chat-font] .aui-root {
 		--claw-bubble: color-mix(in srgb, color-mix(in srgb, var(--glass-page-card), white 8%) var(--claw-fill), transparent);
 		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--primary) 46%, #232323) calc(var(--claw-fill) + 8%), transparent);
 	}
-	/* Its own fade paints the page colour over the panel's glass. */
 	html:is([data-glass], [data-glass-clear]) [data-claw-panel-fade] {
 		display: none;
 	}
-	/* Unblurred artwork shows through, so grey text leans on the ink. */
 	html[data-glass-clear] #root :is([data-claw-panel], [data-claw-bubble-page]) {
 		--muted-foreground: color-mix(in oklab, var(--panel-surface-fg-muted), var(--foreground) 60%);
 		--color-muted-foreground: var(--muted-foreground);
@@ -8714,7 +8712,6 @@ html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-setti
   --color-chat-icon-bg-hover: var(--glass-hover);
   --color-muted: var(--glass-hover);
 }
-/* The agent's cards: a white wash, as the grey hover tint muddies artwork. */
 html:not(.dark, [data-glass-plain], [data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] [data-claw-panel] {
   --muted: rgb(255 255 255 / .5);
   --color-muted: var(--muted);

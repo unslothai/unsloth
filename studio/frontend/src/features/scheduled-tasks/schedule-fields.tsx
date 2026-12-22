@@ -270,7 +270,6 @@ function DateField({
           defaultMonth={day}
           startMonth={first}
           showOutsideDays={false}
-          // Six rows every month, so paging never resizes the popover and flips its side.
           fixedWeeks={true}
           disabled={first && { before: first }}
           onSelect={(picked) => {

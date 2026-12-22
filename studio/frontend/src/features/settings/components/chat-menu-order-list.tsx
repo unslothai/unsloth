@@ -48,11 +48,10 @@ type UseMenuPrefs = <T>(selector: (state: MenuPrefs<string>) => T) => T;
 
 interface MenuPrefsSource {
   usePrefs: UseMenuPrefs;
-  /** Names for the default sections, where they are not Chat's. */
   headings?: Record<string, string>;
 }
 
-/** Whose + menu these settings edit: Chat's, unless a provider names another. */
+/** Defaults to Chat's + menu. */
 export const MenuPrefsContext = createContext<MenuPrefsSource | null>(null);
 
 const useMenuPrefs: UseMenuPrefs = (selector) => {

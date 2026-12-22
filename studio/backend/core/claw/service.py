@@ -674,7 +674,6 @@ class ClawService:
             "confirm_tool_calls": True,
             "run_tools_locally": True,
             "mcp_enabled": bool(context is not None and context.mcp),
-            # Jobs only: in chat the reply to the nudge would reach the owner.
             "nudge_tool_calls": nudge,
             "background_tool_calls": True,
             **({"rag_scope": {"kb_id": knowledge}} if knowledge else {}),

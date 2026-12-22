@@ -59,7 +59,6 @@ export function SettingsRow({
           field ? "grid-cols-[minmax(0,1fr)_clamp(8rem,44%,11rem)]" : "grid-cols-[minmax(0,1fr)_auto]",
         )}
       >
-        {/* A mouse shortcut only: the control beside it carries the same label for the keyboard. */}
         <div className={cn("flex min-w-0 flex-col gap-0.5", onLabelClick && "cursor-pointer")} onClick={onLabelClick}>
           <span className="flex min-w-0 items-center gap-x-1">
             <span className="min-w-0 text-sm leading-snug font-medium wrap-anywhere text-foreground">{label}</span>
@@ -91,7 +90,6 @@ export const SETTINGS_CARD =
 export const SELECT_TRIGGER =
   "h-9 w-full justify-between gap-1 rounded-full border border-border bg-background pr-2.5 pl-3 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
 
-/** In the app's Settings, sections sit on the page like every other tab's, with no card. */
 export const PlainSectionsContext = createContext(false);
 
 export function SettingsSection({

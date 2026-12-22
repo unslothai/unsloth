@@ -160,7 +160,6 @@ function CreateImageRow({
       <Glyph icon={ImageIcon} />
       <PlusItemText label={t("settings.chat.menu.createImage")} description={PLUS_ITEM_DESCRIPTIONS.createImage} />
       {known ? (
-        // A span, not a button: it sits inside a menu row.
         <span
           role="button"
           tabIndex={-1}
@@ -182,7 +181,6 @@ function CreateImageRow({
   );
 }
 
-/** The + menu's rows in the order and sections set in Settings; `own` rows come from the composer. */
 export function ClawMenuGroups({
   query,
   insert,
@@ -222,7 +220,7 @@ export function ClawMenuGroups({
   const groups = plusMenuGroups<AgentMenuItemId>(order)
     .map(({ heading, items }) => ({ heading, items: items.filter((id) => pins[id] && rows[id]) }))
     .filter(({ items }) => items.length > 0);
-  // Nothing to show until the settings load is not the same as nothing found.
+  // Still loading is not "nothing found".
   const any = !settings || groups.length > 0;
   useEffect(() => onRows(any), [any, onRows]);
 

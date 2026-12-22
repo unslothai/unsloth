@@ -129,7 +129,6 @@ function ClawEmptyState(): ReactElement | null {
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const status = useClawStore((state) => state.status);
   const sending = (useClawAnswering()?.sends.length ?? 0) > 0;
-  // A dragged file passes through to the thread behind, which takes the drop.
   const [dragging, setDragging] = useState(false);
   useEffect(() => {
     if (!dragging) return;

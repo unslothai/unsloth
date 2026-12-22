@@ -277,7 +277,6 @@ async def claw_message(
         Inbound(channel = "studio", key = key, text = text, files = saved, sent_at = store.now_ms())
     )
     if row is None:
-        # Not queued: a retried post of a message already queued is fine; anything else failed.
         row = await asyncio.to_thread(store.inbound_by_key, key)
         if row is None:
             raise HTTPException(
@@ -659,7 +658,6 @@ async def claw_pair(request: Request, subject: str = Depends(owner)):
     if previous is not None and previous.task is not None and not previous.task.done():
         previous.state = "cancelled"
         previous.task.cancel()
-    # The session is the bot's only update reader while it waits.
     await service.pause_telegram()
     session = telegram_pairing.PairingSession(token, config["telegram"]["api_base"], username)
     telegram_pairing.set_current(session)

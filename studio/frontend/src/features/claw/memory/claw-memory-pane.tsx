@@ -149,7 +149,6 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
     };
   }, [load]);
 
-  // Leaving by any other way than Back: the last words still get saved, or the owner is told.
   useEffect(
     () => () => {
       window.clearTimeout(timer.current);

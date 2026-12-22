@@ -35,7 +35,6 @@ export function useJobSchedule(): (schedule: ClawSchedule) => string {
   return (schedule) => {
     if (schedule.kind === "interval")
       return t("claw.jobs.everyMinutes", { minutes: schedule.minutes });
-    // An imported one-time job can lack its date.
     if (schedule.kind === "once" && !schedule.at)
       return t("scheduledTasks.form.once");
     return scheduleText(schedule, locale, t);

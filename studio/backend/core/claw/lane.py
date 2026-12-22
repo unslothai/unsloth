@@ -106,7 +106,6 @@ class ChatLane:
             self.thread_id = thread_id
             context = claw.context("chat")
             context.thread_id = thread_id
-            # Saved now, not on arrival: a message that lands mid-turn follows that turn's reply.
             for item in batch:
                 if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
                     await self.show_elsewhere(item, context.workspace)

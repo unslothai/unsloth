@@ -28,7 +28,6 @@ class ChatSettings(_Strict):
 
 class JobsSettings(_Strict):
     max_parallel: int = Field(default = 2, ge = 1, le = 8)
-    # 0 is no limit.
     default_timeout_s: int = Field(default = 0, ge = 0, le = 7200)
 
 

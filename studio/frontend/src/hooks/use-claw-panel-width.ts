@@ -4,7 +4,6 @@
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
 export const CLAW_PANEL_WIDTH_DEFAULT = 416;
-/** Below this the segmented tabs clip their labels. */
 export const CLAW_PANEL_WIDTH_MIN = 320;
 export const CLAW_PANEL_WIDTH_MAX = 720;
 

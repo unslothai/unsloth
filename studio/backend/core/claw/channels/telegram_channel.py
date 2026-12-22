@@ -386,7 +386,6 @@ class TelegramChannel(Channel):
         for file_id, name, mime in targets:
             try:
                 data, name = await self.client.download_bytes(file_id, name)
-                # Confined and never replacing: tools can write in the workspace too.
                 relative = await asyncio.to_thread(
                     workspace.write_new_file, f"inbox/{day}/{name}", data
                 )

@@ -26,7 +26,6 @@ export async function titleClawConversation(threadId: string): Promise<void> {
       await titleNow(threadId);
     }
   } catch {
-    // Cosmetic: the menu shows the first message until a title is written.
   } finally {
     naming.delete(threadId);
   }

@@ -11,7 +11,6 @@ const List = lazy(loadPromptQueueList);
 
 export function PromptQueueList(props: ComponentProps<typeof QueueList>) {
   const t = useT();
-  // Chosen once per mount, so a list that was waiting for its code is not remounted later.
   const [Loaded] = useState(loadedPromptQueueList);
   if (Loaded) return <Loaded {...props} />;
   return (

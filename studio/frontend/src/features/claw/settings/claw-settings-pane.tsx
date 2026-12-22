@@ -105,7 +105,6 @@ function useShowSettingsSection(loaded: boolean): void {
         heading.classList.remove("settings-search-hit");
         void heading.offsetWidth;
         heading.classList.add("settings-search-hit");
-        // Not tied to this effect, which ends as the request is cleared just above.
         window.setTimeout(
           () => heading.classList.remove("settings-search-hit"),
           1600,
@@ -353,7 +352,6 @@ function CustomPermissionRows({ settings, save }: { settings: ClawSettings; save
           {
             value: "never",
             label: t("claw.settings.approvals.modeNever"),
-            // Only the sandbox blocks anything.
             description: t(full ? "permissionMenu.descriptions.full" : "claw.settings.approvals.modeNeverHint"),
           },
         ]}

@@ -682,7 +682,6 @@ def test_every_local_exit_without_a_tool_loop_refuses_the_image():
         and getattr(node.func, "id", None) == "_refuse_unused_mcp_image"
     ]
     assert len(calls) == 8
-    # The forced image approval parks the GGUF stream, so every streamed tool turn tracks the slot.
     slot = [
         ast.unparse(node.value)
         for node in ast.walk(ast.parse(src))

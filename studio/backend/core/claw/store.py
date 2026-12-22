@@ -591,7 +591,6 @@ def request_run(job_id: str) -> Optional[dict]:
         if busy:
             if busy["status"] != "queued" or (busy["not_before"] or 0) <= now_ms():
                 return None
-            # Manual from here on: it also runs when the job was paused while the retry waited.
             conn.execute(
                 "UPDATE claw_job_runs SET not_before = NULL, source = 'manual' WHERE id = ?",
                 (busy["id"],),
@@ -740,7 +739,6 @@ def runs_by_day(tz: str) -> list[dict]:
         entry["count"] += 1
         kept[row["job_id"]] = kept.get(row["job_id"], 0) + 1
         oldest[row["job_id"]] = entry
-    # Older runs are dropped at the limit, so the oldest day's count may be short.
     for job_id, entry in oldest.items():
         entry["more"] = kept[job_id] >= RUN_HISTORY_LIMIT
     return list(days.values())

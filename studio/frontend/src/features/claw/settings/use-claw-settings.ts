@@ -23,7 +23,6 @@ function merge<T>(base: T, patch: DeepPartial<T>): T {
   return out as T;
 }
 
-// Shown while a fresh copy loads, so the + menu opens at its full height.
 let lastSettings: ClawSettings | null = null;
 
 export function useClawSettings(): {

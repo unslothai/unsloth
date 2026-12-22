@@ -33,7 +33,6 @@ export function timeChoices(
   );
   if (!match) return [];
   const hour = Number(match[1]);
-  // "9:3" is on its way to 9:30.
   const minutes =
     match[2] === undefined
       ? [0, 30]

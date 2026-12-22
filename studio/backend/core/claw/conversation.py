@@ -106,7 +106,6 @@ class Conversation:
     def save_user_message(self, inbound: dict, thread_id: str) -> bool:
         from storage import studio_db
 
-        # Same id as the inbound message, so a re-answered turn finds it instead of duplicating it.
         if studio_db.get_chat_message(thread_id, inbound["id"]) is not None:
             return False
         previous = store.get_state(LAST_INBOUND_KEY)

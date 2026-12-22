@@ -35,7 +35,6 @@ export function useClawImagePick(onPicked: () => void): void {
         () => picked.current(),
         () => undefined,
       );
-      // The picker also turns on Create image in normal chats, which nobody asked for here.
       if (!chatOn) queueMicrotask(() => useCreateImageStore.getState().setEnabled(false));
     });
     return () => {

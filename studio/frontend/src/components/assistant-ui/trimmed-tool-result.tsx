@@ -66,7 +66,6 @@ function useNearViewport(
 
 const noSubscription = () => () => {};
 
-/** One tree shape, so loading never remounts the card. */
 export function ToolPartWithFullResult({
   Component,
   props,

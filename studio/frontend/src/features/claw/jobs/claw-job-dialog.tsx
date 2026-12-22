@@ -149,7 +149,6 @@ export function ClawJobDialog({
   }, [slug]);
   const schedule: ClawSchedule =
     minutes === null ? scheduleFromForm(form) : { kind: "interval", minutes };
-  // A one-time job that already ran keeps its past schedule while the rest is edited.
   const scheduleChanged = !job || !sameClawSchedule(schedule, job.spec);
   const complete =
     minutes === null

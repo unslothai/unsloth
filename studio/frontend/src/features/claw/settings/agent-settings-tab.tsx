@@ -10,7 +10,6 @@ import { ClawSettingsSections, SaveBadge } from "./claw-settings-pane";
 import { PlainSectionsContext } from "./settings-ui";
 import { useClawSettings } from "./use-claw-settings";
 
-/** The agent's own settings page, as a tab of the app's Settings. */
 export function AgentSettingsTab(): ReactElement {
   const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();

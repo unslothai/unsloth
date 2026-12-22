@@ -127,7 +127,6 @@ const TAB_OF: Record<ClawTab, VisibleTab> = {
   settings: "settings",
 };
 
-// Sized over the header row's own control height, which made the hover an oval.
 const panelIconButton = (className?: string) =>
   cn(HEADER_ICON_BUTTON, "size-[calc(34px*var(--ui-space-scale,1))]! rounded-full", className);
 // Not on the whole panel: its Summary button must stay exactly where the chat header shows it.

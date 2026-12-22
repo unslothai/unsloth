@@ -201,13 +201,11 @@ export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, 
 /** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
 export const PLUS_MENU_LAYOUT = 5;
 
-/** `entries` without repeats or ids that `defaults` no longer names. */
 export function knownMenuEntries<T extends string>(entries: readonly unknown[], defaults: readonly T[]): T[] {
   const kept = entries.filter((entry): entry is T => isPlusMenuHeading(entry) || defaults.includes(entry as T));
   return [...new Set(kept)];
 }
 
-/** Items a saved order lacks go in after their default neighbour. */
 export function slotMissingItems<T extends string>(order: T[], defaults: readonly T[]): T[] {
   defaults.forEach((id, index) => {
     if (order.includes(id) || isPlusMenuHeading(id)) return;
@@ -293,7 +291,7 @@ export function normalizeHeadingLabels(saved: unknown): Record<string, string> {
   return labels;
 }
 
-/** What the menu's settings read and change; the agent's menu keeps its own copy. */
+/** Shared by Chat's + menu and the agent's. */
 export interface MenuPrefs<T extends string> {
   pins: Record<T, boolean>;
   togglePin(id: T): void;

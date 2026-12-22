@@ -1507,7 +1507,6 @@ async def generate_answer(
             steps = _ToolSteps()
 
             def loaded() -> None:
-                # Checked before the request ends, while nobody else can have loaded a model yet.
                 serving["loaded"] = _model_is_loaded(payload.model)
 
             with _computer_guard(computer_since):

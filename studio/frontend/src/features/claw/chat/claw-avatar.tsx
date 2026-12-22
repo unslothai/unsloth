@@ -96,7 +96,6 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
   const shape = useClawAvatar((state) => state.shape);
   const set = useClawAvatar((state) => state.set);
   const [editingName, setEditingName] = useState(false);
-  // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
   const nameCancelled = useRef(false);
   const [open, setOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);

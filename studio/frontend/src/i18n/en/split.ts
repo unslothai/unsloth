@@ -64,7 +64,7 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "claw.approvals.allow",
     "claw.approvals.deny",
     "claw.approvals.action",
-    // Settings search finds these rows.
+    // Named by Settings search.
     "claw.replies.view",
     "claw.settings.approvals.custom",
     "claw.settings.browser.label",

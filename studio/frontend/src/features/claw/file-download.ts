@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 
-/** False when the file is gone or too large to serve. */
 export async function downloadClawFile(url: string, name: string): Promise<boolean> {
   const response = await authFetch(url);
   if (!response.ok) return false;

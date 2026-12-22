@@ -125,7 +125,6 @@ class CommandRouter:
                 f"Heartbeat is {state}, every {settings.get('every_minutes', 30)} min.\n{listing}"
             )
         elif command == "/model":
-            # A load takes minutes: polling (new messages, /stop) must not wait for it.
             claw.spawn(claw.models.switch(arg, reply), "claw-model")
         elif command == "/training":
             await reply(await asyncio.to_thread(studio_tools.training_text, tz))

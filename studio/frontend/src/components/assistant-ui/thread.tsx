@@ -8431,7 +8431,6 @@ const ClawComposerMenu: FC<{
         <PlusItemText label={libraryLabel} description={PLUS_ITEM_DESCRIPTIONS.library} />
       </DropdownMenuItem>
     ) : null,
-    // A search lists the commands themselves.
     commands: query ? null : (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-claw-commands-menu="">

@@ -104,7 +104,6 @@ export function replyWork(parts: readonly PartLike[], running: boolean): ReplyWo
     const step = replyStep(part);
     if (step && !steps.some((seen) => sameStep(seen, step))) steps.push(step);
   }
-  // A search adds its sources after the text being written.
   let end = parts.length - 1;
   while (parts[end]?.type === "source") end -= 1;
   const last = parts[end];

@@ -57,7 +57,6 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   imageInfoStamp: false,
 };
 
-/** Settings saved before a tab existed have no entry for it. */
 export function tabVisibility(settings: Pick<LibrarySettings, "tabs">, tab: LibraryTab): LibraryTabVisibility {
   return settings.tabs[tab] ?? DEFAULT_LIBRARY_SETTINGS.tabs[tab];
 }

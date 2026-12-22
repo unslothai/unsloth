@@ -139,7 +139,6 @@ function useConversations() {
   const current = useClawStore((state) => state.status?.thread_id ?? null);
   const [items, setItems] = useState<ClawConversation[] | null>(null);
   const [failed, setFailed] = useState(false);
-  // The generation travels with the cursor, so a page asked for while the list refetches is dropped.
   const [nextPage, setNextPage] = useState<{ cursor: string; ticket: number } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
@@ -379,7 +378,6 @@ export function ClawActivityPane({ filter }: { filter: TimelineFilter }): ReactE
   if ((items === null && !failed) || jobDays === null) {
     return <Spinner className="mx-auto my-10 size-4" />;
   }
-  // Only recent chats can be under way or waiting, so the rest are not fetched to look for one.
   const morePages = more && !failed && (filter.status === null || filter.status === "completed");
   const timeline = buildTimeline({
     chats: items ?? [],
