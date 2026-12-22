@@ -105,3 +105,20 @@ def test_transient_hf_offline_guard_still_fetches(monkeypatch, fresh_cache):
     with force_hf_offline():
         files = {entry["notebook_file"] for entry in catalog.build_notebook_catalog()}
     assert files == {"Gemma4_(E2B)-Vision.ipynb", "Llama3.1_(8B)-Alpaca.ipynb"}
+
+
+def test_every_studio_model_has_its_own_defaults():
+    # Use in Studio prefills from the model's defaults YAML; Colab-only RL recipes don't use it.
+    import yaml
+
+    from utils.models.model_config import load_model_defaults
+
+    default = yaml.safe_load((catalog._CONFIG_DIR / "model_defaults" / "default.yaml").read_text())
+    models = {
+        name: fields["studio_model"]
+        for name, fields in catalog._load_overrides().items()
+        if fields.get("studio_model") and catalog._category(name) != "grpo"
+    }
+    assert len(models) >= 60
+    assert models["Llama3.1_(8B)-Alpaca.ipynb"] == "unsloth/Meta-Llama-3.1-8B-bnb-4bit"
+    assert [name for name, model in models.items() if load_model_defaults(model) == default] == []

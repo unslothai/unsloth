@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from utils.models.model_config import MODEL_NAME_MAPPING
 from utils.utils import _restore_saved_offline_env, force_hf_offline_active
 
 _REPO = "unslothai/notebooks"
@@ -30,7 +29,6 @@ _README_LINK_RE = re.compile(
 
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "assets" / "configs"
 _OVERRIDES_PATH = _CONFIG_DIR / "notebooks_index.json"
-_DEFAULTS_DIR = _CONFIG_DIR / "model_defaults"
 
 _FETCH_TIMEOUT = 5.0
 _MAX_INDEX_BYTES = 2 * 1024 * 1024
@@ -38,8 +36,6 @@ _CACHE_TTL = 15 * 60
 _FAILURE_TTL = 60
 _OFFLINE_VALUES = {"1", "true", "yes", "on"}
 
-_BASED_ON_RE = re.compile(r"#\s*Based on\s+(.+)", re.IGNORECASE)
-_MODEL_RE = re.compile(r"#\s*Model defaults for\s+(\S+)", re.IGNORECASE)
 _CATEGORY_RULES = (
     # Studio trains SFT / CPT only, so these recipes stay Colab-only.
     (
@@ -101,35 +97,6 @@ def _load_overrides() -> dict[str, dict[str, Any]]:
     }
 
 
-def _load_studio_models() -> dict[str, str]:
-    models: dict[str, str] = {}
-    if not _DEFAULTS_DIR.is_dir():
-        return models
-
-    for path in sorted(_DEFAULTS_DIR.rglob("*.yaml")):
-        if path.name == "default.yaml":
-            continue
-        with open(path, encoding = "utf-8") as handle:
-            header = "".join(handle.readline() for _ in range(3))
-
-        based_on = _BASED_ON_RE.search(header)
-        mapped = MODEL_NAME_MAPPING.get(path.name)
-        model_match = _MODEL_RE.search(header)
-        model = mapped[0] if mapped else model_match.group(1) if model_match else None
-        if not based_on or not model:
-            continue
-
-        for name in re.findall(
-            r"(?:^|\s+and\s+)(.+?\.(?:ipynb|py))",
-            based_on.group(1),
-            re.IGNORECASE,
-        ):
-            notebook = re.sub(r"\.py$", ".ipynb", name.strip("\"'"), flags = re.IGNORECASE)
-            if _is_public(notebook):
-                models[notebook] = model
-    return models
-
-
 def _fetch_repo_notebook_files() -> list[str] | None:
     request = urllib.request.Request(
         NOTEBOOKS_INDEX_URL,
@@ -187,9 +154,7 @@ def _repo_notebook_files() -> list[str]:
         return list(_cached_files or ())
 
 
-def _entry(
-    notebook: str, overrides: dict[str, dict[str, Any]], studio_models: dict[str, str]
-) -> dict[str, Any]:
+def _entry(notebook: str, overrides: dict[str, dict[str, Any]]) -> dict[str, Any]:
     fields = overrides.get(notebook, {})
     stem = notebook.removesuffix(".ipynb")
     return {
@@ -198,7 +163,7 @@ def _entry(
         "notebook_file": notebook,
         "category": _text(fields.get("category")) or _category(notebook),
         "featured": bool(fields.get("featured")),
-        "studio_model": _text(fields.get("studio_model")) or studio_models.get(notebook),
+        "studio_model": _text(fields.get("studio_model")),
         "colab_url": (
             f"https://colab.research.google.com/github/{_REPO}/blob/main/{_NB_DIR}/{notebook}"
         ),
@@ -216,9 +181,8 @@ def notebook_matches_query(entry: dict[str, Any], query: str | None) -> bool:
 
 def build_notebook_catalog(query: str | None = None) -> list[dict[str, Any]]:
     overrides = _load_overrides()
-    studio_models = _load_studio_models()
-    files = _repo_notebook_files() or sorted(overrides.keys() | studio_models.keys())
-    catalog = [_entry(name, overrides, studio_models) for name in files]
+    files = _repo_notebook_files() or sorted(overrides)
+    catalog = [_entry(name, overrides) for name in files]
     if query:
         catalog = [entry for entry in catalog if notebook_matches_query(entry, query)]
     return sorted(
