@@ -196,6 +196,37 @@ test("Reload waits for comparison without restarting the old HTML preview", asyn
   assert.equal(tabFor("file:" + key)?.reloadKey, before.reloadKey);
 });
 
+for (const mode of ["source", "changes"] as const) {
+  for (const result of ["changed", "unchanged", "failed", "background"] as const) {
+    test("Run again from " + mode + " waits for the file before showing Preview (" + result + ")", async () => {
+      const state = useBrowserStore.getState;
+      const key = "html:sandbox:run-" + mode + "-" + result + ":page.html";
+      let finish!: (blob: Blob) => void;
+      let fail!: () => void;
+      const request = new Promise<Blob>((resolve, reject) => {
+        finish = resolve;
+        fail = () => reject(new Error("missing"));
+      });
+      state().openFile({
+        key, name: "page.html", blob: new Blob(["v1"]), refetch: () => request,
+        diff: mode === "changes" ? "@@ -1 +1 @@\n-v0\n+v1" : undefined,
+      });
+      const tab = tabFor("file:" + key)!;
+      state().setFileView(tab.id, { mode });
+      const run = state().runFilePreview(tab.id);
+      assert.equal(state().fileViews[tab.id].mode, mode);
+      if (result === "background") state().newTab();
+      if (result === "failed") fail();
+      else finish(new Blob([result === "changed" ? "v2" : "v1"]));
+      await run;
+      const success = result === "changed" || result === "unchanged";
+      assert.equal(state().fileViews[tab.id].mode, success ? "preview" : mode);
+      assert.equal(await shownText(tab.id), result === "changed" ? "v2" : "v1");
+      assert.equal(tabFor("file:" + key)?.reloadKey, tab.reloadKey + Number(result === "unchanged" || result === "background"));
+    });
+  }
+}
+
 for (const via of ["Reload", "tool"] as const) {
   test(via + " drops a stale diff only when the tracked file changes", async () => {
     const key = "sandbox:tracked-" + via + ":log.md";

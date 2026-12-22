@@ -490,6 +490,7 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   /** Resolves after the file read and comparison. A failed or superseded read is not a successful Reload. */
   reload: (tabId: string) => Promise<boolean>;
+  runFilePreview: (tabId: string) => Promise<void>;
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
@@ -1053,6 +1054,21 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           tab.index < tab.history.length - 1 ? moveTo(tab, tab.index + 1) : tab,
         ),
       })),
+    runFilePreview: async (tabId) => {
+      // Preview mounts the page and runs its scripts. Wait for Reload to finish
+      // replacing the entry or restarting an unchanged preview before showing it.
+      const mode = get().fileViews[tabId]?.mode ?? "preview";
+      const loaded = await get().reload(tabId);
+      const state = get();
+      if (!loaded || mode === "preview" || !state.open || state.activeTabId !== tabId) return;
+      const current = state.tabs.find((tab) => tab.id === tabId);
+      const entry = current && currentEntry(current);
+      if (entry?.kind !== "file") return;
+      const selected = state.fileViews[tabId]?.mode;
+      // Invalidating a stale diff moves Changes to Source. Respect other view switches.
+      if (selected !== mode && !(mode === "changes" && selected === "source" && !entry.diff)) return;
+      state.setFileView(tabId, { mode: "preview" });
+    },
     reload: async (tabId) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       if (!tab) return false;
