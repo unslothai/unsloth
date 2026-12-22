@@ -26,6 +26,7 @@ export { BookmarksFileError, exportBookmarksFile, importBookmarksFile } from "./
 export { MAX_BOOKMARKS } from "./bookmarks-store";
 export { canScreenshot } from "./screenshot-support";
 export { browserTabType, fileBarKind, textFileKind } from "./file-kind";
+export { borrowedNewerFile } from "./file-read-order";
 export { SEARCH_ENGINES, type SearchEngineId } from "./address";
 export { HistoryFileError, importHistoryFile } from "./history-import";
 export { useBrowserHistoryStore } from "./history-store";

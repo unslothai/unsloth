@@ -40,6 +40,8 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  type FileViewMode,
+  borrowedNewerFile,
   filesOpenInPanel,
   openFileInBrowser,
   openHtmlInBrowser,
@@ -283,11 +285,19 @@ export async function openChatFile(
   const refetch = options.load ?? (sandboxTarget
     ? () => loadSandboxFile(sandboxTarget.sessionId, sandboxTarget.name)
     : undefined);
+  let diff = file.edits?.length ? file.edits.join("\n") : undefined;
+  let view: FileViewMode | undefined = diff ? (options.view ?? "changes") : undefined;
   let blob: Blob;
   if (options.deleted) {
     blob = new Blob([""], { type: "text/plain" });
   } else if (refetch) {
-    blob = await refetch();
+    const request = refetch();
+    blob = await request;
+    if (diff && borrowedNewerFile(request, blob)) {
+      diff = undefined;
+      // A Changes click should reveal the new source without executing HTML.
+      if (view === "changes") view = "source";
+    }
   } else if (file.dataUrl) {
     blob = dataUrlBlob(file.dataUrl);
   } else if (file.text != null) {
@@ -295,7 +305,6 @@ export async function openChatFile(
   } else {
     return false;
   }
-  const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
       sandbox: sandboxTarget && { sessionId: sandboxTarget.sessionId, file: sandboxTarget.name },
@@ -304,7 +313,7 @@ export async function openChatFile(
       code: blob,
       diff,
       refetch,
-      view: diff ? (options.view ?? "changes") : "preview",
+      view: view ?? "preview",
     });
     return true;
   }
@@ -312,8 +321,8 @@ export async function openChatFile(
     blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff, refetch });
   const tabId = useBrowserStore.getState().activeTabId;
-  if (diff && tabId) {
-    useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });
+  if (view && tabId) {
+    useBrowserStore.getState().setFileView(tabId, { mode: view, ...(view === "changes" ? { wrap: true } : {}) });
   }
   return true;
 }

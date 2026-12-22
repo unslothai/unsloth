@@ -7,6 +7,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 
+import { borrowedNewerFile, readFileBlob } from "../src/features/browser/file-read-order.ts";
 import { MAX_CHAT_IMAGE_BYTES } from "../src/features/chat/image-normalize.ts";
 import {
   type ChatFile,
@@ -192,6 +193,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             views.push([tab, patch]),
         }),
       },
+      borrowedNewerFile,
       filesOpenInPanel: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
       openFileInBrowser: (input: {
@@ -342,6 +344,38 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     diff: "@@ -1 +1 @@\n-a\n+b",
   });
   assert.deepEqual(views, [["tab", { mode: "changes", wrap: true }]]);
+
+  // A menu open can finish after a tool refresh and borrow its response.
+  // The old diff must not be reattached, even when the file is already open.
+  for (const kind of ["markdown", "html", "preview"] as const) {
+    const target = kind === "markdown" ? edited : editedPage;
+    const path = "sandbox/" + target.name;
+    let release!: (blob: Blob) => void;
+    const earlier = openChatFile(target, {
+      view: kind === "preview" ? "preview" : "changes",
+      load: () => readFileBlob(() => new Promise<Blob>((resolve) => { release = resolve; }), path),
+    });
+    const latest = await readFileBlob(async () => new Blob(["c"]), path);
+    release(new Blob(["b"]));
+    assert.equal(await earlier, true);
+    if (kind === "markdown") {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(opened.at(-1), { name: "notes.md", key: "chat-file:4", type: "", text: "c" });
+      assert.deepEqual(views.at(-1), ["tab", { mode: "source" }]);
+    } else {
+      const page = pages.at(-1) as { code: Blob; diff?: string; view: string };
+      assert.equal(page.code, latest);
+      assert.equal(page.diff, undefined);
+      assert.equal(page.view, kind === "preview" ? "preview" : "source");
+    }
+  }
+
+  const current = { ...editedPage, edits: ["@@ -1 +1 @@\n-b\n+c"] };
+  await openChatFile(current, {
+    view: "changes",
+    load: () => readFileBlob(async () => new Blob(["c"]), "sandbox/game.html"),
+  });
+  assert.equal((pages.at(-1) as { diff: string }).diff, current.edits[0]);
 
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");

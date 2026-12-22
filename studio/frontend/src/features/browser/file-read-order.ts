@@ -44,3 +44,10 @@ async function readInOrder(id: number, fetchBlob: () => Promise<Blob>, path?: st
 export function fileReadId(read: Blob | Promise<Blob>): number | undefined {
   return reads.get(read);
 }
+
+/** A diff captured for this request cannot describe a newer response it borrowed. */
+export function borrowedNewerFile(request: Promise<Blob>, blob: Blob): boolean {
+  const started = reads.get(request);
+  const received = reads.get(blob);
+  return started !== undefined && received !== undefined && received > started;
+}
