@@ -813,7 +813,16 @@ def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
     _tree(tmp_path, ["a/b/c/d/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
     assert _read(tmp_path, "a/b/c/d/deep.txt") == (b"x", 1)
     assert _read(tmp_path, "./a\\b/c/d/deep.txt") == (b"x", 1)
-    for path in ("", "..", "../x", "/etc/passwd", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
+    for path in (
+        "",
+        "..",
+        "../x",
+        "/etc/passwd",
+        "a/b",
+        "missing.txt",
+        ".ssh/id_rsa",
+        ".git/config",
+    ):
         _refused(_read, tmp_path, path)
     _refused(_read, tmp_path, "top.txt", skip_names = frozenset({"top.txt"}))
 
