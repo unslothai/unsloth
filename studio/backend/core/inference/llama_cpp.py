@@ -510,9 +510,11 @@ def _fit_with_instruction_pins(
     anchor_ids = None,
     on_compacting = None,
     continue_final_message = False,
+    trims_reply = False,
     **kwargs,
 ):
-    """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed."""
+    """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed.
+    ``trims_reply``: the reply to go on with is this run's own, so it may be shown in part in any chat."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
     percent = kwargs.pop("compaction_percent", None)
@@ -528,9 +530,11 @@ def _fit_with_instruction_pins(
     fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
     if (
         continue_final_message
-        and kwargs.get("keeps_boundary")
+        and (trims_reply or kwargs.get("keeps_boundary"))
         and not kwargs.get("replay_only")
-        and _window_exhausted(truncation, window)
+        and truncation
+        and not truncation.get("fits")
+        and truncation["prompt_tokens_after"] > window - _reply_floor(window)
     ):
         return _fit_visible_replay(fitted, truncation, anchor_ids, kwargs["count_tokens"])
     return fitted, truncation
@@ -63415,6 +63419,7 @@ class LlamaCppBackend:
                 _fitted, _truncation = _fit_with_instruction_pins(
                     list(candidate),
                     continue_final_message = continue_flag,
+                    trims_reply = continue_flag,
                     keeps_boundary = continue_flag and _keeps_compaction_boundary(thread_id),
                     context_length = self._effective_context_length,
                     # Room the continuation needs, not the caller's cap (a small cap overstates room).
@@ -63864,6 +63869,7 @@ class LlamaCppBackend:
                         turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
+                        trims_reply = _length_continuations > 0,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _iteration_can_reset,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
@@ -64225,6 +64231,7 @@ class LlamaCppBackend:
                         turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
+                        trims_reply = _length_continuations > 0,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _can_reset_epoch(
                             thread_id,
@@ -67415,6 +67422,7 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
+                    trims_reply = _length_continuations + _final_length_continuations > 0,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -67604,6 +67612,7 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
+                    trims_reply = _length_continuations + _final_length_continuations > 0,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset_epoch(
                         thread_id,
