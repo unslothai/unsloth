@@ -67,8 +67,7 @@ export function useNativeAttachmentDrain(
     (s) => (targetKey ? s[`${ownedBy}DropFailures`][targetKey] : 0) ?? 0,
   );
   const seenFailureCountRef = useRef(failureCount);
-  // Registration fails before an intent exists, so cancel the parked send here, before
-  // `end*DropRegistration` reopens the gate.
+  // Registration failed, so no intent will come: cancel before `end*DropRegistration` reopens the gate.
   useEffect(() => {
     if (seenFailureCountRef.current === failureCount) return;
     seenFailureCountRef.current = failureCount;
@@ -84,8 +83,7 @@ export function useNativeAttachmentDrain(
     let draining = false;
     const cancelledOnce = new Set<string>();
 
-    // A fresh chat re-keys from "single:new" to its thread id under the same composer, so
-    // follow it; a thread switch parks the files back.
+    // A fresh chat re-keys from "single:new" to its thread id under the same composer.
     const stillThisComposer = () => latest.current.owner === owner;
     const cancelQueuedSend = () => {
       if (stillThisComposer()) cancelQueuedSendRef.current?.();

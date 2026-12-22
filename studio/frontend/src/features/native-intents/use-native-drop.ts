@@ -357,7 +357,6 @@ export function useNativeModelDrop(
                 latestOptions.attachmentScope === currentOptions.attachmentScope
                   ? latestOptions
                   : currentOptions;
-              // One queue for a mixed drop, documents first.
               const composerAttachments = [
                 ...registered.docs,
                 ...registered.images,
