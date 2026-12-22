@@ -560,14 +560,12 @@ class ReplicaPool:
         return merged
 
     def split_progress(self) -> Optional[tuple[int, int, float]]:
-        """``_Split.progress`` of the caller's own split request, else of the oldest one; None without any."""
+        """``_Split.progress`` of the caller's oldest split request; None without one (never another account's)."""
         from utils.account_context import current_account_id
 
         splits = list(self._splits)  # no lock: a progress poll never waits for the line
-        if not splits:
-            return None
-        account = current_account_id()
-        return next((s for s in splits if s.account == account), splits[0]).progress()
+        account = current_account_id() if splits else None
+        return next((s.progress() for s in splits if s.account == account), None)
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)

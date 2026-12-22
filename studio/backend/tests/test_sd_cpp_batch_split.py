@@ -74,7 +74,7 @@ def _warm(monkeypatch, tmp_path, **kwargs):
     return b, rig
 
 
-@pytest.mark.parametrize("seed", [7, (1 << 63) - 2, None])
+@pytest.mark.parametrize("seed", [7, 0, -3, (1 << 63) - 2, None])
 def test_four_pictures_use_both_servers_with_one_servers_seeds(monkeypatch, tmp_path, seed):
     monkeypatch.setenv("UNSLOTH_SD_CPP_BATCH_SPLIT", "0")
     (tmp_path / "one").mkdir()
@@ -226,6 +226,41 @@ def test_stop_of_another_account_leaves_the_batch_alone(monkeypatch, tmp_path):
     assert b._replicas.has_waiting_account("alice") and b._replicas.has_foreign_waiting("bob")
     rig.gate.release(4)
     assert call.done()["seeds"] == [7, 8, 9, 10]
+
+
+def test_progress_of_a_split_is_only_its_own_accounts(monkeypatch, tmp_path):
+    from utils.account_context import AccountContext, run_as
+
+    alice, bob = AccountContext("a" * 32, "alice"), AccountContext("b" * 32, "bob")
+    b, rig = _auto_load(monkeypatch, tmp_path)
+    done = []
+
+    def ask(account, name, n):
+        def call():
+            done.append((name, b.generate(**{**BATCH, "prompt": name}, batch_size = n)))
+
+        thread = threading.Thread(target = run_as, args = (account, call), daemon = True)
+        thread.start()
+        return thread
+
+    # One server so far: bob's picture takes its turn between two of alice's.
+    first = ask(alice, "alice", 4)
+    rig.wait(lambda: len(rig.entered) == 1)
+    assert run_as(alice, b.generate_progress)["total_steps"] == 16
+    monkeypatch.setattr(b._replicas, "_spawn_planned_locked", lambda: None)
+    second = ask(bob, "bob", 1)
+    rig.wait(lambda: len(b._replicas._line) == 1)
+    rig.gate.release(1)
+    rig.wait(lambda: len(rig.entered) == 2)
+    assert rig.entered[1][1] == "bob"
+    _step(b, 2)
+    assert run_as(alice, b.generate_progress)["total_steps"] == 16
+    mine = run_as(bob, b.generate_progress)
+    assert (mine["step"], mine["total_steps"]) == (2, 4)
+    rig.gate.release(8)
+    first.join(10), second.join(10)
+    seeds = {name: out["seeds"] for name, out in done}
+    assert seeds == {"alice": [7, 8, 9, 10], "bob": [7]}
 
 
 def test_a_second_server_that_dies_mid_part_loses_no_picture(monkeypatch, tmp_path):
