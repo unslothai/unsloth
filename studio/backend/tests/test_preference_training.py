@@ -858,10 +858,12 @@ def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
     assert row["prompt"][1]["reasoning_content"] == "Two pairs make four"
     assert [m["content"] for m in row["chosen"]] == ["Yes"]
     assert [m["content"] for m in row["rejected"]] == ["No"]
-    # With the same final reply, that reasoning is all the pair can teach.
+    # Two different reasonings stay a difference, and so does one with the same final reply.
+    other = {name: list(turns) for name, turns in pair.items()}
+    other["rejected" if side == "chosen" else "chosen"][1] = dict(reply, **{key: "A guess"})
     pair["rejected"][-1] = pair["chosen"][-1]
-    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
-    assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
+    for row in _pref().build_preference_dataset(_dataset([other, pair]), "dpo")[0]:
+        assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
 
 
 @pytest.mark.parametrize("both_call", [True, False])
