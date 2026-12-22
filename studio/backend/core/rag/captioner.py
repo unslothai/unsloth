@@ -102,6 +102,18 @@ def _thinking_off_kwargs() -> dict:
     return kwargs
 
 
+def _mlx_thinking_off_effort(template) -> str | None:
+    from core.inference.chat_template_helpers import _selected_template_strings_from_value
+    from core.inference.llama_cpp import _fit_reasoning_effort_to_template, _thinking_off_effort
+
+    template = "".join(_selected_template_strings_from_value(template))
+    effort = _thinking_off_effort(template)
+    # The MLX renderer already turns enable_thinking=False into "none".
+    if effort == "none":
+        return None
+    return _fit_reasoning_effort_to_template(template, effort, thinking_off = True)
+
+
 def _direct_llama_slot():
     try:
         from routes.inference import _direct_llama_request
@@ -192,8 +204,11 @@ def _mlx_vision_complete(
         backend = _peek_inference_backend()
         if backend is None or backend.active_model_name != model or not backend._serves_mlx():
             return None
-        features, _ = _sf_rendered_features(backend, backend.models[model])
+        features, template = _sf_rendered_features(backend, backend.models[model])
         can_disable = features.get("supports_reasoning") and not features.get("reasoning_always_on")
+        effort = None
+        if can_disable and features.get("reasoning_style") == "reasoning_effort":
+            effort = _mlx_thinking_off_effort(template)
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     except Exception:  # noqa: BLE001
         logger.debug("MLX vision request failed", exc_info = True)
@@ -211,6 +226,7 @@ def _mlx_vision_complete(
                     temperature = temperature,
                     max_new_tokens = max_tokens,
                     enable_thinking = False if can_disable else None,
+                    reasoning_effort = effort,
                     cancel_event = cancel,
                 ):
                     if isinstance(chunk, GenStreamError):

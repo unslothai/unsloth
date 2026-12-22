@@ -419,10 +419,19 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
     assert call.get("enable_thinking") is None and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
-    for control in ("enable_thinking", "reasoning_effort"):
-        backend.models["mlx-vlm"]["chat_template_info"] = {"template": "{{ " + control + " }}"}
+    inkling = "<|content_thinking|><|end_message|>{{ reasoning_effort }}"
+    for template, effort in (
+        ("{{ enable_thinking }}", None),
+        ("{{ reasoning_effort }}", "low"),
+        (MUSE_GLIMMER_TEMPLATE, "low"),
+        ({"default": MUSE_GLIMMER_TEMPLATE}, "low"),
+        ("{%- if reasoning_effort not in ['none', 'high'] %}{{ raise_exception('x') }}", "none"),
+        (inkling, None),
+    ):
+        backend.models["mlx-vlm"]["chat_template_info"] = {"template": template}
         assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
         assert calls[-1]["enable_thinking"] is False
+        assert calls[-1]["reasoning_effort"] == effort
     backend.models["mlx-vlm"]["is_vision"] = False
     assert captioner.vision_endpoint() is None
     switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
