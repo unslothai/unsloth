@@ -8445,6 +8445,8 @@ export const cs = {
     previous: "Předchozí",
     next: "Další",
     scrollToBottom: "Posunout dolů",
+    newRepliesOne: "1 nová odpověď",
+    newRepliesMany: "Nové odpovědi: {count}",
     cancelled: "Zrušeno.",
     continuingAutomatically: "Pokračuje se automaticky.",
     forkedFrom: "Rozvětveno z chatu „{title}“",

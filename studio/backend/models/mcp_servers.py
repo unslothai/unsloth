@@ -279,6 +279,7 @@ class McpUiToolCallRequest(BaseModel):
     session_id: Optional[str] = None
     permission_mode: Optional[str] = None
     approved: bool = False
+    connection: Optional[str] = None
 
 
 class McpUiToolCallResult(BaseModel):
@@ -286,6 +287,7 @@ class McpUiToolCallResult(BaseModel):
     structured_content: JsonValue = None
     is_error: bool = False
     meta: Optional[dict] = None
+    connection: str = ""
 
 
 class McpConnectorResponse(BaseModel):

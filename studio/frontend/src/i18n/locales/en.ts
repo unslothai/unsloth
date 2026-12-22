@@ -8077,6 +8077,8 @@ export const en = {
     previous: "Previous",
     next: "Next",
     scrollToBottom: "Scroll to bottom",
+    newRepliesOne: "1 new reply",
+    newRepliesMany: "{count} new replies",
     cancelled: "Cancelled.",
     continuingAutomatically: "Continuing automatically.",
     forkedFrom: "Forked from {title}",

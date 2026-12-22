@@ -8103,6 +8103,8 @@ export const it = {
     previous: "Precedente",
     next: "Successivo",
     scrollToBottom: "Scorri in fondo",
+    newRepliesOne: "1 nuova risposta",
+    newRepliesMany: "{count} nuove risposte",
     cancelled: "Annullato.",
     continuingAutomatically: "Continuazione automatica.",
     forkedFrom: "Diramata da {title}",

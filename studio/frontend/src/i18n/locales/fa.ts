@@ -8396,6 +8396,8 @@ export const fa = {
     previous: "قبلی",
     next: "بعدی",
     scrollToBottom: "رفتن به پایین",
+    newRepliesOne: "1 پاسخ جدید",
+    newRepliesMany: "{count} پاسخ جدید",
     cancelled: "لغو شد.",
     continuingAutomatically: "به‌طور خودکار ادامه می‌یابد.",
     forkedFrom: "منشعب‌شده از {title}",
