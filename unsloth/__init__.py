@@ -102,6 +102,12 @@ try:
 except Exception:
     pass
 
+# Before any gloo process group exists: torch 2.8 to 2.15 can corrupt the heap with gloo's default two worker threads.
+from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
+
+_limit_gloo_worker_threads()
+del _limit_gloo_worker_threads
+
 # Transformers 4.x imports TF/Flax if installed and reads these vars once at import, so set them first; explicit opt-ins still win.
 if "transformers" not in sys.modules:
     _TRUE = {"1", "ON", "YES", "TRUE"}
