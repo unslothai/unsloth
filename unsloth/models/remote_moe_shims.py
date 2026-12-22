@@ -15,6 +15,8 @@ no-op for the native transformers models."""
 
 import contextlib
 import functools
+import itertools
+import operator
 import os
 import threading
 
@@ -489,41 +491,61 @@ def _grouped_mm_for(weights):
     return None
 
 
-def _grouped_experts_live(
-    block,
-    stacked,
-    every = True,
-):
-    """Stacked alias breaks on LoRA wrap, model.to() or reload; every = False checks 1st expert."""
-    experts = block.experts
-    if len(experts) != stacked[0].shape[0]:
+class _ExpertStack(tuple):
+    """(gate, up, down, grouped_mm) plus the `_snapshot_experts` its buffers were built from."""
+
+    snapshot = None
+
+    def __reduce__(self):
+        # A copied / unpickled block has its own weights: without a snapshot the stack is rebuilt.
+        return type(self), (tuple(self),)
+
+
+_expert_linears = operator.itemgetter(*_EXPERT_PROJECTIONS)
+_weight_of = operator.itemgetter("weight")
+
+
+def _snapshot_experts(experts):
+    modules = experts._modules
+    children = [expert._modules for expert in modules.values()]
+    linears = [*itertools.chain.from_iterable(map(_expert_linears, children))]
+    parameters = [linear._parameters for linear in linears]
+    weights = [*map(_weight_of, parameters)]
+    pointers = [*map(torch.Tensor.data_ptr, weights)]
+    return modules, list(modules.values()), children, linears, parameters, weights, pointers
+
+
+def _grouped_experts_live(block, stacked):
+    """False once any expert is replaced, LoRA-wrapped, moved or reloaded. Runs on every forward, so it
+    compares object identities; the pointers catch `weight.data = ...`, the types an in-place `__class__`
+    swap (float8_training's int8 linears)."""
+    if stacked.snapshot is None:
         return False
-    for buffer, name in zip(stacked, _EXPERT_PROJECTIONS):
-        for index in range(len(experts) if every else 1):
-            linear = getattr(experts[index], name, None)
-            if (
-                type(linear) is not torch.nn.Linear
-                or linear.weight.dtype != buffer.dtype
-                or linear.weight.data_ptr() != buffer[index].data_ptr()
-            ):
-                return False
-    return True
+    modules, experts, children, linears, parameters, weights, pointers = stacked.snapshot
+    try:
+        # Module == is identity; Tensor == is elementwise, so the weights are compared with `is`.
+        return (
+            block.experts._modules is modules
+            and [*modules.values()] == experts
+            and [*itertools.chain.from_iterable(map(_expert_linears, children))] == linears
+            and {*map(type, linears)} == {torch.nn.Linear}
+            and all(map(operator.is_, map(_weight_of, parameters), weights))
+            and [*map(torch.Tensor.data_ptr, weights)] == pointers
+        )
+    except KeyError:  # a projection or its weight is gone (removed, parametrized)
+        return False
 
 
 def _grouped_experts(block):
     """Stacks expert weights into [E, out, in] buffers the experts alias; Parameters kept so an
     earlier optimizer owns them. None unless bf16 / fp16 linears on a torch._grouped_mm device."""
     cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
-    if cached is not _MISSING and (
-        cached is None or _grouped_experts_live(block, cached, every = True)
-    ):
+    if cached is not _MISSING and (cached is None or _grouped_experts_live(block, cached)):
         return cached
     # A concurrent first generate waits, so no graph is captured over half re-pointed experts.
     with _STACK_LOCK:
         cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
-        if cached is not _MISSING and (
-            cached is None or _grouped_experts_live(block, cached, every = True)
-        ):
+        if cached is not _MISSING and (cached is None or _grouped_experts_live(block, cached)):
             return cached
         return _stack_experts(block)
 
@@ -551,7 +573,8 @@ def _stack_experts(block):
             for index, expert in enumerate(experts):
                 getattr(expert, name).weight.data = buffer[index]
             stacked.append(buffer)
-        stacked = (*stacked, grouped_mm)
+        stacked = _ExpertStack((*stacked, grouped_mm))
+        stacked.snapshot = _snapshot_experts(experts)
         # model.to("cpu") moves the experts' parameters but not this tuple: drop it so the GPU stack is freed.
         drop_on_move(block, "_unsloth_grouped_experts")
     block.__dict__["_unsloth_grouped_experts"] = stacked

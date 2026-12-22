@@ -1,35 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""The stacked expert buffers of the remote MoE eval shim are rebuilt when any expert changes, not only the first."""
+
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-import sys
-import types
+import copy
 
 import torch
 import torch.nn as nn
+import torch.nn.utils.parametrize
 
-
-def _load_remote_moe_shims():
-    root = Path(__file__).resolve().parents[1]
-    if "unsloth" not in sys.modules:
-        pkg = types.ModuleType("unsloth")
-        pkg.__path__ = [str(root / "unsloth")]
-        sys.modules["unsloth"] = pkg
-    if "unsloth.models" not in sys.modules:
-        mpkg = types.ModuleType("unsloth.models")
-        mpkg.__path__ = [str(root / "unsloth" / "models")]
-        sys.modules["unsloth.models"] = mpkg
-    name = "unsloth.models.remote_moe_shims"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name,
-        root / "unsloth" / "models" / "remote_moe_shims.py",
-    )
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+from unsloth.models import remote_moe_shims as rms
 
 
 class _TinyExpert(nn.Module):
@@ -52,7 +34,6 @@ class _TinyMoE(nn.Module):
 
 
 def test_grouped_experts_invalidates_when_non_first_expert_rebound(monkeypatch):
-    rms = _load_remote_moe_shims()
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -71,7 +52,6 @@ def test_grouped_experts_invalidates_when_non_first_expert_rebound(monkeypatch):
 
 
 def test_grouped_experts_invalidates_when_non_first_expert_wrapped(monkeypatch):
-    rms = _load_remote_moe_shims()
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -81,4 +61,76 @@ def test_grouped_experts_invalidates_when_non_first_expert_wrapped(monkeypatch):
     # Simulate LoRA-wrapping experts[2].gate_proj so it is no longer plain nn.Linear.
     block.experts[2].gate_proj = nn.Sequential(block.experts[2].gate_proj)
 
+    assert rms._grouped_experts(block) is None
+
+
+def test_grouped_experts_invalidates_when_non_first_expert_data_rebound(monkeypatch):
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    first_stacked = rms._grouped_experts(block)
+    assert rms._grouped_experts(block) is first_stacked
+
+    # The Parameter object stays the same, only its storage changes.
+    weight = block.experts[1].up_proj.weight
+    new_data = weight.detach() * 5.0
+    weight.data = new_data
+    assert block.experts[1].up_proj.weight is weight
+
+    rebound_stacked = rms._grouped_experts(block)
+    assert rebound_stacked is not first_stacked
+    assert torch.equal(rebound_stacked[1][1], new_data)
+    assert rms._grouped_experts(block) is rebound_stacked
+
+
+def test_grouped_experts_invalidates_when_an_expert_or_the_list_is_replaced(monkeypatch):
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    stacked = rms._grouped_experts(block)
+    block.experts[3] = _TinyExpert()
+    replaced = rms._grouped_experts(block)
+    assert replaced is not stacked
+    assert torch.equal(replaced[0][3], block.experts[3].gate_proj.weight)
+
+    block.experts.append(_TinyExpert())
+    assert rms._grouped_experts(block)[0].shape[0] == 5
+
+    block.experts = nn.ModuleList([_TinyExpert() for _ in range(5)])
+    assert torch.equal(rms._grouped_experts(block)[2][4], block.experts[4].down_proj.weight)
+
+
+def test_grouped_experts_of_a_copied_block_are_its_own(monkeypatch):
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    stacked = rms._grouped_experts(block)
+    copied = copy.deepcopy(block)
+    copied_stacked = rms._grouped_experts(copied)
+    assert copied_stacked[0][2].data_ptr() == copied.experts[2].gate_proj.weight.data_ptr()
+    assert copied_stacked[0].data_ptr() != stacked[0].data_ptr()
+    assert rms._grouped_experts(block) is stacked
+
+
+def test_grouped_experts_invalidates_when_a_linear_changes_class_in_place(monkeypatch):
+    # float8_training converts an nn.Linear by assigning __class__: same module, same weight, other forward.
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    class _OtherLinear(nn.Linear):
+        pass
+
+    block = _TinyMoE(num_experts = 4)
+    assert rms._grouped_experts(block) is not None
+    block.experts[2].up_proj.__class__ = _OtherLinear
+    assert rms._grouped_experts(block) is None
+
+
+def test_grouped_experts_invalidates_when_a_weight_is_parametrized(monkeypatch):
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    assert rms._grouped_experts(block) is not None
+    nn.utils.parametrize.register_parametrization(
+        block.experts[1].gate_proj, "weight", nn.Identity()
+    )
     assert rms._grouped_experts(block) is None
