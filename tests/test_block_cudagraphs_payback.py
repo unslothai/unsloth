@@ -26,7 +26,13 @@ _SPEC.loader.exec_module(bc)
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    for key in (
+        "UNSLOTH_BLOCK_COMPILE",
+        "UNSLOTH_COMPILE_DISABLE",
+        "UNSLOTH_FORCE_FLOAT32",
+        "UNSLOTH_BLOCK_CUDAGRAPHS",
+    ):
+        monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
     # raising = False: on a tree without the verdict the tests fail on what auto mode does, not on a missing name.
