@@ -285,7 +285,6 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
 
 def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
     assert _env(plans["q4_cpu"], "GGML_CPU_Q8_THREE") == "1"
-    # Qwen4 on a GPU, Gemma 4 (three drafts), Inkling 2 without a drafter
     for key in ("q4", "q4_16", "q4_rocm16", "g_cpu", "g_cpu16", "ink_cpu", "g12_ot"):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
 

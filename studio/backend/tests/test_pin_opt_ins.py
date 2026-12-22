@@ -1257,7 +1257,6 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_SPEC_DRAFT_N_MAX": "2"}) == [Q8_THREE]
     assert run(dspark2, arch = "inkling2") == [Q8_THREE]
     assert run([*MTP, "-ngl", "0"], on_cpu = False) == [Q8_THREE]
-    # another verify width, no drafter
     for args in (
         [],
         ["--spec-type", "ngram-mod"],
@@ -1269,7 +1268,6 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
         assert run(args) == [], args
     assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_SPEC_DRAFT_N_MAX": "3"}) == []
     assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_DRAFT_MAX": "x"}) == []
-    # weights on a GPU, other models, a build without the switch, a user value
     for args in (MTP, [*MTP, *CACHE], [*MTP, "--cpu-moe"], [*MTP, *CPU_EXPERTS]):
         assert run(args, on_cpu = False) == [], args
     for arch in ("gemma4", "qwen35", "nemochonk"):

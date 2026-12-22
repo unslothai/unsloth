@@ -14929,7 +14929,6 @@ def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MTP or DSpark with a draft depth of 2: each verify step is the last token plus two drafts."""
     if not (_extra_args_requests_mtp(cmd, env) or _extra_args_requests_dspark(cmd, env)):
         return False
     depth = _extra_args_spec_draft_n_max(cmd)
@@ -15337,7 +15336,7 @@ _PIN_OPT_INS = (
         value = "0",
         absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
     ),
-    # Three-row verify steps read Q8_0 weights once, not twice. Only the AVX2 libraries read it: AVX-512 already does this.
+    # AVX2 only: AVX-512 libraries already read Q8_0 weights once per three-row verify step.
     _PinOptIn(
         "GGML_CPU_Q8_THREE",
         "UNSLOTH_CPU_Q8_THREE",
