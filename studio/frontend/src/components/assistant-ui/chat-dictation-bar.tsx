@@ -74,9 +74,10 @@ function useDictationProgress(
 export const ChatDictationBar: FC<{
   // Not local state: the bar remounts when the user returns to the chat.
   session?: StudioDictationSession;
+  chatActive: boolean;
   onSend?: () => void;
   sendDisabled?: boolean;
-}> = ({ session, onSend, sendDisabled }) => {
+}> = ({ session, chatActive, onSend, sendDisabled }) => {
   const t = useT();
   const aui = useAui();
   const isDictating = useAuiState((s) => s.composer.dictation != null);
@@ -187,8 +188,9 @@ export const ChatDictationBar: FC<{
     };
   }, [isDictating]);
 
+  // The bar stays mounted while its chat is hidden, where Escape belongs to another page.
   useEffect(() => {
-    if (!isDictating) {
+    if (!isDictating || !chatActive) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -200,7 +202,7 @@ export const ChatDictationBar: FC<{
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDictating, session]);
+  }, [isDictating, chatActive, session]);
 
   if (!isDictating) {
     return null;

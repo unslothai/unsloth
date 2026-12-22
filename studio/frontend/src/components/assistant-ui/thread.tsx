@@ -6797,6 +6797,7 @@ const Composer: FC<{
         {isDictating ? (
           <ChatDictationBar
             session={dictationFor(composerIdentity)}
+            chatActive={chatActive}
             onSend={sendAfterDictation}
             // Every state handleSubmit would reject after transcription; text comes from the transcript.
             sendDisabled={dictationBlocked}
