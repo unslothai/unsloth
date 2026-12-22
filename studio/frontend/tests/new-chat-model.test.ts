@@ -282,7 +282,6 @@ test("the chat page scopes the model before any effect and restores without load
   );
   assert.doesNotMatch(restore, /selectModel|stageOrLoad/);
   assert.match(restore, /void refresh\(\{[^}]*previous \}\)/);
-  // Its model may have been replaced and ejected in another chat, so no resident is left to miss.
   assert.match(
     readText("../src/features/chat/hooks/use-chat-model-runtime.ts"),
     /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\) &&\s*selectedCheckpoint/,

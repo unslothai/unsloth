@@ -6181,7 +6181,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           (newChatModelId === modelId &&
             (state.newChatModel.ggufVariant === null ||
               state.newChatModel.ggufVariant === state.activeGgufVariant));
-      // Only external selections persist; a stale local id would race the freshly loaded model.
+      // A stale local id would race the freshly loaded model.
       if (setsNewChatModel) saveLastExternalCheckpoint(isExternalModelId(modelId) ? modelId : null);
       if (checkpointChanged && !state.settingsHydrated) {
         unownedCheckpointBeforeHydration = modelId;

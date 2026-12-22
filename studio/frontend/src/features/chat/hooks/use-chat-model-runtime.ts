@@ -719,7 +719,7 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
-  /** Set when New chat takes its model back: what it replaced, and nothing vouches it is still loaded. */
+  /** The model New chat replaced; nothing vouches it is still loaded. */
   previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;

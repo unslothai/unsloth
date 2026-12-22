@@ -71,7 +71,6 @@ export function measurePillCompact(
   return fitted;
 }
 
-/** React mirrors each keystroke into the textarea's text node; that never moves the pills. */
 function isTypedText({ target }: MutationRecord) {
   return (
     target.nodeName === "TEXTAREA" || target.parentNode?.nodeName === "TEXTAREA"
