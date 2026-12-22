@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -121,3 +122,10 @@ def test_generate_accepts_a_caller_cache(module_name):
     model._validate_model_kwargs({"cache": _cache(), "attention_mask": torch.ones(BSZ, PAST + 1)})
     with pytest.raises(ValueError, match = "not_a_forward_argument"):
         model._validate_model_kwargs({"not_a_forward_argument": 1})
+
+
+@pytest.mark.parametrize("module_name", FORWARDS)
+def test_forward_signature_does_not_name_cache(module_name):
+    # Trainer keeps the dataset columns the forward names, so a `cache` column would reach the model.
+    forward = _forward(module_name, llama_module.LlamaModel_fast_forward_inference)
+    assert "cache" not in inspect.signature(forward).parameters

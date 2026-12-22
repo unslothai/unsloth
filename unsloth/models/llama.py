@@ -472,10 +472,14 @@ def _fast_prepare_inputs_for_generation(
     input_ids,
     attention_mask = None,
     inputs_embeds = None,
+    cache = None,
     **kwargs,
 ):
-    # transformers 5.24 generate passes the cache as `cache`; the fast forwards read past_key_values.
+    # transformers 5.24 generate passes the cache as `cache` and rejects it unless a signature names it.
+    # Named here, not in the forwards: Trainer would keep a dataset column called `cache`.
     past_key_values = pop_cache_kwarg(kwargs)
+    if cache is not None:
+        past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
     original_attention_mask = attention_mask
@@ -2311,14 +2315,13 @@ def CausalLM_fast_forward(fast_forward_inference):
         num_logits_to_keep: Optional[int] = 0,
         logits_to_keep: Optional[int] = 0,
         *args,
-        cache = None,
         **kwargs,
     ) -> Union[Tuple, CausalLMOutputWithPast]:
         # Not a named parameter: HF's find_labels would make it a required eval label.
         shift_labels = kwargs.pop("shift_labels", None)
-        # transformers 5.24 passes the cache as `cache`; generate() rejects a kwarg the signature lacks.
-        if cache is not None:
-            past_key_values = cache
+        # transformers 5.24 callers pass the cache as `cache`, which would otherwise ride along in kwargs.
+        if "cache" in kwargs:
+            past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
         if _decode_graphs.HELD in self.__dict__ and self.training and torch.is_grad_enabled():
             _decode_graphs.release_if_training(self)
