@@ -128,6 +128,7 @@ cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r35|avail30  c=164096 np=1 b=- ub=1120 kv
 cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|auto  c=164096 np=1 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=16 load=none mmproj=mmproj-F16.gguf
 cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|kvpre_r15  c=164096 np=1 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=16 load=none mmproj=mmproj-F16.gguf
 cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|kvpre_r15_opt1  c=164096 np=1 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=16 load=none mmproj=mmproj-F16.gguf
+cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_q8proj  c=125696 np=4 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=7 load=none mmproj=mmproj-Q8_0.gguf
 cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib  c=164096 np=1 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=16 load=none mmproj=mmproj-F16.gguf env=LLAMA_DEV_TOPK_NUCLEUS=1,LLAMA_GRAMMAR_INDEX=1,LLAMA_GRAMMAR_TILES=1,LLAMA_SERVER_LM_TAIL_MERGE=1
 cuda-linux|gemma4_26b_a4b_q4kxl|v32|g3|r32|auto  c=262144 np=4 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=8751 ckpt=2 load=none mmproj=mmproj-F16.gguf
 cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r32|auto  c=262144 np=4 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=8751 ckpt=2 load=none mmproj=mmproj-F16.gguf
