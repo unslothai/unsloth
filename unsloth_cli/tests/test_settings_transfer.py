@@ -199,10 +199,17 @@ def test_bool_to_int_change_is_detected(tmp_path):
         ),
         ("schema_version: 1\nportable:\n  hub_hf_endpoint: https://u:p@h.example\n", "credential"),
         (
+            "schema_version: 1\nportable:\n  hub_hf_endpoint: https://h.example/?access_token=abc\n",
+            "credential",
+        ),
+        (
             "schema_version: 1\nportable: {personalization: {x: ghp_" + "a" * 30 + "}}\n",
             "credential",
         ),
         ("schema_version: 1\nportable: [\n", "Could not parse"),
+        ("schema_version: 1\nportable: {personalization: 2026-13-45}\n", "Could not parse"),
+        ("schema_version: 1\n1: a\nfoo: b\n", "unknown top-level keys"),
+        ("schema_version: 1\nportable: {personalization: &a [*a]}\n", "aliases are not supported"),
     ],
 )
 def test_import_rejects_invalid_documents(tmp_path, document, error):
@@ -222,3 +229,83 @@ def test_import_reads_json_files(tmp_path):
     result = runner.invoke(app, ["import", str(path), "--yes", "--studio-home", str(home)])
     assert result.exit_code == 0, result.output
     assert _rows(home) == {"hub_source": "modelscope"}
+
+
+def test_small_floats_survive_both_formats(tmp_path):
+    home = tmp_path / "studio"
+    sampling = {"m": {"min_p": 1e-05}}
+    _seed(home, {"model_sampling_defaults": sampling})
+    for name in ("s.json", "s.yaml"):
+        out, dest = tmp_path / name, tmp_path / f"dest-{name}"
+        runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(home)])
+        result = runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
+        assert result.exit_code == 0, result.output
+        assert _rows(dest)["model_sampling_defaults"] == sampling
+
+
+def test_diff_redacts_stored_credentials_and_shortens_long_values(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, {"hub_hf_endpoint": "https://user:pw@mirror.example.com"})
+    out = _write(
+        tmp_path / "s.yaml",
+        {
+            "schema_version": 1,
+            "portable": {
+                "hub_hf_endpoint": "https://mirror.example.com",
+                "personalization": {"avatar": "A" * 5000},
+            },
+        },
+    )
+    result = runner.invoke(app, ["import", str(out), "--dry-run", "--studio-home", str(home)])
+    assert result.exit_code == 0, result.output
+    assert '~ hub_hf_endpoint: <redacted> -> "https://mirror.example.com"' in result.output
+    assert "user:pw" not in result.output
+    assert "characters)" in result.output and "A" * 1000 not in result.output
+
+
+def test_export_clears_the_pending_download_marker(tmp_path):
+    home = tmp_path / "studio"
+    record = {"model": "org/embed", "gguf_repo": "org/embed-GGUF", "download_pending": True}
+    _seed(home, {"rag_embedding_resolution": record})
+    result = runner.invoke(app, ["export", "--studio-home", str(home)])
+    assert yaml.safe_load(result.stdout)["portable"]["rag_embedding_resolution"] == {
+        **record,
+        "download_pending": False,
+    }
+
+
+def test_export_refuses_to_overwrite_the_database(tmp_path):
+    home = tmp_path / "studio"
+    _seed(home, SOURCE_ROWS)
+    result = runner.invoke(
+        app, ["export", "-o", str(home / "studio.db"), "--studio-home", str(home)]
+    )
+    assert result.exit_code == 1 and "own database" in result.output
+    assert _rows(home) == SOURCE_ROWS
+
+
+@pytest.mark.parametrize(
+    "path", ["/models/embed", "~/embed", "./embed", r"C:\embed", r"\\nas\embed"]
+)
+def test_local_model_paths_are_machine_specific(tmp_path, path):
+    source, dest = tmp_path / "a", tmp_path / "b"
+    _seed(
+        source,
+        {
+            "rag_embedding_model": path,
+            "rag_embedding_resolution": {"model": path, "gguf_repo": None},
+            "systemone_model": "org/model",
+        },
+    )
+    out = tmp_path / "s.yaml"
+    runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(source)])
+    document = yaml.safe_load(out.read_text())
+    assert document["portable"] == {"systemone_model": "org/model"}
+    assert document["machine_specific"]["rag_embedding_model"] == path
+
+    runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
+    assert _rows(dest) == {"systemone_model": "org/model"}
+    runner.invoke(
+        app, ["import", str(out), "--yes", "--include-machine", "--studio-home", str(dest)]
+    )
+    assert _rows(dest) == _rows(source)

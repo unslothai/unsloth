@@ -121,13 +121,25 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-_SECTIONS = {"portable": PORTABLE_SETTING_KEYS, "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS}
+# Portable when they name a Hub model, machine-specific when they hold a path on this machine.
+_MODEL_REFERENCE_KEYS: frozenset[str] = frozenset(
+    {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model", "systemone_model"}
+)
+_LOCAL_PATH = re.compile(r"(?:[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
+
+_SECTIONS = {
+    "portable": PORTABLE_SETTING_KEYS,
+    "machine_specific": MACHINE_SPECIFIC_SETTING_KEYS | _MODEL_REFERENCE_KEYS,
+}
 
 # Token formats that must never end up in a shared settings file, even inside an allowlisted value.
 _TOKEN_PATTERN = re.compile(
     r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|xox[abp]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
 )
+
+_PREVIEW_CHARS = 500
 
 _APP_SETTINGS_DDL = """
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -231,6 +243,14 @@ def read_studio_settings(studio_home: Path) -> dict[str, Any]:
     return settings
 
 
+def _section_of(key: str, value: Any) -> str:
+    if key in _MODEL_REFERENCE_KEYS:
+        model = value.get("model") if isinstance(value, dict) else value
+        local = isinstance(model, str) and _LOCAL_PATH.match(model)
+        return "machine_specific" if local else "portable"
+    return "portable" if key in PORTABLE_SETTING_KEYS else "machine_specific"
+
+
 def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> dict[str, Any]:
     document: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -241,21 +261,41 @@ def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> d
             continue
         values = {}
         for key in sorted(allowed & settings.keys()):
+            if _section_of(key, settings[key]) != section:
+                continue
             if _find_secret(settings[key], key):
                 typer.echo(f"Warning: omitted '{key}' because it contains a credential.", err = True)
                 continue
             values[key] = settings[key]
+        resolution = values.get("rag_embedding_resolution")
+        if isinstance(resolution, dict) and resolution.get("download_pending"):
+            # Describes this machine's cache; carried over, it would block the download elsewhere.
+            values["rag_embedding_resolution"] = {**resolution, "download_pending": False}
         document[section] = values
     return document
 
 
+def _load_document(text: str) -> Any:
+    # JSON first: YAML 1.1 reads JSON's 1e-05 as a string.
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    import yaml
+    try:
+        # Exports never use aliases, and a few nested ones expand without bound.
+        if any(isinstance(token, yaml.AliasToken) for token in yaml.scan(text)):
+            raise ValueError("YAML aliases are not supported")
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def parse_settings_document(text: str, source: str) -> dict[str, dict[str, Any]]:
     """Parse and check an exported file. Returns `{section: {key: value}}`."""
-    import yaml  # JSON is valid YAML, so this reads both formats.
-
     try:
-        document = yaml.safe_load(text)
-    except (yaml.YAMLError, RecursionError) as exc:
+        document = _load_document(text)
+    except (ValueError, RecursionError) as exc:
         raise SettingsTransferError(f"Could not parse '{source}': {exc}") from exc
     if not isinstance(document, dict):
         raise SettingsTransferError(f"'{source}' is not a settings export.")
@@ -264,7 +304,8 @@ def parse_settings_document(text: str, source: str) -> dict[str, dict[str, Any]]
         raise SettingsTransferError(
             f"'{source}' has schema_version {version!r}; this Unsloth reads version {SCHEMA_VERSION}."
         )
-    unexpected = sorted(set(document) - {"schema_version", "exported_at", *_SECTIONS})
+    known = {"schema_version", "exported_at", *_SECTIONS}
+    unexpected = sorted(repr(key) for key in document if key not in known)
     if unexpected:
         raise SettingsTransferError(
             f"'{source}' has unknown top-level keys: {', '.join(unexpected)}."
@@ -277,7 +318,7 @@ def parse_settings_document(text: str, source: str) -> dict[str, dict[str, Any]]
             raise SettingsTransferError(f"'{section}' in '{source}' must be a mapping.")
         for key, value in values.items():
             if key not in allowed:
-                raise SettingsTransferError(f"'{section}.{key}' is not a {section} setting.")
+                raise SettingsTransferError(f"{key!r} is not a {section} setting.")
             _check_json_value(value, f"{section}.{key}")
             secret_path = _find_secret(value, f"{section}.{key}")
             if secret_path:
@@ -302,15 +343,24 @@ def plan_import(
     }
 
 
+def _preview(value: Any) -> str:
+    if _find_secret(value, "value"):
+        return "<redacted>"
+    text = json.dumps(value)
+    if len(text) > _PREVIEW_CHARS:  # e.g. an avatar's data URL
+        return f"{text[:_PREVIEW_CHARS]}... ({len(text)} characters)"
+    return text
+
+
 def format_diff(changes: dict[str, Any], current: dict[str, Any]) -> str:
     if not changes:
         return "No changes: Studio settings already match the file."
     lines = []
     for key, value in changes.items():
         if key in current:
-            lines.append(f"~ {key}: {json.dumps(current[key])} -> {json.dumps(value)}")
+            lines.append(f"~ {key}: {_preview(current[key])} -> {_preview(value)}")
         else:
-            lines.append(f"+ {key}: {json.dumps(value)}")
+            lines.append(f"+ {key}: {_preview(value)}")
     return "\n".join(lines)
 
 
@@ -369,6 +419,8 @@ def export_settings_cmd(
     """Write Studio settings to a file. Secrets and auth state are never included."""
     try:
         home = resolve_studio_home(studio_home)
+        if output is not None and output.resolve() == (home / "studio.db").resolve():
+            raise _fail("the output would overwrite Studio's own database.")
         document = build_export_document(read_studio_settings(home), portable_only = portable_only)
     except (OSError, sqlite3.Error) as exc:
         raise _fail(exc) from exc
@@ -377,7 +429,9 @@ def export_settings_cmd(
         text = json.dumps(document, indent = 2, ensure_ascii = False) + "\n"
     else:
         import yaml
-        text = yaml.safe_dump(document, sort_keys = False, allow_unicode = True)
+
+        # Escaped on stdout: a redirect on Windows is written in the console code page, not UTF-8.
+        text = yaml.safe_dump(document, sort_keys = False, allow_unicode = output is not None)
     if output is None:
         typer.echo(text, nl = False)
         return
