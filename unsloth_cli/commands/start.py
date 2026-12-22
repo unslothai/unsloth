@@ -176,6 +176,12 @@ _SUBAGENT_PLAN_INSTRUCTIONS = (
     "task with read-only tools, produce a concrete plan or answer, and return a concise result "
     "to the parent agent. Do not modify files."
 )
+# Beside the task, not in the system prompt: small models otherwise reread the file forever.
+_SUBAGENT_READ_ONLY_NOTE = (
+    "You can only read and search files here. You cannot edit files or run commands, so do not try. "
+    "If the task needs an edit or a command, read each file once, then answer with the exact change "
+    "or command for the parent agent to make."
+)
 _CLAUDE_SUBAGENT_MCP_MODULE = "unsloth_cli.claude_subagent_mcp"
 _CLAUDE_SUBAGENT_SETTINGS_ENV = "UNSLOTH_CLAUDE_SUBAGENT_SETTINGS"
 _CLAUDE_SUBAGENT_AUTO_ROUTE_ENV = "UNSLOTH_CLAUDE_SUBAGENT_AUTO_ROUTE"
