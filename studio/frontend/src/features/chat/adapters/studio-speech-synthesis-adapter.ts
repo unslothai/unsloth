@@ -347,6 +347,41 @@ function readAloudError(
   return new Error(detail);
 }
 
+async function postSpeech(
+  text: string,
+  target: { model?: string; voice_id?: string; voice?: string },
+  signal?: AbortSignal,
+): Promise<Response> {
+  const reply = await authFetch("/api/inference/audio/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: text }],
+      stream: false,
+      // Read aloud is not a Speak run, so it stays out of Speak's history.
+      persist: false,
+      max_tokens: TTS_MAX_TOKENS,
+      ...target,
+    }),
+    signal,
+  });
+  return readPaddedReply(reply);
+}
+
+export async function requestReplySpeech(
+  text: string,
+  model: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const voice = builtinVoiceFor(useVoiceSettingsStore.getState().ttsStudioBuiltinVoices, model);
+  const response = await postSpeech(text, { model, ...(voice ? { voice } : {}) }, signal);
+  const data = response.ok
+    ? ((await response.json()) as { audio?: { data?: string } }).audio?.data
+    : undefined;
+  if (!data) throw new Error(`HTTP ${response.status}`);
+  return data;
+}
+
 export async function generateStudioTtsAudio(
   text: string,
   signal?: AbortSignal,
@@ -380,22 +415,15 @@ export async function generateStudioTtsAudio(
       builtinVoice = builtinVoiceFor(voices, await soleLoadedSpeechModelId(signal));
     }
   }
-  const reply = await authFetch("/api/inference/audio/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
-    body: JSON.stringify({
-      messages: [{ role: "user", content: text }],
-      stream: false,
-      // Read aloud is not a Speak run, so it stays out of Speak's history.
-      persist: false,
-      max_tokens: TTS_MAX_TOKENS,
+  const response = await postSpeech(
+    text,
+    {
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
       ...(builtinVoice ? { voice: builtinVoice } : {}),
-    }),
+    },
     signal,
-  });
-  const response = await readPaddedReply(reply);
+  );
   if (!response.ok) {
     // Some refusals nest the message ({detail: {error: {message}}}), so read it like other routes.
     const body: unknown = await response.json().catch(() => null);

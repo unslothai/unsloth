@@ -4738,6 +4738,16 @@ function ThreadBackendAutosave({
     return checkpointsRef.current;
   }, []);
 
+  useEffect(
+    () =>
+      ThreadAutosaveHandle.registerReplySave((threadId) =>
+        isRunActiveRef.current(threadId)
+          ? queueSaveRef.current(threadId, true)
+          : undefined,
+      ),
+    [],
+  );
+
   useEffect(() => {
     // Hidden renderers may never fire the next timer, so checkpoint on the way out.
     const flush = () => {
