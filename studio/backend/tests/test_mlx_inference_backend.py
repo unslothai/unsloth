@@ -2594,6 +2594,131 @@ def test_mlx_audio_turns_start_at_the_first_user_turn():
     assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
 
 
+def _clips_the_model_gets(
+    processor,
+    turns,
+    clips,
+    model_type = None,
+):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, seen = MLXInferenceBackend(), []
+    backend._model = SimpleNamespace(config = SimpleNamespace(model_type = model_type))
+    backend._is_vlm, backend._reads_audio = True, lambda: True
+    backend._processor = processor
+    backend._generate_vlm = (
+        lambda messages, *_a, audios, **_kw: seen.append((messages, audios)) or ()
+    )
+    backend._render_vlm_prompt = lambda messages, _i, audios, **_kw: (
+        seen.append((messages, audios)) or ("p", None, None)
+    )
+    backend._count_prompt_tokens = lambda *_a, **_k: 1
+    list(backend.generate_chat_response(turns, audios = clips))
+    backend.count_chat_tokens(turns, audios = clips)
+    return seen
+
+
+def _cuts_at_30_s(
+    raw_speech,
+    max_length = 480_000,
+    truncation = True,
+): ...
+
+
+def _reads_it_all(
+    raw_speech,
+    max_length = None,
+    truncation = True,
+): ...
+
+
+@pytest.mark.parametrize(
+    "processor",
+    [
+        dict(feature_extractor = _cuts_at_30_s, audio_seq_length = 750, audio_ms_per_token = 40),
+        dict(feature_extractor = _reads_it_all, audio_seq_length = 750, audio_ms_per_token = 40),
+    ],
+    ids = ["gemma4", "gemma4_unified"],
+)
+def test_a_long_clip_reaches_the_model_whole_on_its_own_turn(processor):
+    import numpy as np
+
+    second = 16_000
+    speech = np.sin(np.arange(75 * second, dtype = np.float32))
+    speech[29 * second : 29 * second + second // 2] = 0
+    short, tiny = np.ones(3 * second + 100, np.float32), np.ones(320, np.float32)
+    clip, text = {"type": "audio"}, {"type": "text", "text": "listen"}
+    turns = [
+        {"role": "user", "content": [text, clip]},
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": [text, {"type": "image"}, clip, clip]},
+    ]
+
+    seen = _clips_the_model_gets(SimpleNamespace(**processor), turns, [speech, short, tiny])
+    assert len(seen) == 2
+    for messages, parts in seen:
+        *of_speech, heard_short, heard_tiny = parts
+        assert messages[0]["content"] == [text] + [clip] * len(of_speech)
+        assert messages[1:] == turns[1:]
+        assert max(map(len, parts)) <= 30 * second
+        assert all(len(part) % 640 == 0 for part in parts)
+        assert np.array_equal(np.concatenate(of_speech), speech)
+        assert 29 * second < len(of_speech[0]) < 29.5 * second
+        assert np.array_equal(heard_short[: len(short)], short)
+        assert len(heard_tiny) == 640 and heard_tiny.sum() == 320
+
+
+def test_gemma3n_gets_a_long_clip_as_sent_and_a_tiny_one_padded():
+    import numpy as np
+
+    processor = SimpleNamespace(feature_extractor = _cuts_at_30_s, audio_seq_length = 188)
+    turns = [
+        {"role": "user", "content": [{"type": "text", "text": "listen"}] + [{"type": "audio"}] * 2}
+    ]
+    speech, tiny = np.ones(75 * 16_000 + 100, np.float32), np.ones(320, np.float32)
+    for messages, clips in _clips_the_model_gets(processor, turns, [speech, tiny], "gemma3n"):
+        assert messages == turns
+        assert np.array_equal(clips[0], speech)
+        assert len(clips[1]) == 640 and clips[1].sum() == 320
+
+
+def test_gemma4_reads_each_clip_of_a_turn_from_its_own_rows():
+    mx = pytest.importorskip("mlx.core")
+    audio = pytest.importorskip("mlx_vlm.models.gemma4.audio")
+    from mlx_vlm.models.gemma4.config import AudioConfig
+
+    from core.inference.mlx_inference import _drop_clip_padding
+
+    config = AudioConfig(hidden_size = 32, num_hidden_layers = 1, output_proj_dims = 16)
+    tower = audio.AudioEncoder(config)
+    frames = mx.random.normal((3, 40, 128))
+    padded = mx.arange(40)[None] >= mx.array([[8], [40], [20]])
+    each, _ = tower(frames, padded)
+
+    _drop_clip_padding(SimpleNamespace(audio_tower = tower))
+    rows, still_padded = tower(frames, padded)
+    assert rows.shape == (1, 2 + 10 + 5, 16) and not still_padded.any()
+    assert mx.allclose(rows[0], mx.concatenate([each[0, :2], each[1], each[2, :5]]))
+
+
+def test_a_loaded_gemma4_reads_each_clip_from_its_own_rows(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    _install_fake_mlx(monkeypatch)
+    _install_fake_fast_mlx(monkeypatch, [])
+    tower = type("AudioEncoder", (), {"__module__": "mlx_vlm.models.gemma4.audio"})
+    monkeypatch.setattr(_DummyModel, "audio_tower", tower(), raising = False)
+    config = SimpleNamespace(identifier = "fake/gemma4", is_vision = True, is_lora = False)
+    assert MLXInferenceBackend().load_model(config)
+    assert type(_DummyModel.audio_tower) is not tower
+
+
+def test_a_model_that_reads_a_long_clip_whole_gets_it_as_sent():
+    turns, clips = [{"role": "user", "content": [{"type": "audio"}]}], [[0.0] * 600_000]
+    for processor in (SimpleNamespace(feature_extractor = _reads_it_all), SimpleNamespace()):
+        assert _clips_the_model_gets(processor, turns, clips) == [(turns, clips)] * 2
+
+
 def test_mlx_vlm_model_config_prefers_config_with_model_type():
     from core.inference.mlx_inference import _mlx_vlm_model_config
 
