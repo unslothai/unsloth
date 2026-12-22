@@ -3848,6 +3848,7 @@ def _hip_apu(
     carve_mib = 512,
     used_mib = 0,
     unified = frozenset({0}),
+    shared_cap_mib = None,
 ):
     """A Windows ROCm APU whose HIP free reading is ``free_mib`` (PAL adds the shared heap)."""
     import types
@@ -3876,6 +3877,11 @@ def _hip_apu(
         staticmethod(lambda: None if used_mib is None else used_mib * 1024**2),
     )
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_hip_apu_shared_cap_free_mib",
+        staticmethod(lambda: shared_cap_mib),
+    )
     for name in (
         "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
         "UNSLOTH_ENABLE_UNIFIED_MEMORY",
@@ -3936,13 +3942,59 @@ def test_a_used_carve_out_backs_nothing(monkeypatch):
     assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
 
 
-def test_managed_allocations_are_backed_by_ram_alone(monkeypatch):
-    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024)
+@pytest.mark.parametrize(
+    "name, child_env",
+    [
+        ("UNSLOTH_ENABLE_UNIFIED_MEMORY", {}),
+        ("GGML_CUDA_ENABLE_UNIFIED_MEMORY", {}),
+        # Studio's own choice reaches the child's environment only.
+        (None, {"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}),
+    ],
+)
+def test_managed_memory_keeps_the_plain_headroom(monkeypatch, name, child_env):
+    _hip_apu(monkeypatch, free_mib = 110_079, shared_cap_mib = 35_000)
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
     )
-    monkeypatch.setenv("UNSLOTH_ENABLE_UNIFIED_MEMORY", "1")
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (110_079 - 54_335, 54_335)
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    if name:
+        monkeypatch.setenv(name, "1")
+        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+    assert LlamaCppBackend._paged_fit_headroom_with_lift(
+        ["--fit", "on"], child_env, [], [(0, 53_311)], 15_360, is_vulkan_backend = False
+    ) == (["--fit-target", "16384"], 15_360)
+
+
+@pytest.mark.parametrize("carve_mib", [512, None], ids = ["carve-out", "unreadable-carve-out"])
+def test_the_lift_stays_under_the_windows_hip_shared_cap(monkeypatch, carve_mib):
+    """WDDM fails HIP launches past the shared cap (#24653), however much RAM is free."""
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = carve_mib, shared_cap_mib = 35_000)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
+        ["--fit", "on"], {}, [], [(0, 33_976)], 15_360, is_vulkan_backend = False
+    )
+    assert 110_079 - int(flags[-1]) == 35_000 - 16_384
+
+
+@pytest.mark.parametrize(
+    "avail_mib, margin_mib", [(1024, 1024), (2048, 1688), (3072, 1792), (4096, 1894)]
+)
+def test_low_ram_still_leaves_the_fitter_something(monkeypatch, avail_mib, margin_mib):
+    """The margin load_model already set is outside the headroom, so the cap counts it."""
+    _hip_apu(monkeypatch, free_mib = 110_079)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail_mib)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    argv = ["--fit", "on", "--fit-target", str(margin_mib)]
+    flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
+        argv, {}, [], [(0, avail_mib - 512)], 15_360, is_vulkan_backend = False
+    )
+    left = avail_mib + 512 - margin_mib
+    assert 110_079 - int(flags[-1]) == left - left // 2 > 0
 
 
 def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
@@ -3997,7 +4049,7 @@ def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
 @pytest.mark.parametrize(
     "avail_mib, headroom_mib",
     # With 12 GiB backed, the full 16 GiB margin would leave the fitter nothing.
-    [(54_335, 15_360), (12 * 1024 - 512, 6 * 1024)],
+    [(54_335, 15_360), (12 * 1024 - 512, 11 * 512)],
     ids = ["reporter", "low-ram"],
 )
 def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
