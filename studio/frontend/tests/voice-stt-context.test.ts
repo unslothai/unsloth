@@ -27,6 +27,7 @@ import {
   normalizeSttContextLength,
   sttContextBody,
 } from "../src/features/settings/stores/stt-context.ts";
+import { sttVocabularyHeader } from "../src/features/settings/stores/stt-vocabulary.ts";
 import {
   installLocalStorageFake,
   readSrc,
@@ -125,6 +126,7 @@ test("loads, microphone/upload audio, sources and reference clips send the saved
   const scope = {
     useVoiceSettingsStore,
     sttContextBody,
+    sttVocabularyHeader,
     authFetch: async (url: string, init: RequestInit) => {
       requests.push({ url, init });
       return new Response(JSON.stringify({ text: "hello" }));
@@ -278,6 +280,7 @@ test("an incomplete raw transcription preserves its error without committing par
     {
       useVoiceSettingsStore,
       sttContextBody,
+      sttVocabularyHeader,
       resolveModelDictationLanguage: () => undefined,
       sttModelVariant: () => null,
       sttRequestError,

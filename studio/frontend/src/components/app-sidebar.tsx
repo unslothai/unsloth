@@ -75,6 +75,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { ChatRecordingBadge } from "@/components/chat-recording-badge";
 import { Switch } from "@/components/ui/switch";
 import { useAnimatedThemeToggle } from "@/components/ui/animated-theme-toggler";
 import {
@@ -726,6 +727,7 @@ function NavItem({
   alwaysTooltip,
   onIntent,
   badge,
+  trailing,
   overlay,
   flyout,
   testId,
@@ -750,6 +752,7 @@ function NavItem({
   // stands in for the hidden label.
   alwaysTooltip?: boolean;
   badge?: string;
+  trailing?: ReactNode;
   overlay?: ReactNode;
   // Wraps the row in a hover flyout that names it, so the label tooltip is dropped.
   flyout?: (row: ReactNode) => ReactNode;
@@ -789,6 +792,7 @@ function NavItem({
         {badge && (
           <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
         )}
+        {trailing}
         {waiting ? (
           <>
             <span className="sr-only"> {waiting}</span>
@@ -6091,6 +6095,7 @@ export function AppSidebar() {
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
               </span>
+              {item.type === "single" ? <ChatRecordingBadge chatId={item.id} /> : null}
               {/* The mark and the dot sit outside the button, so its name carries them. */}
               {awaitingApproval ? (
                 <span className="sr-only"> {translate("shell.navigation.chatAwaitingApproval")}</span>
@@ -6584,7 +6589,7 @@ export function AppSidebar() {
                         closeMobileIfOpen();
                       }}
                       className={cn(
-                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                         usesDesktopTitlebar && "relative top-px",
                       )}
                       aria-label={t("shell.navigation.search")}
@@ -6616,7 +6621,7 @@ export function AppSidebar() {
                       <button
                         type="button"
                         onClick={isMobile ? () => setOpenMobile(false) : togglePinned}
-                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         aria-label={t("shell.aria.closeSidebar")}
                       >
                         <HugeiconsIcon icon={PanelLeftIcon} strokeWidth={1.75} className="size-icon" />
@@ -6674,6 +6679,12 @@ export function AppSidebar() {
             <NavItem
               icon={PencilEdit02Icon}
               label={t("shell.navigation.newChat")}
+              trailing={
+                <ChatRecordingBadge
+                  chatId=""
+                  className="group-data-[collapsible=icon]:hidden"
+                />
+              }
               onIntent={prefetchChatPage}
               // On every route: the waiting row can be folded away, behind Show more, or scrolled off.
               waiting={

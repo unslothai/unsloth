@@ -329,6 +329,23 @@ PROFILES = {
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
     "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "dflash": {"spec": "dflash"},
+    "dflash_mmoff": {"spec": "dflash", "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "mtp_q8proj": {
+        "spec": "mtp",
+        "free_mib": 22016,
+        "hide": ("mmproj-BF16.gguf",),
+        "q8_mmproj": True,
+    },
+    "dflash_chain_tight": {
+        "spec": "dflash",
+        "env": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "1"},
+        "free_mib": 24864,
+        "hide": (
+            "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+            "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        ),
+    },
     # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
     "mmfloor_noq8": {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
@@ -623,6 +640,11 @@ def cells(full = None):
         for vram in (24, 32):
             for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):
                 add(group, "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    for vram in (24, 32):
+        for profile in ("dflash", "dflash_mmoff"):
+            add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -1484,7 +1506,8 @@ def _hide_sidecars(
     profiles = None,
 ):
     """Hard links to the repo root's files minus the hidden sidecars, made before headers are read: header memos key on ctime."""
-    hide = {**PROFILES, **(profiles or {})}[cell["profile"]]["hide"]
+    prof = {**PROFILES, **(profiles or {})}[cell["profile"]]
+    hide = prof["hide"]
     rel = load_manifest()["models"][cell["model"]]["weights"][0]
     root = rel.split("/")[0]
     src = os.path.join(models_dir, root)
@@ -1502,6 +1525,11 @@ def _hide_sidecars(
         for name in files:
             if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
                 os.link(os.path.join(here, name), os.path.join(target, name))
+    q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
+    if prof.get("q8_mmproj") and not os.path.exists(q8):
+        from _sparse_file import extend_sparse
+        with open(q8, "wb") as f:
+            extend_sparse(f, 640 * MIB)
     return os.path.join(os.path.dirname(dst), rel)
 
 
