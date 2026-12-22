@@ -567,6 +567,8 @@ ANIMA_FAMILY_NAME = "anima"
 ANIMA_TURBO_KEY = "anima-turbo"
 # MOSS-Image keep-list: text_embedder, timestep MLP, AdaLN stay bf16 (LPIPS 0.058 vs 0.077 generic).
 _MOSS_IMAGE_QUANT_KEEP: tuple[str, ...] = ("text_embedder", "time_embedding", "modulation")
+# rdna_auto_w8a8 for MOSS-Image: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), reads the hosted INT8-ConvRot file.
+_MOSS_IMAGE_RDNA_AUTO_W8A8 = "compiled int8 W8A8 ConvRot g256 (hosted file) against compiled bf16 on gfx1151 (1024^2, 25 steps)"
 _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.q",
     "proj.k",
@@ -1685,6 +1687,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             quant_names = ("moss-image-base",),
+            rdna_auto_w8a8 = _MOSS_IMAGE_RDNA_AUTO_W8A8,
             # fp8 scored LPIPS 0.163 (int8 ConvRot 0.058): explicit picks only.
             auto_scheme_skip = frozenset({"fp8", "mxfp8"}),
             # fp8 trails int8 at inference, so it is no training base.

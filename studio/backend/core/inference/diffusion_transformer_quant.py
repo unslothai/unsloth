@@ -1781,7 +1781,7 @@ def _rocm_cuda(target: Any) -> bool:
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image", "moss-image"})
 # =0 keeps that family's AUTO on bf16.
 RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
 # No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
