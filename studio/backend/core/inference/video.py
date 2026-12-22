@@ -1975,6 +1975,44 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
             del vae._decode_clip
 
 
+@contextlib.contextmanager
+def _h3_encode_stop(pipe: Any, check_cancel: Any):
+    """Stop before each VAE encoder call. Call n waits for call n-2 to finish, so at most one earlier encode is pending."""
+    handles: list = []
+    previous: list = []
+
+    def before_call(_module: Any, _args: Any) -> None:
+        event = previous.pop() if previous else None
+        while event is not None:
+            check_cancel()
+            try:
+                if event.query():
+                    break
+            except Exception:  # noqa: BLE001
+                break
+            time.sleep(0.002)
+        check_cancel()
+        previous.append(_record_device_event())
+
+    for name in ("vae", "audio_vae"):
+        encoder = getattr(getattr(pipe, name, None), "encoder", None)
+        register = getattr(encoder, "register_forward_pre_hook", None)
+        if not callable(register):
+            continue
+        try:
+            handles.append(register(before_call))
+        except Exception:  # noqa: BLE001 -- Stop then lands at set_timesteps
+            pass
+    try:
+        yield
+    finally:
+        for handle in handles:
+            try:
+                handle.remove()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _record_device_event() -> Any:
     """Returns a CUDA or MPS event or None; never synchronises, and never records inside a graph capture."""
     try:
@@ -19420,6 +19458,11 @@ class VideoBackend:
 
                             # H3's text stream runs once inside this render, dropped after it.
                             stack.enter_context(h3_render_scope(pipe, logger))
+                            if check_h3_boundaries:
+                                from .video_minimax_h3_te import h3_te_stop_scope
+                                stack.enter_context(
+                                    h3_te_stop_scope(pipe, _check_cancel, logger = logger)
+                                )
                         if float_seeds is not None:
                             stack.enter_context(_seed_before_first_forward(float_seeds))
                         if dmd_ts is not None:
@@ -19485,6 +19528,7 @@ class VideoBackend:
                         if stream_session is not None:
                             stack.enter_context(stream_session.hooks())
                         if check_h3_boundaries:
+                            stack.enter_context(_h3_encode_stop(pipe, _check_cancel))
                             stack.enter_context(_h3_decode_stop(pipe, _check_cancel))
                         stack.enter_context(_completed_step_poller(_pump))
                         yield

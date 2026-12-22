@@ -534,6 +534,21 @@ export function ChatProvidersSettings({
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
   const [requestUsage, setRequestUsage] = useState(false);
+  const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
+  const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
+  const remoteToolsRef = useRef<HTMLButtonElement | null>(null);
+  const showRemoteTools = useSettingsDialogStore(
+    (s) => s.scrollTarget === "connections-remote-tools",
+  );
+  useEffect(() => {
+    if (!showRemoteTools || page !== "form" || !isRemoteUnsloth || !advancedOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      remoteToolsRef.current?.scrollIntoView({ block: "center" });
+      remoteToolsRef.current?.focus({ preventScroll: true });
+      useSettingsDialogStore.getState().consumeScrollTarget("connections-remote-tools");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showRemoteTools, page, isRemoteUnsloth, advancedOpen]);
   const isAccountOwner = useIsAccountOwner();
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
@@ -1033,6 +1048,7 @@ export function ChatProvidersSettings({
     setNewModelCheckDraft("daily");
     setSharedDraft(false);
     setRequestUsage(false);
+    setRemoteToolsOnly(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -1582,6 +1598,7 @@ export function ChatProvidersSettings({
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
         ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly ? { remoteToolsOnly: true } : {}),
         apiKey: apiKey.trim(),
 
       });
@@ -1621,6 +1638,7 @@ export function ChatProvidersSettings({
         requestUsage: created.provider_type === "custom"
           ? created.request_usage === true
           : undefined,
+        remoteToolsOnly: created.remote_tools_only === true,
 
         hasApiKey: created.has_api_key,
         shared: created.shared === true,
@@ -1807,6 +1825,9 @@ export function ChatProvidersSettings({
         ...(showCustomReasoning && requestUsage !== (existing.requestUsage === true)
           ? { requestUsage }
           : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly !== (existing.remoteToolsOnly === true)
+          ? { remoteToolsOnly }
+          : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
           : credentialEdit.action === "clear"
@@ -1851,6 +1872,7 @@ export function ChatProvidersSettings({
         requestUsage: updated.provider_type === "custom"
           ? updated.request_usage === true
           : undefined,
+        remoteToolsOnly: updated.remote_tools_only === true,
 
         hasApiKey: updated.has_api_key,
         shared: updated.shared === true,
@@ -2003,6 +2025,7 @@ export function ChatProvidersSettings({
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
     setRequestUsage(provider.requestUsage === true);
+    setRemoteToolsOnly(provider.remoteToolsOnly === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
@@ -2016,6 +2039,7 @@ export function ChatProvidersSettings({
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
         provider.requestUsage === true ||
+        provider.remoteToolsOnly === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
@@ -2435,6 +2459,32 @@ export function ChatProvidersSettings({
         </CollapsibleTrigger>
         <CollapsibleContent>
         <div>
+          {isRemoteUnsloth ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-remote-tools-only"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.remoteToolsOnly.label")}
+                </Label>
+                <p
+                  id="provider-remote-tools-only-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.remoteToolsOnly.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)] justify-self-end"
+                ref={remoteToolsRef}
+                id="provider-remote-tools-only"
+                checked={remoteToolsOnly}
+                onCheckedChange={setRemoteToolsOnly}
+                aria-describedby="provider-remote-tools-only-help"
+              />
+            </div>
+          ) : null}
           {supportsMaxOutputTokens ? (
             <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
               <div className="flex min-w-0 flex-col gap-0.5">
@@ -3615,9 +3665,11 @@ export function ChatProvidersSettings({
           </div>
           {runsStudioToolsLocally ? (
             <p className="-mb-1 px-1 pt-1.5 text-xs leading-snug text-muted-foreground">
-              {providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
-                ? "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine."
-                : "Search, Tools and MCP run on this machine and send results to the provider."}{" "}
+              {!isRemoteUnsloth
+                ? "Search, Tools and MCP run on this machine and send results to the provider."
+                : remoteToolsOnly
+                  ? "Search, Tools and MCP only run on the remote Unsloth."
+                  : "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine. Change this in Advanced settings."}{" "}
               Risky calls still ask first.
             </p>
           ) : null}
