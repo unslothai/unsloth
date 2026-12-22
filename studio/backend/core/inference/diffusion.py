@@ -6057,6 +6057,34 @@ def _flux3_pair_coalesce(
         return False
 
 
+def _flux2_pair_coalesce(
+    engine: Any,
+    state: Any,
+    guidance: Any = None,
+    steps: Any = None,
+) -> bool:
+    """Two waiting FLUX.2 Klein requests may share one call on a load with a copy of the denoiser on a second card:
+    the batch split then runs one image per card at batch 1, the shape both cards already render, instead of one
+    request after the other on the first card. ``guidance`` / ``steps`` None: the load's default."""
+    if getattr(getattr(state, "family", None), "name", None) != "flux.2-klein":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if not _flux2_klein_distilled(pipe):
+        return False  # guided: the two branches already take the two cards
+    try:
+        if guidance is not None and _negative_prompt_engaged(state.family, guidance):
+            return False
+        from .diffusion_multigpu import default_request, flux2_rows_pair_refusal
+
+        if steps is None:
+            steps = getattr(default_request(pipe), "steps", None)
+        if _step_cache_couples_rows(state, steps):
+            return False
+        return flux2_rows_pair_refusal(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: render alone
+        return False
+
+
 def _flux3_coalesce_key(pipe: Any, prompt: str) -> Optional[tuple]:
     """``flux3_row_key`` read off the request thread: the private tokenizer copy and the modular pipeline a render
     already built (building or refreshing it here would race the render). None = the prompt renders alone."""
@@ -21817,7 +21845,7 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
-        if policy["mode"] == "serial":
+        if policy["mode"] == "serial" and not _flux2_pair_coalesce(self, state):
             if not _flux3_pair_coalesce(self, state):
                 return None
             # Same text window: the rows pair one per card (_generation_chunks), each its one-card render.
@@ -21964,7 +21992,10 @@ class DiffusionBackend:
         if policy is None:
             return frozenset()
         if policy["mode"] == "serial":
-            if state is not None and _flux3_pair_coalesce(self, state, guidance):
+            if state is not None and (
+                _flux3_pair_coalesce(self, state, guidance)
+                or _flux2_pair_coalesce(self, state, guidance, steps)
+            ):
                 from .image_request_batching import batch_max
 
                 # Pairs only: both rows have a partner card, and each pair's two requests get their images when

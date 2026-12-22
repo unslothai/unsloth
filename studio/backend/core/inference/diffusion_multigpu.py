@@ -6355,6 +6355,23 @@ def _batch_split_disabled() -> bool:
 FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
 
 
+# "0": concurrent FLUX.2 Klein requests on two cards render one after the other again.
+FLUX2_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX2_REQUEST_PAIRS"
+
+
+def flux2_rows_pair_refusal(pipe: Any) -> Optional[str]:
+    """Why a call of two FLUX.2 images on this load cannot run one image per card (the batch split), or None."""
+    if (os.environ.get(FLUX2_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{FLUX2_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    return router.rows_pair_refusal()
+
+
 def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     """Why a multi-image FLUX.3 request on this load cannot send its rows to the denoiser two at a time, one image per
     card at batch 1 (the batch split), or None. One card, the kill switches, per-call activation scaling, a disabled

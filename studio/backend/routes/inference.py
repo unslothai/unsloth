@@ -62386,6 +62386,7 @@ async def _coalesced_image_generate(
     # Wait only for the generation found on arrival, so a later one taking the slot cannot starve the batch.
     arrived_behind: list = []
     rejoined: list = []
+    pairs_only = False
     lead: dict = {}
     reserve = getattr(backend, "reserve_slot_turn", None)
     loop = asyncio.get_running_loop()
@@ -62415,10 +62416,11 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- no busy signal; render individually
             return False
         if current is None:
-            # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
+            # A two-card pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
-            return bool(rejoined and flux3_window_key(prompt_key) and callable(queued) and queued())
+            paired = pairs_only or flux3_window_key(prompt_key)
+            return bool(rejoined and paired and callable(queued) and queued())
         if not arrived_behind:
             arrived_behind.append(current)
         return current is arrived_behind[0]
@@ -62526,6 +62528,7 @@ async def _coalesced_image_generate(
             )
         except Exception:  # noqa: BLE001 -- unknown shapes: render alone
             admitted = frozenset()
+        pairs_only = admitted == frozenset({2})
         if admitted is not None and not any(size > n for size in admitted):
             # No batch size this request could be part of at this shape: never wait to coalesce.
             batch_trace.fallback("no admitted batch size at this shape")
