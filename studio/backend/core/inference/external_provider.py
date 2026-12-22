@@ -965,8 +965,19 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
     return flags
 
 
+def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
+    """The level that turns thinking off in a template with no enable_thinking switch."""
+    from core.inference.llama_cpp import _template_off_alias
+
+    if flags["reasoning_style"] != "reasoning_effort":
+        return None
+    if "none" in flags["reasoning_effort_levels"]:
+        return "none"
+    return _template_off_alias(served_template)
+
+
 def _template_default_effort(served_template: str, efforts: list[str]) -> Optional[str]:
-    """The level that renders the same prompt as sending none; the strongest of a group that shares it."""
+    """The level that renders the same prompt as sending no level; the strongest of a group that shares it."""
     from core.inference.chat_template_helpers import compile_runtime_chat_template
 
     def render(**controls) -> Optional[str]:
@@ -997,12 +1008,17 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
     if not flags["supports_reasoning"]:
         return None
     effort_only = flags["reasoning_style"] == "reasoning_effort"
-    efforts = flags["reasoning_effort_levels"] or (["low", "medium", "high"] if effort_only else [])
+    off = _served_off_effort(served_template, flags)
+    efforts = [level for level in flags["reasoning_effort_levels"] if level != "none"]
+    if effort_only and not efforts:
+        efforts = ["low", "medium", "high"]
+    default = _template_default_effort(served_template, [*([off] if off else []), *efforts])
     return {
         "supported_efforts": efforts or None,
-        "mandatory": flags["reasoning_always_on"] or effort_only,
-        "default_effort": _template_default_effort(served_template, efforts)
-        or flags["reasoning_effort_default"],
+        "mandatory": flags["reasoning_always_on"] or (effort_only and off is None),
+        "default_effort": "none"
+        if off and default == off
+        else default or flags["reasoning_effort_default"],
     }
 
 
@@ -1042,12 +1058,23 @@ def llama_cpp_template_controls(
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
-    controls = _local_template_controls(
-        enable_thinking, llama_server_effort(effort, served_template, model)
-    )
+    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model)
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
     return tuple(sorted(controls.items()))
+
+
+def _llama_cpp_controls(
+    enable_thinking: Optional[bool], effort: str, served_template: Optional[str], model: str
+) -> dict[str, Any]:
+    controls = _local_template_controls(
+        enable_thinking, llama_server_effort(effort, served_template, model)
+    )
+    if served_template and effort == "none":
+        off = _served_off_effort(served_template, _served_reasoning_flags(served_template, model))
+        if off:
+            controls["reasoning_effort"] = off
+    return controls
 
 
 def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> dict[str, Any]:
@@ -1068,9 +1095,12 @@ async def self_hosted_template_controls(
     model: str = "",
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
-    if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
-        effort = llama_server_effort(effort, await client.served_chat_template(model), model)
-    elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
+    if provider_type == "llama_cpp":
+        template = None
+        if effort == "none" or effort in _REASONING_EFFORT_LEVELS:
+            template = await client.served_chat_template(model)
+        return _llama_cpp_controls(enable_thinking, effort, template, model)
+    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():

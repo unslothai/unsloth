@@ -132,6 +132,14 @@ def test_deepseek_v4_high_stays_below_max_whatever_the_server_id(model, picked, 
 
 
 EFFORT_ONLY_TEMPLATE = "{{- 'Reasoning: ' + (reasoning_effort | default('medium')) }}"
+# Mistral Small 4's guard: off is a level, and the default.
+MISTRAL4_TEMPLATE = (
+    "{%- if reasoning_effort is not defined or reasoning_effort is none -%}"
+    "{%- set reasoning_effort = 'none' -%}{%- endif -%}"
+    "{%- if reasoning_effort not in ['none', 'high'] -%}{{- raise_exception('no') -}}{%- endif -%}"
+    "{{ reasoning_effort }}"
+)
+NO_THINK_TEMPLATE = MISTRAL4_TEMPLATE.replace("'none'", "'no_think'")
 ALWAYS_THINKS_TEMPLATE = "{{ '<think>' }}{{ messages[0].content.split('</think>')[-1] }}"
 
 
@@ -172,6 +180,8 @@ def _capabilities(rows, templates) -> tuple[list, list]:
         (QWEN4_TEMPLATE, ["low", "high", "xhigh"], False),
         (PLAIN_TEMPLATE, None, False),
         (EFFORT_ONLY_TEMPLATE, ["low", "medium", "high"], True),
+        (MISTRAL4_TEMPLATE, ["high"], False),
+        (NO_THINK_TEMPLATE, ["high"], False),
         (ALWAYS_THINKS_TEMPLATE, None, True),
     ],
 )
@@ -182,6 +192,20 @@ def test_a_renamed_model_reports_the_thinking_controls_of_its_template(
     assert entry["id"] == "my-finetune-iq4_xs"
     assert entry["reasoning"]["supported_efforts"] == efforts
     assert entry["reasoning"]["mandatory"] is mandatory
+
+
+@pytest.mark.parametrize(
+    "template,sent",
+    [(MISTRAL4_TEMPLATE, "none"), (NO_THINK_TEMPLATE, "no_think"), (EFFORT_ONLY_TEMPLATE, None)],
+)
+def test_off_reaches_a_template_whose_only_switch_is_a_level(template, sent):
+    for thinking in (True, None):
+        assert _sent(template, "none", enable_thinking = thinking).get("reasoning_effort") == sent
+        controls = dict(
+            llama_cpp_template_controls(thinking, "none", None, served_template = template)
+        )
+        assert controls.get("reasoning_effort") == sent
+    assert _sent(template, "high")["reasoning_effort"] == "high"
 
 
 GLM_TEMPLATE = (
@@ -208,6 +232,8 @@ GLM_TEMPLATE = (
             "xhigh",
         ),
         (EFFORT_ONLY_TEMPLATE, "medium"),
+        (MISTRAL4_TEMPLATE, "none"),
+        (NO_THINK_TEMPLATE, "none"),
         # Every level renders alike, so none of them is the default.
         (QWEN4_TEMPLATE, None),
     ],

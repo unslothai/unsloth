@@ -161,6 +161,11 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
     assert.equal(caps("other-finetune").supportsReasoningOff, true);
     assert.equal(caps(model).supportsReasoning, true);
 
+    served = [{ id: "off-by-default", reasoning: { supported_efforts: ["high"], default_effort: "none" } }];
+    await refreshProviderModelCatalogs([connection]);
+    assert.deepEqual([...caps("off-by-default").reasoningEffortLevels], ["none", "high"]);
+    assert.equal(caps("off-by-default").defaultEffort, "none");
+
     served = [{ id: model, reasoning: null }];
     await refreshProviderModelCatalogs([connection]);
     assert.equal(caps(model).supportsReasoning, false);
