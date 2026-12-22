@@ -1328,7 +1328,12 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
 
-    def _auto_root_only_need(self, memory_kind, *, local_files_only = False):
+    def _auto_root_only_need(
+        self,
+        memory_kind,
+        *,
+        local_files_only = False,
+    ):
         fam = self._flux3_snapshot(text_encoder_weights = False)
         fam.te_quant_auto = "int8"
         with (
