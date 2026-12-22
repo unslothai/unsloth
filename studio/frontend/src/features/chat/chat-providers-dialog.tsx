@@ -536,6 +536,19 @@ export function ChatProvidersSettings({
   const [requestUsage, setRequestUsage] = useState(false);
   const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
   const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
+  const remoteToolsRef = useRef<HTMLButtonElement | null>(null);
+  const showRemoteTools = useSettingsDialogStore(
+    (s) => s.scrollTarget === "connections-remote-tools",
+  );
+  useEffect(() => {
+    if (!showRemoteTools || page !== "form" || !isRemoteUnsloth || !advancedOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      remoteToolsRef.current?.scrollIntoView({ block: "center" });
+      remoteToolsRef.current?.focus({ preventScroll: true });
+      useSettingsDialogStore.getState().consumeScrollTarget("connections-remote-tools");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showRemoteTools, page, isRemoteUnsloth, advancedOpen]);
   const isAccountOwner = useIsAccountOwner();
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
@@ -2464,6 +2477,7 @@ export function ChatProvidersSettings({
               </div>
               <Switch
                 className="mt-[var(--ui-title-cap-inset)] justify-self-end"
+                ref={remoteToolsRef}
                 id="provider-remote-tools-only"
                 checked={remoteToolsOnly}
                 onCheckedChange={setRemoteToolsOnly}

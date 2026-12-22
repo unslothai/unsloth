@@ -509,6 +509,19 @@ export function connectionPickerValue(providerType: string): string {
 
 export { REMOTE_UNSLOTH_PROVIDER_TYPE };
 
+/** The connection whose "Never run tools on this computer" refused this message, if this account can edit it. */
+export function remoteToolsRefusalConnection(
+  error: string,
+  providers: ExternalProviderConfig[],
+): string | undefined {
+  return providers.find(
+    (provider) =>
+      provider.remoteToolsOnly &&
+      !provider.sharedByOwner &&
+      error.includes(`because ${provider.name} is set to never run tools on this computer.`),
+  )?.id;
+}
+
 export const CUSTOM_PROVIDER_PRESETS = [
   {
     providerType: "llama_cpp",

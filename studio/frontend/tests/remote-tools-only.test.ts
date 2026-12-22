@@ -82,3 +82,15 @@ test("Advanced settings open when the switch in them is on", () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
   assert.match(dialog, /setAdvancedOpen\(\s*provider[^;]+provider\.remoteToolsOnly === true/);
 });
+
+test("a refusal links to its own connection, and only while the switch is on", () => {
+  const link = (name: string, on = true, extra = {}) =>
+    providers.remoteToolsRefusalConnection(
+      `This message was not sent, because ${name} is set to never run tools on this computer. Why.`,
+      [{ ...connection("a", true), name: "Laptop" }, { ...connection("b", on), ...extra }],
+    );
+  assert.equal(link("GPU box"), "b");
+  assert.equal(link("GPU box", false), undefined);
+  assert.equal(link("GPU box", true, { sharedByOwner: true }), undefined);
+  assert.equal(link("Other"), undefined);
+});
