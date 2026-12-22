@@ -49,7 +49,7 @@ function HtmlOutput({ html }: { html: string }) {
       event.preventDefault();
       if (/^(https?|mailto):/i.test(href)) openLink(href);
     });
-    // Studio's shortcuts keep working after a click in the output.
+    // Unsloth's shortcuts keep working after a click in the output.
     page.addEventListener("keydown", (event) => {
       if (!loaded.dispatchEvent(new KeyboardEvent("keydown", event))) event.preventDefault();
     });

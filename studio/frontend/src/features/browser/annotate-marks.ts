@@ -53,7 +53,7 @@ const NO_MARKS: SavedMark[] = [];
 
 type MarkedTab = Pick<BrowserTab, "id" | "chat" | "history" | "index" | "displayUrl" | "openKey" | "loading">;
 
-/** What the tab shows, by a name that outlives a reload; null for a tab of Studio's own tools. */
+/** What the tab shows, by a name that outlives a reload; null for a tab of Unsloth's own tools. */
 export function documentOf(tab: MarkedTab): string | null {
   const entry = tab.history[tab.index];
   if (!entry || entry.kind === "newtab") return "newtab";

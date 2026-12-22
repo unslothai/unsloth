@@ -19,7 +19,7 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
     // The desktop app reads dropped files itself.
     if (!enabled || isTauri) return;
     let depth = 0;
-    // An image or link picked up in Studio also carries files.
+    // An image or link picked up in Unsloth also carries files.
     let own = false;
     const incoming = (event: DragEvent) => !own && Boolean(event.dataTransfer?.types.includes("Files"));
     const end = () => {

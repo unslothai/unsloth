@@ -12,7 +12,7 @@ import { chatModelLoaded } from "../lib/chat-model-loaded";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { getImageInputUnavailableReason } from "./image-input-support";
 
-/** Whether the picked model reads pictures, for ones Studio adds by itself: no is silent, and so is not knowing yet. */
+/** Whether the picked model reads pictures, for ones Unsloth adds by itself: no is silent, and so is not knowing yet. */
 export function pickedModelTakesPictures(): boolean {
   const state = useChatRuntimeStore.getState();
   const { checkpoint } = state.params;

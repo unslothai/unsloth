@@ -12,7 +12,7 @@ export type Shown = {
   view: FileViewMode;
   /** Stays light in the dark theme. */
   paper?: boolean;
-  /** Has text in Studio's own markup, for find. */
+  /** Has text in Unsloth's own markup, for find. */
   searchable?: boolean;
 };
 

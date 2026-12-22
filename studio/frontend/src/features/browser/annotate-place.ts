@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Where a mark on Studio's own markup (a file, a document, a Studio page) is: what the pointer is
+// Where a mark on Unsloth's own markup (a file, a document, an Unsloth page) is: what the pointer is
 // on, how to say it to the model, and how to find it again once the view is gone and back.
 
 import type { AnnotationLocation, PercentBox } from "@/features/chat/utils/document-annotations";
@@ -345,7 +345,7 @@ function blockRange(block: Element): Range {
   return range;
 }
 
-/** The text of a saved page shown in a frame, as a notebook's output is; null for a page kept apart from Studio. */
+/** The text of a saved page shown in a frame, as a notebook's output is; null for a page kept apart from Unsloth. */
 const frameText = (element: Element): string | null =>
   element instanceof HTMLIFrameElement ? (element.contentDocument?.body?.innerText ?? null) : null;
 

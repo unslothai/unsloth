@@ -19,7 +19,7 @@ export function pdfDataFiles(): Map<string, string> {
   for (const name of readdirSync(path.join(SOURCE, "cmaps"))) {
     files.set(`cmaps/${name}`, path.join(SOURCE, "cmaps", name));
   }
-  // The JavaScript decoder: Studio's content policy allows no WebAssembly.
+  // The JavaScript decoder: Unsloth's content policy allows no WebAssembly.
   for (const name of ["openjpeg_nowasm_fallback.js", "LICENSE_OPENJPEG", "LICENSE_PDFJS_OPENJPEG"]) {
     files.set(`wasm/${name}`, path.join(SOURCE, "wasm", name));
   }

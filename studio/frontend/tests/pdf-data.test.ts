@@ -20,7 +20,7 @@ test("the build ships the data PDF.js asks for, at the address it is given", () 
   const { cMapUrl, cMapPacked, wasmUrl, useWasm } = pdfDataOptions();
   assert.equal(new URL(cMapUrl).pathname, `/${PDF_DATA_DIR}/cmaps/`);
   assert.equal(new URL(wasmUrl).pathname, `/${PDF_DATA_DIR}/wasm/`);
-  // Studio's content policy allows no WebAssembly.
+  // Unsloth's content policy allows no WebAssembly.
   assert.deepEqual([cMapPacked, useWasm], [true, false]);
 });
 

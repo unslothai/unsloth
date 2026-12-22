@@ -295,7 +295,7 @@ type Draft = {
   mark: Omit<SavedMark, "id" | "request">;
 };
 
-/** Request edits on a file or a Studio page: click marks a line, cell or block, drag marks a range or an area; Send posts all as one message. */
+/** Request edits on a file or an Unsloth page: click marks a line, cell or block, drag marks a range or an area; Send posts all as one message. */
 export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; page: HTMLElement; fileName: string; url?: string }) {
   const t = useT();
   const layerRef = useRef<HTMLDivElement | null>(null);
