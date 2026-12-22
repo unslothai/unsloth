@@ -379,6 +379,7 @@ def _unified_host(
     )
     memory = DeviceMemory("cuda", "cuda", kind, free_mib = free_gib * GIB, total_mib = total_gib * GIB)
     monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **_k: target)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda _target: memory, raising = False)
     monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: memory)
     monkeypatch.setattr(V, "_pipeline_device_mib", lambda pipe, ordinal = None: 0)
     monkeypatch.setattr(V, "_assert_pick_is_not_speech", lambda *a, **k: None)
@@ -455,3 +456,25 @@ def test_auto_keeps_bf16_off_rocm_under_load_anyway_and_with_the_kill_switch(mon
         assert _planned_quant(m) is None
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
     assert _planned_quant(monkeypatch) is None
+
+
+def test_auto_keeps_bf16_when_the_last_load_is_still_giving_memory_back(monkeypatch):
+    _unified_host(monkeypatch)
+    settled = DeviceMemory(
+        "cuda", "cuda", "unified_memory", free_mib = 118 * GIB, total_mib = 120 * GIB
+    )
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: settled)
+    assert _planned_quant(monkeypatch) is None
+
+
+def test_auto_never_settles_the_card_when_bf16_fits(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120)
+
+    def _settle(_target):
+        raise AssertionError("a settle can sleep")
+
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", _settle)
+    seen = []
+    monkeypatch.setattr(V.logger, "debug", lambda msg, *a: seen.append(msg))
+    assert _planned_quant(monkeypatch) is None
+    assert not [m for m in seen if "unified auto int8 check skipped" in m]

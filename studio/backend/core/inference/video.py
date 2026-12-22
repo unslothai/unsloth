@@ -200,6 +200,7 @@ from .diffusion_memory import (
     request_fast_pins,
     safetensors_prefix_mib,
     settled_snapshot_device_memory,
+    snapshot_device_memory,
     start_background_pins,
     stop_background_pins,
 )
@@ -5534,7 +5535,7 @@ def _video_unified_auto_int8(
             is None
         ):
             return False
-        memory = settled_snapshot_device_memory(target)
+        memory = snapshot_device_memory(target)
         if getattr(memory, "memory_kind", None) != "unified_memory":
             return False
 
@@ -5556,6 +5557,11 @@ def _video_unified_auto_int8(
             return unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
 
         # An allowed oversized load reports no shortfall, so it keeps bf16.
+        if _shortfall(None) is None:
+            return False
+        memory = settled_snapshot_device_memory(
+            target
+        )  # the last load's memory may still be coming back
         if _shortfall(None) is None or _shortfall(TQ_INT8) is not None:
             return False
         logger.info(
