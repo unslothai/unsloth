@@ -445,7 +445,7 @@ def test_cancel_a_starting_page_clip_waits_for_its_start_then_refuses_cleanly(
     backend.gate.set()
 
 
-@pytest.mark.parametrize("stop_at", [1, 48])  # Between frames, or just before reservation.
+@pytest.mark.parametrize("stop_at", [1, 48])
 @pytest.mark.parametrize("how", ["cancel", "delete"])
 def test_stop_queued_h3_during_reference_decode(
     client, backend, prompts, monkeypatch, stop_at, how

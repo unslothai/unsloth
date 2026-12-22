@@ -2647,7 +2647,6 @@ class _QueuedAccountDisabled(Exception):
 
 
 async def _reserve_page_video(backend, queued_account: Optional[AccountContext], kwargs: dict):
-    """Start a Video page clip; ``entry.reference_start`` lets Cancel end a queued one's reference decode."""
     entry = None
     if (
         queued_account is not None
@@ -3717,7 +3716,6 @@ async def _settle_failed_queued_video(entry: _QueuedVideo, exc: BaseException) -
 
 
 async def _await_queued_start(entry: _QueuedVideo) -> bool:
-    """True once the entry can be dropped: its start settled, or was stopped before the reservation."""
     deadline = _time.monotonic() + _DELETE_SETTLE_TIMEOUT_S
     while entry.starting and _time.monotonic() < deadline:
         if entry.reference_start is not None and entry.reference_start.cancel():
