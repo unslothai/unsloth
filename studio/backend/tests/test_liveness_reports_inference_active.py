@@ -397,7 +397,7 @@ def _persist_marker_violations(source: str) -> list[str]:
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if not any(_PERSIST_COUNTER in line for line in lines[func.lineno - 1 : func.end_lineno]):
-            continue  # nothing to balance: the walks below are the slow part
+            continue
         name = func.name
         parents = {}
         for node in ast.walk(func):

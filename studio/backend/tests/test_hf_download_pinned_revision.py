@@ -242,8 +242,6 @@ class _FakeHub:
         self.server.server_close()
 
 
-# The worker as the app starts it, but huggingface_hub's retry backoff (23 s of sleeps against a hub that
-# stays down) takes no time; every retry is still made.
 _WORKER_NO_BACKOFF = """
 import os, runpy, sys, time
 sleep = time.sleep

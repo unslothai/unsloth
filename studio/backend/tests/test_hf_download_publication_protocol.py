@@ -110,16 +110,12 @@ _COMMITS, _OUTCOMES = (_OLD, _NEW), ("ok", "fail", "cancel", "killed")
 @pytest.mark.parametrize("workers,orderings", [(2, 70), (3, 5775)])
 @pytest.mark.parametrize("previous", [None, _OLD, _NEW])
 def test_every_publication_interleaving(workers, orderings, previous):
-    """Every linear extension of start < transfer-done < verify-result < finish, under every commit and
-    outcome assignment. Schedules that reach the same reducer state and history facts are walked on as
-    one and counted: the reducers are pure functions of a frozen state, so what follows is the same.
-    For three workers, canonical starts remove only worker-label symmetry."""
+    """Every linear extension of start < transfer-done < verify-result < finish, under every commit and outcome.
+    Schedules reaching one reducer state merge (reducers are pure); canonical starts drop only worker symmetry."""
     from hub.workers import hf_download as w
 
     canonical_starts = workers == 3
-    # Per worker: (phase, commit, outcome, sequence). A choice is made at the first step that reads it.
     begin = (((0, None, None, None),) * workers, (), w._MainRefState(published_commit = previous))
-    # node -> [schedules leading here, one of them]
     layer = {begin: [1, ()]}
     for _step in range(4 * workers):
         following = {}
@@ -136,11 +132,9 @@ def test_every_publication_interleaving(workers, orderings, previous):
                         after, sequence_now = w._start_main_ref(state, choice, str(worker))
                         now, order = (1, choice, None, sequence_now), (*started, worker)
                     elif phase == 1:
-                        pass  # fake transfer: no ref side effects
+                        pass
                     elif phase == 2:
                         now = (3, commit, choice, sequence)
-                    # Only the final step may change a ref; killed attempts leave via the production
-                    # pruning reducer.
                     elif outcome == "killed":
                         after = w._prune_main_ref_attempts(
                             state, lambda owner: owner != str(worker)
@@ -149,7 +143,6 @@ def test_every_publication_interleaving(workers, orderings, previous):
                         after = w._finish_main_ref(state, sequence, outcome == "ok")
                     peers = (*states[:worker], now, *states[worker + 1 :])
                     if phase != 3 or outcome != "ok":
-                        # failure/cancel cannot hide a peer
                         assert after.published_commit == state.published_commit, where
                     # Oracle: newest verified success among starts, not the reducer's sequence.
                     winner = next(

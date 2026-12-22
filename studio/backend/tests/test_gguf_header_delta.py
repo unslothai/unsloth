@@ -534,7 +534,7 @@ def _opt_in_sites() -> dict:
         try:
             source = path.read_text(encoding = "utf-8")
             if "gguf_header_delta" not in source:
-                continue  # a keyword argument is spelled out: nothing to parse for
+                continue
             tree = ast.parse(source)
         except (OSError, SyntaxError, UnicodeDecodeError):
             continue

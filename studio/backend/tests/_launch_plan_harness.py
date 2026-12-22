@@ -1097,7 +1097,6 @@ def _prime_headers(studio, models_dir, files):
     for rel in files:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
-    # Every cell re-reads its model's GGUF metadata; fill the token-walk and template memos once here.
     logged = dict(L._GGUF_METADATA_LOGGED)
     probe = B(manages_processes = False)
     for rel in files:
@@ -1111,7 +1110,6 @@ def _prime_headers(studio, models_dir, files):
 
 
 def _warm(group_cells, models_dir, workdir, studio):
-    """Import what a cell imports lazily, so the cells after it inherit the modules."""
     if len(group_cells) > 1 and os.environ.get("LAUNCH_PLAN_NO_WARM") != "1":
         names_file = os.path.join(workdir, "lazy_modules.json")
         before = set(sys.modules)
@@ -1183,7 +1181,6 @@ def _fork_cell(cell, models_dir, out, studio):
 
 
 def _hand_over_patterns(out):
-    """Write down the regexes this cell compiled, so its lane compiles each only once."""
     new = [key[1:] for key in getattr(re, "_cache", ()) if key not in _KNOWN_PATTERNS]
     if new:
         with open(out + ".re", "wb") as f:
@@ -1244,8 +1241,7 @@ def _run_cells(group_cells, models_dir, workdir, jobs, studio):
 
 
 class _EnvReads:
-    """Names Studio reads from os.environ while it is imported: a run that changes one of them needs an
-    import of its own."""
+    """Names Studio reads from os.environ at import; a run that changes one of them needs an import of its own."""
 
     def __enter__(self):
         import tqdm  # noqa: F401 -- reads every variable to find TQDM_*
@@ -1266,7 +1262,6 @@ class _EnvReads:
 
 
 def _paths_under(home):
-    """(module dict, name, value) of every path Studio built from its home at import."""
     import pathlib
 
     out = []
@@ -1304,16 +1299,14 @@ def _reap(pids, what):
 
 
 def _move_home(old, new):
-    """As if this process had imported Studio with ``new`` as its home."""
     for names, name, value in _paths_under(old):
         names[name] = type(value)(new + str(value)[len(old) :])
     _set_home(new)
 
 
 def _lane(run, lane, models_dir, tokens, queue, studio):
-    """Plans one cell at a time in a home of its own, so no two running cells share Studio state."""
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
-    re._MAXCACHE = 1 << 14  # of the compiled patterns the cells inherit
+    re._MAXCACHE = 1 << 14  # so no inherited pattern is evicted
     _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
     while True:
         token = os.read(tokens[0], 1)
@@ -1336,7 +1329,6 @@ def _lane(run, lane, models_dir, tokens, queue, studio):
 
 
 def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
-    """One run = one hardware group under one environment, in a fork of the process that imported Studio."""
     workdir, todo = run["workdir"], run["cells"]
     token = os.read(tokens[0], 1)
     try:
@@ -1366,8 +1358,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
 
 
 def serve(spec):
-    """Import Studio once, then plan every run in forks of this process, ``jobs`` cells at a time.
-    Returns the runs left out because their environment has to be there at import."""
+    """Plans every run in forks of this process. Returns the runs left out: their environment must be set at import."""
     first, models_dir, jobs = spec["runs"][0], spec["models"], spec["jobs"]
     PROFILES.update(spec["profiles"])
     _scrub_env()
@@ -1411,8 +1402,7 @@ def serve(spec):
 
 
 def _fake_tool_run(real_run, args, pa, kw):
-    """subprocess.run for the fake tools, replayed per group: their output is a pure function of argv,
-    kwargs and the FAKE_* variables, and each python -IS start costs more than the rest of a probe."""
+    """subprocess.run for the fake tools, memoised on argv, kwargs and FAKE_* variables; output is pure in those."""
     import subprocess as sp
 
     env = kw.get("env")
@@ -1455,9 +1445,7 @@ _TOOL_ROOT = ""
 
 
 def _layout_memo(real):
-    """layout_from_gguf, read once per file set and group: it is a pure function of the fixture files."""
     from core.inference.offload_layout import split_shard_paths
-
     def layout(
         path,
         *,
@@ -1495,10 +1483,7 @@ def _hide_sidecars(
     out,
     profiles = None,
 ):
-    """Same repo folder minus the hidden sidecars (fnmatch names): hard links in this cell's own
-    folder. The repo root, not the weights' folder, so a quant subfolder keeps its sidecars. Made
-    by run_plans, seconds before the headers are read: a new link changes the file's ctime, which the header
-    memos key on and distrust while it is fresh."""
+    """Hard links to the repo root's files minus sidecars, made before headers are read: header memos key on ctime."""
     hide = {**PROFILES, **(profiles or {})}[cell["profile"]]["hide"]
     rel = load_manifest()["models"][cell["model"]]["weights"][0]
     root = rel.split("/")[0]
@@ -2057,8 +2042,6 @@ def run_plans(
     profiles = None,
     timeout = 1800,
 ):
-    """Plan [(cells, Studio variables, harness variables)] and return one {cell id: row} per entry.
-    One process imports Studio for all of them; each entry and hardware group gets its own fork."""
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}
@@ -2139,9 +2122,7 @@ def plan_variants(
     variants,
     profiles = None,
 ):
-    """Plan cells under several environments with one Studio import. ``variants`` holds
-    (cell ids or cells, Studio variables[, harness variables]) and ``profiles`` adds to PROFILES;
-    returns, per variant, {cell id: (row, summary, argv)} with this run's own paths taken out."""
+    """Returns per variant {cell id: (row, summary, argv)}, with this run's own paths taken out."""
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
     if not os.path.exists(models_dir):

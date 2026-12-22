@@ -91,8 +91,6 @@ class _Incremental(_Recording, IncrementalTextIteratorStreamer):
 
 
 class _DecodeOnce:
-    """The reference streamers' tokenizer: both re-decode every prefix of the same lines on every pass."""
-
     def __init__(self, source):
         self._source, self._texts = source, {}
 

@@ -29,7 +29,6 @@ MODEL = "gemma4_26b_a4b_q4kxl"
 
 
 def _capture(root: Path) -> tuple[dict, dict]:
-    """The rows of every case below, and of the text-only retry of two of them."""
     # Profiles spanning resident Q8_0 KV (display-attached 24 GB / 23 GB L4), 2-slot resident,
     # text-only resident, clean 24 GB F16 vision, spilled 16 GB (must NOT grow -c), and ROCm 24 GB.
     # "_stock" sets the kill switch; "_opt" is the default.

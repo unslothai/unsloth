@@ -421,8 +421,7 @@ capture.close()
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason = "fork is POSIX only")
 def test_a_forked_child_does_not_retire_its_parents_live_sink(tmp_path):
-    # In its own interpreter: a fork of this one would also run the exit handler of every server,
-    # tunnel and pool the worker's earlier tests left registered.
+    # Own interpreter: a fork here would also run the exit handlers earlier tests left registered.
     result = subprocess.run(
         [sys.executable, "-c", _FORK_WITH_A_LIVE_SINK, _BACKEND_DIR, str(tmp_path)],
         capture_output = True,
