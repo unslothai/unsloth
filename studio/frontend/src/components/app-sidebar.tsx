@@ -145,6 +145,7 @@ import {
   LayerIcon,
   ActivityIcon,
   ApiIcon,
+  PauseIcon,
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
@@ -251,6 +252,7 @@ import {
 } from "@/features/chat/utils/row-selection";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
+import { findSavedPromptQueues } from "@/features/chat/utils/prompt-queue-storage";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
@@ -2255,6 +2257,12 @@ export function AppSidebar() {
     setPendingNewChatSection,
   ]);
   const queueByThreadId = usePromptQueueUI((s) => s.byThreadId);
+  const savedQueueThreadIds = usePromptQueueUI((s) => s.savedThreadIds);
+  useEffect(() => {
+    void findSavedPromptQueues().then((savedThreadIds) =>
+      usePromptQueueUI.setState({ savedThreadIds }),
+    );
+  }, []);
   // In the navigation store: the unread chords register outside this tree.
   const unreadThreadIds = useChatNavigationStore((s) => s.unreadThreadIds);
   const unreadRowIds = useChatNavigationStore((s) => s.unreadRowIds);
@@ -5988,10 +5996,24 @@ export function AppSidebar() {
     );
     const hasUnreadActivity =
       !isGenerating && !hasQueuedActivity && alreadyUnread;
+    // Ahead of the unread dot: these prompts wait for the user.
+    const showPausedMark =
+      !showWorkSpinner &&
+      threadIds.some(
+        (threadId) =>
+          queueByThreadId[threadId]?.held ??
+          savedQueueThreadIds.includes(threadId),
+      );
+    const showUnreadDot = hasUnreadActivity && !showPausedMark;
     // A scheduled task's chat carries a clock in the same slot, once there is no news to show.
-    const showScheduledMark = Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity;
+    const showScheduledMark =
+      Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity && !showPausedMark;
     const showForkMark =
-      Boolean(item.isFork) && !showWorkSpinner && !hasUnreadActivity && !showScheduledMark;
+      Boolean(item.isFork) &&
+      !showWorkSpinner &&
+      !hasUnreadActivity &&
+      !showPausedMark &&
+      !showScheduledMark;
     const itemClass = cn(
       variant === "project"
         ? "group/project-chat-item relative"
@@ -6008,7 +6030,7 @@ export function AppSidebar() {
       isPinned && variant !== "project" && "gap-[calc(8.5px*var(--ui-space-scale,1))]",
       // A spinner glyph cannot truncate, and the pin and the kebab overlay that same edge, so a
       // working row holds their room open whether or not it is hovered.
-      showWorkSpinner ? "pr-16" : hasUnreadActivity || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
+      showWorkSpinner ? "pr-16" : hasUnreadActivity || showPausedMark || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
       // Coarse pointers reveal the actions permanently, so the spinner drops back beside
       // them (right-16, ending 78px in) and the title has to clear that, not just pr-16.
       showWorkSpinner && "[@media(pointer:coarse)]:pr-[calc(78px*var(--ui-space-scale,1))]",
@@ -6127,7 +6149,22 @@ export function AppSidebar() {
                 )}
               </span>
             ) : null}
-            {hasUnreadActivity ? (
+            {showPausedMark ? (
+              <span
+                role="img"
+                data-testid="chat-row-queue-paused"
+                aria-label={translate("shell.navigation.chatQueuePaused")}
+                className={cn(
+                  "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity [@media(pointer:coarse)]:right-16",
+                  variant === "project"
+                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
+                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                )}
+              >
+                <HugeiconsIcon icon={PauseIcon} strokeWidth={2} className="size-3.5" />
+              </span>
+            ) : null}
+            {showUnreadDot ? (
               // Same box and anchor as the spinner, so both share one column.
               <span
                 className={cn(

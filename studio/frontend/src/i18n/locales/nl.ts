@@ -936,6 +936,9 @@ export const nl = {
     steerTooltip:
       "Het antwoord onderbreken en deze prompt als volgende versturen",
     steerLabel: "Bijsturen met prompt {position} in wachtrij",
+    sendNow: "Nu verzenden",
+    sendNowTooltip: "Deze prompt nu verzenden. Gepauzeerde prompts blijven wachten.",
+    sendNowLabel: "Prompt {position} in wachtrij nu verzenden",
     removeTooltip: "Verwijderen uit wachtrij",
     removeLabel: "Prompt {position} uit wachtrij verwijderen",
     moreTooltip: "Meer opties",
@@ -957,6 +960,7 @@ export const nl = {
     announceEditFailed:
       "Deze prompt kan niet meer worden bewerkt omdat de wachtrij is gewijzigd.",
     announceRemoved: "Prompt uit wachtrij verwijderd.",
+    announceSentNow: "Prompt verzonden.",
     announceSteered: "Deze prompt stuurt het antwoord als volgende bij.",
     announceSteerFailed:
       "Deze prompt kan het antwoord niet bijsturen. Controleer de wachtrij en probeer het opnieuw.",
@@ -1278,6 +1282,7 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
+      chatQueuePaused: "Wachtrij gepauzeerd",
       chatQueued: "In wachtrij",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",

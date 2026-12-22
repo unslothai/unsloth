@@ -888,6 +888,9 @@ export const sv = {
     steer: "Styr",
     steerTooltip: "Avbryt svaret och skicka denna uppmaning härnäst",
     steerLabel: "Styr med köad uppmaning {position}",
+    sendNow: "Skicka nu",
+    sendNowTooltip: "Skicka denna uppmaning nu. Pausade uppmaningar fortsätter vänta.",
+    sendNowLabel: "Skicka köad uppmaning {position} nu",
     removeTooltip: "Ta bort från kön",
     removeLabel: "Ta bort köad uppmaning {position}",
     moreTooltip: "Fler alternativ",
@@ -909,6 +912,7 @@ export const sv = {
     announceEditFailed:
       "Denna uppmaning kan inte längre redigeras eftersom kön har ändrats.",
     announceRemoved: "Uppmaningen togs bort från kön.",
+    announceSentNow: "Uppmaningen skickades.",
     announceSteered: "Denna uppmaning styr svaret härnäst.",
     announceSteerFailed:
       "Denna uppmaning kunde inte styra svaret. Kontrollera kön och försök igen.",
@@ -1219,6 +1223,7 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
+      chatQueuePaused: "Kön är pausad",
       chatQueued: "I kö",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
@@ -7958,7 +7963,7 @@ export const sv = {
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
       queuePaused: "Kön är pausad",
-      queuePausedDescription: "Nästa prompt kunde inte skickas. Återuppta kön för att försöka igen.",
+      queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",

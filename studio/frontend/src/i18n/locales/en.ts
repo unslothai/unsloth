@@ -838,6 +838,9 @@ export const en = {
     steer: "Steer",
     steerTooltip: "Interrupt the response and send this prompt next",
     steerLabel: "Steer with queued prompt {position}",
+    sendNow: "Send now",
+    sendNowTooltip: "Send this prompt now. Paused prompts keep waiting.",
+    sendNowLabel: "Send queued prompt {position} now",
     removeTooltip: "Remove from queue",
     removeLabel: "Remove queued prompt {position}",
     moreTooltip: "More options",
@@ -859,6 +862,7 @@ export const en = {
     announceEditFailed:
       "This prompt can no longer be edited because the queue changed.",
     announceRemoved: "Prompt removed from queue.",
+    announceSentNow: "Prompt sent.",
     announceSteered: "This prompt will steer the response next.",
     announceSteerFailed:
       "This prompt could not steer the response. Check the queue and try again.",
@@ -1170,6 +1174,7 @@ export const en = {
     },
     navigation: {
       newChat: "New chat",
+      chatQueuePaused: "Queue paused",
       chatQueued: "Queued",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",

@@ -4,6 +4,7 @@
 import "@/i18n/en/surfaces";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  ArrowUpIcon,
   CornerDownRightIcon,
   ListEndIcon,
 } from "lucide-react";
@@ -46,6 +47,8 @@ const IME_STUCK_TIMEOUT_MS = 2500;
 type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
+  /** No reply is running to steer. */
+  sendsNow: boolean;
   onEdit: (id: string, prompt: string) => boolean;
   /** Holds the prompt while it is edited; null lets it go. */
   onEditDraft: (id: string, draft: string | null) => boolean;
@@ -157,6 +160,7 @@ const ROW_TOOLTIP_CLASS = "prompt-queue-option-tooltip pointer-events-none";
 export function PromptQueueList({
   entry,
   items,
+  sendsNow,
   onEdit,
   onEditDraft,
   onRemove,
@@ -491,23 +495,32 @@ export function PromptQueueList({
                     )}
                     <TooltipIconButton
                       type="button"
-                      tooltip={t("promptQueue.steerTooltip")}
+                      tooltip={t(sendsNow ? "promptQueue.sendNowTooltip" : "promptQueue.steerTooltip")}
                       tooltipClassName={ROW_TOOLTIP_CLASS}
-                      aria-label={t("promptQueue.steerLabel", { position })}
+                      aria-label={t(
+                        sendsNow ? "promptQueue.sendNowLabel" : "promptQueue.steerLabel",
+                        { position },
+                      )}
                       disabled={!item.canEdit || !item.canRemove}
                       className="h-7 w-auto shrink-0 gap-1.5 px-2 font-normal text-muted-foreground hover:text-foreground pointer-coarse:h-11"
                       onClick={() => {
                         setAnnouncement(
                           t(
                             onSteer(item.id)
-                              ? "promptQueue.announceSteered"
+                              ? sendsNow
+                                ? "promptQueue.announceSentNow"
+                                : "promptQueue.announceSteered"
                               : "promptQueue.announceSteerFailed",
                           ),
                         );
                       }}
                     >
-                      <CornerDownRightIcon className="size-4" />
-                      <span>{t("promptQueue.steer")}</span>
+                      {sendsNow ? (
+                        <ArrowUpIcon className="size-4" />
+                      ) : (
+                        <CornerDownRightIcon className="size-4" />
+                      )}
+                      <span>{t(sendsNow ? "promptQueue.sendNow" : "promptQueue.steer")}</span>
                     </TooltipIconButton>
                     <TooltipIconButton
                       type="button"

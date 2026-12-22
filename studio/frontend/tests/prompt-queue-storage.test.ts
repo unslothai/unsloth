@@ -12,6 +12,9 @@ class FakeChannel {
   addEventListener(_type: string, listener: Listener) {
     this.listeners.push(listener);
   }
+  removeEventListener(_type: string, listener: Listener) {
+    this.listeners = this.listeners.filter((each) => each !== listener);
+  }
   postMessage(data: unknown) {
     for (const channel of channels) {
       if (channel === this) continue;
@@ -121,4 +124,18 @@ test("unreadable saved data restores nothing", async () => {
   const tab = await openTab();
   assert.deepEqual(await tab.claimPromptQueue("chat"), []);
   assert.deepEqual(texts(await tab.claimPromptQueue("mixed")), ["ok"]);
+});
+
+test("saved queues are found without taking them, skipping one another tab holds", async () => {
+  (await openTab()).savePromptQueues(queue("closed", "one"));
+  channels.clear();
+  const holder = await openTab();
+  holder.savePromptQueues(queue("open", "two"));
+  const tab = await openTab();
+  const [found, claimed] = await Promise.all([
+    tab.findSavedPromptQueues(),
+    (await openTab()).claimPromptQueue("closed"),
+  ]);
+  assert.deepEqual(found, ["closed"]);
+  assert.deepEqual(texts(claimed), ["one"], "looking must not refuse the tab that opens the chat");
 });

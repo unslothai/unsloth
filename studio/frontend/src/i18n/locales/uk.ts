@@ -933,6 +933,9 @@ export const uk = {
     steer: "Скерувати",
     steerTooltip: "Перервати відповідь і надіслати цей запит наступним",
     steerLabel: "Скерувати запитом із черги {position}",
+    sendNow: "Надіслати зараз",
+    sendNowTooltip: "Надіслати цей запит зараз. Призупинені запити чекатимуть далі.",
+    sendNowLabel: "Надіслати зараз запит {position} із черги",
     removeTooltip: "Вилучити з черги",
     removeLabel: "Вилучити запит із черги {position}",
     moreTooltip: "Інші параметри",
@@ -954,6 +957,7 @@ export const uk = {
     announceEditFailed:
       "Цей запит більше не можна редагувати, бо черга змінилася.",
     announceRemoved: "Запит вилучено з черги.",
+    announceSentNow: "Запит надіслано.",
     announceSteered: "Цей запит наступним скерує відповідь.",
     announceSteerFailed:
       "Цей запит не зміг скерувати відповідь. Перевірте чергу й спробуйте ще раз.",
@@ -1273,6 +1277,7 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
+      chatQueuePaused: "Чергу призупинено",
       chatQueued: "У черзі",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
@@ -8162,7 +8167,7 @@ export const uk = {
         "Один із кроків порівняння завершився помилкою; решту запитів не надіслано.",
       queueProgress: "Запит {current} / {total}",
       queuePaused: "Чергу призупинено",
-      queuePausedDescription: "Не вдалося надіслати наступний промпт. Відновіть чергу, щоб спробувати ще раз.",
+      queuePausedDescription: "Не вдалося надіслати наступний запит. Відновіть чергу, щоб спробувати ще раз.",
       messageNotQueued: "Повідомлення не додано до черги",
       messageNotQueuedDescription: "Чат або налаштування змінилися. Надішліть його ще раз.",
       queueStartFailed: "Не вдалося запустити чергу запитів",

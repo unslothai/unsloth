@@ -45,6 +45,8 @@ export interface PromptQueueUIState {
   total: number;
   items: PromptQueueUIItem[];
   isRunning: boolean;
+  /** chats whose queue a reload left saved, until they are opened. */
+  savedThreadIds: string[];
 }
 
 export const usePromptQueueUI = create<PromptQueueUIState>(() => ({
@@ -53,4 +55,13 @@ export const usePromptQueueUI = create<PromptQueueUIState>(() => ({
   total: 0,
   items: [],
   isRunning: false,
+  savedThreadIds: [],
 }));
+
+export function dropSavedPromptQueueMarks(threadIds?: readonly string[]) {
+  usePromptQueueUI.setState((state) => ({
+    savedThreadIds: threadIds
+      ? state.savedThreadIds.filter((id) => !threadIds.includes(id))
+      : [],
+  }));
+}

@@ -927,6 +927,9 @@ export const vi = {
     steer: "Điều hướng",
     steerTooltip: "Ngắt phản hồi và gửi lời nhắc này tiếp theo",
     steerLabel: "Điều hướng bằng lời nhắc trong hàng đợi {position}",
+    sendNow: "Gửi ngay",
+    sendNowTooltip: "Gửi lời nhắc này ngay. Các lời nhắc tạm dừng vẫn tiếp tục chờ.",
+    sendNowLabel: "Gửi ngay lời nhắc {position} trong hàng đợi",
     removeTooltip: "Xóa khỏi hàng đợi",
     removeLabel: "Xóa lời nhắc trong hàng đợi {position}",
     moreTooltip: "Tùy chọn khác",
@@ -948,6 +951,7 @@ export const vi = {
     announceEditFailed:
       "Không thể chỉnh sửa lời nhắc này nữa vì hàng đợi đã thay đổi.",
     announceRemoved: "Đã xóa lời nhắc khỏi hàng đợi.",
+    announceSentNow: "Đã gửi lời nhắc.",
     announceSteered: "Lời nhắc này sẽ điều hướng phản hồi tiếp theo.",
     announceSteerFailed:
       "Lời nhắc này không thể điều hướng phản hồi. Hãy kiểm tra hàng đợi và thử lại.",
@@ -1266,6 +1270,7 @@ export const vi = {
     },
     navigation: {
       newChat: "Cuộc trò chuyện mới",
+      chatQueuePaused: "Hàng đợi đã tạm dừng",
       chatQueued: "Đang chờ",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
@@ -8115,7 +8120,7 @@ export const vi = {
       queueStoppedDescription: "Một bước so sánh thất bại; các lời nhắc còn lại chưa được gửi.",
       queueProgress: "Lời nhắc {current} / {total}",
       queuePaused: "Hàng đợi đã tạm dừng",
-      queuePausedDescription: "Không thể gửi prompt tiếp theo. Tiếp tục hàng đợi để thử lại.",
+      queuePausedDescription: "Không thể gửi lời nhắc tiếp theo. Tiếp tục hàng đợi để thử lại.",
       messageNotQueued: "Tin nhắn chưa được đưa vào hàng đợi",
       messageNotQueuedDescription: "Cuộc trò chuyện hoặc cài đặt đã thay đổi. Hãy gửi lại.",
       queueStartFailed: "Không thể bắt đầu hàng đợi lời nhắc",

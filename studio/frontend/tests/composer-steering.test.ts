@@ -64,6 +64,7 @@ const names = [
   "unpausePromptQueueRun",
   "restorePromptQueue",
   "promptQueueFollowUpIndex",
+  "holdPausedPromptQueueItems",
   "promptQueueRunIsHeld",
   "isPromptQueueItemOnHold",
   "canEditPromptQueueItem",
@@ -386,7 +387,7 @@ test("row steer retains the selected item and history, cancelling its shared tar
   assert.equal(target.cancels, 1);
 });
 
-test("row steer resumes paused and waiting queues with the chosen prompt first", () => {
+test("row steer puts the chosen prompt first in paused and waiting queues", () => {
   for (const paused of [true, false]) {
     for (const selectedIndex of [0, 2]) {
       const w = world();
@@ -1462,4 +1463,39 @@ test("Clear all drops every waiting prompt and leaves the one being answered", a
   waiting.clearPromptQueue(waiting.run().id);
   assert.equal(waiting.runs.size, 0);
   assert.equal(waiting.dispatchRetries(), 0, "nothing is scheduled while clearing");
+});
+
+test("sending one prompt of a paused queue leaves the others paused", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  w.startPromptQueue(["A", "B", "C"], target);
+  const run = w.run();
+  w.pausePromptQueueRun(["chat"]);
+  assert.equal(w.steerPromptQueueItem(run.items[1].id), true);
+  assert.deepEqual(await drain(w, run), ["B"]);
+  assert.equal(w.promptQueueRunIsHeld(run), true);
+  w.resumePromptQueueRun(["chat"]);
+  assert.deepEqual(await drain(w, run), ["A", "C"]);
+});
+
+test("sending one restored prompt uses current settings and keeps the rest for Resume", async () => {
+  const w = world();
+  const atLoad = makeTarget("chat", false);
+  let captures = 0;
+  const recapture = async () => {
+    captures += 1;
+    return captures === 1 ? makeTarget("chat", false) : null;
+  };
+  w.restorePromptQueue([{ prompt: "A" }, { prompt: "B" }], atLoad, recapture);
+  const run = w.run();
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  w.steerPromptQueueItem(run.items[1].id);
+  await settle();
+  assert.notEqual(run.items[0].target, atLoad);
+  assert.deepEqual(await drain(w, run), ["B"]);
+  // A failed capture still sends, once.
+  w.steerPromptQueueItem(run.items[1].id);
+  await settle();
+  assert.deepEqual(await drain(w, run), ["A"]);
+  assert.equal(captures, 2);
 });

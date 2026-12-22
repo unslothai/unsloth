@@ -933,6 +933,9 @@ export const pl = {
     steer: "Przekieruj",
     steerTooltip: "Przerwij odpowiedź i wyślij ten prompt jako następny",
     steerLabel: "Przekieruj za pomocą promptu z kolejki {position}",
+    sendNow: "Wyślij teraz",
+    sendNowTooltip: "Wyślij ten prompt teraz. Wstrzymane prompty nadal czekają.",
+    sendNowLabel: "Wyślij teraz prompt z kolejki {position}",
     removeTooltip: "Usuń z kolejki",
     removeLabel: "Usuń prompt z kolejki {position}",
     moreTooltip: "Więcej opcji",
@@ -954,6 +957,7 @@ export const pl = {
     announceEditFailed:
       "Tego promptu nie można już edytować, ponieważ kolejka się zmieniła.",
     announceRemoved: "Usunięto prompt z kolejki.",
+    announceSentNow: "Prompt wysłany.",
     announceSteered: "Ten prompt przekieruje odpowiedź jako następny.",
     announceSteerFailed:
       "Ten prompt nie mógł przekierować odpowiedzi. Sprawdź kolejkę i spróbuj ponownie.",
@@ -1274,6 +1278,7 @@ export const pl = {
     },
     navigation: {
       newChat: "Nowy czat",
+      chatQueuePaused: "Kolejka wstrzymana",
       chatQueued: "W kolejce",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",

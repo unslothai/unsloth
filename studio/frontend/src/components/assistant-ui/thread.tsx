@@ -389,6 +389,7 @@ import {
   addQueuedChatRunSettingsThreadIds,
   adoptPreStreamRunReservation,
   claimPromptQueue,
+  dropSavedPromptQueueMarks,
   forgetPromptQueues,
   savePromptQueues,
   chatHistoryClearBoundary,
@@ -1631,7 +1632,7 @@ function ensurePromptQueueSubscription() {
   });
 }
 
-function steerPromptQueueTarget(target: PromptQueueTarget, keepHeld = false) {
+function steerPromptQueueTarget(target: PromptQueueTarget) {
   const targetIds = getPromptQueueTargetIds(target);
   const run = findPromptQueueRunByTarget(target);
   const active = run && run.index >= 0 ? getActivePromptQueueItem(run) : null;
@@ -1646,17 +1647,14 @@ function steerPromptQueueTarget(target: PromptQueueTarget, keepHeld = false) {
       description: translate("chatComposer.toast.followUpQueuedDescription"),
     });
   }
-  if (!keepHeld) {
-    resumePromptQueueRun(targetIds);
-    return;
-  }
   for (const steered of getPromptQueueRunsForThreadIds(targetIds)) {
     unpausePromptQueueRun(steered);
   }
   requestPromptQueuePumpIfReady();
 }
 
-function steerPromptQueueItem(itemId: string) {
+/** Sends one prompt next. Held prompts stay held. */
+function steerPromptQueueItem(itemId: string, recaptured = false) {
   const match = findPromptQueueRunByItemId(itemId);
   if (!match) return false;
   const { run, itemIndex, item } = match;
@@ -1673,6 +1671,19 @@ function steerPromptQueueItem(itemId: string) {
     });
     return false;
   }
+  const { restored } = run;
+  if (restored && !recaptured && item.target === restored.target) {
+    void restored
+      .recapture()
+      .catch(() => null)
+      .then((target) => {
+        if (target && !item.dispatched) item.target = target;
+        steerPromptQueueItem(itemId, true);
+      });
+    return true;
+  }
+  holdPausedPromptQueueItems(run);
+  item.held = false;
   // move the item so its captured settings and identity stay intact.
   run.items.splice(itemIndex, 1);
   run.items.splice(steeringInsertionIndex(run.items, run.index), 0, item);
@@ -1680,15 +1691,19 @@ function steerPromptQueueItem(itemId: string) {
   return true;
 }
 
+/** Moves a paused run's hold onto its prompts, so one of them or a new one can go out alone. */
+function holdPausedPromptQueueItems(run: PromptQueueRun) {
+  if (!run.paused) return;
+  for (const item of run.items.slice(Math.max(run.index, 0))) {
+    item.held = !item.dispatched;
+  }
+  unpausePromptQueueRun(run);
+}
+
 /** A Stop holds what was queued before it, not what is sent after: new prompts go ahead of held ones. */
 function promptQueueFollowUpIndex(run: PromptQueueRun) {
   const activeIndex = Math.max(run.index, 0);
-  if (run.paused) {
-    for (const item of run.items.slice(activeIndex)) {
-      item.held = !item.dispatched;
-    }
-    unpausePromptQueueRun(run);
-  }
+  holdPausedPromptQueueItems(run);
   const heldIndex = run.items.findIndex(
     (item, index) => index >= activeIndex && item.held,
   );
@@ -1724,7 +1739,7 @@ function startPromptQueue(
         0,
         ...newItems,
       );
-      steerPromptQueueTarget(target, true);
+      steerPromptQueueTarget(target);
       return;
     }
     existingRun.items.splice(followUpIndex, 0, ...newItems);
@@ -2129,7 +2144,10 @@ if (typeof window !== "undefined") {
     if (threadIds && threadIds.length > 0) {
       stopPromptQueueRunForThreadIds(threadIds);
       // Deleted chats this tab never opened can still have a saved queue.
-      if (!temporaryOnly) forgetPromptQueues(threadIds);
+      if (!temporaryOnly) {
+        forgetPromptQueues(threadIds);
+        dropSavedPromptQueueMarks(threadIds);
+      }
       return;
     }
     if (temporaryOnly) {
@@ -2137,6 +2155,7 @@ if (typeof window !== "undefined") {
     }
     stopAllPromptQueueRuns();
     forgetPromptQueues();
+    dropSavedPromptQueueMarks();
   });
   window.addEventListener(PROMPT_QUEUE_RUN_FAILED_EVENT, (event) => {
     const { threadId, localOnly } =
@@ -6721,10 +6740,13 @@ const Composer: FC<{
     const openRun = findPromptQueueRunByThreadIds([threadListItemRemoteId]);
     if (openRun?.restored) openRun.restored.recapture = createPromptQueueTarget;
     void claimPromptQueue(threadListItemRemoteId).then(async (prompts) => {
-      if (left || prompts.length === 0) return;
-      const target = await createPromptQueueTarget();
-      if (left || !target) return;
-      restorePromptQueue(prompts, target, createPromptQueueTarget);
+      if (left) return;
+      if (prompts.length > 0) {
+        const target = await createPromptQueueTarget();
+        if (left || !target) return;
+        restorePromptQueue(prompts, target, createPromptQueueTarget);
+      }
+      dropSavedPromptQueueMarks([threadListItemRemoteId]);
     });
     return () => {
       left = true;
@@ -8352,6 +8374,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
     findPromptQueueEntry(s, queueThreadIds),
   );
   const items = usePromptQueueUI((s) => s.items);
+  const replyRunning = useAuiState(({ thread }) => thread.isRunning);
   const visibleItems = queueEntry
     ? items.filter((item) => item.runId === queueEntry.runId)
     : [];
@@ -8363,6 +8386,8 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
       key={queueEntry.runId}
       entry={queueEntry}
       items={visibleItems}
+      // Not between two prompts, or the label would flicker.
+      sendsNow={!replyRunning && (queueEntry.held || queueEntry.editing)}
       onEdit={editPromptQueueItem}
       onEditDraft={setPromptQueueItemEditDraft}
       onRemove={removePromptQueueItem}

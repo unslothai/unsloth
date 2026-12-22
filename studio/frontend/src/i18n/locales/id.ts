@@ -927,6 +927,9 @@ export const id = {
     steer: "Arahkan",
     steerTooltip: "Interupsi respons dan kirim prompt ini berikutnya",
     steerLabel: "Arahkan dengan prompt dalam antrean {position}",
+    sendNow: "Kirim sekarang",
+    sendNowTooltip: "Kirim prompt ini sekarang. Prompt yang dijeda tetap menunggu.",
+    sendNowLabel: "Kirim prompt {position} dalam antrean sekarang",
     removeTooltip: "Hapus dari antrean",
     removeLabel: "Hapus prompt dalam antrean {position}",
     moreTooltip: "Opsi lainnya",
@@ -948,6 +951,7 @@ export const id = {
     announceEditFailed:
       "Prompt ini tidak dapat diedit lagi karena antrean berubah.",
     announceRemoved: "Prompt dihapus dari antrean.",
+    announceSentNow: "Prompt terkirim.",
     announceSteered: "Prompt ini akan mengarahkan respons berikutnya.",
     announceSteerFailed:
       "Prompt ini tidak dapat mengarahkan respons. Periksa antrean dan coba lagi.",
@@ -1267,6 +1271,7 @@ export const id = {
     },
     navigation: {
       newChat: "Chat baru",
+      chatQueuePaused: "Antrean dijeda",
       chatQueued: "Dalam antrean",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",

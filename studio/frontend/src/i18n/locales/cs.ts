@@ -928,6 +928,9 @@ export const cs = {
     steer: "Usměrnit",
     steerTooltip: "Přerušit odpověď a jako další odeslat tento prompt",
     steerLabel: "Usměrnit promptem ve frontě {position}",
+    sendNow: "Odeslat hned",
+    sendNowTooltip: "Odeslat tento prompt hned. Pozastavené prompty dál čekají.",
+    sendNowLabel: "Odeslat prompt {position} ve frontě hned",
     removeTooltip: "Odebrat z fronty",
     removeLabel: "Odebrat prompt ve frontě {position}",
     moreTooltip: "Další možnosti",
@@ -949,6 +952,7 @@ export const cs = {
     announceEditFailed:
       "Tento prompt už nelze upravit, protože se fronta změnila.",
     announceRemoved: "Prompt byl odebrán z fronty.",
+    announceSentNow: "Prompt odeslán.",
     announceSteered: "Tento prompt jako další usměrní odpověď.",
     announceSteerFailed:
       "Tímto promptem se nepodařilo usměrnit odpověď. Zkontrolujte frontu a zkuste to znovu.",
@@ -1268,6 +1272,7 @@ export const cs = {
     },
     navigation: {
       newChat: "Nový chat",
+      chatQueuePaused: "Fronta je pozastavena",
       chatQueued: "Ve frontě",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",

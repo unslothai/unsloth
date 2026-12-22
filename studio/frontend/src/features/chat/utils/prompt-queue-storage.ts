@@ -12,6 +12,7 @@ export const PROMPT_QUEUE_CLAIM_WAIT_MS = 200;
 
 type ChannelMessage =
   | { type: "claim"; threadId: string; tabId: string }
+  | { type: "ask"; threadId: string }
   | { type: "held"; threadId: string };
 
 const tabId = `${Date.now()}-${Math.random()}`;
@@ -34,6 +35,10 @@ function queueChannel(): BroadcastChannel | null {
     const claim = pendingClaims.get(message.threadId);
     if (message.type === "held") {
       claim?.refuse();
+    } else if (message.type === "ask") {
+      if (savedQueues.has(message.threadId)) {
+        channel?.postMessage({ type: "held", threadId: message.threadId });
+      }
     } else if (
       savedQueues.has(message.threadId) ||
       // Two tabs asking at once: one wins, even if it missed the other's question.
@@ -110,6 +115,29 @@ export function forgetPromptQueues(threadIds?: readonly string[]): void {
   } catch {
     // Blocked storage.
   }
+}
+
+/** Chats with a queue waiting to be restored. Asks without claiming, so a chat being opened wins. */
+export async function findSavedPromptQueues(): Promise<string[]> {
+  let threadIds: string[] = [];
+  try {
+    threadIds = Object.keys(window.localStorage)
+      .filter((key) => key.startsWith(KEY_PREFIX))
+      .map((key) => key.slice(KEY_PREFIX.length));
+  } catch {
+    // Blocked storage.
+  }
+  const others = threadIds.length > 0 ? queueChannel() : null;
+  if (!others) return threadIds;
+  const heldElsewhere = new Set<string>();
+  const onMessage = ({ data }: MessageEvent<ChannelMessage>) => {
+    if (data.type === "held") heldElsewhere.add(data.threadId);
+  };
+  others.addEventListener("message", onMessage);
+  for (const threadId of threadIds) others.postMessage({ type: "ask", threadId });
+  await new Promise((resolve) => setTimeout(resolve, PROMPT_QUEUE_CLAIM_WAIT_MS));
+  others.removeEventListener("message", onMessage);
+  return threadIds.filter((threadId) => !heldElsewhere.has(threadId));
 }
 
 /** The queue a reload or closed tab left. Empty while another tab holds it: both would send it. */

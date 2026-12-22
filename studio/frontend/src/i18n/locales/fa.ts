@@ -924,6 +924,9 @@ export const fa = {
     steer: "هدایت",
     steerTooltip: "قطع پاسخ و ارسال این پرامپت در نوبت بعد",
     steerLabel: "هدایت با پرامپت در صف {position}",
+    sendNow: "ارسال اکنون",
+    sendNowTooltip: "این پرامپت اکنون ارسال شود. پرامپت‌های متوقف‌شده منتظر می‌مانند.",
+    sendNowLabel: "ارسال پرامپت {position} در صف، همین حالا",
     removeTooltip: "برداشتن از صف",
     removeLabel: "برداشتن پرامپت در صف {position}",
     moreTooltip: "گزینه‌های بیشتر",
@@ -945,6 +948,7 @@ export const fa = {
     announceEditFailed:
       "این پرامپت دیگر قابل ویرایش نیست، زیرا صف تغییر کرده است.",
     announceRemoved: "پرامپت از صف برداشته شد.",
+    announceSentNow: "پرامپت ارسال شد.",
     announceSteered: "این پرامپت در نوبت بعد پاسخ را هدایت می‌کند.",
     announceSteerFailed:
       "این پرامپت نتوانست پاسخ را هدایت کند. صف را بررسی و دوباره تلاش کنید.",
@@ -1259,6 +1263,7 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
+      chatQueuePaused: "صف موقتاً متوقف است",
       chatQueued: "در صف",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
@@ -8087,8 +8092,8 @@ export const fa = {
       queueStopped: "صف پرامپت متوقف شد",
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
-      queuePaused: "صف متوقف شد",
-      queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را ادامه دهید.",
+      queuePaused: "صف موقتاً متوقف شد",
+      queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را از سر بگیرید.",
       messageNotQueued: "پیام به صف اضافه نشد",
       messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",
       queueStartFailed: "شروع صف پرامپت ممکن نشد",

@@ -128,6 +128,7 @@ function App() {
           items={items.map((item, index) =>
             paused && index === 0 ? { ...item, status: "paused" } : item,
           )}
+          sendsNow={paused}
           onEdit={(id, prompt) => {
             setItems((old) =>
               old.map((item) =>
