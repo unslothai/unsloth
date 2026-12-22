@@ -3254,6 +3254,44 @@ def _fit_target_device_argv(
     return out
 
 
+# Smallest --fit-target Studio sends for a DFlash sidecar beside the expert cache on one CUDA card. llama.cpp prices the
+# draft's input buffer for a 2048 batch and then raises the batch to 4096 (~100 MiB short), and CUDA takes a few hundred
+# MiB more for graphs and kernels while it decodes. Qwen4-35B-A3B UD-IQ3_XXS at 64K with the planned 512 ran out of memory
+# in 12 of 17 starts on a card held to 15,900 MiB, with one request at a time. 1024 is llama.cpp's own default.
+_DFLASH_CACHE_FIT_TARGET_ENV = "UNSLOTH_DFLASH_CACHE_FIT_TARGET_MIB"
+
+
+def _dflash_cache_fit_target_mib() -> int:
+    raw = os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip().lower()
+    if raw in ("off", "false", "no"):
+        return 0
+    try:
+        return max(0, int(raw)) if raw else int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+    except ValueError:
+        return int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+
+
+def _dflash_cache_fit_target_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    """``cmd`` with ``--fit-target`` raised to the floor for a DFlash draft beside the expert cache."""
+    out = [str(a) for a in cmd]
+    flags = frozenset({"--fit-target", "-fitt"})
+    floor = _dflash_cache_fit_target_mib()
+    try:
+        have = int(_last_flag_value(out, flags) or 0)
+    except ValueError:
+        return list(cmd)
+    if (
+        not 0 < have < floor
+        or not any(t.startswith("draft-dflash") for t in _accumulated_spec_types(out, env))
+        or not _extra_args_mtp_draft_path(out, env = env)
+        or not _moe_cache_on(out, env)
+        or not fit_is_effectively_on(out, env)
+    ):
+        return list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(floor)
+    return out
+
+
 def _finalize_reasoning_only_cumulative(
     cumulative: str,
     reasoning_text: str,
@@ -61386,6 +61424,17 @@ class LlamaCppBackend:
             user_fit = bool(
                 (_extra_args_device(user_args, {"--fit-target", "-fitt"}) or "").strip()
             )
+            n_cards = len(child_ids) if child_ids else getattr(self, "_detected_gpu_count", None)
+            if not user_fit and n_cards == 1 and self._mtp_draft_gpu_backend(binary) == "cuda":
+                raised = _dflash_cache_fit_target_argv(cmd, env)
+                if raised != list(cmd):
+                    logger.info(
+                        "--fit-target %s: DFlash beside the expert cache needs more free memory than the planned "
+                        "margin (%s=0 keeps the margin).",
+                        _last_flag_value(raised, {"-fitt", "--fit-target"}),
+                        _DFLASH_CACHE_FIT_TARGET_ENV,
+                    )
+                    cmd = raised
             if not hip_child and not oom_margins:
                 return cmd
             counted = getattr(self, "_child_gpu_count", None)
