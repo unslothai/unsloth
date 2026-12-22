@@ -226,8 +226,6 @@ class LocalGgufVariantsRequest(BaseModel):
 
 
 class LocalGgufVariantsResponse(BaseModel):
-    """On-disk listings of many models."""
-
     results: List[Optional[GgufVariantsResponse]] = Field(
         ...,
         description = "One entry per target, in order; None where it failed or was not ready in time",

@@ -164,8 +164,7 @@ function logInventorySourceFailure(
   console.warn(`Inventory source "${source}" failed to refresh:`, error);
 }
 
-/** Model rows land only once the hidden-model matchers have, as readers filter with them; both are
- *  asked for at once. */
+/** Model rows land only once the hidden-model matchers have, as readers filter with them. */
 async function runSourceFetch<K extends DeviceInventorySource>(
   source: K,
   hfToken?: string | null,

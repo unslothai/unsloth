@@ -341,7 +341,6 @@ function cachedMeta(row: Row): ModelSelectorChangeMeta {
 const EXT_PREFIX = "ext:";
 const FP8_NVFP4 = new Set(["fp8", "nvfp4"]);
 const QUANT_READ_WORKERS = 6;
-/** Rows per on-disk quant request: a big library shows its first rows before its last are read. */
 const QUANT_READ_CHUNK = 64;
 const MAKER_PREFIX = "maker:";
 const MAKER_TAB_MIN_MODELS = 3;
@@ -2183,7 +2182,6 @@ export function ComposerModelPicker({
     };
   }, [tabStrip]);
 
-  // The list and its quants load once the page is idle, so the first open has nothing to wait for.
   const [prefetch, setPrefetch] = useState(false);
   const prefetchable = source !== null && !pane && pageActive;
   useEffect(() => {
@@ -2193,7 +2191,6 @@ export function ComposerModelPicker({
     return scheduleIdleTask(() => setPrefetch(true));
   }, [prefetchable]);
   const inventory = useChatPickerInventory({ enabled: open || prefetch });
-  // Each open rescans a list gone stale or failed, behind the rows already shown.
   const { refreshInventoryIfOlderThan } = inventory;
   useEffect(() => {
     if (open) {
@@ -3032,7 +3029,6 @@ export function ComposerModelPicker({
         });
         land(found);
       }
-      // A slow or failed folder is asked for alone, once every other row shows.
       await readBounded(
         missed,
         QUANT_READ_WORKERS,

@@ -561,8 +561,7 @@ interface GgufVariantsCacheEntry {
 }
 
 const ggufVariantsCache = new Map<string, GgufVariantsCacheEntry>();
-/** The running batch that may still store its answer under a key: any later request for it, or an
- *  invalidation, takes that away, as the batch may have read the disk before a change. */
+/** The batch still allowed to store its answer per key; a later request or invalidation revokes it. */
 const ggufVariantsBatches = new Map<string, symbol>();
 
 function pruneGgufVariantsCache(now = Date.now()): void {
@@ -603,7 +602,6 @@ function ggufVariantsCacheKey(
   return `${repoId}::${fingerprintToken(hfToken)}::${mode}::${localPathCacheKey(localPath)}::${includeCacheLocations}`;
 }
 
-/** Answers later readers of `key` with `request`, until it expires or fails. */
 function shareGgufVariants(
   key: string,
   preferLocalCache: boolean,
@@ -694,9 +692,8 @@ export async function listGgufVariants(
   );
 }
 
-/** A new `listGgufVariants` (`localOnly`, `includeCacheLocations`) of many models in one request;
- *  null where a model has no answer, or a later request replaced it. Single listings share its answers once they are in: one asked
- *  for meanwhile goes out alone, as the batch may be waiting on another model's slow folder. */
+/** Local listings of many models in one request; null where unanswered or replaced by a later request.
+ *  A single listing asked for meanwhile goes out alone: the batch may be waiting on a slow folder. */
 export async function listLocalGgufVariants(
   targets: { id: string; localPath: string | null }[],
   hfToken?: string,
@@ -731,7 +728,6 @@ export async function listLocalGgufVariants(
     (answer) => answer.results,
     () => [],
   );
-  // A replaced answer is stale for the caller too: null, so it asks again and gets the newer one.
   // Checked for every key first, as a batch can name the same model twice.
   const current = keys.map((key) => ggufVariantsBatches.get(key) === token);
   return keys.map((key, i) => {

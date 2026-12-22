@@ -158,7 +158,6 @@ def test_lazy_header_answer_survives_a_restart_until_the_file_changes(
     os.utime(model, ns = (1, 1))
     glt.local_lookup_info(str(model))
     assert len(scans) == 2
-    # The file names no model path.
     assert "m.gguf" not in path.read_text()
 
 
