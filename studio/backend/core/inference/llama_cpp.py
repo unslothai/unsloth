@@ -66347,23 +66347,21 @@ class LlamaCppBackend:
                                         self._effective_context_length * _PAGE_CONTEXT_SHARE
                                     ):
                                         _price = _after_reset(_size_probe, _result_budget)
-                                        _freed = (
-                                            tool_result_budget(
+                                        if _price is not None:
+                                            _freed = tool_result_budget(
                                                 self._effective_context_length,
                                                 _iteration_max_tokens,
                                                 min(_spent, _price) + _pending_args,
                                             )
-                                            if _price is not None
-                                            else 0
-                                        )
-                                        # A result the prompt still holds as it is makes no fit drop anything.
-                                        if _spent + _pending_args + _freed > prompt_budget(
-                                            self._effective_context_length, _iteration_max_tokens
-                                        ):
-                                            _spent = min(_spent, _price)
-                                            _result_budget = max(
-                                                _result_budget, _freed // (len(_pending) + 1)
-                                            )
+                                            # A result the prompt still holds as it is makes no fit drop anything.
+                                            if _spent + _pending_args + _freed > prompt_budget(
+                                                self._effective_context_length,
+                                                _iteration_max_tokens,
+                                            ):
+                                                _spent = min(_spent, _price)
+                                                _result_budget = max(
+                                                    _result_budget, _freed // (len(_pending) + 1)
+                                                )
                                     kwargs["result_budget_tokens"] = _result_budget
                                     _last_result_budget[0] = kwargs["result_budget_tokens"]
                                     # Known before the tool runs; the repeat guard below would only reach it three calls later.
