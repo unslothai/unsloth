@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import gzip
 import hashlib
 import io
@@ -1410,8 +1411,8 @@ def serve(spec):
 
 
 def _fake_tool_run(real_run, args, pa, kw):
-    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
-    kwargs and env, and each python -IS start costs more than the rest of a probe."""
+    """subprocess.run for the fake tools, replayed per group: their output is a pure function of argv,
+    kwargs and the FAKE_* variables, and each python -IS start costs more than the rest of a probe."""
     import subprocess as sp
 
     env = kw.get("env")
@@ -1426,10 +1427,11 @@ def _fake_tool_run(real_run, args, pa, kw):
             exe = next((p for p in hits if os.path.isfile(p) and os.access(p, os.X_OK)), "")
         exe = os.path.realpath(exe) if exe else ""
         rest = {k: v for k, v in kw.items() if k != "env"}
+        fakes = sorted((k, v) for k, v in env.items() if k.startswith("FAKE_"))
         if exe.startswith(_TOOL_ROOT + os.sep) and all(
             v is None or isinstance(v, (str, bytes, int, float, bool)) for v in rest.values()
         ):
-            key = repr((exe, [str(a) for a in args], sorted(rest.items()), sorted(env.items())))
+            key = repr((exe, [str(a) for a in args], sorted(rest.items()), fakes))
     if key is None:
         return real_run(args, *pa, **kw)
     path = os.path.join(_TOOL_ROOT, "outputs", hashlib.sha256(key.encode()).hexdigest())
@@ -1485,6 +1487,37 @@ def _layout_memo(real):
         return out
 
     return layout
+
+
+def _hide_sidecars(
+    cell,
+    models_dir,
+    out,
+    profiles = None,
+):
+    """Same repo folder minus the hidden sidecars (fnmatch names): hard links in this cell's own
+    folder. The repo root, not the weights' folder, so a quant subfolder keeps its sidecars. Made
+    by run_plans, seconds before the headers are read: a new link changes the file's ctime, which the header
+    memos key on and distrust while it is fresh."""
+    hide = {**PROFILES, **(profiles or {})}[cell["profile"]]["hide"]
+    rel = load_manifest()["models"][cell["model"]]["weights"][0]
+    root = rel.split("/")[0]
+    src = os.path.join(models_dir, root)
+    dst = os.path.join(
+        os.path.dirname(out or models_dir), "hide_" + cell["id"].replace("|", "_"), root
+    )
+
+    def _hidden(name):
+        return any(fnmatch.fnmatchcase(name, pat) for pat in hide)
+
+    for here, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if not _hidden(d)]
+        target = os.path.join(dst, os.path.relpath(here, src))
+        os.makedirs(target, exist_ok = True)
+        for name in files:
+            if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
+                os.link(os.path.join(here, name), os.path.join(target, name))
+    return os.path.join(os.path.dirname(dst), rel)
 
 
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
@@ -1703,28 +1736,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
     if prof.get("hide"):
-        # Same repo folder minus the hidden sidecars (fnmatch names): hard links in this cell's own
-        # folder. The repo root, not the weights' folder, so a quant subfolder keeps its sidecars.
-        import fnmatch
-
-        rel = manifest["models"][cell["model"]]["weights"][0]
-        root = rel.split("/")[0]
-        src = os.path.join(models_dir, root)
-        dst = os.path.join(
-            os.path.dirname(out or models_dir), "hide_" + cell["id"].replace("|", "_"), root
-        )
-
-        def _hidden(name):
-            return any(fnmatch.fnmatchcase(name, pat) for pat in prof["hide"])
-
-        for here, dirs, files in os.walk(src):
-            dirs[:] = [d for d in dirs if not _hidden(d)]
-            target = os.path.join(dst, os.path.relpath(here, src))
-            os.makedirs(target, exist_ok = True)
-            for name in files:
-                if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
-                    os.link(os.path.join(here, name), os.path.join(target, name))
-        model_path = os.path.join(os.path.dirname(dst), rel)
+        model_path = _hide_sidecars(cell, models_dir, out)
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
         # Managed unslothai CUDA prebuilt with #501 (q8_0 KV decodes near f16).
@@ -2065,6 +2077,9 @@ def run_plans(
             )
             shutil.rmtree(os.path.join(run["workdir"], "cells"), ignore_errors = True)
             os.makedirs(run["workdir"], exist_ok = True)
+            for cell in cs:
+                if {**PROFILES, **(profiles or {})}[cell["profile"]].get("hide"):
+                    _hide_sidecars(cell, models_dir, _cell_out(run["workdir"], cell), profiles)
             parts[-1].append(run)
             todo.append(run)
     while todo:
