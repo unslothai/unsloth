@@ -45,7 +45,7 @@ def load(zoo_dir):
 
 
 def init_gloo():
-    """The default gloo group with the one worker thread `import unsloth` sets (this worker stubs the package)."""
+    """Loads the guard by path: this worker stubs the unsloth package rather than importing it."""
     path = os.path.join(ROOT, "unsloth", "_gloo_worker_threads.py")
     spec = importlib.util.spec_from_file_location("_lmfsdp2_gloo_worker_threads", path)
     module = importlib.util.module_from_spec(spec)
