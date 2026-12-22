@@ -38915,6 +38915,29 @@ class LlamaCppBackend:
         )
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
+    def _cache_fit_target_spawn_argv(
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        cards: Optional[Sequence],
+        user_args: Optional[Sequence[str]],
+    ) -> list[str]:
+        if (
+            len(cards or ()) != 1
+            or fit_target_margin_in(user_args or (), os.environ) is not None
+            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
+        ):
+            return cmd
+        raised = _cache_fit_target_argv(cmd, env, cmd[0], getattr(self, "_architecture", None))
+        if raised is None:
+            return cmd
+        logger.info(
+            "--fit-target raised by up to %d MiB: beside the expert cache this launch "
+            "needs more free memory than llama.cpp's fit counts.",
+            _CACHE_FIT_TARGET_EXTRA_MIB,
+        )
+        return raised
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -38978,6 +39001,14 @@ class LlamaCppBackend:
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
+        if not _device_selection_is_cpu(cmd, env):
+            cmd = self._cache_fit_target_spawn_argv(
+                cmd,
+                env,
+                detected_gpus if child_gpu_physical_ids is None else child_gpu_physical_ids,
+                user_args,
+            )
+            self._launched_argv = list(cmd)
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
@@ -54172,22 +54203,12 @@ class LlamaCppBackend:
                         )
                         if _fp4_env is not None:
                             _attempt_env = _fp4_env
-                        if (
-                            not _spawn_cpu_only
-                            and fit_target_margin_in(extra_args or (), os.environ) is None
-                            and len(_child_gpu_physical_ids or _detected_gpus or ()) == 1
-                            and self._mtp_draft_gpu_backend(binary) == "cuda"
-                            and (
-                                _raised := _cache_fit_target_argv(
-                                    _spawn_argv, _attempt_env, binary, self._architecture
-                                )
-                            )
-                        ):
-                            _spawn_argv = _raised
-                            logger.info(
-                                "--fit-target raised by up to %d MiB: beside the expert cache this launch "
-                                "needs more free memory than llama.cpp's fit counts.",
-                                _CACHE_FIT_TARGET_EXTRA_MIB,
+                        if not _spawn_cpu_only:
+                            _spawn_argv = self._cache_fit_target_spawn_argv(
+                                _spawn_argv,
+                                _attempt_env,
+                                _child_gpu_physical_ids or _detected_gpus,
+                                extra_args,
                             )
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:

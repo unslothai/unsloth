@@ -112,3 +112,15 @@ def test_launch_plans(tmp_path):
     assert new == old
     for c in SAME:
         assert plans[c.format("borrow")][2] == plans[c.format("auto")][2]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_text_only_retry_is_raised_too(tmp_path):
+    cells = [MOVED.format("borrow"), "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r32|borrow"]
+    profile = {"borrow": {"borrow_lib": True, "pin_oi_lib": True}}
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    plans = H.plan_variants(tmp_path, [(cells, {}, retry)], profile)[0]
+    for c in cells:
+        row = plans[c][0]
+        assert row["retry_via_start"]
+        assert [H.flag(row[k], "--fit-target") for k in ("argv", "retry_argv")] == ["672"] * 2
