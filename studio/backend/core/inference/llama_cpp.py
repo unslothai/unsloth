@@ -8965,6 +8965,9 @@ def _mmproj_drafter_kind(
     mla: bool,
     fast_mla: bool,
 ) -> Optional[str]:
+    """The drafter the projector may give way to:
+    a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
+    only for a small context trim."""
     if not studio_drafter:
         return None
     if effective == "dspark":
