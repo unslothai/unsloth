@@ -1556,15 +1556,20 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
 
 
 @pytest.mark.parametrize(
-    "arguments",
-    ["--apiKey -SECRET1", "--api-key=-SECRET1", "--header 'Authorization: Bearer -SECRET1'"],
+    "arguments, key",
+    [
+        ("--apiKey -SECRET1", "-SECRET1"),
+        ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
+        ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
+    ],
 )
-def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments):
+def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, key):
     from core.inference import mcp_client
 
-    error = RuntimeError("Invalid API key: -SECRET1 (some-server, --apiKey, /home/Me/docs)")
-    mcp_client._hide_address(error, f"npx -y some-server /home/Me/docs {arguments}")
-    assert str(error) == "Invalid API key: ... (some-server, --apiKey, /home/Me/docs)"
+    others = "@scope/some-server@1.2.3 org/server@1.2.3 /home/Me/docs --apiKey"
+    error = RuntimeError(f"Invalid API key: {key} ({others})")
+    mcp_client._hide_address(error, f"npx -y {others} {arguments}")
+    assert str(error) == f"Invalid API key: ... ({others})"
 
 
 @pytest.mark.parametrize("name", ["mcp.client.sse", "fastmcp.client.from_server"])

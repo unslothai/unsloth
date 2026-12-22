@@ -566,8 +566,8 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
             data.message = rewrite(data.message)
 
 
-# Words such as "mcp-server", then a command's flags, files and packages.
-_NOT_A_KEY = re.compile(r"[a-z._-]+|--.*|.*[/\\@].*")
+# A command's flags, its files and packages, and words such as "mcp-server".
+_NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._/-]+(@.*)?")
 
 
 def _hide_address(error: BaseException, url: str) -> None:
