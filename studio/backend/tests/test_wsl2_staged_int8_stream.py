@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""WSL2 caps pinned host memory, so no int8 denoiser could stream there and every 8 to 16 GB NVIDIA card loaded the
-bf16 one, twice the bytes over the same unpinned stream."""
+"""WSL2 pins streamed weights like native Linux, within its own share of the VM's RAM; what it refuses to pin streams
+through the prefetcher's window. Read as capped near 1 GiB, every 8 to 16 GB NVIDIA card loaded the bf16 image model."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ import builtins
 import contextlib
 import copy
 import functools
+import gc
 import io
+import threading
 import types
+import weakref
 from unittest import mock
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -21,6 +25,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion as dmod
 from core.inference import diffusion_memory as dm
 from core.inference import diffusion_offload_prefetch as op
+from core.inference import diffusion_pinned_arena as pinned_arena
 from core.inference.diffusion_auto_policy import estimate_dense_quant
 from core.inference.diffusion_denoiser_prequant import PIPELINE_SEED_DECLINED
 from core.inference.diffusion_device import DiffusionDeviceTarget
@@ -51,8 +56,14 @@ def _env(monkeypatch):
         op.ASYNC_PREFETCH_ENV,
     ):
         monkeypatch.delenv(name, raising = False)
+    monkeypatch.delenv(dm.WSL2_PIN_STREAMED_ENV, raising = False)
+    monkeypatch.setattr(dm, "_WSL2_PIN_REFUSED", threading.Event())
     monkeypatch.setattr(dm.sys, "platform", "linux")
     monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: False)
+
+
+def _refuse_pins():
+    assert dm.wsl2_pin_refused(RuntimeError("CUDA error: out of memory"))
 
 
 def _auto_pick(
@@ -122,19 +133,24 @@ MODELS = (
 )
 
 
+@pytest.mark.parametrize("refused", (False, True))
 @pytest.mark.parametrize("card_mib", (8_188, 12_282, 16_376))
 @pytest.mark.parametrize("model", MODELS)
-def test_auto_keeps_the_hosted_int8_denoiser_on_wsl2(monkeypatch, model, card_mib):
+def test_auto_keeps_the_hosted_int8_denoiser_on_wsl2(monkeypatch, model, card_mib, refused):
     _kernel(monkeypatch, WSL2)
+    if refused:
+        _refuse_pins()
     assert _auto_pick(model, card_mib) == "int8"
 
 
-def test_native_linux_and_the_kill_switch_keep_their_pick(monkeypatch):
+def test_native_linux_and_the_kill_switches_keep_their_pick(monkeypatch):
     model = "Qwen/Qwen-Image-2.1-Turbo"
     _kernel(monkeypatch, NATIVE)
     assert _auto_pick(model, 12_282) == "int8"
     _kernel(monkeypatch, WSL2)
     monkeypatch.setenv(SWITCH, "0")
+    assert _auto_pick(model, 12_282) == "int8"
+    monkeypatch.setenv(dm.WSL2_PIN_STREAMED_ENV, "0")
     assert _auto_pick(model, 12_282) == PIPELINE_SEED_DECLINED
 
 
@@ -185,6 +201,7 @@ def _kwargs(offload_type):
 def test_int8_denoiser_blocks_keep_the_copy_stream(monkeypatch):
     net = _int8_net()
     _kernel(monkeypatch, WSL2)
+    _refuse_pins()
     asked = _kwargs("block_level")
     assert dm._torchao_group_offload_kwargs(net, dict(asked), [0]) == asked
     # a leaf-level text encoder has no block prefetcher: unchanged
@@ -209,32 +226,75 @@ def test_only_wsl2_with_the_block_prefetcher_stages(monkeypatch, case):
     assert dm.torchao_stream_staged() is False
 
 
+class _Stream:
+    def __init__(self, *a, **k):
+        pass
+
+    wait_event = wait_stream = lambda self, other: None
+    synchronize = lambda self: None
+
+
+class _Event:
+    def __init__(self, *a, **k):
+        pass
+
+    record = lambda self, stream = None: None
+    query = lambda self: False  # the card never catches up on its own: staging must wait for it
+    synchronize = lambda self: None
+
+
+def _fake_card(monkeypatch):
+    _kernel(monkeypatch, WSL2)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "Stream", _Stream)
+    monkeypatch.setattr(torch.cuda, "Event", _Event)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: _Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
+    dm.install_group_offload_buffer_restore()  # as every offload apply does first: an unpinned weight keeps a host copy
+
+
+def _hook_blocks(net, kwargs):
+    """diffusers refuses a stream on a CPU device: give its groups what this apply asks for."""
+    hooks = pytest.importorskip("diffusers.hooks")
+    cpu = torch.device("cpu")
+
+    def apply(module, **asked):
+        hooks.apply_group_offloading(
+            module,
+            onload_device = cpu,
+            offload_device = cpu,
+            offload_type = "block_level",
+            num_blocks_per_group = 1,
+        )
+        stream = _Stream()
+        for group in dm._offload_groups(module):
+            group.stream, group.record_stream = stream, True
+            group.cpu_param_dict = {
+                t: group._to_cpu(t, asked["low_cpu_mem_usage"]) for t in op._group_tensors(group)
+            }
+
+    dm._apply_group_offloading_packed(apply, net, kwargs)
+    assert op.install_group_prefetch(net, "cuda", depth = 1) == len(net.blocks)
+    pf = op.module_prefetcher(net)
+    pf.device = cpu
+    return pf
+
+
+def _resident_output(net, x):
+    with torch.no_grad():
+        for block in copy.deepcopy(net).blocks:
+            x = block(x)
+    return x
+
+
 def test_staged_int8_blocks_render_the_resident_output(monkeypatch):
     """Real torchao int8 weights and diffusers hooks on a fake card (CPU): every block is staged through the
     prefetcher's window from an unpinned host copy, and the output is bit-identical to the unhooked module."""
-    hooks = pytest.importorskip("diffusers.hooks")
     net = _int8_net()
-    ref = copy.deepcopy(net)
-    ref.forward = lambda x, _r = ref: [x := b(x) for b in _r.blocks][-1]
     x = torch.randn(2, 64, dtype = torch.bfloat16)
-    with torch.no_grad():
-        want = ref(x)
-
-    class Stream:
-        def __init__(self, *a, **k):
-            pass
-
-        wait_event = wait_stream = lambda self, other: None
-        synchronize = lambda self: None
-
-    class Event:
-        def __init__(self, *a, **k):
-            pass
-
-        record = lambda self, stream = None: None
-        query = lambda self: False  # the card never catches up on its own: staging must wait for it
-        synchronize = lambda self: None
-
+    want = _resident_output(net, x)
     staged = []
     real_pin = torch.Tensor.pin_memory
 
@@ -244,40 +304,12 @@ def test_staged_int8_blocks_render_the_resident_output(monkeypatch):
         staged.append(self.numel() * self.element_size())
         return self.clone()
 
-    _kernel(monkeypatch, WSL2)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setattr(torch.cuda, "Stream", Stream)
-    monkeypatch.setattr(torch.cuda, "Event", Event)
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: Stream())
-    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    _fake_card(monkeypatch)
+    _refuse_pins()
     monkeypatch.setattr(torch.Tensor, "pin_memory", pin_memory)
-    monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
-    cpu = torch.device("cpu")
     kwargs = dm._torchao_group_offload_kwargs(net, _kwargs("block_level"), [0])
     assert kwargs["use_stream"] is True and kwargs["low_cpu_mem_usage"] is True
-
-    def apply(module, **asked):
-        # diffusers refuses a stream on a CPU device: give its groups what this apply asks for
-        hooks.apply_group_offloading(
-            module,
-            onload_device = cpu,
-            offload_device = cpu,
-            offload_type = "block_level",
-            num_blocks_per_group = 1,
-        )
-        stream = Stream()
-        for group in dm._offload_groups(module):
-            group.stream, group.record_stream = stream, True
-            group.cpu_param_dict = {
-                t: group._to_cpu(t, asked["low_cpu_mem_usage"]) for t in op._group_tensors(group)
-            }
-
-    dm.install_group_offload_buffer_restore()  # as every offload apply does first: an unpinned weight keeps a host copy
-    dm._apply_group_offloading_packed(apply, net, kwargs)
-    assert op.install_group_prefetch(net, "cuda", depth = 1) == 4
-    pf = op.module_prefetcher(net)
-    pf.device = cpu
+    pf = _hook_blocks(net, kwargs)
     host = {id(p): _host_pointer(p) for p in net.parameters()}
     with torch.no_grad():
         for _ in range(3):
@@ -286,6 +318,75 @@ def test_staged_int8_blocks_render_the_resident_output(monkeypatch):
     assert 0 < pf.peak_staged_bytes <= pf.window
     # every block left the card again: its weight reads the host copy it was loaded with
     assert {id(p): _host_pointer(p) for p in net.parameters()} == host
+
+
+class _Pinned(np.ndarray):
+    """A pinned allocation of the fake driver; weak references tell when the last tensor let go of it."""
+
+
+@pytest.mark.parametrize("fits", (0, 1, 2, 4))
+def test_a_refusal_at_any_block_renders_the_same_and_leaves_nothing_pinned(monkeypatch, fits):
+    """The driver pins ``fits`` of four int8 blocks, then refuses: the load and three forwards still end with the
+    resident output, staging has the headroom, and dropping the model gives back every pinned byte."""
+    net = _int8_net()
+    x = torch.randn(2, 64, dtype = torch.bfloat16)
+    want = _resident_output(net, x)
+    block = 8192  # one arena slab below: 64 x 64 int8 codes, scales and alignment
+    live, refused = {}, []
+    limit = 2 * block + fits * block
+    real_empty, real_pin = torch.empty, torch.Tensor.pin_memory
+
+    def allocate(n):
+        if sum(live.values()) + n > limit:
+            refused.append(n)
+            raise RuntimeError("CUDA error: out of memory")
+        raw = np.zeros(n, np.uint8).view(_Pinned)
+        live[id(raw)] = n
+        weakref.finalize(raw, live.pop, id(raw))
+        return torch.from_numpy(raw)
+
+    def empty(
+        *size,
+        pin_memory = False,
+        **kwargs,
+    ):
+        return allocate(int(size[0])) if pin_memory else real_empty(*size, **kwargs)
+
+    def pin_memory(self, *args, **kwargs):
+        if op._inner(self):
+            return real_pin(self, *args, **kwargs)
+        out = allocate(self.numel() * self.element_size()).view(self.dtype).view(self.shape)
+        return out.copy_(self)
+
+    _fake_card(monkeypatch)
+    monkeypatch.setattr(dm, "_WSL2_PIN_HEADROOM_BYTES", 2 * block)
+    monkeypatch.setattr(torch, "empty", empty)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin_memory)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda pageable = False: 1 << 20)
+    monkeypatch.setattr(pinned_arena, "DEFAULT_SLAB_BYTES", block)
+    monkeypatch.setattr(
+        pinned_arena.pinned_arena_for_group_offload.__wrapped__,
+        "__kwdefaults__",
+        {
+            "enabled": None,
+            "slab_bytes": block,
+            "expected_bytes": None,
+        },
+    )
+    kwargs = dm._torchao_group_offload_kwargs(net, _kwargs("block_level"), [0])
+    assert kwargs["use_stream"] is True and kwargs["low_cpu_mem_usage"] is False
+    _hook_blocks(net, kwargs)
+    assert bool(refused) is (fits < 4) and dm._pinned_memory_capped() is (fits < 4)
+    assert sum(live.values()) <= fits * block  # the headroom is free again
+    at_load = len(refused)
+    with torch.no_grad():
+        for _ in range(3):
+            assert torch.equal(net(x), want)
+    assert len(refused) == at_load  # staging never hit the limit
+    op.end_cross_forward(types.SimpleNamespace(transformer = net))
+    del net
+    gc.collect()
+    assert not live
 
 
 def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkeypatch):
@@ -319,6 +420,7 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
             }
 
     _kernel(monkeypatch, WSL2)
+    _refuse_pins()
     monkeypatch.setattr(hooks, "apply_group_offloading", apply)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
     monkeypatch.setattr(
@@ -332,3 +434,45 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
     assert {op._plain_leaves(p)[0].device.type for p in net.parameters()} == {"meta"}
     dm.release_resident_groups(pipe, 1, None, reason = "the prompt encode")
     assert {id(p): _host_pointer(p) for p in net.parameters()} == host
+
+
+@pytest.mark.parametrize(
+    "total,free,want", ((62_600, 60_000, 25_040), (15_700, 12_000, 6_280), (15_700, 6_000, 1_904))
+)
+def test_wsl2_pins_within_its_share_of_the_vm(monkeypatch, total, free, want):
+    for name, value in (
+        ("_host_ram_capacity_mib", total),
+        ("_available_system_memory_mib", free),
+        ("_cgroup_memory_limit_mib", None),
+    ):
+        monkeypatch.setattr(dm, name, lambda v = value: v)
+    _kernel(monkeypatch, NATIVE)
+    native = dm._pin_budget_mib()
+    _kernel(monkeypatch, WSL2)
+    assert dm._pinned_memory_capped() is False
+    assert dm._pin_budget_mib() == want
+    assert dm._pin_budget_mib(pageable = True) == native
+
+
+def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
+    """WSL2 answers "out of memory" long before RAM is full on some PCs: the load goes on with a pageable copy."""
+    hooks = pytest.importorskip("diffusers.hooks")
+    from core.inference.diffusion_pinned_arena import pinned_arena_for_group_offload
+
+    def refuse(self, *a, **k):
+        raise RuntimeError("CUDA error: out of memory")
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", refuse)
+    monkeypatch.setattr(torch, "empty", lambda *a, **k: refuse(None))
+    group = hooks.group_offloading.ModuleGroup
+    x = torch.arange(8.0)
+    _kernel(monkeypatch, NATIVE)
+    with pinned_arena_for_group_offload(enabled = True), pytest.raises(RuntimeError):
+        group._to_cpu(x, False)
+    with pytest.raises(RuntimeError):
+        op._pin_or_pageable(x)
+    _kernel(monkeypatch, WSL2)
+    with pinned_arena_for_group_offload(enabled = True):
+        assert torch.equal(group._to_cpu(x, False), x)
+    assert dm._pinned_memory_capped() is True
+    assert op._pin_or_pageable(x) is x

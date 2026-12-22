@@ -2546,6 +2546,8 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
         ("Linux version 6.6.87.2-microsoft-standard-WSL2 (gcc)", True),
         ("Linux version 6.17.0-1007-aws (gcc)", False),
     ):
+        # WSL2 pins like native Linux until it refuses once
+        monkeypatch.setattr(mem, "_WSL2_PIN_REFUSED", __import__("threading").Event())
         monkeypatch.setattr(
             builtins,
             "open",
@@ -2555,6 +2557,8 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
                 else real_open(path, *a, **k)
             ),
         )
+        assert mem._pinned_memory_capped() is False
+        assert mem.wsl2_pin_refused(RuntimeError("CUDA error: out of memory")) is capped
         assert mem._pinned_memory_capped() is capped
 
 

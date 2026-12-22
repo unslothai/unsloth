@@ -693,6 +693,19 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
             t.data = t.data.clone()
 
 
+def _pin_or_pageable(src: Any) -> Any:
+    """``src`` in pinned memory, or ``src`` itself where WSL2 refuses to pin more (a slower copy, never a failed one)."""
+    if src.is_pinned():
+        return src
+    try:
+        return src.pin_memory()
+    except RuntimeError as exc:
+        from .diffusion_memory import wsl2_pin_refused
+        if not wsl2_pin_refused(exc):
+            raise
+        return src
+
+
 def _group_nbytes(group: Any) -> int:
     from .diffusion_memory import _storage_nbytes
 
@@ -833,7 +846,7 @@ class GroupPrefetcher:
                     if not pinned[i]:
                         if getattr(self, "capturing", False):
                             raise RuntimeError("a streamed group's host copy is not pinned")
-                        src = src.pin_memory()
+                        src = _pin_or_pageable(src)
                     if buffers is not None:
                         _copy_into(buffers[i], src)
                         touched = i + 1
@@ -1449,7 +1462,13 @@ def _adopt_top_group(
     host = {}
     for t in tensors:
         src = t if t.device.type == "cpu" else t.cpu()
-        copy = to_cpu(src, False)
+        try:
+            copy = to_cpu(src, False)
+        except RuntimeError as exc:
+            from .diffusion_memory import wsl2_pin_refused
+            if not wsl2_pin_refused(exc, logger):
+                raise
+            return None
         if not copy.is_pinned():
             return None
         host[t] = copy
