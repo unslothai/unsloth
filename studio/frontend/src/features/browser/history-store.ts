@@ -103,7 +103,6 @@ interface BrowserHistoryState {
   downloads: DownloadItem[];
   icons: Record<string, string>;
   recordVisit: (url: string, title: string, temporary?: boolean) => void;
-  /** For a title that settles after its visit was recorded. False when there is no visit to rename. */
   retitleVisit: (url: string, title: string, temporary?: boolean) => boolean;
   importVisits: (items: { url: string; title: string; visitedAt: number }[]) => { added: number; leftOut: number };
   recordIcon: (host: string, icon: string, temporary?: boolean) => void;
@@ -155,7 +154,6 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       retitleVisit: (url, fullTitle, temporary = false) => {
         const title = fullTitle.slice(0, MAX_TITLE_CHARS);
         const { history } = get();
-        // The page may have moved to a part of itself since.
         const page = url.split("#")[0];
         const at = history.findIndex((visit) => visit.url.split("#")[0] === page);
         if (at >= 0 && title && history[at].title !== title && savesHistory(temporary)) {

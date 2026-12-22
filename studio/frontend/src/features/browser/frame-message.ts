@@ -18,7 +18,7 @@ export type FrameMessage =
   | { type: "download"; name: string; url: string; askFirst?: true }
   | { type: "loaded"; title: string; favicon: string | null }
   | { type: "title"; title: string }
-  /** `pushed`: the reader moved to it, so it is a visit; otherwise the page only rewrote its address. */
+  /** `pushed`: a move by the reader, not the page rewriting its address. */
   | { type: "url"; url: string; pushed?: true }
   | { type: "reload" | "back" | "forward" }
   | { type: "scroll"; x: number; y: number }

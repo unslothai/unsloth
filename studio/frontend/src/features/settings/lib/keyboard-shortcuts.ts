@@ -185,7 +185,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("findInPage", "Mod+KeyF"),
   // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
-  // A web browser keeps this one for its own tabs; the desktop app and the tab menu reopen the panel's.
+  // Desktop only: web browsers keep it for their own tabs.
   def("reopenBrowserTab", "Mod+Shift+KeyT"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),

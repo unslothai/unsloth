@@ -38,7 +38,7 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
   if (!text) return null;
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
-  // Devices on the local network rarely have a certificate, so their addresses open as http.
+  // LAN devices rarely have a certificate.
   if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
   if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);

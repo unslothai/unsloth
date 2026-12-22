@@ -26,7 +26,6 @@ export type BrowserDownload = {
   temporary?: boolean;
   /** Saved from the browser agent's tab: its Downloads permission (agent/permissions.ts). */
   agentRule?: DownloadsRule | null;
-  /** The reader picked Save for this page, so its site isn't asked about. */
   chosen?: boolean;
 };
 
@@ -206,7 +205,6 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
-/** `html` is the page's current markup, its scripts taken out (snapshot in routes/browser.py). */
 export async function savePage(html: string, url: string, title: string, temporary?: boolean): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
   const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, url);

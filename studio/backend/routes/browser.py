@@ -65,7 +65,7 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 # HTML goes into srcdoc and the page cache; more would stall the renderer.
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
-# How _fetch_url_raw (core/inference/tools.py) reports a body over its limit.
+# _fetch_url_raw's error text.
 _SIZE_LIMIT_RE = re.compile(r"exceeds the (\d+) byte limit")
 _MAX_REFRESH_DELAY_S = 10
 _HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")
@@ -849,7 +849,7 @@ _FRAME_HTML = r"""<!doctype html>
           const title = document.title || "";
           if (title === lastTitle) return;
           lastTitle = title;
-          // The address first, so the title isn't taken for the page before it.
+          // Address first, or the title goes to the page before.
           sendUrl();
           post({ type: "title", title });
         });
