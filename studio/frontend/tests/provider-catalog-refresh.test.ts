@@ -127,7 +127,7 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
   const connection = { id: "local", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8080/v1" };
   const model = "qwen4-35b-a3b-uncensored-iq4_xs-3060";
   const caps = (id: string, baseUrl = connection.baseUrl) =>
-    getExternalReasoningCapabilities("llama_cpp", id, { baseUrl });
+    getExternalReasoningCapabilities("llama_cpp", id, { id: connection.id, baseUrl });
   const named = caps("Qwen3-0.6B-Q4_K_M.gguf");
   let served: object[] = [
     { id: model, reasoning: { supported_efforts: ["low", "high", "xhigh"], default_effort: "high" } },
@@ -230,7 +230,7 @@ test("a llama.cpp model still loading when Studio opened gets its thinking contr
   const connection = { id: "late", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8081/v1" };
   const model = "my-finetune";
   const caps = () =>
-    getExternalReasoningCapabilities("llama_cpp", model, { baseUrl: connection.baseUrl });
+    getExternalReasoningCapabilities("llama_cpp", model, connection);
   const before = store.getState();
   const realFetch = globalThis.fetch;
   let asked = 0;
@@ -275,7 +275,7 @@ test("a renamed llama.cpp model keeps its server's level in new chats until the 
   catalog.setProviderModelCatalog(key, [
     { id: "strata", reasoning: { supported_efforts: ["low", "medium", "xhigh"], default_effort: "xhigh" } },
   ]);
-  const caps = getExternalReasoningCapabilities("llama_cpp", "strata", { baseUrl: connection.baseUrl });
+  const caps = getExternalReasoningCapabilities("llama_cpp", "strata", connection);
   const reopened = (chosen: boolean) =>
     resolveExternalReasoningEffort({
       caps,
@@ -297,5 +297,35 @@ test("a renamed llama.cpp model keeps its server's level in new chats until the 
   } finally {
     store.setState(before, true);
     catalog.clearProviderModelCatalog(key);
+  }
+});
+
+test("llama.cpp connections sharing a gateway and model keep separate effort levels", async () => {
+  const { refreshServedModelCatalog } = await vite.ssrLoadModule(
+    "/src/features/chat/served-model-catalog.ts",
+  );
+  const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
+    "/src/features/chat/provider-capabilities.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const first = { id: "first", providerType: "llama_cpp", baseUrl: "http://localhost:8080/v1" };
+  const second = { ...first, id: "second" };
+  const levels = (connection: typeof first) =>
+    getExternalReasoningCapabilities("llama_cpp", "my-tune", connection).reasoningEffortLevels;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const effort = JSON.parse(String(init?.body)).provider_id === first.id ? "high" : "low";
+    return Response.json([{ id: "my-tune", reasoning: { supported_efforts: [effort] } }]);
+  }) as typeof fetch;
+  try {
+    await refreshServedModelCatalog(first);
+    await refreshServedModelCatalog(second);
+    assert.deepEqual([...levels(first)], ["none", "high"]);
+    assert.deepEqual([...levels(second)], ["none", "low"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const connection of [first, second]) {
+      catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
+    }
   }
 });

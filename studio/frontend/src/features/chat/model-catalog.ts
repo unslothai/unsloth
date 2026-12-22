@@ -240,7 +240,9 @@ type CatalogConnection = { id?: ExternalProviderConfig["id"]; baseUrl?: string |
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
   const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
-  if (providerType === "llama_cpp" && baseUrl) return JSON.stringify([providerType, baseUrl]);
+  if (providerType === "llama_cpp" && connection?.id) {
+    return JSON.stringify([providerType, connection.id, baseUrl]);
+  }
   if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
     return providerType;
   }

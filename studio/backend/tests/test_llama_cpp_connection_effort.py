@@ -259,3 +259,37 @@ def test_only_models_already_loaded_are_asked_for_their_template():
     assert [entry["id"] for entry in found] == ["up"]
     assert _capabilities([rows[1]], {"down": QWEN4_TEMPLATE}) == ([], [])
     assert _capabilities([{"id": "a"}, {"id": "b"}], {"a": QWEN4_TEMPLATE}) == ([], [])
+
+
+def test_discovery_does_not_reload_an_evicted_model_or_cache_a_miss_for_chat():
+    queries = []
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            url = urlsplit(self.path)
+            if url.path == "/props":
+                query = parse_qs(url.query)
+                queries.append(query)
+                # The router evicted this model between /models and /props.
+                if query.get("autoload") == ["false"]:
+                    self.send_error(404)
+                    return
+                payload = {"chat_template": QWEN4_TEMPLATE}
+            else:
+                payload = {"data": [{"id": "a", "status": {"value": "loaded"}}]}
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ep_mod._served_templates.clear()
+    with _Server(handler = Handler) as server:
+
+        async def go() -> None:
+            client = ExternalProviderClient("llama_cpp", server.base_url, "")
+            assert await client.served_model_capabilities() == []
+            assert await client.served_chat_template("a") == QWEN4_TEMPLATE
+
+        _run(go)
+    assert queries == [{"model": ["a"], "autoload": ["false"]}, {"model": ["a"]}]

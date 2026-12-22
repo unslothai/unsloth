@@ -5927,6 +5927,7 @@ export function ComposerModelPicker({
               setConnectedSettings(null);
             }
           }}
+          providerId={parsed?.providerId}
           modelId={parsed?.modelId ?? row.label}
           displayName={row.label}
           providerName={row.providerName ?? provider?.name ?? ""}

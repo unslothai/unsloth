@@ -155,6 +155,7 @@ export function useComposerReasoning(
           provider?.providerType,
           externalSelection.modelId,
           {
+            id: provider?.id,
             isReasoningProvider: provider?.isReasoningModel === true,
             baseUrl: provider?.baseUrl ?? null,
             apiType: provider?.apiType,

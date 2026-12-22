@@ -1251,6 +1251,7 @@ function resolveMistralReasoningCapabilities(modelId: string): ExternalReasoning
 }
 
 export interface ExternalReasoningResolveOptions {
+  id?: string;
   isReasoningProvider?: boolean;
   baseUrl?: string | null;
   apiType?: "chat_completions" | "responses";

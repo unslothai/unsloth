@@ -8674,7 +8674,9 @@ class ExternalProviderClient:
             return None
         return entry if entry and entry[0] > time.monotonic() else None
 
-    async def served_chat_template(self, model: str) -> Optional[str]:
+    async def served_chat_template(
+        self, model: str, *, autoload: bool = True
+    ) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
         if endpoint is None:
             return None
@@ -8683,11 +8685,14 @@ class ExternalProviderClient:
         cached = _served_templates.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        params = {"model": model}
+        if self.provider_type == "llama_cpp" and not autoload:
+            params["autoload"] = "false"
         template = None
         try:
             response = await _client().get(
                 self.base_url.removesuffix("/v1") + endpoint,
-                params = {"model": model},
+                params = params,
                 headers = self._auth_headers(),
                 timeout = _SERVED_WINDOW_TIMEOUT_S,
             )
@@ -8706,13 +8711,15 @@ class ExternalProviderClient:
             )
         for stale in [k for k, (expiry, _) in _served_templates.items() if expiry <= now]:
             del _served_templates[stale]
-        _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
+        # A model evicted during discovery may still load on the next chat request.
+        if template is not None or autoload:
+            _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
 
     async def served_model_capabilities(self) -> list[dict[str, Any]]:
         capabilities = []
         for model in _resident_model_ids(await self.list_models()):
-            template = await self.served_chat_template(model)
+            template = await self.served_chat_template(model, autoload = False)
             if template:
                 capabilities.append({"id": model, "reasoning": _served_reasoning(template, model)})
         return capabilities
