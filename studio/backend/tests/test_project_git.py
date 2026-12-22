@@ -45,13 +45,21 @@ class Checkout:
     def read(self, path):
         return (self.root / path).read_text()
 
-    def save(self, message, files = None):
+    def save(
+        self,
+        message,
+        files = None,
+    ):
         """A commit made in a terminal."""
         self.write(files or {})
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", message)
 
-    def publish(self, message, files = None):
+    def publish(
+        self,
+        message,
+        files = None,
+    ):
         self.save(message, files)
         self.git("push", "-q")
 
@@ -71,7 +79,11 @@ class Checkout:
         with writing(str(self.root)) as opened:
             return getattr(project_git, action)(opened, *args, **kwargs)
 
-    def commit(self, paths = None, message = "x"):
+    def commit(
+        self,
+        paths = None,
+        message = "x",
+    ):
         return self.do("commit", message, paths, self.head)
 
     def push(self, branch = "main"):

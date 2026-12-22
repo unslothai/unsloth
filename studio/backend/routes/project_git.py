@@ -232,7 +232,6 @@ def draft(project_id: str, body: DraftRequest):
 def open_worktree(project_id: str, body: WorktreeRequest):
     from routes.chat_history import _checked_project_folder, _project_out
     from storage import studio_db
-
     with _writing(project_id) as repo:
         source = studio_db.get_chat_project(project_id)
         made = project_git.add_worktree(repo, body.branch)
@@ -274,7 +273,6 @@ def open_worktree(project_id: str, body: WorktreeRequest):
 def remove_worktree(project_id: str):
     from routes.chat_history import _project_out
     from storage import studio_db
-
     with _writing(project_id) as repo:
         if not studio_db.available_project_working_folder(studio_db.get_chat_project(project_id)):
             raise project_git.GitRefused("unsupported")
