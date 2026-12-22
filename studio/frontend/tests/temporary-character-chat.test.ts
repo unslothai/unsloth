@@ -59,6 +59,12 @@ test("the edit that saves a scene rebuilds it on an empty chat, and again change
   assert.deepEqual(applyScenePatch(once, scenePatchOf(kept)), kept);
 });
 
+test("a retried save drops members and settings an earlier attempt stored", () => {
+  const stored = scene(["ann", "bo"], { settings: { scenario: "A train.", view: "stage" } });
+  const edited = scene(["bo", "cy"], { settings: { view: "novel" } });
+  assert.deepEqual(applyScenePatch(stored, scenePatchOf(edited, stored)), edited);
+});
+
 type Store = {
   getState: () => {
     scenes: Record<string, ChatScene | null>;

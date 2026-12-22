@@ -53,12 +53,17 @@ export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene 
   };
 }
 
-/** The edit that gives a newly saved chat this scene; adding members already there changes nothing. */
-export function scenePatchOf(scene: ChatScene): ScenePatch {
+/** The edit that makes the stored scene match this one; `stored` is what a save that failed later left behind. */
+export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null): ScenePatch {
+  const ids = scene.cast.map((m) => m.characterId);
   return {
-    add: scene.cast.map((m) => m.characterId),
+    add: ids,
+    remove: stored?.cast.map((m) => m.characterId).filter((id) => !ids.includes(id)),
     mute: Object.fromEntries(scene.cast.map((m) => [m.characterId, m.muted])),
     personaId: scene.personaId,
-    settings: scene.settings,
+    settings: {
+      ...Object.fromEntries(Object.keys(stored?.settings ?? {}).map((key) => [key, null])),
+      ...scene.settings,
+    },
   };
 }

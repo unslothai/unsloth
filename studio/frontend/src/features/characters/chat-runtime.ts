@@ -3,7 +3,7 @@
 
 import type { ThreadMessage } from "@assistant-ui/react";
 import { getLocale, translate } from "@/i18n";
-import { getCharacter, updateChatScene } from "./api";
+import { getCharacter, getChatScene, updateChatScene } from "./api";
 import { castNames, castTitle } from "./chat-title";
 import { isCharacterChat } from "./chat-gate";
 import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
@@ -139,7 +139,7 @@ export function temporaryCharacterChatRecord(threadId: string) {
   return {
     title: castTitle(castNames(scene, characters) ?? []),
     settings,
-    saveScene: () => updateChatScene(threadId, scenePatchOf(scene)),
+    saveScene: async () => updateChatScene(threadId, scenePatchOf(scene, await getChatScene(threadId))),
     saved: (stored: ChatScene | null) => {
       if (stored) useCharactersStore.getState().setScene(stored);
       void useCharactersStore.getState().refresh().catch(() => undefined);
