@@ -492,8 +492,6 @@ def _grouped_mm_for(weights):
 
 
 class _ExpertStack(tuple):
-    """(gate, up, down, grouped_mm) plus the `_snapshot_experts` its buffers were built from."""
-
     snapshot = None
 
     def __reduce__(self):
@@ -516,14 +514,12 @@ def _snapshot_experts(experts):
 
 
 def _grouped_experts_live(block, stacked):
-    """False once any expert is replaced, LoRA-wrapped, moved or reloaded. Runs on every forward, so it
-    compares object identities; the pointers catch `weight.data = ...`, the types an in-place `__class__`
-    swap (float8_training's int8 linears)."""
+    """False once an expert changes: per-forward identity checks, data_ptr for weight.data, type for __class__."""
     if stacked.snapshot is None:
         return False
     modules, experts, children, linears, parameters, weights, pointers = stacked.snapshot
     try:
-        # Module == is identity; Tensor == is elementwise, so the weights are compared with `is`.
+        # Module == is identity; Tensor == is elementwise, hence `is` for weights.
         return (
             block.experts._modules is modules
             and [*modules.values()] == experts

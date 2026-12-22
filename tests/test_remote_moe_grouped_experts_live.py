@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The stacked expert buffers of the remote MoE eval shim are rebuilt when any expert changes, not only the first."""
-
 from __future__ import annotations
 
 import copy
@@ -40,7 +38,6 @@ def test_grouped_experts_invalidates_when_non_first_expert_rebound(monkeypatch):
     first_stacked = rms._grouped_experts(block)
     assert first_stacked is not None
 
-    # Replace only experts[1].down_proj.weight while keeping experts[0] untouched.
     new_weight = nn.Parameter(block.experts[1].down_proj.weight.detach() * 5.0)
     block.experts[1].down_proj.weight = new_weight
 
@@ -58,7 +55,6 @@ def test_grouped_experts_invalidates_when_non_first_expert_wrapped(monkeypatch):
     first_stacked = rms._grouped_experts(block)
     assert first_stacked is not None
 
-    # Simulate LoRA-wrapping experts[2].gate_proj so it is no longer plain nn.Linear.
     block.experts[2].gate_proj = nn.Sequential(block.experts[2].gate_proj)
 
     assert rms._grouped_experts(block) is None
@@ -71,7 +67,6 @@ def test_grouped_experts_invalidates_when_non_first_expert_data_rebound(monkeypa
     first_stacked = rms._grouped_experts(block)
     assert rms._grouped_experts(block) is first_stacked
 
-    # The Parameter object stays the same, only its storage changes.
     weight = block.experts[1].up_proj.weight
     new_data = weight.detach() * 5.0
     weight.data = new_data
