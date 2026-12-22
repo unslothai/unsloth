@@ -1951,8 +1951,9 @@ def test_gguf_variants_route_keeps_every_hub_field(monkeypatch):
         repo_id = "org/repo",
         variants = [
             GgufVariantDetail(
-                filename = f"klein-{size}-Q4_K_M.gguf",
-                quant = f"klein-{size}-Q4_K_M",
+                # In folders, as root files with one quant label are listed as a single row.
+                filename = f"{size}/klein-{size}-Q4_K_M.gguf",
+                quant = f"{size}/klein-{size}-Q4_K_M",
                 display_label = f"Q4_K_M · {size}",
                 size_bytes = 10,
                 download_size_bytes = 20,
