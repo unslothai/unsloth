@@ -219,10 +219,11 @@ function withoutScripts(html: string): string {
   return `<!doctype html>${page.documentElement.outerHTML}`;
 }
 
-export async function savePage(source: string, url: string, title: string, temporary?: boolean): Promise<void> {
+/** `base`: what the page's relative links resolve against; a site can name another than its address. */
+export async function savePage(source: string, url: string, title: string, temporary?: boolean, base = url): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
   const html = withoutScripts(source);
-  const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, url);
+  const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, base);
   await saveBrowserDownload({ blob: new Blob([page], { type: "text/html" }), name, contentType: "text/html", url, temporary, chosen: true });
 }
 

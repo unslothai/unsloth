@@ -1458,9 +1458,11 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
     if (pageSave) return saveBrowserDownload(pageSave);
     const entry = tab && currentEntry(tab);
     if (!tab || !webUrl || entry?.kind !== "web") return;
-    const page = cachedPage(entry);
-    const html = (await requestFrameSnapshot(tab.id)) ?? (page?.kind === "html" ? page.html : null);
-    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary);
+    const cached = cachedPage(entry);
+    const fetched = cached?.kind === "html" ? cached : null;
+    const shown = await requestFrameSnapshot(tab.id);
+    const html = shown ?? fetched?.html;
+    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary, shown ? undefined : fetched?.base);
     else toast.error(t("linkMenu.saveFailed"));
   };
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
