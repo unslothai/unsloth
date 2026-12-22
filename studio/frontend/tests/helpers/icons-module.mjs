@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Importing the icon package loads 6,000 files and scans its 7 MB CJS build; requiring it avoids both.
+// The icon package's ESM entry loads 6,000 files; its CommonJS build is one file, but `import` scans all
+// 7 MB of it for export names. So a small generated module names them and requires that build.
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
