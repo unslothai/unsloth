@@ -795,6 +795,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             for scheme in (None, "pipeline_seed_declined", "fp8"):
                 planned.return_value = scheme
                 self.assertIsNone(self._need(), scheme)
+            self._need(local_files_only = True)
+            self.assertTrue(planned.call_args.kwargs["local_files_only"])
             asked = planned.call_count
             self.assertIsNotNone(self._need(transformer_quant = "int8"))
             self.assertEqual(planned.call_count, asked)
@@ -994,6 +996,41 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 for priced in (need, leftover):
                     self.assertIsNotNone(priced)
                     self.assertGreaterEqual(priced.weights_mib, bf16 + dense_te + vae)
+
+    def test_a_pinned_cached_encoder_is_priced_instead_of_the_automatic_one(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        fam.te_quant_auto = "int8"
+        names = {
+            "int8": "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+            "fp8": "flux-3-image-klein-text_encoder-FP8.safetensors",
+        }
+        _sparse(self.root / names["fp8"], 5000)
+
+        def sources(fam, base, *, te_quant_mode, target):
+            return {
+                "text_encoder": SimpleNamespace(
+                    filename = names[str(te_quant_mode)], fallback_filenames = ()
+                )
+            }
+
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_memory.snapshot_device_memory",
+                return_value = SimpleNamespace(memory_kind = "unified_memory"),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                side_effect = sources,
+            ),
+        ):
+            self.assertEqual(self._need().weights_mib, 6000 + 100 + 4000)
+            pinned = self._need(require_cached_text_encoder = "fp8")
+        self.assertEqual(pinned.weights_mib, 6000 + 100 + 5000)
 
     def test_a_root_only_transformer_with_root_only_encoder_stays_unpriced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)

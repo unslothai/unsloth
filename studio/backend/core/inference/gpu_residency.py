@@ -288,6 +288,13 @@ def _pipeline_complete(
     )
 
 
+def _te_quant_request(request: Any) -> Optional[str]:
+    """The encoder precision the loader resolves: a pinned cached encoder replaces the requested one."""
+    return getattr(request, "require_cached_text_encoder", None) or getattr(
+        request, "text_encoder_quant", None
+    )
+
+
 def _planned_root_text_encoder_files(
     fam: Any,
     request: Any,
@@ -311,7 +318,7 @@ def _planned_root_text_encoder_files(
 
     try:
         planned, _auto = resolve_te_quant_request(
-            getattr(request, "text_encoder_quant", None),
+            _te_quant_request(request),
             getattr(fam, "te_quant_auto", None),
         )
         if planned not in TE_PREQUANT_SCHEMES:
@@ -422,7 +429,7 @@ def _auto_te_may_keep_bf16(
     from core.inference.diffusion_precision import te_bf16_auto_wanted
 
     if not te_bf16_auto_wanted(
-        getattr(request, "text_encoder_quant", None),
+        _te_quant_request(request),
         getattr(fam, "name", None),
         getattr(fam, "te_quant_auto", None),
         "pipeline",
@@ -509,7 +516,7 @@ def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool
     from core.inference.diffusion_precision import resolve_te_quant_request
 
     te_quant, _auto = resolve_te_quant_request(
-        getattr(request, "text_encoder_quant", None), getattr(fam, "te_quant_auto", None)
+        _te_quant_request(request), getattr(fam, "te_quant_auto", None)
     )
     scheme = get_diffusion_backend()._pipeline_planned_denoiser_scheme(
         fam,
@@ -523,6 +530,7 @@ def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool
         repo_id = request.model_path,
         fast_accum = getattr(request, "transformer_quant_fast_accum", None),
         text_encoder_quant = te_quant,
+        local_files_only = bool(getattr(request, "local_files_only", False)),
     )
     return scheme == "int8"
 
@@ -642,7 +650,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                     from core.inference.diffusion_precision import resolve_te_quant_request
 
                     _planned, _auto = resolve_te_quant_request(
-                        getattr(request, "text_encoder_quant", None),
+                        _te_quant_request(request),
                         getattr(fam, "te_quant_auto", None),
                     )
                     dense_cached = _auto and any(
