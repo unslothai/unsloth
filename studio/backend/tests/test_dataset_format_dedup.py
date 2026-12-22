@@ -69,7 +69,15 @@ def test_image_url_detection_uses_path_before_query_and_fragment():
         ("/download?file=chart.png", True),
         ("https://example.org/download?image=photo.webp#zoom", True),
         ("https://example.org/chart.jpg?size=2", True),
+        ("https://www.bing.com/th?id=OHR.Cat_1920x1080.jpg", True),
+        ("https://example.org/_next/image?url=%2Fchart.png&w=640", True),
         ("local.png", True),
+        ("photo#1.png", True),
+        ("/data/set#3/why?.png", True),
+        ("How do I convert .webp to .png?", False),
+        ("Is chart.png #1?", False),
+        ("s3://bucket/cat.png?versionId=3HL4", False),
+        ("http://[your-host]/docs has the setup steps", False),
     ]:
         result = format_detection.detect_multimodal_dataset([{"asset": value}])
         assert result["is_image"] is expected, f"failed for {value!r}"

@@ -819,22 +819,28 @@ def _is_image_value(value) -> bool:
         "key",
         "object",
         "blob",
+        "url",
+        "id",
     )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
-        if lower.startswith(("http://", "https://")) or "?" in lower or "#" in lower:
-            from urllib.parse import parse_qs, urlsplit
+        # Local names and prose use "?" and "#" literally: "photo#1.png", "How do I make a .png?".
+        if not lower.startswith(("http://", "https://")) and not re.match(
+            r"/[^\s?#]*\?[^\s=]+=", lower
+        ):
+            return lower.endswith(_IMAGE_EXTS)
+        # Not urlsplit: it raises on text such as "http://[your-host]/docs".
+        path, _, query = lower.partition("#")[0].partition("?")
+        if path.endswith(_IMAGE_EXTS):
+            return True
+        from urllib.parse import parse_qs
 
-            parsed = urlsplit(lower)
-            if parsed.path.endswith(_IMAGE_EXTS):
-                return True
-            query_params = parse_qs(parsed.query)
-            return any(
-                val.partition("#")[0].partition("?")[0].endswith(_IMAGE_EXTS)
-                for key in _IMAGE_QUERY_KEYS
-                for val in query_params.get(key, ())
-            )
-        return lower.endswith(_IMAGE_EXTS)
+        query_params = parse_qs(query)
+        return any(
+            val.partition("#")[0].partition("?")[0].endswith(_IMAGE_EXTS)
+            for key in _IMAGE_QUERY_KEYS
+            for val in query_params.get(key, ())
+        )
 
     return False
 
