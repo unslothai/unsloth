@@ -351,8 +351,7 @@ PROFILES = {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
     },
     # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
-    # Builds with a lower default picture cap: Muse Glimmer pictures get the publisher's size where the
-    # plan already reserves the encoder buffer. "px_lib_off" is the kill switch.
+    # Picture-cap cells: image_cap_lib fakes a build with the lower default picture cap.
     "px_lib": {"image_cap_lib": True},
     "px_lib_off": {"image_cap_lib": True, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
     "px_lib_user": {"image_cap_lib": True, "extra_args": ("--image-max-tokens", "1500")},

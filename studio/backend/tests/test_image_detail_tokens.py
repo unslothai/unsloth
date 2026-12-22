@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer pictures: --image-max-tokens is raised only inside the encoder reserve a plan already holds."""
-
 from __future__ import annotations
 
 import os
@@ -93,7 +91,6 @@ def test_the_cap_is_found_in_the_linked_picture_library(tmp_path):
 
 
 def test_plans_differ_only_in_the_picture_limit():
-    """Golden cells: the raise changes no other launch value, and never touches a --fit or text-only load."""
     with open(GOLDEN, encoding = "utf-8") as f:
         rows = dict(line.rstrip("\n").split("  ", 1) for line in f if "|px_lib" in line)
     raised = {k: v for k, v in rows.items() if k.endswith("|px_lib")}
@@ -119,7 +116,6 @@ def test_a_shared_memory_plan_gets_the_middle_step():
 
 
 def _vision_spawns(tmp_path, monkeypatch, **kw):
-    """Every argv of a planned one-card Muse Glimmer vision load."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
     backend, gguf = h.cuda_backend(tmp_path)
     projector = tmp_path / "mmproj-BF16.gguf"

@@ -9045,18 +9045,13 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
-# Pictures: r14 builds cap a Muse Glimmer picture at 1,024 tokens (about 0.8 megapixels) to keep the encoder
-# buffer small, and small print is lost. The publisher's processor allows 4,096. =0 keeps the build's cap.
 _IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
 _IMAGE_DETAIL_PROJECTORS = frozenset({"muse-glimmer", "muse-glimmer-1.5"})
-# (tokens per picture, encoder buffer in MiB beside the projector file), from llama-server's own
-# worst-case estimate; it does not depend on the projector's quant.
+# (tokens, encoder MiB): llama-server's worst-case estimate, same for any quant; 4,096 is the publisher's max.
 _IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
 # Shared-memory GPUs stop here. Largest page on a Radeon 8060S: 11.6 s at 2,048 tokens, 29 s at 4,096.
 _IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
-# A picture may take at most this share of one chat's context.
 _IMAGE_DETAIL_CTX_SHARE = 4
-# Builds with a lower default cap warn about it; older ones already allow the publisher's size.
 _IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
 _MTMD_LIB_NAMES = (
     "libmtmd.so.0",
@@ -9070,7 +9065,6 @@ _MTMD_LIB_NAMES = (
 
 
 def _build_caps_image_tokens(binary: Optional[str]) -> bool:
-    """Whether the server's picture library (libmtmd, or the server itself when static) has the cap."""
     if _fitter_has_marker(binary, _IMAGE_CAP_MARKERS):
         return True
     front, _core = _llama_link_set(binary)
@@ -9100,15 +9094,13 @@ def _image_detail_tokens(
     extra_args: Optional[Iterable[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> Optional[int]:
-    """--image-max-tokens for a planned GPU projector, or None for the build's default: the largest
-    step whose encoder buffer fits the reserve the plan already holds, so the plan never changes."""
+    """Largest step whose encoder buffer fits the plan's reserve (else None), so the plan never changes."""
     source = os.environ if env is None else env
     raw = str(source.get(_IMAGE_DETAIL_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no", "none"):
         return None
     if (projector_type or "").strip().lower() not in _IMAGE_DETAIL_PROJECTORS:
         return None
-    # The user's own limit, either end, wins.
     if extra_args_image_max_tokens(extra_args, env) or extra_args_image_min_tokens(extra_args, env):
         return None
     reserve_mib = max(0, int(mmproj_bytes)) * reserve_share / (1024 * 1024)
@@ -51307,13 +51299,12 @@ class LlamaCppBackend:
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
 
-                # Off every retry: it may run the projector on the CPU, without flash attention or under --fit.
+                # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
                 _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
-                    # Only a fully planned GPU load: --fit would take a larger encoder buffer from the
-                    # model's layers, and without flash attention the buffer grows by gigabytes.
+                    # Only a planned GPU load: --fit or no flash attention would grow the encoder buffer.
                     _image_tokens = (
                         _image_detail_tokens(
                             self._mmproj_projector_type,
