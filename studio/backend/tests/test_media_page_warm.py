@@ -24,6 +24,8 @@ def warm(monkeypatch):
     monkeypatch.setattr(torch_warmup, "_diffusers_prewarmed", False)
     monkeypatch.setattr(torch_warmup, "_media_import_claimed", False)
     monkeypatch.setattr(torch_warmup, "_media_page_warm_thread", None)
+    monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: True)
     monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: True)
     monkeypatch.setattr(torch_warmup, "join_background_warm", lambda timeout = None: True)
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 32768)
@@ -95,7 +97,9 @@ def test_switches_leave_the_import_to_the_load(warm, monkeypatch, name, value):
     assert warm == []
 
 
-@pytest.mark.parametrize("state", ["_diffusers_prewarmed", "_media_import_claimed"])
+@pytest.mark.parametrize(
+    "state", ["_diffusers_prewarmed", "_media_import_claimed", "_media_load_started"]
+)
 def test_nothing_starts_once_the_stack_is_imported_or_a_load_owns_it(warm, monkeypatch, state):
     monkeypatch.setattr(torch_warmup, state, True)
     assert torch_warmup.warm_media_imports_on_page_open() is False
@@ -108,6 +112,13 @@ def test_low_memory_and_no_local_model_skip(warm, monkeypatch):
     _join()
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: None)
     monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: False)
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    _join()
+    assert warm == []
+
+
+def test_an_install_without_torch_or_diffusers_imports_nothing(warm, monkeypatch):
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: False)
     assert torch_warmup.warm_media_imports_on_page_open() is True
     _join()
     assert warm == []
@@ -131,3 +142,67 @@ def test_a_failing_import_is_left_to_the_load(warm, monkeypatch):
     assert torch_warmup.warm_media_imports_on_page_open() is True
     _join()
     assert warm == []
+
+
+def test_a_load_waits_for_the_import_in_flight_and_stops_later_ones(warm, monkeypatch):
+    importing, release = threading.Event(), threading.Event()
+
+    def prewarm(*, warm_quantization = True):
+        importing.set()
+        release.wait(30)
+        warm.append("imported")
+
+    monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    assert importing.wait(30)
+
+    def load():
+        torch_warmup.hand_media_imports_to_load("image load")
+        warm.append("load")
+
+    thread = threading.Thread(target = load)
+    thread.start()
+    thread.join(0.3)
+    assert thread.is_alive() and "load" not in warm
+    release.set()
+    thread.join(30)
+    assert warm == ["dynamo", "imported", "load"]
+    assert torch_warmup.warm_media_imports_on_page_open() is False
+
+
+def test_a_load_that_arrives_first_does_the_import_itself(warm, monkeypatch):
+    def gate(reason, log = None):
+        with torch_warmup._media_page_warm_lock:
+            torch_warmup._media_load_started = True
+        return True
+
+    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", gate)
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    _join()
+    assert warm == []
+
+
+@pytest.mark.parametrize(
+    "module, cls",
+    [
+        ("diffusion", "DiffusionBackend"),
+        ("video", "VideoBackend"),
+        ("mlx_diffusion_backend", "MlxDiffusionBackend"),
+    ],
+)
+def test_every_in_process_load_hands_over_first(module, cls):
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(
+        (Path(__file__).parent.parent / "core/inference" / f"{module}.py").read_text("utf-8")
+    )
+    backend = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
+    load = next(n for n in backend.body if isinstance(n, ast.FunctionDef) and n.name == "_run_load")
+    calls = [
+        (n.lineno, getattr(n.func, "id", ""))
+        for n in ast.walk(load)
+        if isinstance(n, ast.Call)
+        and getattr(n.func, "id", "") in ("hand_media_imports_to_load", "gate_torch_stack_import")
+    ]
+    assert min(calls)[1] == "hand_media_imports_to_load"
