@@ -38278,10 +38278,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
         window = cached_catalog_model_context(provider_type, model)
         if window:
             return window
-    from core.chat_memory import MAX_BYTES
-
-    # 16 window tokens per memory byte: room for both full scopes plus their keys.
-    return 16 * 4 * MAX_BYTES
+    return 131072
 
 
 async def produce_openai_chat_completions(
