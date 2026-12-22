@@ -31,6 +31,19 @@ def _app_data(name: str) -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / name
 
 
+def _claude_desktop_config() -> Path:
+    folders = [_app_data("Claude")]
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        # The order Claude picks its own data folder in; files it moved away from can stay behind.
+        folders[:0] = [
+            local / "Claude-Data" / "Claude_pzs8sxrjxfjjc",
+            local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude",
+        ]
+    paths = [folder / "claude_desktop_config.json" for folder in folders]
+    return next((path for path in paths if os.path.isfile(path)), paths[-1])
+
+
 def _codex_servers(config: dict, warnings: list[str]) -> dict:
     """Codex's [mcp_servers.<name>] tables in the mcpServers shape the importer reads."""
     servers = {}
@@ -84,7 +97,7 @@ def _sources() -> dict[str, tuple[str, Path]]:
     claude_config = Path(claude).expanduser() / ".claude.json" if claude else home / ".claude.json"
     return {
         "claude-code": ("Claude Code", claude_config),
-        "claude-desktop": ("Claude", _app_data("Claude") / "claude_desktop_config.json"),
+        "claude-desktop": ("Claude", _claude_desktop_config()),
         "cursor": ("Cursor", home / ".cursor" / "mcp.json"),
         "codex": ("Codex", codex / "config.toml"),
     }
