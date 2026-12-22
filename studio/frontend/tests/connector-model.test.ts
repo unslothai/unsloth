@@ -354,6 +354,8 @@ test("the + menu keeps 5 app rows with every app on, and a More apps on row reve
   assert.match(src, /<MoreAppsOn key="apps-more-on" count=\{hidden\.length\}/);
   // Revealed rows as children of the expander would remount, and lose focus, when one moves up.
   assert.match(src, /\(open \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
+  // The open expander renders nothing, so it must not count as a search result.
+  assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !open\)\) return rows;/);
   assert.match(src, /t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
   assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
 });

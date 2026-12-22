@@ -859,7 +859,7 @@ export function useMcpMenu({
     const open = moreAppsOpen[list];
     // One list: a revealed app that moves up when picked keeps its row, and so its focus.
     const rows = (open ? [...shown, ...hidden] : shown).map(renderApp);
-    if (hidden.length === 0 && !open) return rows;
+    if (query || (hidden.length === 0 && !open)) return rows;
     return [
       ...rows,
       <MoreAppsOn key="apps-more-on" count={hidden.length} list={list} open={open} setOpen={setMoreAppsOpen} />,
