@@ -155,6 +155,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
       ChatFilesBridge: "chat-files",
+      WorkspaceBridges: "workspace-bridges",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},

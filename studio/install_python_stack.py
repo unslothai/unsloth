@@ -10199,7 +10199,7 @@ _MLX_PINS: tuple[str, ...] = (f"mlx=={_MLX_VERSION}", f"mlx-metal=={_MLX_VERSION
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.5"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.6"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (

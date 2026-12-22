@@ -484,6 +484,7 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
+    "Mod+Shift+KeyT",
   ]);
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -1525,6 +1526,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/find-in-page/components/find-in-page.tsx",
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
+    "../src/features/chat/workspace-surfaces.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

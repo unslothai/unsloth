@@ -953,6 +953,15 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
+export function LoadedModelMark({
+  modelId,
+  label,
+  fallback,
+}: { modelId: string; label: string; fallback: ReactNode }) {
+  const row: RowMarkRow = { kind: "loaded", id: modelId, label };
+  return hasRowMark(row) ? <RowMark row={row} /> : fallback;
+}
+
 export function RecordedModelMark({
   modelId,
   label,
