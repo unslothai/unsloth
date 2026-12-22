@@ -451,7 +451,7 @@ def test_openai_gpt_oss_template_accepts_turns_without_reasoning(field):
     pytest.importorskip("transformers")
     from utils.datasets.chat_templates import allow_null_thinking
 
-    # The published gpt-oss template tests for the key, not for text.
+    # Swap the published `is string` check for the key check, which breaks on null `thinking`.
     tokenizer = _reasoning_tokenizer("gptoss_template")
     tokenizer.chat_template = tokenizer.chat_template.replace(
         "message.thinking is string", '"thinking" in message'
