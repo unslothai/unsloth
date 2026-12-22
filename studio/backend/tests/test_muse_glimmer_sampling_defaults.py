@@ -78,6 +78,18 @@ def test_the_file_name_outranks_the_folders_it_sits_in(model_id, family):
     assert get_inference_family(model_id) == family
 
 
+@pytest.mark.parametrize("thinking", [None, True, False])
+def test_a_qwen3_folder_does_not_give_another_model_the_thinking_table(thinking):
+    from utils.inference.inference_config import resolve_effective_sampling
+
+    def resolved(model_id):
+        return resolve_effective_sampling(model_id, {}, thinking = thinking)
+
+    name = "Muse-Glimmer-30B-UD-Q4_K_XL.gguf"
+    assert resolved(f"/data/qwen3/{name}") == resolved(name)
+    assert resolved("/data/Qwen3-8B-GGUF/model.gguf") == resolved("unsloth/Qwen3-8B-GGUF")
+
+
 def test_top_k_is_within_the_api_bound():
     """Request validation caps top_k at 100, so a larger family default would be rejected."""
     from models.inference import ChatCompletionRequest
