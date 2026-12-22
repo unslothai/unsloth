@@ -68,6 +68,7 @@ import {
 import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight";
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
 import { inputPointerHeld } from "@/lib/input-pointer-state";
+import { visibleInterval } from "@/lib/visible-interval";
 import { MessageHtmlArtifacts } from "@/components/assistant-ui/message-html-artifacts";
 import {
   MessageResponseDetailsSheet,
@@ -75,6 +76,8 @@ import {
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
+import { TaskListToolUI } from "@/features/chat/components/task-list";
+import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -109,7 +112,7 @@ import {
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
-import { OPEN_PLUS_MENU_EVENT, PlusMenuAnnouncement } from "@/components/assistant-ui/plus-menu-announcement";
+import { SidePanelAnnouncement } from "@/components/assistant-ui/side-panel-announcement";
 import {
   PlusMenuHint,
   finishPlusMenuHint,
@@ -122,6 +125,7 @@ import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
+import { AskUserToolUI } from "@/components/assistant-ui/tool-ui-ask-user";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
 import {
@@ -137,6 +141,9 @@ import {
   isContextCommand,
   isRewindCommand,
   isSkillsCommand,
+  askUserDrafts,
+  awaitsUserAnswer,
+  takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
 } from "@/features/chat";
@@ -180,6 +187,7 @@ import {
   insertAtCaret,
   pasteAsMarkdown,
   richPasteMarkdown,
+  activeStudioDictation,
   currentDictationEntryMode,
   isStudioDictationAvailable,
   micRecordsForModel,
@@ -191,12 +199,15 @@ import {
   useChatActive,
   useChatAudioUpload,
   useInComparePane,
+  useInDetachedChat,
   refreshSkillsCatalog,
   stopRecoveredRun,
   pythonToolRunsInStudio,
   withAttachmentOriginal,
   priorPassTiming,
 } from "@/features/chat";
+import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
+import { ThreadScrollToBottom } from "@/components/assistant-ui/thread-scroll-to-bottom";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import {
   BookmarkTurnMenuItem,
@@ -207,7 +218,6 @@ import {
   useAdjustForContentInsertedAbove,
   useDetachThreadFromBottom,
   useIntentAwareAutoScroll,
-  useIsThreadAtBottom,
   useScrollThreadToBottom,
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
@@ -293,6 +303,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
   providerModelSupportsStudioTools,
+  remoteToolsRefusalConnection,
 } from "@/features/chat/external-providers";
 import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
@@ -382,6 +393,12 @@ import {
   CONVERSATION_PDF_LABEL,
   addQueuedChatRunSettingsThreadIds,
   adoptPreStreamRunReservation,
+  claimPromptQueue,
+  dropSavedPromptQueueMarks,
+  forgetPromptQueues,
+  isPromptQueueTakenOver,
+  savePromptQueues,
+  takeClaimedPromptQueue,
   chatHistoryClearBoundary,
   deleteStoredChatThreads,
   discardQueuedChatRunSettings,
@@ -457,6 +474,16 @@ import {
   shouldSubmitDictation,
 } from "@/features/chat/utils/dictation-send";
 import {
+  NEW_CHAT_KEY,
+  appendTranscript,
+  bindDictation,
+  dictationFor,
+  leaveDictation,
+  returnToDictation,
+  setDictationComposer,
+} from "@/features/chat/utils/composer-dictation";
+import { registerStopReadingButton } from "@/features/chat/voice/active-speech";
+import {
   micSendsAudioToModel,
   pickAudioForModel,
 } from "@/features/chat/utils/mic-target";
@@ -487,6 +514,8 @@ import { MicIcon } from "@/lib/mic-icon";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
+import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
+import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -523,6 +552,7 @@ import {
 } from "@assistant-ui/react";
 import { flushResourcesSync } from "@assistant-ui/tap";
 import {
+  ArrowTurnBackwardIcon,
   Attachment01Icon,
   CodeIcon,
   ComputerTerminal01Icon,
@@ -535,6 +565,7 @@ import {
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
+  Settings01Icon,
   Scroll01Icon,
   Telescope02Icon,
   UndoIcon,
@@ -586,7 +617,6 @@ import {
 } from "@/features/chat/query-draft";
 import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import {
-  ArrowDownIcon,
   ArrowUpIcon,
   Loader2Icon,
 } from "lucide-react";
@@ -616,6 +646,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useShallow } from "zustand/shallow";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -661,8 +692,13 @@ type PromptQueueTarget = {
   /** project captured when a new chat has no persisted row to read. */
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];
+  awaitingAnswer: () => boolean;
   isRunning: () => boolean;
-  append: (prompt: QueuedPrompt) => void | Promise<void>;
+  append: (
+    prompt: QueuedPrompt,
+    automatic: boolean,
+    onAccepted: () => void,
+  ) => void | Promise<void>;
   complete: () => void;
   cancel: () => void;
   cancelActiveRun: () => void;
@@ -683,8 +719,13 @@ type PromptQueueItem = QueuedPrompt & {
   id: string;
   target: PromptQueueTarget;
   dispatched: boolean;
+  /** The chat has the message; until then a reload must bring it back. */
+  accepted?: boolean;
   dispatchRetries: number;
-  blockedByModelFailure?: boolean;
+  held?: boolean;
+  editDraft?: string;
+  /** Sent by the queue itself, not by a click: it must not scroll the reader. */
+  automatic: boolean;
 };
 
 type PromptQueueRun = {
@@ -697,6 +738,10 @@ type PromptQueueRun = {
   paused: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   deepResearchConsumed: boolean;
+  restored?: {
+    target: PromptQueueTarget;
+    recapture: () => Promise<PromptQueueTarget | null>;
+  };
 };
 
 const PROMPT_QUEUE_INDEXING_RETRY_MS = 500;
@@ -803,16 +848,20 @@ function handleQueuedPromptAppendFailure(
   }
   item.dispatched = false;
   promptQueueActiveRunIds.delete(run.id);
+  if (dropTakenOverPrompts(run)) {
+    item.target.complete();
+    return;
+  }
   syncPromptQueueUI();
   item.dispatchRetries += 1;
   if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES) {
     console.error("Prompt queue dispatch failed permanently:", error);
-    try {
-      item.target.cancel();
-    } catch (cleanupError) {
-      console.error("Prompt queue cleanup failed:", cleanupError);
-    }
-    deletePromptQueueRun(run);
+    item.dispatchRetries = 0;
+    item.target.complete();
+    holdPromptQueueRun(run);
+    toast.error(translate("chatComposer.toast.queuePaused"), {
+      description: translate("chatComposer.toast.queuePausedDescription"),
+    });
     requestPromptQueuePumpIfReady();
     return;
   }
@@ -842,12 +891,17 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
   item.dispatched = true;
   promptQueueActiveRunIds.add(run.id);
   syncPromptQueueUI();
+  const { generation } = run;
   try {
-    const result = item.target.append(item);
+    const result = item.target.append(item, item.automatic, () => {
+      item.accepted = true;
+      syncPromptQueueUI();
+    });
     if (result && typeof result.catch === "function") {
       void result
         .then(() => consumePromptQueueDeepResearch(run, item))
         .catch((error) => {
+          if (generation !== run.generation) return;
           handleQueuedPromptAppendFailure(run, item, error);
         });
     } else {
@@ -938,6 +992,10 @@ function getActivePromptQueueItem(run: PromptQueueRun) {
   return run.items[Math.max(run.index, 0)];
 }
 
+function isPromptQueueItemOnHold(item: PromptQueueItem) {
+  return Boolean(item.held) || item.editDraft !== undefined;
+}
+
 function isActivePromptQueueItem(
   run: PromptQueueRun,
   item: PromptQueueItem,
@@ -946,7 +1004,7 @@ function isActivePromptQueueItem(
   if (promptQueueRuns.get(run.id) !== run || generation !== run.generation) {
     return false;
   }
-  return getActivePromptQueueItem(run) === item && !item.blockedByModelFailure;
+  return getActivePromptQueueItem(run) === item && !isPromptQueueItemOnHold(item);
 }
 
 function scheduleQueuedPromptDispatch(
@@ -970,7 +1028,7 @@ function isPromptQueueRunReadyToDispatch(run: PromptQueueRun) {
     item &&
       run.index >= 0 &&
       !item.dispatched &&
-      !item.blockedByModelFailure &&
+      !isPromptQueueItemOnHold(item) &&
       !run.waitingForTargetIdle &&
       !run.paused &&
       !run.retryTimer &&
@@ -1101,7 +1159,29 @@ async function dispatchQueuedPrompt(
   if (!isActivePromptQueueItem(run, item, generation)) {
     return;
   }
+  if (item.target.awaitingAnswer()) {
+    waitForPromptQueueTargetIdle(run, false);
+    return;
+  }
+  if (dropTakenOverPrompts(run)) {
+    return;
+  }
   appendQueuedPrompt(run, item);
+}
+
+/** Another tab now holds the unsent prompts, and would send them too. */
+function dropTakenOverPrompts(run: PromptQueueRun) {
+  const threadId = getActivePromptQueueItem(run)?.target.getDocumentThreadId();
+  if (!threadId || !isPromptQueueTakenOver(threadId)) {
+    return false;
+  }
+  if (getActivePromptQueueItem(run)?.dispatched) {
+    run.items = run.items.filter((item) => item.dispatched);
+    syncPromptQueueUI();
+  } else {
+    deletePromptQueueRun(run);
+  }
+  return true;
 }
 
 function createQueuedPrompt(prompt: QueuedPrompt, target: PromptQueueTarget) {
@@ -1111,6 +1191,10 @@ function createQueuedPrompt(prompt: QueuedPrompt, target: PromptQueueTarget) {
     target,
     dispatched: false,
     dispatchRetries: 0,
+    automatic: isPromptQueueTargetRunning(
+      target,
+      useChatRuntimeStore.getState().runningByThreadId,
+    ),
   };
 }
 
@@ -1131,6 +1215,11 @@ function promptQueueRunUsesLocalModel(run: PromptQueueRun) {
   return run.items
     .slice(Math.max(run.index, 0))
     .some((item) => item.target.usesLocalModel);
+}
+
+function promptQueueRunIsHeld(run: PromptQueueRun) {
+  const active = getActivePromptQueueItem(run);
+  return run.paused || Boolean(active?.held && !active.dispatched);
 }
 
 function promptQueueRunIsTemporary(run: PromptQueueRun) {
@@ -1194,6 +1283,11 @@ function findPromptQueueEntry(
   return null;
 }
 
+function isPromptQueueSending(state: PromptQueueUIState, threadIds: string[]) {
+  const entry = findPromptQueueEntry(state, threadIds);
+  return Boolean(entry && !entry.held);
+}
+
 function canEditPromptQueueItem(item: PromptQueueItem) {
   return !item.dispatched;
 }
@@ -1214,7 +1308,7 @@ function getPromptQueueItemStatus(
   index: number,
   activeItemIndex: number,
 ): PromptQueueUIItemStatus {
-  if (run.items[index]?.blockedByModelFailure) return "paused";
+  if (run.items[index]?.held) return "paused";
   if (run.paused && run.index >= 0 && index === activeItemIndex) {
     return "paused";
   }
@@ -1242,12 +1336,26 @@ function getPromptQueueUIItemsForRun(run: PromptQueueRun) {
       threadIds: getPromptQueueTargetIds(item.target),
       canEdit: canEditPromptQueueItem(item),
       canRemove: canRemovePromptQueueItem(item),
+      editDraft: item.editDraft,
     });
   }
   return items;
 }
 
+function saveUnsentPromptQueues() {
+  const queues = new Map<string, PromptQueueItem[]>();
+  for (const run of promptQueueRuns.values()) {
+    const items = run.items
+      .slice(Math.max(run.index, 0))
+      .filter((item) => !item.accepted && !item.target.temporary);
+    const threadId = items[0]?.target.getDocumentThreadId();
+    if (threadId) queues.set(threadId, items);
+  }
+  savePromptQueues(queues);
+}
+
 function syncPromptQueueUI() {
+  saveUnsentPromptQueues();
   if (promptQueueRuns.size === 0) {
     usePromptQueueUI.setState({
       byThreadId: {},
@@ -1282,7 +1390,9 @@ function syncPromptQueueUI() {
       local: promptQueueRunUsesLocalModel(run),
       temporary: promptQueueRunIsTemporary(run),
       dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched),
-      paused: run.paused || run.items.some((item) => item.blockedByModelFailure),
+      paused: run.paused || run.items.some((item) => item.held),
+      held: promptQueueRunIsHeld(run),
+      editing: getActivePromptQueueItem(run)?.editDraft !== undefined,
     };
     for (const id of ids) {
       byThreadId[id] = entry;
@@ -1310,6 +1420,17 @@ function editPromptQueueItem(itemId: string, prompt: string) {
   }
   item.prompt = nextPrompt;
   syncPromptQueueUI();
+  return true;
+}
+
+function setPromptQueueItemEditDraft(itemId: string, draft: string | null) {
+  const item = findPromptQueueRunByItemId(itemId)?.item;
+  if (!item || !canEditPromptQueueItem(item)) {
+    return false;
+  }
+  item.editDraft = draft ?? undefined;
+  syncPromptQueueUI();
+  requestPromptQueuePumpIfReady();
   return true;
 }
 
@@ -1351,6 +1472,14 @@ function removePromptQueueItem(itemId: string) {
     }
   }
   return true;
+}
+
+function clearPromptQueue(runId: string) {
+  const run = promptQueueRuns.get(runId);
+  // Last first: removing the active prompt would schedule the next.
+  for (const item of [...(run?.items ?? [])].reverse()) {
+    removePromptQueueItem(item.id);
+  }
 }
 
 /** Both must still be pending; the insert index is read off the pre-splice array. */
@@ -1443,6 +1572,7 @@ function advancePromptQueue(run: PromptQueueRun) {
     return;
   }
   run.index = nextIndex;
+  run.items[nextIndex].automatic = true;
   run.waitingForTargetIdle = false;
   run.prevStoreRunning = false;
   syncPromptQueueUI();
@@ -1505,6 +1635,9 @@ function handlePromptQueueRunState(
   const isRunning = isPromptQueueRunTargetRunning(run, runningByThreadId);
   const wasRunning = run.prevStoreRunning;
   run.prevStoreRunning = isRunning;
+  if (run.waitingForTargetIdle && !wasRunning && isRunning) {
+    schedulePromptQueueTargetStatePoll(run);
+  }
   if (!wasRunning || isRunning) {
     return;
   }
@@ -1569,10 +1702,13 @@ function steerPromptQueueTarget(target: PromptQueueTarget) {
       description: translate("chatComposer.toast.followUpQueuedDescription"),
     });
   }
-  resumePromptQueueRun(targetIds);
+  for (const steered of getPromptQueueRunsForThreadIds(targetIds)) {
+    unpausePromptQueueRun(steered);
+  }
+  requestPromptQueuePumpIfReady();
 }
 
-function steerPromptQueueItem(itemId: string) {
+function steerPromptQueueItem(itemId: string, recaptured = false) {
   const match = findPromptQueueRunByItemId(itemId);
   if (!match) return false;
   const { run, itemIndex, item } = match;
@@ -1589,11 +1725,43 @@ function steerPromptQueueItem(itemId: string) {
     });
     return false;
   }
+  const { restored } = run;
+  if (restored && !recaptured && item.target === restored.target) {
+    void restored
+      .recapture()
+      .catch(() => null)
+      .then((target) => {
+        if (target && !item.dispatched) item.target = target;
+        steerPromptQueueItem(itemId, true);
+      });
+    return true;
+  }
+  reclaimUnacceptedPrompt(run);
+  holdPausedPromptQueueItems(run);
+  item.held = false;
+  item.automatic = false;
   // move the item so its captured settings and identity stay intact.
   run.items.splice(itemIndex, 1);
   run.items.splice(steeringInsertionIndex(run.items, run.index), 0, item);
   steerPromptQueueTarget(item.target);
   return true;
+}
+
+function holdPausedPromptQueueItems(run: PromptQueueRun) {
+  if (!run.paused) return;
+  for (const item of run.items.slice(Math.max(run.index, 0))) {
+    item.held = !item.dispatched;
+  }
+  unpausePromptQueueRun(run);
+}
+
+function promptQueueFollowUpIndex(run: PromptQueueRun) {
+  const activeIndex = Math.max(run.index, 0);
+  holdPausedPromptQueueItems(run);
+  const heldIndex = run.items.findIndex(
+    (item, index) => index >= activeIndex && item.held,
+  );
+  return heldIndex < 0 ? run.items.length : heldIndex;
 }
 
 function startPromptQueue(
@@ -1612,13 +1780,18 @@ function startPromptQueue(
   if (steering && targetIds.length === 0) {
     throw new Error(translate("chatComposer.toast.steerUnavailable"));
   }
+  const openRun = findPromptQueueRunByTarget(target);
+  if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
   if (existingRun) {
     if (existingRun.deepResearchConsumed) {
       target.consumeDeepResearch();
     }
     const newItems = filtered.map((prompt) => createQueuedPrompt(prompt, target));
+    if (steering) reclaimUnacceptedPrompt(existingRun);
+    const followUpIndex = promptQueueFollowUpIndex(existingRun);
     if (steering) {
+      for (const item of newItems) item.automatic = false;
       existingRun.items.splice(
         steeringInsertionIndex(existingRun.items, existingRun.index),
         0,
@@ -1627,7 +1800,7 @@ function startPromptQueue(
       steerPromptQueueTarget(target);
       return;
     }
-    existingRun.items.push(...newItems);
+    existingRun.items.splice(followUpIndex, 0, ...newItems);
     syncPromptQueueUI();
     requestPromptQueuePump();
     return;
@@ -1653,6 +1826,7 @@ function startPromptQueue(
   syncPromptQueueUI();
   ensurePromptQueueSubscription();
   if (steering) {
+    for (const item of run.items) item.automatic = false;
     steerPromptQueueTarget(target);
     return;
   }
@@ -1682,8 +1856,68 @@ function getPromptQueueRunsForThreadIds(threadIds?: string[]) {
   return Array.from(runs);
 }
 
+function restorePromptQueue(
+  prompts: QueuedPrompt[],
+  target: PromptQueueTarget,
+  recapture: () => Promise<PromptQueueTarget | null>,
+) {
+  const items = prompts.map((prompt) => ({
+    ...createQueuedPrompt(prompt, target),
+    held: true,
+  }));
+  const existingRun = findPromptQueueRunByTarget(target);
+  if (existingRun) {
+    existingRun.items.push(...items);
+    existingRun.restored = { target, recapture };
+    syncPromptQueueUI();
+    return;
+  }
+  const run: PromptQueueRun = {
+    id: createPromptQueueRunId(),
+    items,
+    index: 0,
+    generation: 0,
+    prevStoreRunning: false,
+    waitingForTargetIdle: false,
+    paused: true,
+    retryTimer: null,
+    deepResearchConsumed: false,
+    restored: { target, recapture },
+  };
+  promptQueueRuns.set(run.id, run);
+  promptQueueRunOrder.push(run.id);
+  syncPromptQueueUI();
+  ensurePromptQueueSubscription();
+}
+
+function holdPromptQueueRun(run: PromptQueueRun) {
+  run.generation += 1;
+  run.paused = true;
+  run.waitingForTargetIdle = false;
+  run.prevStoreRunning = false;
+  clearPromptQueueRetryTimer(run);
+  promptQueueActiveRunIds.delete(run.id);
+  promptQueueDispatchingRunIds.delete(run.id);
+  syncPromptQueueUI();
+}
+
+/** Still being prepared, so not in the chat: a stop or a steer must not lose it. */
+function reclaimUnacceptedPrompt(run: PromptQueueRun) {
+  const item = run.index >= 0 ? getActivePromptQueueItem(run) : undefined;
+  if (!item?.dispatched || item.accepted) return;
+  item.dispatched = false;
+  run.generation += 1;
+  promptQueueActiveRunIds.delete(run.id);
+  try {
+    item.target.cancelActiveRun();
+  } catch {
+    // The active run may have already ended.
+  }
+}
+
 function pausePromptQueueRun(threadIds?: string[]) {
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
+    reclaimUnacceptedPrompt(run);
     const activeItem = getActivePromptQueueItem(run);
     const plan = planUserPromptQueueStop(
       run.items.map((item) => ({ dispatched: item.dispatched })),
@@ -1705,15 +1939,8 @@ function pausePromptQueueRun(threadIds?: string[]) {
       if (nextIndex < 0) {
         deletePromptQueueRun(run);
       } else {
-        run.generation += 1;
         run.index = nextIndex;
-        run.paused = plan.pause;
-        run.waitingForTargetIdle = false;
-        run.prevStoreRunning = false;
-        clearPromptQueueRetryTimer(run);
-        promptQueueActiveRunIds.delete(run.id);
-        promptQueueDispatchingRunIds.delete(run.id);
-        syncPromptQueueUI();
+        holdPromptQueueRun(run);
       }
     }
     if (cancelMode === "none") {
@@ -1732,21 +1959,51 @@ function pausePromptQueueRun(threadIds?: string[]) {
   requestPromptQueuePumpIfReady();
 }
 
+function unpausePromptQueueRun(run: PromptQueueRun) {
+  run.paused = false;
+  // prevStoreRunning outlives the paused early-return; a stale edge skips a prompt.
+  run.waitingForTargetIdle = false;
+  run.prevStoreRunning = false;
+  clearPromptQueueRetryTimer(run);
+  syncPromptQueueUI();
+}
+
 function resumePromptQueueRun(threadIds?: string[]) {
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
-    if (run.items.some((item) => item.blockedByModelFailure)) {
-      for (const item of run.items) item.blockedByModelFailure = false;
-      syncPromptQueueUI();
-    }
-    if (!run.paused) {
+    const { restored } = run;
+    if (restored) {
+      run.restored = undefined;
+      void restored
+        .recapture()
+        .catch(() => null)
+        .then((target) => {
+          if (promptQueueRuns.get(run.id) !== run) return;
+          for (const item of run.items) {
+            if (target && item.target === restored.target && !item.dispatched) {
+              item.target = target;
+            }
+          }
+          resumePromptQueueRun(getPromptQueueRunTargetIds(run));
+        });
       continue;
     }
-    run.paused = false;
-    // prevStoreRunning outlives the paused early-return; a stale edge skips a prompt.
-    run.waitingForTargetIdle = false;
-    run.prevStoreRunning = false;
-    clearPromptQueueRetryTimer(run);
-    syncPromptQueueUI();
+    if (run.items.some((item) => item.held)) {
+      for (const item of run.items) item.held = false;
+      syncPromptQueueUI();
+    }
+    const next = getActivePromptQueueItem(run);
+    if (
+      next &&
+      !isPromptQueueTargetRunning(
+        next.target,
+        useChatRuntimeStore.getState().runningByThreadId,
+      )
+    ) {
+      next.automatic = false;
+    }
+    if (run.paused) {
+      unpausePromptQueueRun(run);
+    }
   }
   requestPromptQueuePumpIfReady();
 }
@@ -1773,11 +2030,11 @@ function stopPromptQueueRunForThreadIds(threadIds: string[]) {
   stopPromptQueueRun(threadIds);
 }
 
-function waitForPromptQueueTargetIdle(run: PromptQueueRun) {
+function waitForPromptQueueTargetIdle(run: PromptQueueRun, running = true) {
   clearPromptQueueRetryTimer(run);
   promptQueueActiveRunIds.delete(run.id);
   run.waitingForTargetIdle = true;
-  run.prevStoreRunning = true;
+  run.prevStoreRunning = running;
   syncPromptQueueUI();
   ensurePromptQueueSubscription();
 }
@@ -1807,7 +2064,7 @@ function stopLocalPromptQueueRun(run: PromptQueueRun) {
   run.items = plan.retainedItemIndexes.map((index) => run.items[index]);
   for (const item of heldItems) {
     // Held like a failed load: the row stays editable and Resume sends it to the model loaded then.
-    item.blockedByModelFailure = true;
+    item.held = true;
     item.target.releaseModel();
   }
   if (!getActivePromptQueueItem(run)) {
@@ -1834,7 +2091,7 @@ function stopLocalPromptQueueRun(run: PromptQueueRun) {
     refreshPromptQueueTargetIdleWait(run);
     return;
   }
-  if (getActivePromptQueueItem(run)?.blockedByModelFailure) {
+  if (getActivePromptQueueItem(run)?.held) {
     // Invalidate an attempt already underway for the now-held item.
     run.generation += 1;
     clearPromptQueueRetryTimer(run);
@@ -1862,6 +2119,7 @@ function retainPendingPromptQueueItemsAfterFailure(run: PromptQueueRun) {
   if (run.paused) {
     return true;
   }
+  reclaimUnacceptedPrompt(run);
   const activeIndex = Math.max(run.index, 0);
   const activeItem = run.items[activeIndex];
   if (run.index < 0 || !activeItem?.dispatched) {
@@ -1874,8 +2132,7 @@ function retainPendingPromptQueueItemsAfterFailure(run: PromptQueueRun) {
     deletePromptQueueRun(run);
     return true;
   }
-  waitForPromptQueueTargetIdle(run);
-  refreshPromptQueueTargetIdleWait(run);
+  holdPromptQueueRun(run);
   return true;
 }
 
@@ -1931,10 +2188,10 @@ function handlePromptQueueRunFailed(threadId?: string | null, localOnly = false)
     for (const run of promptQueueRuns.values()) {
       for (const item of run.items.slice(Math.max(run.index, 0))) {
         if (item.target.usesLocalModel && !item.dispatched) {
-          item.blockedByModelFailure = true;
+          item.held = true;
         }
       }
-      if (getActivePromptQueueItem(run)?.blockedByModelFailure) {
+      if (getActivePromptQueueItem(run)?.held) {
         run.generation += 1;
         clearPromptQueueRetryTimer(run);
         promptQueueDispatchingRunIds.delete(run.id);
@@ -1970,12 +2227,18 @@ if (typeof window !== "undefined") {
     }
     if (threadIds && threadIds.length > 0) {
       stopPromptQueueRunForThreadIds(threadIds);
+      if (!temporaryOnly) {
+        forgetPromptQueues(threadIds);
+        dropSavedPromptQueueMarks(threadIds);
+      }
       return;
     }
     if (temporaryOnly) {
       return;
     }
     stopAllPromptQueueRuns();
+    forgetPromptQueues();
+    dropSavedPromptQueueMarks();
   });
   window.addEventListener(PROMPT_QUEUE_RUN_FAILED_EVENT, (event) => {
     const { threadId, localOnly } =
@@ -2054,7 +2317,7 @@ const ThreadMessage: FC = () => {
 };
 
 const PendingCompactionRule: FC = () => {
-  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const threadId = useShownThreadId();
   const pending = useCompactRequestStore((s) =>
     threadId === null ? false : s.requested[threadId] === true,
   );
@@ -2166,7 +2429,7 @@ function forkSourceTitle(sourceThreadId: string): Promise<string | null> {
 // is propless and the boundary arrives through the store.
 const ForkContinuationRule: FC = () => {
   const t = useT();
-  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const threadId = useShownThreadId();
   const messageId = useAuiState(({ message }) => message.id);
   // Two plain values so rows do not re-render when an unrelated thread publishes.
   const anchor = useForkBoundaryStore((s) =>
@@ -2295,6 +2558,13 @@ function useNewChatComposerDocked(): boolean {
   );
 }
 
+function useShownThreadId(): string | null {
+  const detached = useInDetachedChat();
+  const own = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
+  const active = useChatRuntimeStore((s) => s.activeThreadId);
+  return detached ? own : active;
+}
+
 export const Thread: FC<{
   hideComposer?: boolean;
   hideWelcome?: boolean;
@@ -2318,7 +2588,7 @@ export const Thread: FC<{
   const runtimeThreadId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadId = targetThreadId ?? activeThreadId ?? null;
   // Turn ticks would count a character chat's hidden turns, and roleplay reads as one scene.
   const inCharacterChat = useInCharacterChat();
@@ -2823,7 +3093,7 @@ const ThreadComposerDock: FC<{
   onHeightChange?: (height: number | null) => void;
 }> = ({ disabled, threadId, onHeightChange }) => {
   const { overlay } = useGeneratedImageOverlay();
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
@@ -2992,30 +3262,6 @@ const ThreadComposerDock: FC<{
         </div>
       </div>
     </div>
-  );
-};
-
-const ThreadScrollToBottom: FC = () => {
-  // Our own scroll provider, not ThreadPrimitive.ScrollToBottom. The button toggles via CSS:
-  // unmounting would trip the hook's MutationObserver as a content change.
-  const t = useT();
-  const isAtBottom = useIsThreadAtBottom();
-  const scrollToBottom = useScrollThreadToBottom();
-  return (
-    <TooltipIconButton
-      tooltip={t("messageActions.scrollToBottom")}
-      variant="outline"
-      onClick={() => scrollToBottom("auto")}
-      className={cn(
-        "aui-thread-scroll-to-bottom pointer-events-auto rounded-full p-0 size-[calc(28px*var(--ui-space-scale,1))] bg-background shadow-[0_0_0_0.5px_rgb(0_0_0/0.15)] hover:bg-accent dark:shadow-[0_0_0_0.5px_rgb(255_255_255/0.2)] dark:bg-muted dark:hover:bg-accent",
-        isAtBottom && "invisible pointer-events-none",
-      )}
-    >
-      <ArrowDownIcon
-        strokeWidth={1.75}
-        className="size-[calc(var(--ui-icon-size)*1.125)]"
-      />
-    </TooltipIconButton>
   );
 };
 
@@ -3200,7 +3446,7 @@ const ThreadWelcome: FC<{
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
             {greetingRow}
             {!hideComposer && !incognito && (
-              <PlusMenuAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
+              <SidePanelAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
           </div>
         ) : (
@@ -3217,7 +3463,7 @@ const ThreadWelcome: FC<{
               {!hideComposer && <ComposerAnimated threadId={threadId} />}
               {/* Out of flow, so the composer stays centred by its own box. */}
               {!hideComposer && !incognito && (
-                <PlusMenuAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
+                <SidePanelAnnouncement className="absolute inset-x-0 top-full mt-[calc(28px*var(--ui-space-scale,1))]" />
               )}
             </div>
             <div
@@ -3269,6 +3515,7 @@ const ComposerAnimated: FC<{
           disableQueue={disableQueue}
         />
       </div>
+      <ComposerWorkspaceRow />
     </div>
   );
 };
@@ -3333,7 +3580,7 @@ const Composer: FC<{
   const deepResearchEnabled = useChatRuntimeStore(
     (s) => s.deepResearchEnabled,
   );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const researchThreadId = threadId ?? activeThreadId ?? null;
   const researchThreadClaimed = useResearchRunStore((state) =>
     researchThreadId ? Boolean(state.claimedThreadIds[researchThreadId]) : false,
@@ -3355,7 +3602,9 @@ const Composer: FC<{
     threadHasResearchMessage(thread.messages, liveResearchRunId),
   );
   const researchUsed = researchThreadClaimed || hasResearchMessage;
-  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchUsed;
+  const inSideChat = useInDetachedChat();
+  const researchOff = researchUsed || inSideChat;
+  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
@@ -4428,8 +4677,20 @@ const Composer: FC<{
     // preflight finishes, and releasing early hides the send from a model-change gate.
   }, [preStreamThreadIds]);
   const promptQueueActive = usePromptQueueUI((s) =>
-    Boolean(findPromptQueueEntry(s, promptQueueThreadIds)),
+    isPromptQueueSending(s, promptQueueThreadIds),
   );
+  const queueBranchReady = useAuiState(({ thread }) =>
+    promptQueueActive && !thread.isRunning && thread.messages.length > 0 &&
+    !awaitsUserAnswer(thread.messages.at(-1)),
+  );
+  useEffect(() => {
+    if (!queueBranchReady) return;
+    const run = findPromptQueueRunByThreadIds(promptQueueThreadIds);
+    if (run?.waitingForTargetIdle && !run.prevStoreRunning && !run.paused) {
+      run.waitingForTargetIdle = false;
+      requestPromptQueuePump();
+    }
+  }, [queueBranchReady, promptQueueThreadIds]);
   const quoteCount = useSelectionQuotes(
     (s) => s.byThread[composerIdentity]?.length ?? 0,
   );
@@ -4457,7 +4718,8 @@ const Composer: FC<{
   const canQueueAttachmentPrompt =
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
-  const incognito = useChatRuntimeStore((s) => s.incognito);
+  const detached = useInDetachedChat();
+  const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
@@ -4473,6 +4735,8 @@ const Composer: FC<{
     incognito,
   });
   const draftKey = composerDraftKey(draftThreadId, shareDraft);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const submittedChoice = useRef<{ threadId: string; draft: string } | null>(null);
   const draftScope = incognito
     ? INCOGNITO_DRAFT_SCOPE
     : `${draftKey}:${threadListItemId}`;
@@ -4536,7 +4800,7 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      composer.setText(temporaryQueryDraft(draftKey));
+      if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
     remoteDraftRef.current = null;
@@ -4566,6 +4830,7 @@ const Composer: FC<{
     draftThreadId,
     threadListItemId,
     incognito,
+    detached,
     aui,
   ]);
   // Compare's composer, so whichever is on screen shows the latest draft.
@@ -4675,6 +4940,14 @@ const Composer: FC<{
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
   useEffect(() => {
+    const choice = submittedChoice.current;
+    if (choice && composerText === aui.composer().getState().text) {
+      submittedChoice.current = null;
+      if (choice.threadId === threadListItemId && !composerText && choice.draft) {
+        aui.composer().setText(choice.draft);
+        return;
+      }
+    }
     // After a thread switch composerText can still hold what was on screen
     // before the restore; skip that cycle so it can't overwrite the draft.
     if (lastDraftScopeRef.current !== draftScope) {
@@ -4690,18 +4963,23 @@ const Composer: FC<{
     }
     if (composerText === remoteDraftRef.current) return;
     remoteDraftRef.current = null;
-    if (shareDraft) publishDraft(composerText, draftSource);
+    const form = formRef.current;
+    const reply = form && askUserDrafts.get(form);
+    const displaced = reply && reply.threadId === threadListItemId && reply.option === composerText;
+    const text = displaced ? reply.draft : composerText;
+    if (form && reply && !displaced) askUserDrafts.delete(form);
+    if (shareDraft) publishDraft(text, draftSource);
     if (!shareDraft) {
-      pendingDraftRef.current = { key: draftKey, text: composerText };
-      stageComposerDraft(draftKey, composerText);
+      pendingDraftRef.current = { key: draftKey, text };
+      stageComposerDraft(draftKey, text);
     }
     const t = setTimeout(() => {
-      writeComposerDraft(draftKey, composerText);
+      writeComposerDraft(draftKey, text);
       pendingDraftRef.current = null;
     }, 300);
     draftSaveTimerRef.current = t;
     return () => clearTimeout(t);
-  }, [composerText, draftScope, draftKey, draftSource, shareDraft, aui]);
+  }, [composerText, draftScope, draftKey, draftSource, shareDraft, aui, threadListItemId]);
   useEffect(() => () => {
     const pending = pendingDraftRef.current;
     if (pending && !sentTextGuardBlocksDraft(justSentRef.current, pending.text, pending.key)) {
@@ -4709,15 +4987,17 @@ const Composer: FC<{
     }
     pendingDraftRef.current = null;
   }, [draftScope]);
+  const draftThreadIdRef = useRef(draftThreadId);
   const draftScopeRef = useRef(draftScope);
   const pasteDraftKeyRef = useRef(pasteDraftKey);
   const shareDraftRef = useRef(shareDraft);
   useEffect(() => {
     draftKeyRef.current = draftKey;
+    draftThreadIdRef.current = draftThreadId;
     draftScopeRef.current = draftScope;
     pasteDraftKeyRef.current = pasteDraftKey;
     shareDraftRef.current = shareDraft;
-  }, [draftKey, draftScope, pasteDraftKey, shareDraft]);
+  }, [draftKey, draftThreadId, draftScope, pasteDraftKey, shareDraft]);
   // Call wherever the composer is emptied because its text left as a message.
   const armJustSent = useCallback((...texts: string[]) => {
     justSentRef.current = armSentTextGuard(
@@ -4866,6 +5146,7 @@ const Composer: FC<{
   }, [aui, referenceThreadId]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
+  const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
   // This chat's settings have not arrived; a send now would use installation defaults.
@@ -5025,10 +5306,11 @@ const Composer: FC<{
       getRunningThreadIds: () => {
         return getQueueThreadIds();
       },
+      awaitingAnswer: () => awaitsUserAnswer(getThreadRuntime()?.getState().messages.at(-1)),
       isRunning: () =>
         hasPreStreamRunReservation(getQueueThreadIds()) ||
         Boolean(getThreadRuntime()?.getState().isRunning),
-      append: async (prompt) => {
+      append: async (prompt, automatic, onAccepted) => {
         const epoch = appendEpoch;
         const thread = getThreadRuntime();
         if (!thread) {
@@ -5146,6 +5428,11 @@ const Composer: FC<{
           ) {
             return;
           }
+          if (isPromptQueueTakenOver(remoteId)) {
+            throw new Error("Another tab took this prompt queue");
+          }
+          onAccepted();
+          if (automatic) markAutomaticRunStart(state.id);
           const appendResult = thread.append(
             queuedPromptMessage(readyPrompt),
           ) as unknown;
@@ -5522,7 +5809,11 @@ const Composer: FC<{
           clearStoredDraft();
           armJustSent(queuedPrompt, cleared);
         },
-        undefined,
+        () => {
+          toast.info(translate("chatComposer.toast.messageNotQueued"), {
+            description: translate("chatComposer.toast.messageNotQueuedDescription"),
+          });
+        },
         undefined,
         behavior,
       );
@@ -5542,6 +5833,8 @@ const Composer: FC<{
   const heldTextRef = useRef<string | null>(null);
 
   const cancelQueuedSend = useCallback(() => {
+    if (pendingSendRef.current) cancelReplyRef.current?.();
+    cancelReplyRef.current = null;
     pendingSendRef.current = false;
     pendingFollowUpBehaviorRef.current = "queue";
     setPendingSend(false);
@@ -5712,10 +6005,17 @@ const Composer: FC<{
         modelGgufVariant: chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
       });
+      const form = formRef.current;
+      const reply = form && askUserDrafts.get(form);
+      if (form && reply?.threadId === threadListItemId && reply.option === sentText) {
+        submittedChoice.current = reply;
+        askUserDrafts.delete(form);
+      }
       aui.composer().send();
       // Empty texts are dropped, so an attachment-only send still clears.
       armJustSent(sentText, ...alsoGuard);
     } catch (error) {
+      submittedChoice.current = null;
       if (releasePreStreamRunReservation(reservationToken)) {
         notifyPromptQueueRunFailed(referenceThreadId);
       }
@@ -5732,6 +6032,7 @@ const Composer: FC<{
     preStreamThreadIds,
     projectScope,
     referenceThreadId,
+    threadListItemId,
   ]);
 
   const interceptSend = useCallback(
@@ -5774,9 +6075,10 @@ const Composer: FC<{
     if (hasPendingAttachments) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
-    const livePromptQueueActive = Boolean(
-      findPromptQueueEntry(usePromptQueueUI.getState(), promptQueueThreadIds),
-    );
+    const answering = awaitsUserAnswer(aui.thread().getState().messages.at(-1));
+    const livePromptQueueActive =
+      !answering &&
+      isPromptQueueSending(usePromptQueueUI.getState(), promptQueueThreadIds);
     const livePreStreamRunActive =
       hasPreStreamRunReservation(preStreamThreadIds);
     const parkedBehindResponse =
@@ -5812,6 +6114,7 @@ const Composer: FC<{
     }
     const { text, attachments } = aui.composer().getState();
     const behavior = pendingFollowUpBehaviorRef.current;
+    cancelReplyRef.current = null;
     pendingSendRef.current = false;
     pendingFollowUpBehaviorRef.current = "queue";
     setPendingSend(false);
@@ -5836,9 +6139,9 @@ const Composer: FC<{
       if (isResearchActive) {
         return;
       }
-      const queueAlreadyActive = Boolean(
-        findPromptQueueEntry(usePromptQueueUI.getState(), preStreamThreadIds),
-      );
+      const queueAlreadyActive =
+        !answering &&
+        isPromptQueueSending(usePromptQueueUI.getState(), preStreamThreadIds);
       if (waitForCurrentRun || queueAlreadyActive) {
         // queueing here would bind the follow-up to a nonexistent project new-chat thread.
         if (disableQueue) {
@@ -5911,8 +6214,6 @@ const Composer: FC<{
     [],
   );
 
-  // Submitting through the form keeps queueing, indexing holds and draft clearing identical.
-  const formRef = useRef<HTMLFormElement | null>(null);
   // Mirrored into state so the publish effect re-runs on mount; see usePublishedFrame.
   const [composerEl, setComposerEl] = useState<HTMLFormElement | null>(null);
   const attachComposer = useCallback((node: HTMLFormElement | null) => {
@@ -5965,10 +6266,18 @@ const Composer: FC<{
     }
     try {
       aui.composer().startDictation();
+      const session = activeStudioDictation();
+      if (session) {
+        bindDictation(
+          composerIdentity,
+          session,
+          threadListItemRemoteId ?? NEW_CHAT_KEY,
+        );
+      }
     } catch {
       notifyStudioDictationUnavailable();
     }
-  }, [aui, audioUpload, dictationEntryDisabled]);
+  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
   useEffect(
     () =>
       setMicAudioClipTarget({
@@ -5981,9 +6290,54 @@ const Composer: FC<{
               attachment.file ? [attachment.file] : [],
             ),
       }),
-    // Per chat: the old chat's unregister discards its unfinished clip.
     [aui, composerIdentity],
   );
+  useEffect(
+    () =>
+      setDictationComposer({
+        id: composerIdentity,
+        draftKey: () => draftKeyRef.current,
+        append: (transcript) => {
+          const composer = aui.composer();
+          composer.setText(
+            appendTranscript(composer.getState().text, transcript),
+          );
+        },
+      }),
+    [aui, composerIdentity],
+  );
+  useEffect(() => {
+    if (!chatActive) return;
+    returnToDictation(
+      composerIdentity,
+      draftThreadIdRef.current === NEW_CHAT_DRAFT_ID,
+    );
+    return () => {
+      const session = dictationFor(composerIdentity);
+      const phase = session?.progress?.get().phase;
+      const draftKeyLeft = draftKeyRef.current;
+      if (!session || phase === "ended") return;
+      const temporary =
+        draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
+        isThreadIncognito(composerIdentity);
+      if (
+        !draftKeyLeft ||
+        (temporary && composerIdentityRef.current !== composerIdentity)
+      ) {
+        session.cancel();
+        return;
+      }
+      if (!temporary) {
+        leaveDictation(session, {
+          composerId: composerIdentity,
+          draftKey: draftKeyLeft,
+        });
+      }
+      if (phase !== "recording") return;
+      session.pause?.();
+      toast.info(translate("settings.voice.dictation.pausedAway"));
+    };
+  }, [chatActive, composerIdentity]);
   const sendAfterDictation = useCallback(() => {
     sendAfterDictationRef.current = true;
     dictationComposerRef.current = composerIdentity;
@@ -6005,6 +6359,7 @@ const Composer: FC<{
     hasAttachments,
     hasPendingAudio,
   });
+  const claimsShortcut = useChatShortcutClaims(formRef);
   // Both chords live here: the recording bar replaces the controls below, so one registered there
   // could start dictation and never stop it.
   useShortcut(
@@ -6019,7 +6374,7 @@ const Composer: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       startDictation();
     },
-    { enabled: chatActive },
+    { enabled: chatActive, claims: claimsShortcut },
   );
   useShortcut(
     "sendMessage",
@@ -6036,6 +6391,7 @@ const Composer: FC<{
     },
     {
       enabled: chatActive && !disabled,
+      claims: claimsShortcut,
       // The model picker popover keeps the composer foreground; other text fields keep this chord.
       skipInTextFields: true,
       textFieldException: COMPOSER_INPUT_SELECTOR,
@@ -6060,6 +6416,7 @@ const Composer: FC<{
   );
   const followUpShortcutOptions = {
     enabled: chatActive && !disabled,
+    claims: claimsShortcut,
     skipInTextFields: true,
     textFieldException: COMPOSER_INPUT_SELECTOR,
   };
@@ -6170,6 +6527,9 @@ const Composer: FC<{
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      // An ask_user choice is a reply, even when it reads like a command.
+      cancelReplyRef.current = takeAskUserLiteralReply();
+      const command = !cancelReplyRef.current;
       const intent = submitIntentRef.current;
       const behavior = composerFollowUpBehavior(
         useChatPreferencesStore.getState().followUpBehavior,
@@ -6188,7 +6548,12 @@ const Composer: FC<{
         return;
       }
       // A command, not a prompt: ahead of the model and queue gates, so it works with no model loaded.
-      if (!overlay && !hasAttachments && isRewindCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isRewindCommand(composerText)
+      ) {
         event.preventDefault();
         if (threadIsRunning || aui.thread().getState().isRunning) {
           toast.error(translate("rewind.waitForResponse"));
@@ -6201,7 +6566,12 @@ const Composer: FC<{
         });
         return;
       }
-      if (!overlay && !hasAttachments && isContextCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isContextCommand(composerText)
+      ) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
         // The count endpoint refuses while anything generates.
@@ -6233,6 +6603,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&
@@ -6246,6 +6617,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&
@@ -6305,20 +6677,14 @@ const Composer: FC<{
       const liveThreadIsRunning =
         threadIsRunning || aui.thread().getState().isRunning;
       const livePromptQueueActive =
-        promptQueueActive ||
         hasPendingQueueStart() ||
-        Boolean(
-          findPromptQueueEntry(
-            usePromptQueueUI.getState(),
-            promptQueueThreadIds,
-          ),
-        );
+        isPromptQueueSending(usePromptQueueUI.getState(), promptQueueThreadIds);
       const livePreStreamRunActive =
         hasPreStreamRunReservation(preStreamThreadIds);
 
       if (
         liveThreadIsRunning ||
-        livePromptQueueActive ||
+        (livePromptQueueActive && !awaitsUserAnswer(aui.thread().getState().messages.at(-1))) ||
         livePreStreamRunActive
       ) {
         event.preventDefault();
@@ -6475,6 +6841,60 @@ const Composer: FC<{
     resumePromptQueueRun(promptQueueThreadIds);
   }, [promptQueueThreadIds]);
 
+  // assistant-ui's Escape cancels the reply, which would send the next prompt: pause first.
+  const escapeCancels = !(declineMounted && declineOwnsEscape);
+  useEffect(() => {
+    if (!escapeCancels) return;
+    const pauseOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        event.target === inputRef.current &&
+        (aui.thread().getState().isRunning ||
+          findPromptQueueEntry(usePromptQueueUI.getState(), promptQueueThreadIds)
+            ?.dispatched)
+      ) {
+        stopQueue();
+      }
+    };
+    window.addEventListener("keydown", pauseOnEscape, true);
+    return () => window.removeEventListener("keydown", pauseOnEscape, true);
+  }, [aui, escapeCancels, promptQueueThreadIds, stopQueue]);
+
+  useEffect(() => {
+    if (
+      !threadListItemRemoteId ||
+      incognito ||
+      disableQueue ||
+      threadScopedSettingsPending
+    ) {
+      return;
+    }
+    let left = false;
+    const openRun = findPromptQueueRunByThreadIds([threadListItemRemoteId]);
+    if (openRun?.restored) openRun.restored.recapture = createPromptQueueTarget;
+    void claimPromptQueue(threadListItemRemoteId).then(async (found) => {
+      if (left) return;
+      if (found) {
+        const target = await createPromptQueueTarget();
+        if (left || !target) return;
+        const prompts = takeClaimedPromptQueue(threadListItemRemoteId);
+        if (prompts.length > 0) {
+          restorePromptQueue(prompts, target, createPromptQueueTarget);
+        }
+      }
+      dropSavedPromptQueueMarks([threadListItemRemoteId]);
+    });
+    return () => {
+      left = true;
+    };
+  }, [
+    createPromptQueueTarget,
+    disableQueue,
+    incognito,
+    threadListItemRemoteId,
+    threadScopedSettingsPending,
+  ]);
+
   const startQueue = useCallback(
     (
       items: Array<string | QueuedPrompt>,
@@ -6505,11 +6925,11 @@ const Composer: FC<{
       <ComposerToolsMenu
         inputRef={inputRef}
         side={effectiveMenuSide}
-        researchAvailable={!researchUsed}
+        researchAvailable={!researchOff}
         audioUploadBusy={audioUpload.busy}
       />
     ),
-    [effectiveMenuSide, researchUsed, audioUpload.busy],
+    [effectiveMenuSide, researchOff, audioUpload.busy],
   );
   const pills = useMemo(
     () => (
@@ -6658,11 +7078,13 @@ const Composer: FC<{
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {toolsMenu}
+          {!isDictating ? toolsMenu : null}
           {!isDictating ? pills : null}
         </div>
         {isDictating ? (
           <ChatDictationBar
+            session={dictationFor(composerIdentity)}
+            chatActive={chatActive}
             onSend={sendAfterDictation}
             // Every state handleSubmit would reject after transcription; text comes from the transcript.
             sendDisabled={dictationBlocked}
@@ -6698,7 +7120,7 @@ const Composer: FC<{
                 aria-label={overlay ? t("chatComposer.imageEditInput") : t("chatComposer.messageInput")}
                 dir="auto"
                 {...inputProps}
-                cancelOnEscape={!(declineMounted && declineOwnsEscape)}
+                cancelOnEscape={escapeCancels}
                 onScrollCapture={(event) =>
                   markComposerScrollEdges(event.currentTarget)
                 }
@@ -7238,9 +7660,9 @@ const ToolStatusDisplay: FC = () => {
       showTimer = setTimeout(() => setVisible(true), 300);
     }
 
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    const stopClock = visibleInterval(() => setNow(Date.now()), 1000);
     return () => {
-      clearInterval(interval);
+      stopClock();
       if (showTimer) {
         clearTimeout(showTimer);
       }
@@ -7437,7 +7859,7 @@ const ComposerToolsMenu: FC<{
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const aui = useAui();
   const composerCanAddAttachments = useAuiState(
     ({ composer }) => composer.isEditing,
@@ -7447,6 +7869,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const claimsShortcut = useChatShortcutClaims(inputRef);
   const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
@@ -7455,7 +7878,10 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       pickAttachment();
     },
-    { enabled: chatActive && composerCanAddAttachments },
+    {
+      enabled: chatActive && composerCanAddAttachments,
+      claims: claimsShortcut,
+    },
   );
   // Exports are storage-backed; temporary chats intentionally never write there.
   const messageCount = useAuiState(({ thread }) => thread.messages.length);
@@ -7560,13 +7986,6 @@ const ComposerToolsMenu: FC<{
       finishPlusMenuHint();
     }
   }, [hintState, modelLoaded, messageCount]);
-  useEffect(() => {
-    if (!chatActive) return;
-    const open = () => setPlusMenuOpen(true);
-    window.addEventListener(OPEN_PLUS_MENU_EVENT, open);
-    return () => window.removeEventListener(OPEN_PLUS_MENU_EVENT, open);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the latest setter is read on the event
-  }, [chatActive]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -7575,7 +7994,12 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       setPlusMenuOpen(true);
     },
-    { enabled: chatActive },
+    {
+      enabled: chatActive,
+      claims: () =>
+        plusOpen ||
+        (claimsShortcut() && isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)),
+    },
   );
 
   const runPromptList = useCallback(
@@ -8090,6 +8514,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
     findPromptQueueEntry(s, queueThreadIds),
   );
   const items = usePromptQueueUI((s) => s.items);
+  const replyRunning = useAuiState(({ thread }) => thread.isRunning);
   const visibleItems = queueEntry
     ? items.filter((item) => item.runId === queueEntry.runId)
     : [];
@@ -8101,11 +8526,15 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
       key={queueEntry.runId}
       entry={queueEntry}
       items={visibleItems}
+      // Not between prompts: the label would flicker.
+      sendsNow={!replyRunning && (queueEntry.held || queueEntry.editing)}
       onEdit={editPromptQueueItem}
+      onEditDraft={setPromptQueueItemEditDraft}
       onRemove={removePromptQueueItem}
       onMove={movePromptQueueItem}
       onSteer={steerPromptQueueItem}
       onResume={() => resumePromptQueueRun(queueThreadIds)}
+      onClear={() => clearPromptQueue(queueEntry.runId)}
     />
   );
 };
@@ -8173,7 +8602,7 @@ const ComposerRightControls: FC<{
     findPromptQueueEntry(s, queueThreadIds),
   );
   const isQueueRunning = Boolean(queueEntry);
-  const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const activeThreadId = useShownThreadId();
   const threadRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
   );
@@ -8241,6 +8670,7 @@ const ComposerRightControls: FC<{
   const chatActive = useChatActive();
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
   const controlsRef = useRef<HTMLDivElement>(null);
+  const claimsShortcut = useChatShortcutClaims(controlsRef);
   // Claimed only while foreground: Compare keeps this composer mounted and inert behind its own.
   useShortcut(
     "stopGeneration",
@@ -8254,6 +8684,7 @@ const ComposerRightControls: FC<{
     {
       enabled: chatActive && (threadRunning || isResearchActive),
       claims: () =>
+        claimsShortcut() &&
         controlsRef.current !== null &&
         !controlsRef.current.closest('[aria-hidden="true"], [inert]'),
     },
@@ -8351,7 +8782,11 @@ const ComposerRightControls: FC<{
             </Button>
           ) : (
             <TooltipIconButton
-              tooltip={followUpTooltip}
+              tooltip={
+                queueEntry?.held
+                  ? t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
+                  : followUpTooltip
+              }
               side="bottom"
               type="button"
               variant="primary"
@@ -8359,7 +8794,7 @@ const ComposerRightControls: FC<{
               disabled={disabled || queueDisabled}
               onClick={onQueueClick}
               className="aui-composer-send ml-1.5 size-9 rounded-full"
-              aria-label={followUpLabel}
+              aria-label={queueEntry?.held ? t("promptQueue.sendLabel") : followUpLabel}
             >
               <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
             </TooltipIconButton>
@@ -8442,10 +8877,30 @@ const MessageError: FC = () => {
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
+  const error = useAuiState(({ message }) =>
+    message.status?.type === "incomplete" ? String(message.status.error ?? "") : "",
+  );
+  const refusedBy = useExternalProvidersStore((s) =>
+    remoteToolsRefusalConnection(error, s.providers),
+  );
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
         <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
+        {refusedBy && (
+          <button
+            type="button"
+            onClick={() =>
+              useSettingsDialogStore
+                .getState()
+                .openConnectionSettings(refusedBy, "connections-remote-tools")
+            }
+            className="btn-fill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+            {t("settings.general.rag.openSettings")}
+          </button>
+        )}
         {!researchRunId && !researchActive && (
           <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button
@@ -8517,6 +8972,9 @@ const GeneratingStatus: FC = () => {
   const compacting = useChatRuntimeStore(
     (s) => s.liveGenerationByThreadId[threadKey]?.compacting === true,
   );
+  const starting = useChatRuntimeStore(
+    (s) => s.liveGenerationByThreadId[threadKey]?.starting === true,
+  );
   const showDetails = useChatPreferencesStore((s) => s.showGenerationDetails);
   const locale = useLocale();
   const t = useT();
@@ -8527,6 +8985,16 @@ const GeneratingStatus: FC = () => {
         className="generating-glint text-sm text-muted-foreground"
       >
         {t("generationStats.compactingContext")}
+      </span>
+    );
+  }
+  if (starting && prefill === null && !decoding) {
+    return (
+      <span
+        data-slot="starting-claude"
+        className="generating-glint text-sm text-muted-foreground"
+      >
+        {t("generationStats.startingClaude")}
       </span>
     );
   }
@@ -8736,6 +9204,8 @@ function useContinuation() {
     completed: status?.type === "complete",
     canResume,
     resumedChars: partial.length + carriedReasoning.length,
+    reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
+      ?.custom?.reasoningCheckpoint,
     startContinuation,
   };
 }
@@ -8752,7 +9222,7 @@ const ContinueMessageBar: FC = () => {
 const ContinueMessageBarForLastMessage: FC = () => {
   const t = useT();
   const aui = useAui();
-  const { messageId, reason, canResume, resumedChars, startContinuation } =
+  const { messageId, reason, canResume, resumedChars, reasoningCheckpoint, startContinuation } =
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
@@ -8783,6 +9253,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
+      reasoningCheckpoint,
       fits: truncation?.fits,
       // Same chars/4 estimator as the backend fit, enough to spot a partial that ate the budget.
       partialTokens: Math.ceil(resumedChars / 4),
@@ -8812,6 +9283,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
         holdAutoContinueRun(messageId, runThreadId);
         // Started even if unmounted, and recorded BEFORE the run so an empty round spends its budget.
         recordAutoContinue(parentId);
+        markAutomaticRunStart(aui.threadListItem().getState().id);
         // The run's own promise is what ends the hold if this preflight is stopped.
         watchAutoContinueRun(messageId, runThreadId, startContinuation());
         return;
@@ -8875,27 +9347,50 @@ const ContinueMessageBarForLastMessage: FC = () => {
 const ToolGroupThenCompaction = memo<
   PropsWithChildren<{ startIndex: number; endIndex: number }>
 >(({ startIndex, endIndex, children }) => {
-  const truncation = useAuiState(({ thread, message }) => {
-    const marker = compactionToolCallDividers(thread.messages).get(message.id);
-    if (!marker) return null;
-    for (let index = startIndex; index <= endIndex; index += 1) {
-      const part = message.parts[index];
-      if (part?.type === "tool-call" && part.toolCallId === marker.afterToolCallId) {
-        return marker.truncation;
+  const cuts = useAuiState(
+    useShallow(({ thread, message }) => {
+      const markers = compactionToolCallDividers(thread.messages).get(message.id);
+      if (!markers) return null;
+      const byIndex = new Map<number, readonly ContextTruncation[]>();
+      for (let index = startIndex; index <= endIndex; index += 1) {
+        const part = message.parts[index];
+        if (part?.type !== "tool-call") continue;
+        const fits = markers.get(part.toolCallId);
+        if (fits) byIndex.set(index, fits);
       }
-    }
-    return null;
-  });
-  return (
-    <>
-      <ToolGroup startIndex={startIndex} endIndex={endIndex}>
+      return byIndex.size ? byIndex : null;
+    }),
+  );
+  if (!cuts) {
+    return (
+      <ToolGroup key={startIndex} startIndex={startIndex} endIndex={endIndex}>
         {children}
       </ToolGroup>
-      {truncation && (
-        <CompactionDivider truncation={truncation} className="my-6" />
-      )}
-    </>
-  );
+    );
+  }
+
+  // assistant-ui supplies one child per consecutive call. Keep each divider outside the fold.
+  const calls = Array.isArray(children) ? children : [children];
+  const rows: ReactNode[] = [];
+  let start = startIndex;
+  const appendGroup = (end: number) => {
+    rows.push(
+      <ToolGroup key={start} startIndex={start} endIndex={end}>
+        {calls.slice(start - startIndex, end - startIndex + 1)}
+      </ToolGroup>,
+    );
+    start = end + 1;
+  };
+  for (const [end, fits] of cuts) {
+    appendGroup(end);
+    fits.forEach((truncation, index) => {
+      rows.push(
+        <CompactionDivider key={`cut-${end}-${index}`} truncation={truncation} className="my-6" />,
+      );
+    });
+  }
+  if (start <= endIndex) appendGroup(endIndex);
+  return rows;
 });
 ToolGroupThenCompaction.displayName = "ToolGroupThenCompaction";
 
@@ -8945,6 +9440,7 @@ const ASSISTANT_PART_COMPONENTS = {
       search_knowledge_base: KnowledgeBaseToolUIConfirmable,
       read_skill: ReadSkillToolUIConfirmable,
       update_memory: withToolConfirmation(MemoryToolUI),
+      update_todos: withToolConfirmation(TaskListToolUI),
       studio_load_skill: ReadSkillToolUIConfirmable,
       python: PythonToolUIConfirmable,
       terminal: TerminalToolUIConfirmable,
@@ -8953,6 +9449,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_image: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
+      ask_user: AskUserToolUI,
     },
     Fallback: ToolFallbackConfirmable,
   },
@@ -9349,7 +9846,7 @@ const useOwnsResearchMessage = () => {
 
 // After a reload `thread.isRunning` is false while durable research runs; gate on this too.
 const useThreadResearchActive = (): boolean => {
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useShownThreadId();
   return useResearchRunStore((state) => {
     const runId = activeThreadId
       ? state.latestRunByThreadId[activeThreadId]
@@ -9359,6 +9856,42 @@ const useThreadResearchActive = (): boolean => {
       run && !["completed", "failed", "cancelled"].includes(run.status),
     );
   });
+};
+
+const MessageStopReading: FC = () => {
+  const t = useT();
+  const active = useChatActive();
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!active || !ref.current) return;
+    let unregister: (() => void) | null = registerStopReadingButton();
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.at(-1)?.isIntersecting === true;
+      if (visible) {
+        unregister ??= registerStopReadingButton();
+      } else {
+        unregister?.();
+        unregister = null;
+      }
+    });
+    observer.observe(ref.current);
+    return () => {
+      observer.disconnect();
+      unregister?.();
+    };
+  }, [active]);
+  return (
+    <ActionBarPrimitive.StopSpeaking asChild={true}>
+      <TooltipIconButton
+        ref={ref}
+        tooltip={t("messageActions.stopReading")}
+        aria-label={t("messageActions.stopReading")}
+        className="text-destructive"
+      >
+        <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
+      </TooltipIconButton>
+    </ActionBarPrimitive.StopSpeaking>
+  );
 };
 
 function useDeleteMessage() {
@@ -9530,6 +10063,40 @@ const CopyButton: FC = () => {
   );
 };
 
+const SendToMainChatButton: FC = () => {
+  const t = useT();
+  const aui = useAui();
+  const origin = useContext(SideChatOriginContext);
+  const [sent, setSent] = useState(false);
+  const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
+  }, []);
+  const send = () => {
+    const text = stripSearchImageTokens(aui.message().getCopyText());
+    if (!sendToMainChat(origin(), text)) {
+      toast.info(t("messageActions.mainChatGone"));
+      return;
+    }
+    setSent(true);
+    if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
+    resetTimeoutRef.current = setTimeout(() => {
+      setSent(false);
+      resetTimeoutRef.current = null;
+    }, COPY_RESET_MS);
+  };
+  const label = sent ? t("messageActions.addedToMainChat") : t("messageActions.addToMainChat");
+  return (
+    <TooltipIconButton tooltip={label} aria-label={label} onClick={send} data-send-to-main-chat="">
+      <HugeiconsIcon
+        icon={sent ? Tick02Icon : ArrowTurnBackwardIcon}
+        strokeWidth={1.75}
+        className="size-icon"
+      />
+    </TooltipIconButton>
+  );
+};
+
 const EditAssistantMessageButton: FC = () => {
   const t = useT();
   const messageId = useAuiState(({ message }) => message.id);
@@ -9640,6 +10207,7 @@ const AssistantActionBar: FC = () => {
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
+  const inSideChat = useInDetachedChat();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9663,6 +10231,7 @@ const AssistantActionBar: FC = () => {
         className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
       >
         <CopyButton />
+        {inSideChat && <SendToMainChatButton />}
         {inlineEdit && <EditAssistantMessageButton />}
         {!researchRunId && !researchActive && (
           reloadUnavailableReason ? reloadButton : (
@@ -9682,15 +10251,7 @@ const AssistantActionBar: FC = () => {
         )}
         {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
         <MessagePrimitive.If speaking={true}>
-          <ActionBarPrimitive.StopSpeaking asChild={true}>
-            <TooltipIconButton
-              tooltip={t("messageActions.stopReading")}
-              aria-label={t("messageActions.stopReading")}
-              className="text-destructive"
-            >
-              <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.StopSpeaking>
+          <MessageStopReading />
         </MessagePrimitive.If>
         <ForkCountBadge />
         <ForkMessageButton />

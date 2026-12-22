@@ -1882,6 +1882,7 @@ class _InferenceRuntimeFields(BaseModel):
     speaks: bool = Field(
         False, description = "Whether model can answer a spoken question in its own voice"
     )
+    chat_audio: bool = Field(False, description = "Whether an MLX model hears clips in its chat")
     audio_family: Optional[str] = Field(
         None, description = "Loader family of an audio GGUF model (e.g. kokoro_tts, minimax_music3)."
     )
@@ -2675,6 +2676,18 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    kv_cache_context_total: Optional[int] = Field(
+        None, description = "GGUF KV capacity across all slots, in tokens. May include padding."
+    )
+    kv_cache_unified: Optional[bool] = Field(
+        None, description = "Whether parallel GGUF requests share the KV pool."
+    )
+    vram_fit_context_length: Optional[int] = Field(
+        None, description = "Load-time estimate of the context fitting in GPU or Metal memory."
+    )
+    context_sizing_reason: Optional[str] = Field(
+        None, description = "How the GGUF load and parallel slots determine the served window."
+    )
     load_in_flight: bool = Field(
         False,
         description = "A chat load is pending or running, without exposing its model or account.",
@@ -2994,7 +3007,8 @@ class InputAudioContentPart(BaseModel):
     type: Literal["input_audio"]
     input_audio: InputAudio
     studio_replay: Optional[Literal[True]] = Field(
-        None, description = "[x-unsloth] Replay audio on its original user turn for GGUF chat."
+        None,
+        description = "[x-unsloth] Replay audio on its original user turn (GGUF, or MLX on Apple Silicon).",
     )
 
 
@@ -3251,6 +3265,11 @@ class ChatCompletionRequest(BaseModel):
 
     expected_native_load_id: Optional[str] = Field(
         None, exclude = True, description = "Require this native GGUF to still be loaded at admission."
+    )
+    unsloth_background: bool = Field(
+        False,
+        exclude = True,
+        description = "[x-unsloth] Let up to three newer interactive requests pass this queued GGUF request.",
     )
     model: str = Field(
         "default",
@@ -3769,12 +3788,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 1,
         le = 2_000_000,
         description = (
-            "[x-unsloth] External provider context compaction trigger, in tokens. "
-            "Ignored unless context_overflow "
+            "[x-unsloth] External provider context compaction trigger: the prompt size, "
+            "in tokens, past which the chat compacts. Ignored unless context_overflow "
             "is truncate_oldest, in which case Unsloth asks the same model to "
             "summarise the oldest turns, keeps the recent ones verbatim and "
             "reuses the summary on later turns of a saved thread, so the prompt "
-            "and the reply fit within it before forwarding. If the summary call "
+            "fits under it before forwarding; the reply takes the rest of the window. If the summary call "
             "fails the oldest turns are evicted instead, archived for recall on a saved thread."
         ),
     )
@@ -3790,9 +3809,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 10,
         le = 100,
         description = (
-            "[x-unsloth] The connection's \"Auto-compact at\" share of the model's window, in "
-            "percent. Where Unsloth reads the window from a self-hosted server (no "
-            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default."
+            '[x-unsloth] "Auto-compact at": the share of the model\'s window, in percent, '
+            "the prompt may fill before the chat compacts (at most 90% is used, so the reply "
+            "keeps room). Where Unsloth reads the window from a self-hosted server (no "
+            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default. "
+            "Local GGUF engines honour it too with context_overflow=truncate_oldest; unset "
+            "keeps the loaded context minus the reply reserve."
         ),
     )
     compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
@@ -4042,9 +4064,17 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = "Conversation messages in OpenAI chat form",
     )
     max_tokens: Optional[int] = Field(None, ge = 1)
+    reserve_output_tokens: Optional[int] = Field(
+        None,
+        ge = 0,
+        strict = True,
+        description = "Include available_output_tokens and fits_context for this reply budget, "
+        "including reasoning. Checks the rendered prompt without generating.",
+    )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
     compaction_headroom_ratio: Optional[float] = Field(None, ge = 0.0, le = 0.9)
+    compaction_percent: Optional[int] = Field(None, ge = 10, le = 100)
     tools: Optional[list[dict]] = Field(
         None,
         description = "Optional OpenAI tool definitions included in the prompt",
@@ -6824,10 +6854,29 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
 
 
+class ChatImageModelRow(BaseModel):
+    name: str
+    repo_id: Optional[str] = Field(None, description = "The Hub repo, for a model in its cache")
+    model_path: str
+    model_kind: Literal["gguf", "single_file", "pipeline"]
+    gguf_filename: Optional[str] = None
+    quant: Optional[str] = None
+    loaded: bool = False
+
+
+class ChatImageModelsResponse(BaseModel):
+    models: List[ChatImageModelRow] = Field(default_factory = list)
+
+
 class DiffusionStatusResponse(BaseModel):
     """Current diffusion backend state."""
 
     chat_swap_available: bool = False
+    chat_swap_model: Optional[str] = Field(
+        None,
+        description = "The image model a chat swap loads when the chat names none. Only answered to "
+        "explicit_image, and only when a swap is available.",
+    )
 
     load_id: Optional[str] = Field(
         None,

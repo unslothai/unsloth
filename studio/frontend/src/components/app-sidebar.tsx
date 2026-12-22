@@ -51,7 +51,6 @@ import {
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { ProgressiveRows } from "@/components/progressive-rows";
 import {
-  returnToChatThreadId,
   useApprovalWaitingStore,
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
@@ -76,6 +75,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { ChatRecordingBadge } from "@/components/chat-recording-badge";
 import { Switch } from "@/components/ui/switch";
 import { useAnimatedThemeToggle } from "@/components/ui/animated-theme-toggler";
 import {
@@ -146,6 +146,7 @@ import {
   LayerIcon,
   ActivityIcon,
   ApiIcon,
+  PauseIcon,
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
@@ -234,6 +235,7 @@ import {
   fetchSidebarRowPage,
   readAllSidebarRowIds,
   readAllSidebarRows,
+  type SidebarRowPages,
   type SidebarRowSlot,
 } from "@/features/chat/hooks/use-sidebar-row-pages";
 import {
@@ -251,6 +253,7 @@ import {
 } from "@/features/chat/utils/row-selection";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
+import { findSavedPromptQueues } from "@/features/chat/utils/prompt-queue-storage";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
@@ -726,6 +729,7 @@ function NavItem({
   alwaysTooltip,
   onIntent,
   badge,
+  trailing,
   overlay,
   flyout,
   testId,
@@ -750,6 +754,7 @@ function NavItem({
   // stands in for the hidden label.
   alwaysTooltip?: boolean;
   badge?: string;
+  trailing?: ReactNode;
   overlay?: ReactNode;
   // Wraps the row in a hover flyout that names it, so the label tooltip is dropped.
   flyout?: (row: ReactNode) => ReactNode;
@@ -789,6 +794,7 @@ function NavItem({
         {badge && (
           <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
         )}
+        {trailing}
         {waiting ? (
           <>
             <span className="sr-only"> {waiting}</span>
@@ -1748,7 +1754,13 @@ export function AppSidebar() {
     !trainUnavailable && trainingRecentsRoute && runItems.length > 0;
   const { displayTitle, avatarDataUrl } = useEffectiveProfile();
 
-  const { projects, hasLoaded: projectsLoaded } = useChatProjects();
+  const {
+    projects,
+    hasLoaded: projectsLoaded,
+    isLoading: projectsLoading,
+    loadFailed: projectsFailed,
+    retryProjects,
+  } = useChatProjects();
   const activeProjectId = isChatRoute
     ? ((search.project as string | undefined) ?? null)
     : null;
@@ -2184,27 +2196,6 @@ export function AppSidebar() {
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);
-  // Rows, not thread ids: a compare conversation runs two pane threads but is one row.
-  const runningChatCount = useMemo(() => {
-    const running = new Set(
-      Object.entries(runningByThreadId)
-        .filter(([, on]) => on)
-        .map(([id]) => id),
-    );
-    if (running.size === 0) return 0;
-    let rows = 0;
-    for (const item of allChatItems) {
-      const ids = item.type === "compare" ? (item.threadIds ?? []) : [item.id];
-      let claimed = false;
-      for (const id of ids) {
-        if (running.delete(id)) claimed = true;
-      }
-      if (claimed) rows += 1;
-    }
-    // Leftovers belong to no known row (a first turn mid-persist); count as one.
-    return rows + running.size;
-  }, [runningByThreadId, allChatItems]);
-  const anyChatRunning = runningChatCount > 0;
   const activeThreadId = isChatRoute
     ? (search.thread as string | undefined) ??
       (search.compare as string | undefined) ??
@@ -2222,18 +2213,6 @@ export function AppSidebar() {
     () => [...approvalWaitingElsewhere].some((id) => runningByThreadId[id]),
     [approvalWaitingElsewhere, runningByThreadId],
   );
-  // Where "Return to Chat" lands: a running chat, not an empty New Chat draft. Compare rows
-  // resolve back to the pair id /chat expects.
-  const runningTarget = useMemo(() => {
-    const id = returnToChatThreadId(runningByThreadId, approvalWaitingElsewhere);
-    if (!id) return null;
-    const pair = allChatItems.find(
-      (item) => item.type === "compare" && (item.threadIds ?? []).includes(id),
-    );
-    return pair
-      ? { id: pair.id, compare: true as const }
-      : { id, compare: false as const };
-  }, [runningByThreadId, approvalWaitingElsewhere, allChatItems]);
   // A chat started from a section header joins it once its first send gives it an id; leaving that
   // chat first drops the mark, so no later chat is filed by mistake. Turning it into a compare chat
   // before then is not leaving: the compare chat takes the mark and joins once its pair is listed.
@@ -2282,6 +2261,12 @@ export function AppSidebar() {
     setPendingNewChatSection,
   ]);
   const queueByThreadId = usePromptQueueUI((s) => s.byThreadId);
+  const savedQueueThreadIds = usePromptQueueUI((s) => s.savedThreadIds);
+  useEffect(() => {
+    void findSavedPromptQueues().then((savedThreadIds) =>
+      usePromptQueueUI.setState({ savedThreadIds }),
+    );
+  }, []);
   // In the navigation store: the unread chords register outside this tree.
   const unreadThreadIds = useChatNavigationStore((s) => s.unreadThreadIds);
   const unreadRowIds = useChatNavigationStore((s) => s.unreadRowIds);
@@ -3535,9 +3520,6 @@ export function AppSidebar() {
   const setSelectedHistoryRunId = useTrainingRuntimeStore((s) => s.setSelectedHistoryRunId);
   const trainingInProgress = useTrainingRuntimeStore(isTrainingStartPending);
   const exportInProgress = useExportRuntimeStore((s) => s.isExporting);
-  const showReturnToChat =
-    !isChatRoute &&
-    (trainingInProgress || exportInProgress || anyChatRunning || storeThreadId != null);
   // The Train-page status poll does not run off-route; keep state fresh so the spinner clears.
   useTrainingCompletionWatch();
 
@@ -5472,8 +5454,18 @@ export function AppSidebar() {
     );
   }
 
-  // One folder per unpinned project. The header owns "New project", so the section stays
-  // even when every project is pinned.
+  function renderChatListStatus(pages: SidebarRowPages | undefined, empty?: string) {
+    if (!pages?.loaded || (pages.error && pages.loading)) {
+      return t("chatExtras.projectSwitcher.loadingRow");
+    }
+    if (!pages.error) return empty;
+    return (
+      <button type="button" className="cursor-pointer underline" onClick={pages.retry}>
+        {t("projectsPage.loadChatsFailed")}
+      </button>
+    );
+  }
+
   function renderProjectsSection(): ReactNode {
     if (!projectsSectionRendered) return null;
     return (
@@ -5553,11 +5545,20 @@ export function AppSidebar() {
                     })
                   }
                 />
-                {/* Every project is pinned, so the section is drawn with nothing in it. The
-                    line gives the body a height: without one it collapses to zero and the
-                    hit test walks straight past it, so a pinned folder dragged back has
-                    nowhere to land and nothing lights up. */}
-                {visibleProjectRecords.length === 0 && (
+                {/* Keep an empty drop target for pinned folders. */}
+                {projects.length === 0 && (projectsFailed || projectsLoading) ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      disabled={projectsLoading}
+                      onClick={retryProjects}
+                      className="h-auto px-3 text-ui-13"
+                    >
+                      {projectsLoading
+                        ? t("chatExtras.projectSwitcher.loadingRow")
+                        : `${t("chatExtras.projectSwitcher.loadFailed")}. ${t("picker.retry")}`}
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : visibleProjectRecords.length === 0 && (
                   <SidebarMenuItem>
                     <p className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center pl-3 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
                       {t(
@@ -5987,7 +5988,7 @@ export function AppSidebar() {
     // A paused queue is not activity: its entry outlives Stop, so the row would spin on.
     const hasQueuedActivity = threadIds.some((threadId) => {
       const entry = queueByThreadId[threadId];
-      return Boolean(entry) && !entry.paused;
+      return Boolean(entry) && !entry.paused && !entry.editing;
     });
     const showQueuedActivity = hasQueuedActivity && !isGenerating;
     const showWorkSpinner = isGenerating || showQueuedActivity;
@@ -5999,10 +6000,23 @@ export function AppSidebar() {
     );
     const hasUnreadActivity =
       !isGenerating && !hasQueuedActivity && alreadyUnread;
+    const showPausedMark =
+      !showWorkSpinner &&
+      threadIds.some(
+        (threadId) =>
+          queueByThreadId[threadId]?.held ??
+          savedQueueThreadIds.includes(threadId),
+      );
+    const showUnreadDot = hasUnreadActivity && !showPausedMark;
     // A scheduled task's chat carries a clock in the same slot, once there is no news to show.
-    const showScheduledMark = Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity;
+    const showScheduledMark =
+      Boolean(item.isScheduled) && !showWorkSpinner && !hasUnreadActivity && !showPausedMark;
     const showForkMark =
-      Boolean(item.isFork) && !showWorkSpinner && !hasUnreadActivity && !showScheduledMark;
+      Boolean(item.isFork) &&
+      !showWorkSpinner &&
+      !hasUnreadActivity &&
+      !showPausedMark &&
+      !showScheduledMark;
     const itemClass = cn(
       variant === "project"
         ? "group/project-chat-item relative"
@@ -6019,7 +6033,7 @@ export function AppSidebar() {
       isPinned && variant !== "project" && "gap-[calc(8.5px*var(--ui-space-scale,1))]",
       // A spinner glyph cannot truncate, and the pin and the kebab overlay that same edge, so a
       // working row holds their room open whether or not it is hovered.
-      showWorkSpinner ? "pr-16" : hasUnreadActivity || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
+      showWorkSpinner ? "pr-16" : hasUnreadActivity || showPausedMark || showForkMark ? "pr-9" : showScheduledMark ? "pr-7" : undefined,
       // Coarse pointers reveal the actions permanently, so the spinner drops back beside
       // them (right-16, ending 78px in) and the title has to clear that, not just pr-16.
       showWorkSpinner && "[@media(pointer:coarse)]:pr-[calc(78px*var(--ui-space-scale,1))]",
@@ -6102,6 +6116,7 @@ export function AppSidebar() {
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
               </span>
+              {item.type === "single" ? <ChatRecordingBadge chatId={item.id} /> : null}
               {/* The mark and the dot sit outside the button, so its name carries them. */}
               {awaitingApproval ? (
                 <span className="sr-only"> {translate("shell.navigation.chatAwaitingApproval")}</span>
@@ -6131,14 +6146,29 @@ export function AppSidebar() {
                     label={
                       isGenerating
                         ? translate("shell.navigation.chatGenerating")
-                        : "Queued"
+                        : translate("shell.navigation.chatQueued")
                     }
                     className="size-3.5 shrink-0 text-muted-foreground"
                   />
                 )}
               </span>
             ) : null}
-            {hasUnreadActivity ? (
+            {showPausedMark ? (
+              <span
+                role="img"
+                data-testid="chat-row-queue-paused"
+                aria-label={translate("shell.navigation.chatQueuePaused")}
+                className={cn(
+                  "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity [@media(pointer:coarse)]:right-16",
+                  variant === "project"
+                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
+                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                )}
+              >
+                <HugeiconsIcon icon={PauseIcon} strokeWidth={2} className="size-3.5" />
+              </span>
+            ) : null}
+            {showUnreadDot ? (
               // Same box and anchor as the spinner, so both share one column.
               <span
                 className={cn(
@@ -6459,14 +6489,12 @@ export function AppSidebar() {
         }
       />
     )}
-    {/* An open folder with nothing in it says so. Muted and static apart from the drop: an empty
-        folder is exactly where a chat is dragged, and it has no row of its own to land on. */}
     {expanded && projectChats.length === 0 && (
       <SidebarMenuItem
         {...dnd.dropZoneProps({ section: order.section, folderId: project.id, blockEnd })}
       >
-        <p className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center pl-9 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
-          {t("shell.navigation.noChats")}
+        <p className="flex min-h-[calc(30px*var(--ui-space-scale,1))] items-center pl-9 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
+          {renderChatListStatus(folderPages(project.id), t("shell.navigation.noChats"))}
         </p>
       </SidebarMenuItem>
     )}
@@ -6597,7 +6625,7 @@ export function AppSidebar() {
                         closeMobileIfOpen();
                       }}
                       className={cn(
-                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                         usesDesktopTitlebar && "relative top-px",
                       )}
                       aria-label={t("shell.navigation.search")}
@@ -6629,7 +6657,7 @@ export function AppSidebar() {
                       <button
                         type="button"
                         onClick={isMobile ? () => setOpenMobile(false) : togglePinned}
-                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        className="inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         aria-label={t("shell.aria.closeSidebar")}
                       >
                         <HugeiconsIcon icon={PanelLeftIcon} strokeWidth={1.75} className="size-icon" />
@@ -6686,16 +6714,13 @@ export function AppSidebar() {
           <SidebarMenu>
             <NavItem
               icon={PencilEdit02Icon}
-              label={
-                showReturnToChat
-                  ? runningChatCount > 1
-                    ? t("shell.navigation.returnToChats", {
-                        count: runningChatCount,
-                      })
-                    : t("shell.navigation.returnToChat")
-                  : t("shell.navigation.newChat")
+              label={t("shell.navigation.newChat")}
+              trailing={
+                <ChatRecordingBadge
+                  chatId=""
+                  className="group-data-[collapsible=icon]:hidden"
+                />
               }
-              spinner={anyChatRunning && !isChatRoute}
               onIntent={prefetchChatPage}
               // On every route: the waiting row can be folded away, behind Show more, or scrolled off.
               waiting={
@@ -6706,23 +6731,7 @@ export function AppSidebar() {
               // An action, not a destination, so it never marks itself active: the active pill is the
               // hover pill, and on a blank new chat it left the row looking permanently hovered.
               active={false}
-              onClick={() => {
-                if (showReturnToChat) {
-                  if (runningTarget && runningTarget.id !== storeThreadId) {
-                    navigate({
-                      to: "/chat",
-                      search: runningTarget.compare
-                        ? { compare: runningTarget.id }
-                        : { thread: runningTarget.id },
-                    });
-                  } else {
-                    navigate({ to: "/chat" });
-                  }
-                  closeMobileIfOpen();
-                  return;
-                }
-                openNewChat(null);
-              }}
+              onClick={() => openNewChat(null)}
             />
             {/* Search sits in the header when the brand row is shown (mac/web).
                 Hide this row there, but keep it in the collapsed rail. On custom
@@ -7173,7 +7182,11 @@ export function AppSidebar() {
                       }
                     />
                   </SidebarMenu>
-                  {/* existing project or archived threads can leave Recents empty. */}
+                  {sortedRecentChatItems.length === 0 && !chatItemsLoaded && (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      {renderChatListStatus(recentsPages)}
+                    </p>
+                  )}
                   {sidebarLooksEmpty &&
                     hasUnlistedChats === false && (
                       <p className="px-3 py-2 text-xs text-muted-foreground">

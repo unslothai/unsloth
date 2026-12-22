@@ -273,6 +273,6 @@ test("both the single and the compare composer show the tool-calls-paused notice
   assert.match(readSrc("features/chat/tool-calls-paused-notice.tsx"), /useEnabledMcpServersStore\(\(s\) => s\.count\)/);
   assert.match(
     readSrc("features/chat/mcp-composer-button.tsx"),
-    /if \(serversLoaded\) useEnabledMcpServersStore\.setState\(\{ count: enabledCount \}\)/,
+    /if \(serversLoaded\) \{\s*useEnabledMcpServersStore\.setState\(\{\s*count: enabledCount,/,
   );
 });

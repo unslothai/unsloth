@@ -13,11 +13,13 @@ from typing import Annotated, Any, Literal, Optional, Union
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
+from fastapi.responses import StreamingResponse
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -196,6 +198,7 @@ class ChatThreadSettings(BaseModel):
     topKEdited: Optional[bool] = None
     minPEdited: Optional[bool] = None
     presencePenaltyEdited: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 10, le = 100)
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -387,6 +390,11 @@ class ChatProjectFolderAccess(BaseModel):
     serverPath: bool = False
 
 
+class StudioDevice(BaseModel):
+    name: Optional[str] = None
+    platform: Literal["mac", "windows", "linux"]
+
+
 class ChatProjectCreate(ChatProject):
     nativePathLease: Optional[str] = Field(default = None, min_length = 1)
     reuseExisting: bool = False
@@ -420,12 +428,22 @@ class ProjectFileSearch(BaseModel):
 class ProjectChange(BaseModel):
     path: str
     status: Literal["modified", "added", "deleted", "renamed", "untracked", "conflicted"]
+    oldPath: Optional[str] = None
+    added: Optional[int] = None
+    removed: Optional[int] = None
 
 
 class ProjectChanges(BaseModel):
     repo: bool
     branch: Optional[str] = None
+    base: Optional[str] = None
     changes: list[ProjectChange]
+    truncated: bool
+
+
+class ProjectFileDiff(BaseModel):
+    diff: str
+    binary: bool
     truncated: bool
 
 
@@ -712,6 +730,13 @@ class ChatSettingsPayload(BaseModel):
     fitOnDeviceOnly: Optional[bool] = None
     # Off omits context_overflow, so a full window errors. contextPolicy/headroom override UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO.
     autoCompactEnabled: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
+    autoCompactPercentByModel: Optional[
+        dict[
+            Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],
+            Annotated[int, Field(ge = 0, le = 100)],
+        ]
+    ] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
     keepRunningWhenTabClosed: Optional[bool] = None
     contextPolicy: Optional[Literal["inherit", "checkpoint", "rolling"]] = None
@@ -1171,9 +1196,24 @@ async def delete_threads(
     removed, kept = await _remove_sandboxes(payload.ids, payload.delete_files)
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+def _forget_claude_agent_sessions(thread_ids) -> None:
+    if not is_owner_context():
+        return
+    try:
+        from core.inference import claude_agent_sessions
+    except Exception:
+        return
+    for thread_id in thread_ids or []:
+        try:
+            claude_agent_sessions.forget(str(thread_id))
+        except Exception:
+            logger.warning("Could not remove the Claude Agent session for %s", thread_id)
 
 
 def _archive_cutoff() -> str:
@@ -1740,6 +1780,14 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
     return path, (st.st_dev, st.st_ino)
 
 
+@router.get("/device", response_model = StudioDevice)
+def get_studio_device(current_subject: str = Depends(get_current_subject)):
+    from core.device_name import device_name, device_platform
+    return StudioDevice(
+        name = device_name() if is_owner_context() else None, platform = device_platform()
+    )
+
+
 @router.get("/project-folder-access", response_model = ChatProjectFolderAccess)
 def get_project_folder_access(current_subject: str = Depends(get_current_subject)):
     return ChatProjectFolderAccess(serverPath = policy.server_folder_pick_permitted())
@@ -1847,13 +1895,105 @@ def search_project_files(
     return ProjectFileSearch(**project_files.search_files(root, q, limit))
 
 
-@router.get("/projects/{project_id}/changes", response_model = ProjectChanges)
-def get_project_changes(project_id: str, current_subject: str = Depends(get_current_subject)):
+# Anything but an image is a download, so a file never runs as a page.
+_PROJECT_FILE_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
+@router.get("/projects/{project_id}/files/content")
+def read_project_file(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
+):
+    from urllib.parse import quote
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    try:
+        handle, size = project_files.open_file(
+            root, path, skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+        )
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    if size > project_files.FILE_MAX_BYTES:
+        os.close(handle)
+        raise HTTPException(status_code = 413, detail = "The file is too large to open here.")
+    name = os.path.basename(path.replace("\\", "/").rstrip("/"))
+    media_type = _PROJECT_FILE_IMAGE_TYPES.get(os.path.splitext(name)[1].lower())
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(size),
+    }
+    if media_type is None:
+        media_type = "application/octet-stream"
+        ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        headers["Content-Disposition"] = (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+        )
+
+    def _read():
+        # Never past Content-Length: a tool can still append.
+        remaining = size
+        with os.fdopen(handle, "rb") as opened:
+            while remaining > 0:
+                chunk = opened.read(min(64 * 1024, remaining))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(_read(), media_type = media_type, headers = headers)
+
+
+@router.get(
+    "/projects/{project_id}/changes",
+    response_model = ProjectChanges,
+    response_model_exclude_unset = True,
+)
+def get_project_changes(
+    project_id: str,
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
+    counts: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     """Changed files when the project's folder is the root of a git repository."""
     from core import project_files
 
     root, _ = _project_files_root(project_id)
-    return ProjectChanges(**project_files.git_changes(root))
+    return ProjectChanges(**project_files.git_changes(root, scope, counts))
+
+
+@router.get("/projects/{project_id}/changes/diff", response_model = ProjectFileDiff)
+def get_project_file_diff(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
+    current_subject: str = Depends(get_current_subject),
+):
+    import subprocess
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+    try:
+        return ProjectFileDiff(**project_files.git_file_diff(root, path, skip_names, scope))
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(status_code = 503, detail = "Git could not read this change.") from exc
 
 
 def _delete_project_rag_sources(project_id: str) -> None:
@@ -1922,6 +2062,7 @@ async def delete_project(
         logger.warning("failed to delete RAG sources for project %s", project_id, exc_info = True)
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
@@ -2547,6 +2688,9 @@ async def clear_history(
     # Same cleanup as DELETE /threads, or cleared chats stay searchable in rag.db.
     await run_in_threadpool(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
+    )
+    await run_in_threadpool(
+        _forget_claude_agent_sessions, list(dict.fromkeys(thread_ids + cleared))
     )
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)

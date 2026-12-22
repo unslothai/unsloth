@@ -212,6 +212,7 @@ class _FakeServer:
         native_speed = None,
         threads = None,
         extra_args = None,
+        metal_vae_conv_direct = False,
         env = None,
     ):
         self.env = env
@@ -4152,3 +4153,41 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
     assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    bound = threading.Event()
+
+    class WaitingTicket(GenerationTicket):
+        def bind(self, event):
+            super().bind(event)
+            bound.set()
+
+    ticket = WaitingTicket()
+
+    def waiting_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "stopped", steps = 8, seed = 123)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
+        backend._gen = holder = bk._batch_gen((8,), 3)
+        waiting = workers.submit(waiting_request)
+        assert bound.wait(5)
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert backend._generate_lock.locked()
+        assert not servers[0].payloads
+        assert backend._gen is holder and holder.total_steps == 24
+    assert backend.generate(prompt = "retry", steps = 8, seed = 123)["seeds"] == [123]
+    assert len(servers[0].payloads) == 1

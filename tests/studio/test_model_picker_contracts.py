@@ -2103,7 +2103,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     baseline = src.index("const probeBaseline = newRecordProbeBaseline(")
     assert snapshot.start() < baseline
     assert baseline < src.index("await generateDiffusionImage(", baseline)
-    assert "settleLostGeneration(() => isMounted.current, probeBaseline)" in src
+    assert "settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive)" in src
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
@@ -2571,7 +2571,7 @@ def test_auth_retries_tag_transport_failures_like_the_first_attempt():
     ), "every tag belongs to the one helper"
     retry = src.split("async function retryWithCurrentToken", 1)[1]
     retry = retry.split("\n}\n", 1)[0]
-    assert "fetchWithTauriNetworkRetry" in retry
+    assert "fetchWithNetworkRetry" in retry
     # Without the await a pending promise is thrown and the tag is never seen.
     assert "throw await asTransportFailure(err);" in retry
     first = src.split("export async function authFetch", 1)[1]
@@ -2586,7 +2586,7 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
-        ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
+        ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 

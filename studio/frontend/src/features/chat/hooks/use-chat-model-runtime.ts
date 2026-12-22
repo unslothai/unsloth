@@ -152,11 +152,14 @@ import {
 } from "../utils/model-lifecycle-gate";
 import {
   GPU_LAYERS_AUTO,
+  forgetNewChatModel,
   isLocalModelPath,
   loadedGpuMemoryFields,
+  noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
   persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
+  readLoadedStatus,
   readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuIds,
@@ -315,6 +318,7 @@ export type SelectedModelInput = {
   keepSpeculative?: boolean;
   /** Only take a model already serving exactly as this pick would load it; never reach /load. */
   adoptOnly?: boolean;
+  pickedInChat?: boolean;
   /** For an adoptOnly pick: false once the chat that asked for it is no longer open. */
   stillWanted?: () => boolean;
   config?: PerModelConfig;
@@ -543,6 +547,7 @@ export function syncModelCapabilities(
     has_audio_input?: boolean;
     has_video_input?: boolean;
     speaks?: boolean;
+    chat_audio?: boolean;
   },
 ): void {
   const store = useChatRuntimeStore.getState();
@@ -558,6 +563,7 @@ export function syncModelCapabilities(
     hasVideoInput: Boolean(resp.has_video_input),
 
     speaks: Boolean(resp.speaks),
+    chatAudio: Boolean(resp.chat_audio),
   };
   const idx = models.findIndex((m) => m.id === modelId);
   if (idx === -1) {
@@ -695,7 +701,11 @@ function unloadKeptModel(keptId: string): Promise<boolean> {
     async (decision) => {
       if (!decision.proceed) return false;
       stopQueuedRuns(decision, true);
+      const { loadedModels, newChatModel } = useChatRuntimeStore.getState();
       await unloadModel({ model_path: keptId, force_cancel_active: decision.forceCancelActive });
+      forgetNewChatModel(
+        (modelId) => servedCheckpoint(loadedModels, modelId, newChatModel.ggufVariant) === keptId,
+      );
       return true;
     },
   );
@@ -709,6 +719,8 @@ export async function syncInferenceStatusToStore(options?: {
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
+  /** The model New chat replaced; nothing vouches it is still loaded. */
+  previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;
   const downWhenIssued = isBackendDownForDesktopUpdate();
@@ -834,8 +846,8 @@ export async function syncInferenceStatusToStore(options?: {
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
-          previousCheckpoint: selectedCheckpoint,
-          previousGgufVariant,
+          previousCheckpoint: options?.previous?.checkpoint ?? selectedCheckpoint,
+          previousGgufVariant: options?.previous ? options.previous.ggufVariant : previousGgufVariant,
           adoptingExistingServerModel: selectedCheckpoint === "",
         });
         // Re-apply live status: catalog data omits audio capability.
@@ -879,7 +891,7 @@ export async function syncInferenceStatusToStore(options?: {
       // persisted Chat pick is stale. Do not clear for a Chat load that this tab
       // started. A TTS load without Keep multiple models loaded takes this same slot.
       if (
-        (wasResident || isSpeechOnlyStatus(statusRes)) &&
+        (wasResident || options?.previous || isSpeechOnlyStatus(statusRes)) &&
         selectedCheckpoint &&
         (!modelLoading || options?.externalChatSlotLoad)
       ) {
@@ -1078,6 +1090,7 @@ export function useChatModelRuntime() {
       includeLoras?: boolean;
       preserveIdleUnloaded?: boolean;
       externalChatSlotLoad?: boolean;
+      previous?: { checkpoint: string; ggufVariant: string | null };
     }) => {
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
@@ -1316,6 +1329,9 @@ export function useChatModelRuntime() {
 
   const selectModel = useCallback(
     async (selection: string | SelectedModelInput) => {
+      const pickedInChat =
+        (typeof selection === "string" ? undefined : selection.pickedInChat) ??
+        useChatRuntimeStore.getState().chatOwnsModel;
       const modelId = typeof selection === "string" ? selection : selection.id;
       const loadPath =
         (typeof selection === "string" ? null : selection.loadId) || modelId;
@@ -1760,7 +1776,7 @@ export function useChatModelRuntime() {
             });
             useChatRuntimeStore
               .getState()
-              .setCheckpoint(modelId, confirmedStatus.gguf_variant);
+              .setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat });
             applyActiveModelStatusToStore(confirmedStatus, {
               previousCheckpoint: selectedCheckpoint,
               previousGgufVariant,
@@ -3009,6 +3025,16 @@ export function useChatModelRuntime() {
                 ? nativePathExpiresAtMs
                 : null,
             });
+            noteLoadedModelForNewChat(
+              {
+                modelId,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
+                loadId: loadedPath === modelId ? null : loadedPath,
+                nativePathToken: nativePathToken ?? null,
+                nativePathExpiresAtMs: nativePathToken ? nativePathExpiresAtMs : null,
+              },
+              pickedInChat,
+            );
             noteLoadedModelReasoningMode(modelId, nextReasoningEnabled, true);
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();
@@ -3023,7 +3049,9 @@ export function useChatModelRuntime() {
                 maxTokensCap: loadedContextCap,
               });
             }
-            await refresh({ signal: abortCtrl.signal, adopting: modelId });
+            await readLoadedStatus(async () => {
+              await refresh({ signal: abortCtrl.signal, adopting: modelId });
+            }, pickedInChat);
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
@@ -3823,6 +3851,7 @@ export function useChatModelRuntime() {
       reload?: { forceReload?: boolean; config?: PerModelConfig },
     ) => {
       const store = useChatRuntimeStore.getState();
+      const pickedInChat = store.chatOwnsModel;
       if (
         !reload?.forceReload &&
         store.params.checkpoint === modelPath &&
@@ -3923,7 +3952,7 @@ export function useChatModelRuntime() {
         if (signal.aborted) return;
         const status = await getInferenceStatus();
         if (signal.aborted) return;
-        useChatRuntimeStore.getState().setCheckpoint(modelPath, null);
+        useChatRuntimeStore.getState().setCheckpoint(modelPath, null, { pickedInChat });
         applyActiveModelStatusToStore(status, {
           previousCheckpoint,
           previousGgufVariant,
