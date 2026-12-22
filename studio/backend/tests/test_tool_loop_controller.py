@@ -932,7 +932,7 @@ def test_a_string_the_server_parsed_without_a_schema_is_a_string_again(monkeypat
 
 @pytest.mark.parametrize("value", [3.1, {"private": True}, ["a"]])
 def test_a_string_that_cannot_be_restored_is_asked_for_again(monkeypatch, value):
-    controller, decision = _held_write_call(monkeypatch, {"sha": "abc", "content": value})
+    controller, decision = _held_write_call(monkeypatch, {"content": value, "sha": 7})
     assert decision.action == "schema_needed" and not controller.release_mcp_listing
     controller.record_noop(decision)
     assert controller.release_mcp_listing and not controller.force_final_answer
