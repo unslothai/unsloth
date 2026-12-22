@@ -69,6 +69,7 @@ _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
+_FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
 # This many lines in a row that differ only in their numbers are folded in a result that must be cut.
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
@@ -200,6 +201,15 @@ def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Option
     if notice is None:
         return start, None, None, exchange.body
     return start, int(notice.group(2)), int(notice.group(1)), exchange.body[: notice.start()]
+
+
+def _further(exchange: _Exchange) -> list[tuple[int, str]]:
+    """(character, passage) for the matches a cut page read quotes from the part it left out."""
+    from core.inference.tools import _PAGE_READ_ON_RE
+
+    notice = _PAGE_READ_ON_RE.search(exchange.body)
+    parts = _FURTHER.split(notice.group("matches") or "")[1:] if notice else []
+    return [(int(at), text.strip()) for at, text in zip(parts[::2], parts[1::2])]
 
 
 def _uncut(body: str) -> tuple[str, str]:
@@ -391,6 +401,7 @@ def _units(
             (source, read[0] + offset if read else None, lead, text)
             for offset, lead, text in _blocks(body)
         ]
+        found += [(source, at, "", text) for at, text in _further(exchange) if read]
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
@@ -719,7 +730,7 @@ class TurnRecord:
         exchanges = _exchanges(self.originals(branch[question + 1 :]))
         if not exchanges:
             return None
-        request = _request_text(source or branch, branch[question])
+        request = request_text(source or branch, branch[question])
         return _Draft(self, messages, source, exchanges, request)
 
     def _keep(self, pair: tuple) -> None:
@@ -727,13 +738,18 @@ class TurnRecord:
         self._made.update((id(message), message) for message in pair)
 
 
-def _request_text(source: list[dict], question: dict) -> str:
+def request_text(messages: list[dict], question: Optional[dict] = None) -> str:
+    """What the ``question`` (the newest user message) asks, or for one like "continue" the last
+    message before it that asks anything."""
     from core.inference import instruction_pin
 
+    users = [message for message in messages if message.get("role") == "user"]
+    question = question or (users[-1] if users else {})
     text = instruction_pin._text_of(question)
-    if instruction_pin.is_thin_query(text):
-        return instruction_pin.last_substantive_instruction(source) or text
-    return text
+    if not instruction_pin.is_thin_query(text):
+        return text
+    earlier = (instruction_pin._text_of(message) for message in reversed(users[:-1]))
+    return next((said for said in earlier if not instruction_pin.is_thin_query(said)), text)
 
 
 class _Draft:
@@ -954,4 +970,11 @@ def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]
     return {id(m) for m in messages if record.owns(m)} if record is not None else set()
 
 
-__all__ = ["TurnRecord", "fit_without_reset", "room_for", "stand_in_ids", "token_budget"]
+__all__ = [
+    "TurnRecord",
+    "fit_without_reset",
+    "request_text",
+    "room_for",
+    "stand_in_ids",
+    "token_budget",
+]

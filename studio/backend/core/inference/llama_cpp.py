@@ -678,7 +678,7 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
-from core.inference.turn_record import TurnRecord, token_budget as turn_record_budget
+from core.inference.turn_record import TurnRecord, request_text, token_budget as turn_record_budget
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -62787,6 +62787,7 @@ class LlamaCppBackend:
         # needs the live branch, which the client's messages identify; restored dicts are new, so
         # both lists match by identity.
         _request_branch: list[dict] = list(conversation)
+        _request_text = request_text(_request_branch)
         # Accumulates everything this request adds (conversation already lost earlier evictions); an
         # evicted tool exchange is archived, and filtered against client messages it looks abandoned
         # and is refused, losing a needed tool result.
@@ -66194,6 +66195,8 @@ class LlamaCppBackend:
                                 # every tool; the old window-share cap never fell as the thread
                                 # filled, so late results claimed as much as early ones; nothing
                                 # downstream recovers since the fit protects the newest turn.
+                                if accepts_kwarg(execute_tool, "request_text"):
+                                    kwargs["request_text"] = _request_text
                                 if accepts_kwarg(execute_tool, "result_budget_tokens"):
                                     if accepts_kwarg(execute_tool, "result_reader"):
                                         kwargs["result_reader"] = result_reader_for(

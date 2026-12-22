@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A web page that does not fit also shows what its cut-off part says about the request."""
+
+import re
+
+import pytest
+
+from core.inference import cut_matches, tools, turn_record
+
+FILLER = "\n\n".join(
+    f"Paragraph {i} describes the harbour, its cranes and the weather that day." for i in range(400)
+)
+FACT = "The lighthouse keeper, Ada Morland, retired in 1937 after forty years."
+PAGE = f"# Harbour history\n\n{FILLER[:20000]}\n\n{FACT}\n\n{FILLER[20000:]}"
+ASK = "When did the lighthouse keeper retire?"
+
+
+@pytest.fixture(autouse = True)
+def _measured(monkeypatch):
+    """A tokenizer that counts four characters a token."""
+    monkeypatch.setattr(
+        tools, "_loaded_token_counter", lambda ctx: lambda text, budget = None: len(text) // 4 + 1
+    )
+
+
+def _read(
+    monkeypatch,
+    page = PAGE,
+    *,
+    ctx = 8192,
+    room = 1500,
+    request = ASK,
+    **arguments,
+):
+    monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
+    return tools.execute_tool(
+        "web_search",
+        {"url": "https://example.com/harbour", **arguments},
+        context_tokens = ctx,
+        result_budget_tokens = room,
+        request_text = request,
+    )
+
+
+def _found(result):
+    notice = tools._PAGE_READ_ON_RE.search(result)
+    quotes = re.split(r"^\[character (\d+)\] ", notice.group("matches") or "", flags = re.M)[1:]
+    return notice, [(int(at), text.strip()) for at, text in zip(quotes[::2], quotes[1::2])]
+
+
+@pytest.mark.parametrize("ctx, room", [(4096, 300), (4096, 1400), (8192, 2800), (131072, 40000)])
+def test_the_answer_further_down_is_shown_with_where_it_is(monkeypatch, ctx, room):
+    page = PAGE if room < 5000 else PAGE.replace(FACT, FILLER[:12000] + "\n\n" + FACT)
+    result = _read(monkeypatch, page, ctx = ctx, room = room)
+    notice, quotes = _found(result)
+    assert FACT not in result[: notice.start()]
+    at = next(at for at, text in quotes if FACT in text)
+    assert page[at:].startswith(FACT)
+    assert int(notice.group(2)) == notice.start()
+    assert result[: notice.start()] == page[: notice.start()]
+    assert len(result) // 4 <= room
+
+
+def test_a_large_window_shows_no_less_of_the_page_for_it(monkeypatch):
+    without = _read(monkeypatch, request = "", ctx = 131072, room = 40000)
+    result = _read(monkeypatch, ctx = 131072, room = 40000)
+    assert _found(result)[1]
+    assert result.startswith(without)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"request": ""},
+        {"request": "Summarise https://example.com/lighthouse/keeper/retired"},
+        {"request": "What is the price of copper in Peru?"},
+        {"start": 4000},
+        {"page": PAGE[:3000]},
+    ],
+)
+def test_the_page_is_read_as_before_when_there_is_nothing_to_add(monkeypatch, case):
+    request = case.pop("request", ASK)
+    result = _read(monkeypatch, request = request, **case)
+    assert result == _read(monkeypatch, request = "", **case)
+    assert tools._PAGE_MATCHES not in result
+
+
+def test_only_what_says_more_than_the_part_shown_is_quoted(monkeypatch):
+    page = f"{FACT}\n\n{FILLER}\n\nThe keeper also had a dog."
+    assert not _found(_read(monkeypatch, page))[1]
+
+
+def test_each_thing_a_request_lists_gets_its_passage(monkeypatch):
+    facts = [
+        "The north crane was built by Harlan and Sons.",
+        "Grain exports reached 9,400 tonnes.",
+        "Its first pilot boat was called Kittiwake.",
+    ]
+    parts = [FILLER[i * 8000 : (i + 1) * 8000] for i in range(4)]
+    page = "\n\n".join([parts[0], facts[0], parts[1], facts[1], parts[2], facts[2], parts[3]])
+    asked = (
+        "Find who built the north crane, how large grain exports were, and the first pilot boat."
+    )
+    result = _read(monkeypatch, page, request = asked)
+    assert all(fact in result for fact in facts)
+
+
+def test_what_the_model_looks_for_on_the_page_counts_too(monkeypatch):
+    result = _read(monkeypatch, request = "Tell me about ports", query = "lighthouse keeper retire")
+    assert FACT in result
+
+
+def test_words_without_spaces_are_matched(monkeypatch):
+    fact = "灯塔管理员于一九三七年退休。"
+    result = _read(monkeypatch, PAGE.replace(FACT, fact), request = "灯塔管理员什么时候退休？")
+    assert fact in result
+
+
+def test_a_page_read_again_after_a_reset_is_quoted_from_its_cut_off_part_too(monkeypatch):
+    result = _read(monkeypatch)
+    at = next(at for at, text in _found(result)[1] if FACT in text)
+    arguments = '{"url": "https://example.com/harbour"}'
+    call = {"id": "c1", "function": {"name": "web_search", "arguments": arguments}}
+    turn = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": result},
+    ]
+    exchanges = turn_record._exchanges(turn)
+    wanted = turn_record._features(ASK)
+    units = turn_record._units(exchanges, [0], wanted)
+    assert [unit.where for unit in units if FACT in unit.text] == [at]
+
+
+def test_the_request_is_the_last_message_that_asks_something():
+    messages = [
+        {"role": "user", "content": ASK},
+        {"role": "assistant", "content": "Looking."},
+        {"role": "user", "content": "continue"},
+    ]
+    assert turn_record.request_text(messages) == ASK
+    assert turn_record.request_text(messages[1:2]) == ""
+
+
+def test_a_passage_never_costs_more_than_its_room():
+    for room in (60, 200, 700):
+        found = cut_matches.matches(PAGE, 1000, ASK, room)
+        assert sum(len(text) + 20 for _, text in found) <= room
+
+
+def _llama_loop(monkeypatch, execute, messages):
+    from . import test_no_progress_tool_results as loop
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    streams = [[loop._call("harbour"), loop._done()], [loop._sse({"content": "ok"}), loop._done()]]
+    backend = loop._make_backend(monkeypatch, streams, [])
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = messages, tools = [loop._WEB_SEARCH_TOOL], max_tool_iterations = 3
+        )
+    )
+
+
+def _safetensors_loop(monkeypatch, execute, messages):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    call = '<tool_call>{"name":"web_search","arguments":{"query":"harbour"}}</tool_call>'
+    turns = iter([[call], ["Done."]])
+    list(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = messages,
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = execute,
+        )
+    )
+
+
+def _provider_loop(monkeypatch, execute, messages):
+    from . import test_studio_tool_loop as loop
+
+    call = {
+        "index": 0,
+        "id": "c1",
+        "function": {"name": "web_search", "arguments": '{"query":"a"}'},
+    }
+    first = [loop._sse({"tool_calls": [call]}), loop._sse(finish = "tool_calls"), loop._DONE]
+    last = [loop._sse({"content": "ok"}), loop._sse(finish = "stop"), loop._DONE]
+    monkeypatch.setattr(loop.loop_mod, "execute_tool", execute)
+    monkeypatch.setattr(loop.loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    loop._run(loop.FakeTransport([first, last]), messages = messages)
+
+
+@pytest.mark.parametrize("loop", [_llama_loop, _safetensors_loop, _provider_loop])
+def test_every_tool_loop_hands_over_what_was_asked(monkeypatch, loop):
+    asked = []
+
+    def execute(name, arguments, **kwargs):
+        asked.append(kwargs.get("request_text"))
+        return "A page."
+
+    messages = [
+        {"role": "user", "content": "An older question about cranes?"},
+        {"role": "assistant", "content": "They were red."},
+        {"role": "user", "content": ASK},
+    ]
+    loop(monkeypatch, execute, messages)
+    assert asked == [ASK]
