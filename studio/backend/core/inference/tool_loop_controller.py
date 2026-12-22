@@ -1428,11 +1428,12 @@ class ToolLoopController:
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
-        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once.
+        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once until
+        # another call has brought something new.
         self._unsent: set[str] = set()
-        # This batch's rerun grant (key -> call id), and the keys whose one rerun has run.
+        # This batch's rerun grant (key -> call id), and how many results there were at each rerun.
         self._rerun_grant: dict[str, str] = {}
-        self._reran: set[str] = set()
+        self._reran: dict[str, int] = {}
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
@@ -1524,7 +1525,7 @@ class ToolLoopController:
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Call on each fitted prompt before it is sent."""
         missing = {key for key in self._results if not self._result_in(key, messages)}
-        self._unsent = missing - self._reran
+        self._unsent = {key for key in missing if self._reran.get(key, 0) < len(self._results)}
         self._rerun_grant.clear()
         stale = {
             note: removed
@@ -1809,7 +1810,7 @@ class ToolLoopController:
         )
         self._unsent.discard(decision.key)
         if self._rerun_grant.get(decision.key) == decision.tool_call_id:
-            self._reran.add(decision.key)
+            self._reran[decision.key] = len(self._results)
         if not failed:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()

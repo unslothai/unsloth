@@ -439,6 +439,25 @@ def test_a_clipped_result_still_counts_as_shown():
     assert controller.prepare_call(call).action == "execute"
 
 
+def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
+    """A long run in a small window drops the same page many times over."""
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
+
+    def run(call):
+        decision = controller.prepare_call(call)
+        if decision.action == "execute":
+            controller.record_result(decision, "ok")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        return decision.action
+
+    assert run(page) == "execute"
+    for step in range(5):
+        assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
+        assert run(page) == "execute"
+        assert run(page) == "duplicate"
+
+
 def test_a_failed_rerun_uses_up_the_one_rerun():
     controller = ToolLoopController(tools = [_tool("web_search")])
     call = _call("web_search", {"query": "gpu prices"}, "call_0")
