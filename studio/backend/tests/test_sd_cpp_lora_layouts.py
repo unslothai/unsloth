@@ -196,6 +196,13 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
         _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), family)
     with pytest.raises(dl.LoraSelectionError, match = "DoRA"):
         _staged(tmp_path, {**_pair(good), f"{good}.dora_scale": np.ones((H, 1))}, family)
+    layer = "final_linear_video" if family == "moss-image" else "proj_out"
+    with pytest.raises(dl.LoraSelectionError, match = "whole layer"):
+        _staged(tmp_path, {**_pair(good), f"{layer}.weight": np.ones((H, H))}, family)
+    # weights of a helper network the model does not have are harmless
+    assert _staged(
+        tmp_path, {**_pair(good), "transformer.crepa_projector.0.weight": np.ones(H)}, family
+    )
     # other families keep linking whatever they are given
     assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
 

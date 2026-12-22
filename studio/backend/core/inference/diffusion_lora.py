@@ -950,6 +950,8 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
+# A layer's own weight, not an adapter factor of it.
+_FULL_WEIGHT_KEY_RE = re.compile(r"^(?!.*\.(?:lora|lokr|hada|loha|oft)_).*\.(?:weight|bias)$")
 _LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.lora_(?:A|down)(?:\.default)?\.weight$")
 
 
@@ -993,8 +995,14 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
         raise LoraSelectionError(
             f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
         )
-    if not any(layers.match(_strip(native_lora_key(key, family))) for key in header):
+    stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
+    if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
+    full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
+    if full:
+        raise LoraSelectionError(
+            f"{name} also replaces a whole layer ({full}), which the native sd.cpp engine cannot apply to {family}."
+        )
 
 
 def _metadata_alphas(header: dict) -> dict[str, float]:
