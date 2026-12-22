@@ -474,8 +474,7 @@ function overlays(selector: string, rect: DOMRect | null, skip: string | null = 
 
 const BACKDROP_SELECTOR = '[data-slot$="-overlay"]';
 
-/** Under a backdrop that dims the page. A clear one (a panel drag, chat search) would show a page parked
- *  before its snapshot as blank. */
+/** Dimming backdrops only: under a clear one (a panel drag, chat search) an early park shows blank. */
 function behindBackdrop(rect: DOMRect): boolean {
   return outsideThread(OVERLAY_SELECTOR).some(
     (element) =>
@@ -1070,8 +1069,7 @@ function parkable(tabId: string): boolean {
   return views.has(tabId) && shownBounds !== null && (shownView === tabId || parkedView === tabId);
 }
 
-// A failed capture keeps the page on screen and asks the next sync to try again, a few times; then
-// the page parks without a snapshot, or a page that won't capture (a busy canvas) stays over the menu.
+// Failed captures retry on later syncs; past this the page parks blank, or a busy one stays over the menu.
 const COVER_TRIES = 3;
 let coverFails = 0;
 let coverRetry = 0;
@@ -1087,9 +1085,7 @@ function retryCover(): void {
 
 async function coverView(tabId: string, zoom: number, bounds: Bounds, modal: boolean): Promise<void> {
   if (parkedView !== tabId) {
-    // Parked without a snapshot, the placeholder would show blank. Behind a modal's backdrop that is
-    // dimmed anyway, so the page parks at once and is captured where it sits: a capture first would
-    // leave it drawn over the dialog until one lands.
+    // Parking before the snapshot shows blank, fine only behind a modal's dimmed backdrop.
     const painted = !modal && (await paintSnapshot(tabId));
     if (!modal && !painted && coverFails < COVER_TRIES) {
       retryCover();
