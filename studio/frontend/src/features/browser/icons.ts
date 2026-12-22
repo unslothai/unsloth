@@ -16,8 +16,8 @@ export const EnterFullViewIcon: IconSvgElement = [
 ];
 
 export const ExitFullViewIcon: IconSvgElement = [
-  ["path", { d: "M17.5 10.5H13.5V6.5", ...stroke, key: "0" }],
-  ["path", { d: "M6.5 13.5H10.5V17.5", ...stroke, key: "1" }],
+  ["path", { d: "M18.5 10.5H13.5V5.5", ...stroke, key: "0" }],
+  ["path", { d: "M5.5 13.5H10.5V18.5", ...stroke, key: "1" }],
 ];
 
 // Like Firefox's padlock: narrow shackle, compact body, same thin stroke as the other icons.

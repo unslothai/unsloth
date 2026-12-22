@@ -23,6 +23,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -2458,7 +2459,7 @@ def _openai_llama_admission_messages_for_estimate(
 
 
 def _conversation_video_clips(messages) -> list[str]:
-    """Find video clips in both spellings, since the loop recosts after the video part has been renamed."""
+    """Find video clips without a token price, in both spellings, since the loop recosts after the video part has been renamed."""
     clips: list[str] = []
     for msg in messages or []:
         content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
@@ -2469,6 +2470,8 @@ def _conversation_video_clips(messages) -> list[str]:
                 continue
             media = part.get(part.get("type") or "")
             if part.get("type") not in _ADMISSION_VIDEO_PART_TYPES or not isinstance(media, dict):
+                continue
+            if part.get("studio_video_tokens"):
                 continue
             value = media.get("data") or media.get("url") or ""
             if isinstance(value, str) and value:
@@ -2523,6 +2526,13 @@ def _openai_llama_admission_media_tokens(
         for audio in _request_audio_clips(payload):
             if isinstance(audio, str) and audio:
                 extra += _openai_llama_admission_audio_tokens(audio)
+    extra += sum(
+        part.get("studio_video_tokens", 0)
+        for message in fitted_messages or ()
+        if isinstance(content := message.get("content"), list)
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "input_video"
+    )
     # _inject_video_part already spliced the legacy clip in, so do not charge it twice.
     if message_video_clips is None:
         value = getattr(payload, "video_base64", None)
@@ -3430,6 +3440,9 @@ def _deferred_error_body(
     detail,
     headers: Optional[dict] = None,
 ) -> bytes:
+    from core.inference.llama_keepwarm import mark_current_response_failed
+
+    mark_current_response_failed()  # The status line already said 200.
     body = {_DEFERRED_ERROR_KEY: {"status_code": status_code, "detail": detail}}
     kept = {
         name.lower(): value
@@ -3484,6 +3497,10 @@ async def _tunnel_safe_json(coro, *, label: str):
                 yield _deferred_error_body(
                     exc.status_code, restore_inventory_handles(exc.detail), exc.headers
                 )
+            except account_access.GpuBusyForAnotherAccountError:
+                # gpu_busy_route answers this only before the reply started.
+                error = account_access.gpu_busy_error()
+                yield _deferred_error_body(error.status_code, error.detail, error.headers)
             except Exception as exc:
                 logger.exception(f"{label} failed after the response was committed")
                 # Exception text may quote a host path; map it back to inventory handles.
@@ -3491,7 +3508,10 @@ async def _tunnel_safe_json(coro, *, label: str):
                     500, restore_inventory_handles(f"{type(exc).__name__}: {exc}")
                 )
             else:
-                yield json.dumps(jsonable_encoder(restore_inventory_handles(payload))).encode()
+                if isinstance(payload, JSONResponse):
+                    yield payload.body
+                else:
+                    yield json.dumps(jsonable_encoder(restore_inventory_handles(payload))).encode()
             return
 
     return _SameTaskStreamingResponse(
@@ -3499,6 +3519,14 @@ async def _tunnel_safe_json(coro, *, label: str):
         media_type = "application/json",
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _padded_for_page(request: Request, coro, *, label: str):
+    """Pad the reply for pages that send the header, so Chromium does not resend a silent media POST."""
+    headers = getattr(request, "headers", None) or {}  # None when a route calls another in-process
+    if headers.get("x-unsloth-padded-reply") != "1":
+        return await coro
+    return await _tunnel_safe_json(coro, label = label)
 
 
 async def _aclose_stream_resources(
@@ -3927,6 +3955,8 @@ from models.inference import (
     PromptUpsamplerPreviewResponse,
     DiffusionGenerateProgressResponse,
     DiffusionStatusResponse,
+    ChatImageModelRow,
+    ChatImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
@@ -7159,6 +7189,10 @@ async def _select_request_tools(
             # The tools run on a worker thread and hand the render back to this loop.
             remember_server_loop(asyncio.get_running_loop())
             tools += media_tools
+    if tools_on and ui_events and payload.enabled_tools is not None:
+        from core.inference.task_list import TOOL as TASK_LIST_TOOL, TOOL_NAME as TASK_LIST_NAME
+        if TASK_LIST_NAME in payload.enabled_tools:
+            tools.append(TASK_LIST_TOOL)
     tools = [
         tool
         for tool in tools
@@ -19059,13 +19093,26 @@ async def _override_gpu_ids_still_resolve(
     """Checks the pin's stored index space first: Vulkan ordinals and CUDA ids name different devices."""
     try:
         from utils.hardware import DeviceType, get_device
-        from utils.hardware.hardware import resolve_requested_gpu_ids
+        from utils.hardware.hardware import (
+            resolve_requested_gpu_ids,
+            resolve_torchless_cuda_gpu_ids,
+            torchless_cuda_gpu_ids,
+        )
 
         # One hop: resolve_requested_gpu_ids() calls get_device() and waits on the detection lock.
         def _device_and_resolution() -> tuple[object, bool, list]:
             is_vulkan = LlamaCppBackend._is_vulkan_backend()
+            device = get_device()
+            if device == DeviceType.CPU and not is_vulkan:
+                torchless_ids = torchless_cuda_gpu_ids()
+                if torchless_ids is not None:
+                    return (
+                        device,
+                        is_vulkan,
+                        resolve_torchless_cuda_gpu_ids(gpu_ids, torchless_ids),
+                    )
             return (
-                get_device(),
+                device,
                 is_vulkan,
                 resolve_requested_gpu_ids(gpu_ids, is_vulkan = is_vulkan),
             )
@@ -19190,6 +19237,20 @@ async def _resolve_gguf_gpu_ids_for_request(
                 "on CPU. Omit gpu_ids to run on CPU."
             ),
         )
+
+    if device == DeviceType.CPU and not ids_are_vulkan_ordinals:
+        from utils.hardware.hardware import (
+            resolve_torchless_cuda_gpu_ids,
+            torchless_cuda_gpu_ids,
+        )
+
+        # Without torch the parent-visible set is empty (#22649).
+        torchless_ids = await asyncio.to_thread(torchless_cuda_gpu_ids)
+        if torchless_ids is not None:
+            try:
+                return resolve_torchless_cuda_gpu_ids(gpu_ids, torchless_ids), False
+            except ValueError as exc:
+                raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
     try:
         resolved = resolve_requested_gpu_ids(
@@ -27886,6 +27947,12 @@ async def generate_audio(
 ):
     """Generate audio (TTS) from the latest user message, as base64 WAV.
     Works with both GGUF (llama-server) and Unsloth/transformers backends."""
+    return await _padded_for_page(
+        request, _generate_audio(payload, request, current_subject), label = "Audio generation"
+    )
+
+
+async def _generate_audio(payload: AudioGenerateRequest, request: Request, current_subject: str):
     import base64
 
     # Refuse unvoiceable parts as the completion does: _extract_content_parts keeps only text.
@@ -28743,7 +28810,9 @@ async def run_audio_workflow(
     Separate); clips go to history. Audio is named by id and resolved here in the caller's account;
     the worker gets a prepared copy's path, never bytes."""
     if not request.url.path.startswith("/v1/"):
-        return await _dispatch_audio_run(body, request, current_subject)
+        return await _padded_for_page(
+            request, _dispatch_audio_run(body, request, current_subject), label = "Audio run"
+        )
     # Only API runs are monitored, like /v1/audio/speech; the Audio page's are not.
     async with _monitored_media_request(
         request,
@@ -30956,6 +31025,9 @@ def _parse_stt_context_length_query(value: Any) -> int:
     return validate_stt_context_length(value)
 
 
+STT_VOCABULARY_HEADER = "X-Unsloth-Vocabulary"
+
+
 @studio_router.post("/audio/transcribe/raw")
 async def transcribe_audio_raw(
     request: Request,
@@ -30970,6 +31042,9 @@ async def transcribe_audio_raw(
     title: str = Query("Recording", max_length = 255),
     context_length: Annotated[int, BeforeValidator(_parse_stt_context_length_query)] = 0,
     timestamps: bool = False,
+    vocabulary: Annotated[
+        Optional[str], Header(alias = STT_VOCABULARY_HEADER, max_length = 4096)
+    ] = None,
 ):
     """Transcribe a raw audio body without base64 or JSON conversion overhead; ``timestamps``
     adds whisper.cpp's segments (audio.cpp models that always time their text return them anyway)."""
@@ -30980,6 +31055,9 @@ async def transcribe_audio_raw(
         if size > _MAX_AUDIO_RAW_BYTES:
             raise HTTPException(status_code = 413, detail = "Audio is too large.")
         chunks.append(chunk)
+    from core.inference.stt_capabilities import vocabulary_prompt
+
+    prompt = vocabulary_prompt(vocabulary)
     if stream:
         from core.inference.transcript_stream import stream_transcript
         raw = b"".join(chunks)
@@ -30995,6 +31073,7 @@ async def transcribe_audio_raw(
                     device,
                     on_progress,
                     context_length = context_length,
+                    prompt = prompt,
                 ),
                 title,
             ),
@@ -31018,6 +31097,7 @@ async def transcribe_audio_raw(
             device,
             context_length = context_length,
             timestamps = timestamps,
+            prompt = prompt,
         )
         _served_model = str(result.get("model") or "")
         api_monitor.relabel(monitor_id, public_model_id(_served_model) or _served_model)
@@ -31977,7 +32057,7 @@ def _decode_audio_mono_with_av(
             joined = grown
         joined[sample_count - len(block) : sample_count] = block
 
-    with _av_open(av, io.BytesIO(raw), options = NO_PROTOCOLS) as container:
+    with _av_open(av, io.BytesIO(raw), container_options = NO_PROTOCOLS) as container:
         if not container.streams.audio:
             raise ValueError("audio container has no audio stream")
         for frame in container.decode(default_audio_stream(container)):
@@ -32706,6 +32786,21 @@ def _translate_video_parts(messages: list[dict]) -> None:
             part.update(
                 {"type": "input_video", "input_video": {"data": _video_b64_rejection(url)[0]}}
             )
+
+
+async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+    config = _llama_admission_config_for(llama_backend)
+    if not (config.enabled and config.kv_budget):
+        return  # Only the KV budget reads the price, and counting decodes the whole clip.
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "input_video":
+                clip = part["input_video"]["data"]
+                if tokens := await asyncio.to_thread(llama_backend.video_tokens, clip):
+                    part["studio_video_tokens"] = tokens
 
 
 def _inject_audio_part(
@@ -39749,6 +39844,7 @@ async def produce_openai_chat_completions(
         # A failed transcode hands back the original, so this also catches one clip still over budget.
         if _forwarded_video_chars(gguf_messages) > _LLAMA_VIDEO_FORWARD_B64_CHARS:
             raise _reject(413, _VIDEO_OVER_FORWARD_BUDGET)
+        await _price_video_parts(gguf_messages, llama_backend)
 
         cancel_event = _chat_cancel_event(request)
 
@@ -58862,7 +58958,11 @@ async def load_diffusion_model_gated(
             needs_gpu = False
 
         owner = current_account_id()
-        generator_pick = request.display_repo_id or request.model_path
+        from core.inference.chat_image_models import generator_name
+
+        generator_pick = generator_name(
+            request.display_repo_id or request.model_path, request.gguf_filename
+        )
 
         def _remember_loaded_generator(family):
             from core.inference.chat_media_swap import remember_image_model
@@ -58958,8 +59058,10 @@ async def load_diffusion_model_gated(
         if needs_gpu:
             from core.inference.gpu_residency import media_fit_kwargs
 
+            # Priced as it loads: an automatic load is cache-only.
+            fit_request = request.model_copy(update = {"local_files_only": not allow_network})
             fit_kwargs = await asyncio.to_thread(
-                media_fit_kwargs, DIFFUSION, request, gpu_ordinal, multi_model_mode
+                media_fit_kwargs, DIFFUSION, fit_request, gpu_ordinal, multi_model_mode
             )
             from core.inference.ensure_model import chat_kept_refusal, media_load_spares_chat
             from core.inference.gpu_arbiter import GpuOwnerBusyError
@@ -59667,6 +59769,12 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
+    return await _padded_for_page(
+        http_request, _generate_direct_image(request, http_request), label = "Image generation"
+    )
+
+
+async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
     # A run admitted mid-switch renders the old model with the new pick's settings, or is cancelled by the swap.
@@ -61204,6 +61312,42 @@ async def unload_diffusion_model(
     return answer
 
 
+def _may_name_image_generator(via_api_key: bool) -> bool:
+    return not via_api_key and account_access.account_scope() is None
+
+
+@studio_router.get("/images/chat-models", response_model = ChatImageModelsResponse)
+async def chat_image_model_list(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    if not _may_name_image_generator(via_api_key):
+        return ChatImageModelsResponse()
+
+    def read() -> list[ChatImageModelRow]:
+        from core.inference.chat_image_models import chat_image_models
+        from core.inference.media_model_index import resident_is_pick
+        from hub.utils.gguf import extract_quant_token
+
+        status = _resident_media_status("text-to-image") or {}
+        return [
+            ChatImageModelRow(
+                name = model.name,
+                repo_id = model.repo_id,
+                model_path = model.pick.model_path,
+                model_kind = model.pick.model_kind or "pipeline",
+                gguf_filename = model.pick.gguf_filename,
+                quant = extract_quant_token(model.pick.gguf_filename)
+                if model.pick.model_kind == "gguf"
+                else None,
+                loaded = resident_is_pick(status, model.pick.model_id, model.pick),
+            )
+            for model in chat_image_models()
+        ]
+
+    return ChatImageModelsResponse(models = await asyncio.to_thread(read))
+
+
 @studio_router.get("/images/status", response_model = DiffusionStatusResponse)
 async def diffusion_status(
     current_subject: str = Depends(get_current_subject),
@@ -61240,17 +61384,24 @@ async def diffusion_status(
     if status_dict.get("loaded") and status_dict.get("resident_mib") is None:
         from core.inference.gpu_residency import media_owner_held_mib
         status_dict = {**status_dict, "resident_mib": media_owner_held_mib("diffusion")}
-    from core.inference.chat_media_swap import chat_can_swap
+    from core.inference.chat_media_swap import chat_can_swap, default_image_model
 
+    can_swap = (
+        not raw_status.get("loaded")
+        and not load_id
+        and _loads_anything()
+        and not account_access.resident_hidden("chat")
+        and chat_can_swap(explicit_image = explicit_image)
+    )
+    swap_model = None
+    if can_swap and explicit_image and _may_name_image_generator(via_api_key):
+        swap_model = await asyncio.to_thread(default_image_model)
     status_dict = {
         **status_dict,
         "load_id": load_id,
         "resident_load_id": resident_load_id,
-        "chat_swap_available": not raw_status.get("loaded")
-        and not load_id
-        and _loads_anything()
-        and not account_access.resident_hidden("chat")
-        and chat_can_swap(explicit_image = explicit_image),
+        "chat_swap_available": can_swap,
+        "chat_swap_model": swap_model,
     }
     # Answered long after the resolving request ended, so no handle is in context.
     return redact_host_paths(DiffusionStatusResponse(**status_dict), via_api_key = via_api_key)
@@ -61308,8 +61459,13 @@ async def _wait_image_load_tail(stopped = None) -> Optional[bool]:
     while await asyncio.to_thread(_image_load_in_flight):
         if stopped is not None and stopped():
             return None
-        if time.monotonic() >= deadline or not await asyncio.to_thread(_image_load_tail_only):
+        if time.monotonic() >= deadline:
             return False
+        if not await asyncio.to_thread(_image_load_tail_only):
+            # The tail may have ended between the two reads: refuse only a load that is still in flight.
+            if await asyncio.to_thread(_image_load_in_flight):
+                return False
+            break
         await asyncio.sleep(_IMAGE_LOAD_TAIL_POLL_S)
     if stopped is not None and stopped():
         return None

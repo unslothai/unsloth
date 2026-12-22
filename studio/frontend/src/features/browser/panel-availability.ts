@@ -17,6 +17,16 @@ export function browserPanelAvailable(): boolean {
   return panelAvailable;
 }
 
+let viewsAvailable = false;
+
+export function setPanelViewsAvailable(available: boolean): void {
+  viewsAvailable = available;
+}
+
+export function panelViewsAvailable(): boolean {
+  return viewsAvailable || panelAvailable;
+}
+
 // The chat whose browser is on screen, as the browser store names it; the store sets it.
 let shownChat = "new";
 

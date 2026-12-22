@@ -3090,6 +3090,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     )
 
 
+def unified_memory_shortfall(plan: Any) -> bool:
+    """Whether ``plan``'s weights are past the unified-memory budget, whatever override would load them anyway."""
+    return _unified_memory_shortfall_text(plan, None) is not None
+
+
 def unified_memory_shortfall_message(plan: Any, *, family: Optional[str] = None) -> Optional[str]:
     """On UNIFIED device memory, a user-facing refusal when the WEIGHTS alone cannot fit the safe
     budget (else None).

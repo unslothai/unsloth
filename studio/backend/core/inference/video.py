@@ -92,7 +92,7 @@ from .diffusion_comfy_quant import (
 )
 from .diffusion_single_file_trust import assert_safetensors_file, single_file_load_allowed
 from .diffusers_safetensors import component_safetensors_kwargs, pipeline_safetensors_kwargs
-from .diffusion_prequant import scoped_local_files_only
+from .diffusion_prequant import scoped_local_files_only, take_damaged_file_notice
 from .video_moe_pair import moe_expert_of, moe_partner_filename, moe_pick_pairs
 from .diffusion_cache import (
     FBCACHE_MIN_STEPS,
@@ -1489,6 +1489,134 @@ def _h3_preload_host_shortfall(target: Any) -> Optional[str]:
         return None
 
 
+def h3_gguf_host_shortfall(
+    repo_id: str,
+    gguf_filename: Optional[str],
+    *,
+    memory_mode: Optional[str] = None,
+    gpu_ordinal: Optional[int] = None,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    sizes: Optional[dict[str, int]] = None,
+) -> Optional[str]:
+    """Why a MiniMax-H3 GGUF load would be refused for host RAM once its ~34 GB are on disk (``h3_native_memory_fit``,
+    the loader's own rule), or None. Runs before anything is evicted, installed or fetched, so every reading is the
+    best the load could meet, and whatever cannot be read lets the load go on. ``sizes`` are file sizes the caller
+    already has; the rest come from disk, else from one Hub listing per repo. Never raises."""
+    try:
+        import psutil
+        from huggingface_hub import HfApi
+        from utils import host_memory
+        from utils.hardware import get_visible_gpu_utilization
+
+        from . import gpu_arbiter as arbiter
+        from . import video_minimax_h3 as h3
+        from .diffusion_engine_router import _install_accelerator_for
+        from .gpu_residency import _cached_pick
+        from .sd_cpp_args import forces_cpu_backend, offload_flags
+        from .sd_cpp_backend import (
+            h3_gpu_build_expected,
+            h3_install_accelerator,
+            preferred_accelerator,
+            selected_card_identity,
+        )
+        from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
+
+        mode = normalize_memory_mode(memory_mode) or "auto"
+        if not gguf_filename or mode == "fast" or not h3.h3_native_fit_check_enabled():
+            return None
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target()
+                if gpu_ordinal is None
+                else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            )
+        # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
+        if target.device not in ("cuda", "mps") or forces_cpu_backend(target.device):
+            return None
+        binary = find_sd_cpp_binary()
+        card = selected_card_identity(gpu_ordinal)
+        wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
+        accelerator = preferred_accelerator(wanted, card)
+        if (binary and not is_managed_binary(binary)) or accelerator == "cpu":
+            return None
+
+        parts: list[int] = []
+        listings: dict[str, dict[str, int]] = {}
+        for repo, name in VideoBackend._h3_native_requests(
+            repo_id, gguf_filename, h3.h3_text_encoder_filename(gguf_filename)
+        ):
+            size = (sizes or {}).get(name)
+            path = None if size else _cached_pick(repo, name)
+            if path:
+                size = os.path.getsize(path)
+            elif not size and not local_files_only and not Path(repo).expanduser().exists():
+                listed = h3.h3_component_metadata_repo(repo)
+                if listed not in listings:
+                    api = hub_reachability.guarded(HfApi(token = hf_token or None))
+                    info = api.model_info(listed, files_metadata = True)
+                    listings[listed] = {s.rfilename: int(s.size or 0) for s in info.siblings or []}
+                size = listings[listed].get(name)
+            if not size:
+                return None
+            parts.append(size)
+        dit, te, vae = parts[0], parts[1], parts[2] + parts[3]
+
+        total_mib = host_memory.host_ram_capacity_mib()
+        if total_mib is None:
+            return None
+        ram, swap = total_mib << 20, int(psutil.swap_memory().total)
+        # The load evicts a loaded model and its memory comes back (pinned pages are in no RSS): then only the whole
+        # RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
+        if not (
+            arbiter.residents()
+            or arbiter._chat_occupied()
+            or arbiter._media_occupied(arbiter.DIFFUSION)
+            or arbiter._media_occupied(arbiter.VIDEO)
+        ):
+            live, live_swap = h3.h3_native_host_budgets()
+            if live is not None:
+                ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
+
+        def refusal(te_bytes: int, ram_bytes: int) -> Optional[str]:
+            return h3.h3_native_memory_fit(
+                offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False),
+                # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
+                accelerator = "cuda" if target.backend == "cuda" else "vulkan",
+                pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
+                pageable_offload = target.backend != "cuda",
+                memory_mode = mode,
+                dit_bytes = dit,
+                te_bytes = te_bytes,
+                vae_bytes = vae,
+                host_ram_bytes = ram_bytes,
+                host_swap_bytes = swap,
+            ).refusal
+
+        if refusal(te, ram) is None:
+            return None
+        # No GPU build for this host, or one that finds no GPU: the loader renders on the CPU. It never asks on a Mac.
+        if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
+            return None
+        if target.device == "cuda":
+            devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
+            # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
+            if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
+                return None
+            if len(cards) > 1:
+                te = 0
+        # Idle helpers (prompt upsampler, sidecars) may be released by the load too.
+        helpers = sum(p.memory_info().rss for p in psutil.Process().children(recursive = True))
+        found = refusal(te, min(ram + helpers, total_mib << 20))
+        if found:
+            logger.error("video.h3_host_ram: refusing load: %s", found)
+        return found
+    except Exception as exc:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        logger.debug("video.h3_host_ram: not checked before the download: %s", exc)
+        return None
+
+
 def video_transformer_quant_request(
     transformer_quant: Optional[str], speed_mode: Optional[str]
 ) -> Optional[str]:
@@ -2622,10 +2750,13 @@ class _VideoLoadState:
     denoiser_host_copy: bool = False
     # MiniMax-H3: conditioner streamed leaf by leaf (VRAM floor counts its streamed footprint).
     te_streamed: bool = False
+    # Unified memory too small for the whole set: conditioner read from its file per prompt.
+    te_from_file: bool = False
     # MiniMax-H3: video_minimax_h3_residency.H3Residency of a streamed denoiser, re-fitted per request.
     h3_residency: Any = None
     resolved: Optional[dict] = None
     bg_compile: Any = None
+    load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
 @dataclass(frozen = True)
@@ -4100,8 +4231,11 @@ def _h3_request_vae_gb(state: Any) -> Optional[float]:
     if (
         not getattr(state, "denoiser_pinned", False)
         or not getattr(state, "te_streamed", False)
-        or getattr(state, "transformer_quant", None) is not None
         or getattr(state, "denoiser_streamed", False)
+        or (
+            getattr(state, "transformer_quant", None) is not None
+            and not getattr(state, "te_from_file", False)
+        )
     ):
         return None
     return _h3_vae_device_gb(getattr(state, "pipe", None))
@@ -9418,6 +9552,7 @@ class VideoBackend:
                     with pinned_repo_revision(
                         kwargs.get("_base_fetch_repo"), kwargs.get("_base_fetch_revision")
                     ):
+                        take_damaged_file_notice()  # one left by a failed attempt
                         self.load_pipeline(**kwargs)
 
             if forced_offline:
@@ -11538,7 +11673,23 @@ class VideoBackend:
         from .video_minimax_h3 import is_h3_native
 
         if is_h3_native(fam, kind):
-            return self._h3_native_download_plan(repo_id, gguf_filename or "", hf_token = hf_token)
+            sizes: dict[str, int] = {}
+            plan = self._h3_native_download_plan(
+                repo_id, gguf_filename or "", hf_token = hf_token, sizes_out = sizes
+            )
+            # Reported, not raised: the page stages this plan first and answers a failed one with the load itself.
+            if allow_device_probe and load_kwargs.get("memory_verdict", True):
+                shortfall = h3_gguf_host_shortfall(
+                    repo_id,
+                    gguf_filename,
+                    memory_mode = load_kwargs.get("memory_mode"),
+                    gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                    local_files_only = True,
+                    sizes = sizes,
+                )
+                if shortfall:
+                    plan["incompatible_reason"] = shortfall
+            return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
@@ -11911,7 +12062,11 @@ class VideoBackend:
 
     @staticmethod
     def _h3_native_download_plan(
-        repo_id: str, gguf_filename: str, *, hf_token: Optional[str]
+        repo_id: str,
+        gguf_filename: str,
+        *,
+        hf_token: Optional[str],
+        sizes_out: Optional[dict[str, int]] = None,
     ) -> dict[str, Any]:
         from huggingface_hub import HfApi
 
@@ -11945,6 +12100,8 @@ class VideoBackend:
                         f"Required MiniMax-H3 component is missing: {meta_repo}/{filename}"
                     )
                 size = int(match.size or 0)
+                if sizes_out is not None:
+                    sizes_out[filename] = size
                 required_total += size
                 if repo == repo_id and filename == gguf_filename:
                     checkpoint_bytes = size
@@ -15360,11 +15517,16 @@ class VideoBackend:
         te_scheme: Optional[str] = None,
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
-    ) -> None:
-        """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device."""
+        te_in_memory: bool = False,
+    ) -> bool:
+        """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
+
+        True when the whole set does not fit but everything except the conditioner does, so the conditioner has to
+        be read from its file for each prompt; False keeps the normal placement. ``te_in_memory``: it is already
+        loaded, so that way out is gone."""
         components = getattr(fam, "bf16_components_gb", None)
         if not components:
-            return
+            return False
         import torch
 
         # Same rule as the conventional path: the table is bf16, so an fp32 promotion on an accelerator doubles it.
@@ -15385,24 +15547,40 @@ class VideoBackend:
             te_scheme, bf16_gb = h3_bf16_te_gb(text_encoder_gb, pipe = pipe)
         )
         mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
-        plan = plan_diffusion_memory(
-            target = target,
-            device_memory = (
-                device_memory
-                if device_memory is not None
-                else settled_snapshot_device_memory(target)
-            ),
-            model_dense_mib = int(
-                (transformer_gb + text_encoder_gb + vae_gb) * dtype_scale * mib_per_gb
-            ),
-            runtime_headroom_mib = estimate_video_runtime_mib(
-                width = fam.resolution_presets[0][0],
-                height = fam.resolution_presets[0][1],
-                num_frames = fam.default_num_frames,
-            ),
-            requested_mode = normalize_memory_mode(memory_mode),
+        if device_memory is None:
+            device_memory = settled_snapshot_device_memory(target)
+
+        def _plan(weights_gb: float) -> Any:
+            return plan_diffusion_memory(
+                target = target,
+                device_memory = device_memory,
+                model_dense_mib = int(weights_gb * dtype_scale * mib_per_gb),
+                runtime_headroom_mib = estimate_video_runtime_mib(
+                    width = fam.resolution_presets[0][0],
+                    height = fam.resolution_presets[0][1],
+                    num_frames = fam.default_num_frames,
+                ),
+                requested_mode = normalize_memory_mode(memory_mode),
+            )
+
+        family = getattr(fam, "name", None)
+        plan = _plan(transformer_gb + text_encoder_gb + vae_gb)
+        from .diffusion_memory import unified_memory_shortfall
+        from .video_minimax_h3_te import h3_te_file_stream_supported
+
+        from_file = (
+            not te_in_memory
+            and h3_te_file_stream_supported(te_scheme)
+            and unified_memory_shortfall(plan)
         )
-        raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
+        if from_file:
+            from .video_minimax_h3 import H3_VAE_BUILT_GB
+            from .video_minimax_h3_te_file import H3_TE_FILE_STREAM_GB
+
+            # The least this load can hold, so also the number a refusal names.
+            plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
+        raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
+        return bool(from_file)
 
     def _load_h3_modular_pipeline(
         self,
@@ -15572,7 +15750,7 @@ class VideoBackend:
                 te_index_declined = True
         # Keep the pre-seed free pool: re-reading after seeding double-counts hosted components.
         preseed_memory = settled_snapshot_device_memory(umem_target)
-        self._raise_on_modular_unified_shortfall(
+        te_from_file = self._raise_on_modular_unified_shortfall(
             fam,
             target = umem_target,
             dtype = dtype,
@@ -15816,6 +15994,7 @@ class VideoBackend:
                 # The staging fetch accepted either cache root; this lookup searches only the live one.
                 local_files_only = local_files_only,
                 logger = logger,
+                **({"from_file": True} if te_from_file else {}),
             )
             if text_encoder is None:
                 # Best-effort like the denoiser: missing, unreadable or mismatched artifacts stay dense, not fail.
@@ -15849,6 +16028,7 @@ class VideoBackend:
                     auto_available = False,
                 )
             )
+        te_from_file = bool(te_from_file) and text_encoder_quant_engaged is not None
         # Pass the token again or gated components load anonymously; workflow= narrows names, not blocks.
         if (scheme is not None and transformer_quant_engaged is None) or (
             te_scheme is not None and text_encoder_quant_engaged is None
@@ -15864,6 +16044,7 @@ class VideoBackend:
                 te_scheme = text_encoder_quant_engaged,
                 pipe = pipe,
                 device_memory = preseed_memory,
+                te_in_memory = not te_from_file,
             )
         # Without cache_dir components resolve against the import-time HF_HUB_CACHE.
         from .diffusion_offline_source import offline_component_sources
@@ -16013,7 +16194,7 @@ class VideoBackend:
             whole_set_resident = effective_speed != SPEED_OFF and _h3_dense_denoiser_fits(
                 whole_set_sizes, free_before_placement
             )
-            if whole_set_resident:
+            if te_from_file or whole_set_resident:
                 from .video_minimax_h3_vae import place_rocm_decoder_pitch
 
                 place_rocm_decoder_pitch(
@@ -16023,18 +16204,32 @@ class VideoBackend:
                     workflow = workflow,
                     logger = logger,
                 )
+                if te_from_file:
+                    # One memory pool: a rotation would only copy it onto itself, and the load guard priced this set.
+                    from .video_minimax_h3_te_file import h3_te_file_stream
+                    h3_te_file_stream(pipe.text_encoder).place(device)
+                    te_streamed = "file"
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
                 _h3_place_whole_set(pipe, device, logger)
                 offload_policy = "none"
                 # Resident and hookless, which is the condition the regional compile needs.
                 denoiser_pinned = denoiser is not None
-                logger.info(
-                    "video.h3_placement: the whole component set fits on this device (%.1f GB "
-                    "against %.1f GB free), so every component stays resident and the CPU-offload "
-                    "rotation is not installed",
-                    sum(whole_set_sizes) / 1e9,
-                    (free_before_placement or 0) / 1e9,
-                )
+                if te_from_file:
+                    logger.info(
+                        "video.h3_placement: unified memory cannot hold the conditioner beside the denoiser, so the "
+                        "denoiser (%.1f GB) and the VAEs (%.1f GB) stay resident and the conditioner is read from "
+                        "its file for each new prompt",
+                        (whole_set_sizes or (0,))[0] / 1e9,
+                        _h3_vae_device_gb(pipe) or 0.0,
+                    )
+                else:
+                    logger.info(
+                        "video.h3_placement: the whole component set fits on this device (%.1f GB "
+                        "against %.1f GB free), so every component stays resident and the CPU-offload "
+                        "rotation is not installed",
+                        sum(whole_set_sizes) / 1e9,
+                        (free_before_placement or 0) / 1e9,
+                    )
             else:
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
@@ -16870,7 +17065,9 @@ class VideoBackend:
                         else ""
                     )
                     + (
-                        "; the conditioner streams leaf by leaf (group offload)"
+                        "; the conditioner is read from its file for each new prompt"
+                        if te_from_file
+                        else "; the conditioner streams leaf by leaf (group offload)"
                         if te_streamed
                         else ""
                     ),
@@ -17016,6 +17213,7 @@ class VideoBackend:
                 # A slab-arena pin released the pageable source, so the pinned copy is the only one.
                 denoiser_host_copy = denoiser_streamed == "stream" and not denoiser_single_host_copy,
                 te_streamed = bool(te_streamed),
+                te_from_file = te_from_file,
                 h3_residency = residency,
                 resolved = resolved,
             )
@@ -18722,7 +18920,8 @@ class VideoBackend:
                             transformer_streamed = bool(getattr(state, "denoiser_host_copy", False)),
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                         )
-                        if shortfall is not None:
+                        # A conditioner read from its file has no host copy, and the floor above priced the one pool.
+                        if shortfall is not None and not state.te_from_file:
                             raise RuntimeError(shortfall)
                 elif (
                     state.engine == "diffusers"
@@ -21230,6 +21429,7 @@ class VideoBackend:
             "render_engagement": _render_engagement(getattr(state, "pipe", None)),
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
+            "load_notice": getattr(state, "load_notice", None),
         }
 
 
