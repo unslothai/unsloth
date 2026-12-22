@@ -38,7 +38,7 @@ def _clean(monkeypatch):
     # raising = False: on a tree without the verdict the tests fail on what auto mode does, not on a missing name.
     monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.3, raising = False)
     monkeypatch.setattr(bc, "_TRAINER", [None], raising = False)
-    costs = {"compile": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
+    costs = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
     monkeypatch.setattr(bc, "_GRAPH_COSTS", costs, raising = False)
 
 
@@ -418,7 +418,12 @@ def test_a_new_model_starts_with_its_own_plan(monkeypatch):
     assert bc.patch_block_compile(model) == ["NextDecoderLayer"]
     plan = bc._CUDAGRAPH_STATE["plan"]
     assert not plan["seen"] and not plan["uses"] and not len(plan["layers"])
-    assert bc._GRAPH_COSTS["compile"] == 0.0
+    assert bc._GRAPH_COSTS["compile"] == bc._GRAPH_COSTS["earlier"] == 0.0
+    # The same class again: the first model's compile seconds are an estimate, never a sum over models.
+    for seconds in (10.0, 4.0, 0.0):
+        bc._GRAPH_COSTS["compile"] = seconds
+        bc.patch_block_compile(model)
+        assert (bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["earlier"]) == (0.0, 10.0)
 
 
 def test_a_probe_restarted_for_a_process_group_forgets_the_first_one(monkeypatch):

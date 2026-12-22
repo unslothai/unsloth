@@ -2162,7 +2162,7 @@ _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
 _FORWARDS_UNKNOWN = (
     240  # forward passes assumed left without a Trainer (60 steps of 4 micro batches)
 )
-_GRAPH_COSTS = {"compile": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
+_GRAPH_COSTS = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
 _TRAINER = [None]
 
 
@@ -2366,7 +2366,8 @@ def _run_pays_for_graphs():
     if _SHAPE_PAYBACK <= 0:
         return True
     gains, costs = zip(*map(_shape_gain, _CUDAGRAPH_STATE["plan"]["uses"]))
-    compiling = _GRAPH_COMPILE_SHARE * _GRAPH_COSTS["compile"] * _ranks_waiting()
+    compiling = _GRAPH_COMPILE_SHARE * max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
+    compiling *= _ranks_waiting()
     return sum(gains) > _SHAPE_PAYBACK * sum(costs) + compiling
 
 
@@ -6729,8 +6730,9 @@ def patch_block_compile(model):
                 state["notes"].difference_update({"off", "auto", "released"})
         state["auto"] = _new_auto_state()
         state["plan"] = _new_shape_plan()
-        if wrapped:
-            _GRAPH_COSTS["compile"] = 0.0  # an earlier model's blocks
+        # Blocks of an already wrapped class may reuse compiled code: the earlier model's seconds stay the estimate.
+        earlier = max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
+        _GRAPH_COSTS.update(compile = 0.0, earlier = 0.0 if wrapped else earlier)
     if wrapped:
         print(f"Unsloth: compiling each transformer block as one region ({', '.join(wrapped)}).")
     return wrapped
