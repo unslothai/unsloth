@@ -100,10 +100,12 @@ def test_the_version_is_read_once_per_minute_not_per_turn():
     assert len(reads) == 1
 
 
-def test_llama_server_still_clamps_without_asking():
+def test_llama_server_reads_its_template_not_the_vllm_version():
+    ep_mod._served_templates.clear()
     [body], reads = _send("0.31.0", provider_type = "llama_cpp", reasoning_effort = "xhigh")
+    # /props here names no template, so the level falls back to low | medium | high (#22192).
     assert body["reasoning_effort"] == "high"
-    assert reads == []
+    assert [read.split("?")[0] for read in reads] == ["http://127.0.0.1:8000/props"]
 
 
 def test_preserve_thinking_rides_beside_enable_thinking():

@@ -640,6 +640,22 @@ class _FakeModularPipeline:
         return _FakeModularPipeline.instance
 
 
+class _FakeHookedEncoder:
+    def __init__(self, calls, tag):
+        self.calls, self.tag, self.hooks = calls, tag, {}
+
+    def register_forward_pre_hook(self, hook):
+        key, hooks = object(), self.hooks
+        hooks[key] = hook
+        return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+    def __call__(self, x):
+        for hook in list(self.hooks.values()):
+            hook(self, (x,))
+        self.calls.append((self.tag, x))
+        return x
+
+
 def _load_h3_modular(backend, *, hf_token = None):
     """Commit the H3 BF16 state exactly as load_pipeline's Modular Diffusers branch does."""
     diffusers = sys.modules["diffusers"]
@@ -6103,6 +6119,40 @@ def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, wh
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_reference_encode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+    pipe.vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "video"))
+    pipe.audio_vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "audio"))
+    stop_after = [at]
+
+    def encode_references():
+        for tile in (1, 2, 3):
+            pipe.vae.encoder(tile)
+            if len(calls) == stop_after[0]:
+                assert backend.cancel_generate()
+        pipe.audio_vae.encoder(0)
+
+    pipe.after_encode = encode_references
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [("video", 1), ("video", 2), ("video", 3), ("audio", 0)]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.forwards == int(not enabled)
+    assert pipe.decodes == 0
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
+
+    calls.clear()
+    stop_after[0] = None
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls == complete
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
 def test_h3_modular_stop_during_vae_decode(fake_runtime, monkeypatch, enabled, at):
     monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
     backend = VideoBackend()
@@ -6131,6 +6181,107 @@ def test_h3_modular_stop_during_vae_decode(fake_runtime, monkeypatch, enabled, a
     backend.generate(prompt = "a fox", steps = 4)
     assert calls[-4:] == complete
     assert pipe.vae._decode_clip is clip
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("where", ["vision", "layer", "last_layer"])
+def test_h3_modular_stop_during_conditioner(fake_runtime, monkeypatch, enabled, where):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+    stop_at = [where]
+
+    class _HookedStage:
+        def __init__(
+            self,
+            tag,
+            fn = None,
+        ):
+            self.tag = tag
+            self.fn = fn
+            self.pre_hooks = {}
+            self.post_hooks = {}
+
+        def register_forward_pre_hook(self, hook):
+            key, hooks = object(), self.pre_hooks
+            hooks[key] = hook
+            return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+        def register_forward_hook(self, hook):
+            key, hooks = object(), self.post_hooks
+            hooks[key] = hook
+            return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+        def __call__(self, x = None):
+            for hook in list(self.pre_hooks.values()):
+                hook(self, (x,))
+            out = self.fn(x) if self.fn is not None else x
+            for hook in list(self.post_hooks.values()):
+                hook(self, (x,), out)
+            return out
+
+    def _make_step(kind, idx, trigger):
+        def _run(x):
+            calls.append((kind, idx))
+            if stop_at[0] == trigger:
+                assert backend.cancel_generate()
+            return x
+
+        return _HookedStage((kind, idx), _run)
+
+    v0 = _make_step("vision", 0, "vision")
+    v1 = _make_step("vision", 1, "never")
+    l0 = _make_step("layer", 0, "layer")
+    l1 = _make_step("layer", 1, "never")
+    l2 = _make_step("layer", 2, "last_layer")
+    leaf_stages = [v0, v1, l0, l1, l2]
+
+    def _run_model(_x):
+        for stage in leaf_stages:
+            stage()
+        return "embeds"
+
+    model = _HookedStage(("model", 0), _run_model)
+    model.visual = types.SimpleNamespace(blocks = [v0, v1])
+    model.language_model = types.SimpleNamespace(layers = [l0, l1, l2])
+    te = _HookedStage(("te", 0), lambda x: model(x))
+    te.model = model
+    all_stages = [*leaf_stages, model, te]
+    pipe.text_encoder = te
+
+    def _encode():
+        pipe.text_encoder()
+        calls.append(("post_te", 0))
+
+    pipe.after_encode = _encode
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+
+    complete = [
+        ("vision", 0),
+        ("vision", 1),
+        ("layer", 0),
+        ("layer", 1),
+        ("layer", 2),
+        ("post_te", 0),
+    ]
+    expected = {
+        "vision": complete[:1],
+        "layer": complete[:3],
+        "last_layer": complete,
+    }[where]
+    assert calls == (expected if enabled else complete)
+    assert pipe.forwards == int(not enabled)
+    assert pipe.decodes == 0
+    assert all(not s.pre_hooks and not s.post_hooks for s in all_stages)
+
+    calls.clear()
+    stop_at[0] = None
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls == complete
+    assert pipe.forwards == 4 + int(not enabled)
+    assert all(not s.pre_hooks and not s.post_hooks for s in all_stages)
 
 
 @pytest.mark.parametrize("steps", [1, 2, 8, 20])

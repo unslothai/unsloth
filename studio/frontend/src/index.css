@@ -4807,7 +4807,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	/* Transform-only so it stays on the compositor (a background-clip: text sweep restyles every
-	   frame); lighten/darken with the page colour are no-ops over the background. */
+	   frame). No mix-blend-mode: it would redraw the page behind it on every frame. */
 	.generating-glint {
 		position: relative;
 		display: inline-block;
@@ -4834,13 +4834,8 @@ html[data-chat-font] .aui-root {
 			color-mix(in oklab, var(--background) 8%, transparent) 72.5%,
 			transparent 80%
 		);
-		mix-blend-mode: lighten;
 		transform: translateX(-100%);
 		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-	}
-
-	.dark .generating-glint::after {
-		mix-blend-mode: darken;
 	}
 
 	@keyframes generating-glint {

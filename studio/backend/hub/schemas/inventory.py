@@ -413,6 +413,18 @@ class CachedGgufResponse(BaseModel):
     scan_confirmed: bool = True
 
 
+class CachedLoraAdapter(BaseModel):
+    """A downloaded adapter GGUF, for llama-server's ``--lora``."""
+
+    repo_id: str
+    filename: str
+    path: str
+
+
+class CachedLoraAdaptersResponse(BaseModel):
+    adapters: List[CachedLoraAdapter] = Field(default_factory = list)
+
+
 class CachedModelRepo(CachedRepoBase):
     audio_type: Optional[str] = None
     quant_method: Optional[str] = None

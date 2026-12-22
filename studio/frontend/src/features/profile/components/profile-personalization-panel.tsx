@@ -12,6 +12,11 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { getAuthToken } from "@/features/auth";
+import {
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
+} from "@/features/chat/utils/composer-preferences";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
 import { toastError, toastSuccess } from "@/shared/toast";
@@ -87,6 +92,16 @@ export function ProfilePersonalizationPanel() {
   const [draftName, setDraftName] = useState(displayName);
   const [draftNickname, setDraftNickname] = useState(nickname);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
+  const nameEditCancelled = useRef(false);
+  const nameImeRef = useRef(newInputImeState());
+  const nameIme = inputImeHandlers(nameImeRef.current);
+  const cancelNameEdit = () => {
+    nameEditCancelled.current = true;
+    setDraftName(displayName);
+    setEditingName(false);
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastDisplayNameRef = useRef(displayName);
   const lastNicknameRef = useRef(nickname);
@@ -260,6 +275,15 @@ export function ProfilePersonalizationPanel() {
             <DialogContent
               className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
               data-profile-avatar-picker=""
+              // Radix takes Escape in the capture phase, before the field sees it: while
+              // renaming, Escape cancels the edit and keeps the sheet open.
+              onEscapeKeyDown={(e) => {
+                if (!editingName) return;
+                e.preventDefault();
+                // An IME's Escape dismisses its candidate list, not the rename.
+                if (e.isComposing || e.keyCode === 229) return;
+                cancelNameEdit();
+              }}
             >
               <DialogTitle className="sr-only">
                 {t("settings.profile.pictureOptions")}
@@ -271,9 +295,42 @@ export function ProfilePersonalizationPanel() {
                   size="lg"
                   className="size-24 text-[calc(2.4rem*var(--ui-font-scale,1))]"
                 />
-                <p className="mt-4 max-w-full truncate px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em]">
-                  {previewName}
-                </p>
+                {editingName ? (
+                  <input
+                    // biome-ignore lint/a11y/noAutofocus: the field opens because the user clicked the name.
+                    autoFocus={true}
+                    value={draftName}
+                    placeholder={loginName || "Unsloth"}
+                    maxLength={PROFILE_TEXT_MAX_LENGTH}
+                    aria-label={t("settings.profile.displayName")}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    {...nameIme}
+                    onBlur={() => {
+                      nameIme.onBlur();
+                      if (nameEditCancelled.current) return;
+                      saveName();
+                      setEditingName(false);
+                    }}
+                    onKeyDown={(e) => {
+                      // Enter that confirms an IME candidate stays in the field.
+                      if (imeOwnsInputKeydown(e, nameImeRef.current)) return;
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    className="mt-4 w-full border-0 bg-transparent p-0 text-center font-heading text-ui-30 font-semibold tracking-[-0.02em] caret-foreground shadow-none outline-none ring-0 placeholder:text-muted-foreground focus:outline-none focus-visible:ring-0"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      nameEditCancelled.current = false;
+                      setEditingName(true);
+                    }}
+                    title={t("settings.profile.displayName")}
+                    className="mt-4 max-w-full cursor-text truncate rounded-full px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
+                  >
+                    {previewName}
+                  </button>
+                )}
                 <AvatarShapeToggle
                   className="mt-4"
                   label={t("settings.profile.avatarShape")}
