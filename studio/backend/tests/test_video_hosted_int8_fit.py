@@ -368,8 +368,12 @@ def _unified_host(
     free_gib = 77,
     total_gib = 80,
     kind = "unified_memory",
+    int8_first = False,
 ):
+    """``int8_first``: whether this chip is in the table of those where int8 is measured faster than bf16."""
     _host(monkeypatch, rocm = True)
+    if not int8_first:
+        monkeypatch.setitem(V.VIDEO_UNIFIED_INT8_FIRST, "ltx-2.5", frozenset())
     target = DiffusionDeviceTarget(
         device = "cuda",
         dtype = torch.bfloat16,
@@ -627,3 +631,43 @@ def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, sch
         fam, kind = "pipeline", base = LTX[0], transformer_quant = None, speed_mode = None
     )
     assert picked is (scheme == "int8")
+
+
+@pytest.mark.parametrize(
+    "host, requested, speed_mode, expect",
+    [
+        ({"free_gib": 118, "total_gib": 120}, None, None, "int8"),  # bf16 fits, int8 is faster
+        ({}, None, None, "int8"),
+        ({"free_gib": 30, "total_gib": 80}, None, None, None),  # the guard answers
+        ({"kind": "discrete_vram", "free_gib": 118, "total_gib": 120}, None, None, None),
+        ({"free_gib": 118, "total_gib": 120}, "off", None, "off"),
+        ({"free_gib": 118, "total_gib": 120}, None, "off", None),
+    ],
+)
+def test_auto_takes_int8_on_strix_halo_even_where_bf16_fits(
+    monkeypatch, host, requested, speed_mode, expect
+):
+    _unified_host(monkeypatch, int8_first = True, **host)
+    assert _planned_quant(monkeypatch, requested, speed_mode) == expect
+
+
+def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkeypatch):
+    from core.inference import rocm_bf16
+    from core.inference.diffusion_memory import UNIFIED_OVERSIZE_ENV
+
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    for env, value in ((UNIFIED_OVERSIZE_ENV, "1"), (V.VIDEO_UNIFIED_AUTO_INT8_ENV, "0")):
+        with monkeypatch.context() as m:
+            m.setenv(env, value)
+            assert _planned_quant(m) is None
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1150")
+    assert _planned_quant(monkeypatch) is None
+
+
+def test_int8_first_waits_for_the_last_loads_memory(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 30, total_gib = 120, int8_first = True)
+    settled = DeviceMemory(
+        "cuda", "cuda", "unified_memory", free_mib = 118 * GIB, total_mib = 120 * GIB
+    )
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: settled)
+    assert _planned_quant(monkeypatch) == "int8"

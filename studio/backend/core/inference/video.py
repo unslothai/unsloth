@@ -190,6 +190,7 @@ from .diffusion_memory import (
     scoped_allow_oversized_load,
     unified_memory_refusal_code,
     unified_memory_shortfall_message,
+    _unified_oversize_override,
     reclaim_host_memory,
     reclaim_offload_host_memory,
     refine_memory_plan_for_components,
@@ -5813,6 +5814,20 @@ def _video_hosted_read_dit_gb(
 
 # "0" restores the refusal: auto on unified memory never switches to the hosted int8 DiT.
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
+# Chips where auto takes the hosted int8 DiT although bf16 fits. LTX-2.5 on gfx1151 (Linux, 1280x704x121): 139 s a clip
+# against 167 s, 10 GiB less memory, and no further from bf16 (LPIPS 0.087) than bf16 is from its own eager maths (0.096).
+VIDEO_UNIFIED_INT8_FIRST: dict[str, frozenset] = {"ltx-2.5": frozenset({"gfx1151"})}
+
+
+def _video_unified_int8_first(fam: Any, target: Any) -> bool:
+    archs = VIDEO_UNIFIED_INT8_FIRST.get(str(getattr(fam, "name", "") or ""))
+    if not archs:
+        return False
+    import torch
+
+    from .rocm_bf16 import _device_gfx_arch
+
+    return _device_gfx_arch(torch, _target_ordinal(target)) in archs
 
 
 def _video_encoder_worker_mib(pipe: Any) -> int:
@@ -5849,8 +5864,9 @@ def _video_unified_auto_int8(
     hf_token: Optional[str] = None,
     ltx25_dev: bool = False,
 ) -> bool:
-    """Whether an auto load runs as an explicit int8 one: on unified memory the dense bf16 DiT would be refused (no
-    offload to fall back on), and the hosted int8 file, read without its dense shards, fits. Never raises."""
+    """Whether an auto load runs as an explicit int8 one: on unified memory, where the hosted int8 file fits, read
+    without its dense shards, and the dense bf16 DiT would be refused (no offload to fall back on) or is measured
+    slower (``VIDEO_UNIFIED_INT8_FIRST``). Never raises."""
     try:
         raw = (os.environ.get(VIDEO_UNIFIED_AUTO_INT8_ENV) or "").strip().lower()
         if raw in ("0", "off", "false", "no") or kind != "pipeline":
@@ -5894,18 +5910,25 @@ def _video_unified_auto_int8(
                 raise ValueError("no component sizes")
             return unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
 
+        # "Load anyway" asks for bf16.
+        faster = not _unified_oversize_override() and _video_unified_int8_first(fam, target)
         # An allowed oversized load reports no shortfall, so it keeps bf16.
-        if _shortfall(None) is None:
+        if not faster and _shortfall(None) is None:
             return False
-        memory = settled_snapshot_device_memory(
-            target
-        )  # the last load's memory may still be coming back
-        if _shortfall(None) is None or _shortfall(TQ_INT8) is not None:
-            return False
+        if not faster or _shortfall(TQ_INT8) is not None:
+            memory = settled_snapshot_device_memory(
+                target
+            )  # the last load's memory may still be coming back
+            if not faster and _shortfall(None) is None:
+                return False
+            if _shortfall(TQ_INT8) is not None:
+                return False
         logger.info(
-            "video.transformer_quant: auto takes the hosted int8 DiT for %s: the bf16 DiT does not fit this "
-            "unified-memory device",
+            "video.transformer_quant: auto takes the hosted int8 DiT for %s: %s",
             getattr(fam, "name", None),
+            "measured faster than bf16 on this chip"
+            if faster
+            else "the bf16 DiT does not fit this unified-memory device",
         )
         return True
     except Exception as exc:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
