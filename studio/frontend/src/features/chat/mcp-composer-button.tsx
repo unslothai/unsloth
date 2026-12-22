@@ -201,7 +201,7 @@ function MoreAppsOn({
           const row = before?.nextElementSibling;
           if (!(row instanceof HTMLElement)) return;
           if (keyboard) row.setAttribute("data-plus-active", "");
-          else if (focused) row.focus();
+          if (focused) row.focus();
         };
         setOpen((now) => ({ ...now, [list]: true }));
       }}
