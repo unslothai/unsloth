@@ -3801,6 +3801,12 @@ export function ImagesPage({
         pendingEvicted.current = [];
         dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         // An incomplete retired-copy snapshot loaded as the base it copies: Reapply and the recall name that base now.

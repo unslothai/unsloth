@@ -719,6 +719,19 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _adapter_token_rows(adapter_name, **hub_kwargs):
+    """`trainable_token_indices` adapters save the trained rows only, so their highest token id sizes the table."""
+    from peft import PeftConfig
+
+    try:
+        indices = PeftConfig.from_pretrained(adapter_name, **hub_kwargs).trainable_token_indices
+    except Exception:
+        return None
+    if isinstance(indices, dict):
+        indices = [i for rows in indices.values() for i in rows]
+    return max(indices) + 1 if indices else None
+
+
 def _output_vocab_rows(output):
     """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
     if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
@@ -831,6 +844,9 @@ def _replay_added_rows(model, gguf_load = False):
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    trained_rows_only = rows is None
+    if trained_rows_only:
+        rows = _adapter_token_rows(adapter_name, **hub_kwargs)
     if rows is None:
         return False
     try:
@@ -843,6 +859,12 @@ def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
         return False
     if rows <= current:
         return False
+    if trained_rows_only:
+        from ._utils import saved_tokenizer
+
+        # Tokens added after the last trained one need a row too.
+        tokenizer = saved_tokenizer(model)
+        rows = max(rows, len(tokenizer) if hasattr(tokenizer, "__len__") else 0)
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
     return True
@@ -4494,14 +4516,17 @@ class FastModel(FastBaseModel):
         # _grow_vocab_for_adapter resizes the embedding after the load, which the offload hooks do not survive.
         _adapter_grows_vocab = False
         if is_peft and not fast_inference and offload_embedding == OFFLOAD_EMBEDDING_AUTO:
-            _adapter_rows = _adapter_vocab_rows(
-                old_model_name,
+            _adapter_hub_kwargs = dict(
                 token = token,
                 revision = adapter_revision,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
-                header_only = True,
             )
+            _adapter_rows = _adapter_vocab_rows(
+                old_model_name, header_only = True, **_adapter_hub_kwargs
+            )
+            if _adapter_rows is None:
+                _adapter_rows = _adapter_token_rows(old_model_name, **_adapter_hub_kwargs)
             _text_config = (
                 model_config.get_text_config()
                 if hasattr(model_config, "get_text_config")
@@ -4722,9 +4747,31 @@ class FastModel(FastBaseModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+            _report_unplaced = contextlib.nullcontext()
+            try:
+                from unsloth_zoo.peft_utils import (
+                    adapter_layout_kwargs,
+                    report_unplaced_adapter_tensors,
+                )
+            except ImportError:
+                pass  # older unsloth_zoo
+            else:
+                # The full vision model given a LoRA of its text decoder alone (a CPU run, text_only = True), or back.
+                peft_load_kwargs.update(
+                    adapter_layout_kwargs(
+                        model,
+                        old_model_name,
+                        token = token,
+                        revision = revision,
+                        local_files_only = local_files_only,
+                        **peft_load_kwargs,
+                    )
+                )
+                _report_unplaced = report_unplaced_adapter_tensors()
             try:
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
+                    _report_unplaced,
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,

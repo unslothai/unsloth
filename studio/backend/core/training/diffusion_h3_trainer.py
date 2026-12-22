@@ -628,6 +628,23 @@ def _open_h3_cache(cfg, on_event):
         return None
 
 
+def _hdr_key(path) -> tuple[str, ...]:
+    """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
+    import av
+
+    from core.inference.video_color import hdr_transfer
+
+    try:
+        with av.open(str(path)) as container:
+            next(
+                container.decode(video = 0), None
+            )  # some HEVC clips carry the HLG tag only in the frame data
+            transfer = hdr_transfer(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return (f"sdr{transfer}",) if transfer else ()
+
+
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
     """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
     if pcache is None:
@@ -643,6 +660,7 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
+            *_hdr_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.

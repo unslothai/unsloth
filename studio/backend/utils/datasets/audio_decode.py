@@ -55,12 +55,12 @@ def _av_open(av, source):
     local = isinstance(source, (str, os.PathLike))
     options = {"protocol_whitelist": "file" if local else "none"}
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
         # format = None is PyAV's default; spelled out so the lint can tell it from Path.open.
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
 
 
 def _decode_with_av(source: Any, stream_index: Optional[int] = None) -> "tuple[Any, int]":
