@@ -7270,6 +7270,9 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
     "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
+    "glm4_moe": ("gate_proj", "up_proj", "down_proj"),
+    # No gate: `up_proj` and `down_proj` stacks.
+    "nemotron_h": ("up_proj", "down_proj"),
 }
 # gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
 # ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
@@ -7279,6 +7282,12 @@ _GGUF_LORA_STACKED_EXPERT_NAMES = {
         "block_sparse_moe.experts.w3",
         "block_sparse_moe.experts.w2",
     ),
+}
+# The converter knows Granite's original stacks, not transformers 5's `experts.*`: write (E, r, in) / (E, out, r) pairs
+# under those names, which it splits into gate and up itself.
+_GGUF_LORA_ORIGINAL_EXPERT_STACKS = {
+    model_type: {"gate_up_proj": "input_linear", "down_proj": "output_linear"}
+    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared")
 }
 # llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
 _GGUF_LORA_FUSED_EXPERT_STACKS = {
@@ -7300,29 +7309,40 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
-    leaves = stacked = fused_scale = None
+    leaves = stacked = fused_scale = original = None
     for candidate in (config, text_config):
         model_type = getattr(candidate, "model_type", None)
         leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
         stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
+        original = original or _GGUF_LORA_ORIGINAL_EXPERT_STACKS.get(model_type)
         fused_scale = fused_scale or _GGUF_LORA_FUSED_EXPERT_STACKS.get(model_type)
-    if fused_scale is not None:
+    if fused_scale is not None or original is not None:
         leaves = ("gate_proj", "up_proj", "down_proj")
     elif stacked is not None:
         leaves = stacked
     elif leaves is None:
         return None
     hidden = int(text_config.hidden_size)
-    # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
-    ffn = text_config.intermediate_size if stacked else text_config.moe_intermediate_size
+    # gpt-oss and Granite have no moe_intermediate_size: intermediate_size is their expert width.
+    ffn = (
+        text_config.intermediate_size if stacked or original else text_config.moe_intermediate_size
+    )
     if ffn is None:
         # Dense Gemma 4 has no experts: leave its adapter to the converter.
         return None
     ffn = int(ffn)
-    stacks = {
-        "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
-        "down_proj": ((hidden, ffn), leaves[2:]),
-    }
+    if len(leaves) == 2:
+        # Nemotron-H may run its experts in a latent space.
+        hidden = int(getattr(text_config, "moe_latent_size", None) or hidden)
+        stacks = {
+            "up_proj": ((ffn, hidden), leaves[:1]),
+            "down_proj": ((hidden, ffn), leaves[1:]),
+        }
+    else:
+        stacks = {
+            "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
+            "down_proj": ((hidden, ffn), leaves[2:]),
+        }
     wrappers = {
         name: module
         for name, module in model.named_modules()
@@ -7394,6 +7414,18 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         owner = prefix
         while owner.endswith(".base_layer"):
             owner = owner[: -len(".base_layer")]
+        if original is not None:
+            block, _, experts_name = owner.rpartition(".")
+            if experts_name != "experts":
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected Granite expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            for name, factor in (("lora_A", A), ("lora_B", B)):
+                out[f"{block}.{original[parameter]}.{name}.weight"] = factor.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
         if fused_scale is not None:
             owners.setdefault(owner, {})[parameter] = (A, B)
             continue
@@ -7473,7 +7505,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             rows = out_features // len(targets)
             for leaf in targets:
                 if leaf not in adapted:
-                    # The converter stacks a layer only once all three leaves of every expert exist.
+                    # The converter stacks a layer only once all leaves of every expert exist.
                     adapted[leaf] = (
                         torch.zeros(experts, 1, in_features, dtype = dtype),
                         torch.zeros(experts, rows, 1, dtype = dtype),
