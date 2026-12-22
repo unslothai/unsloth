@@ -698,6 +698,8 @@ type PromptQueueItem = QueuedPrompt & {
   id: string;
   target: PromptQueueTarget;
   dispatched: boolean;
+  /** The chat has the message; until then a reload must bring it back. */
+  accepted?: boolean;
   dispatchRetries: number;
   held?: boolean;
   editDraft?: string;
@@ -860,6 +862,11 @@ function consumePromptQueueDeepResearch(
   }
 }
 
+function acceptQueuedPrompt(item: PromptQueueItem) {
+  item.accepted = true;
+  syncPromptQueueUI();
+}
+
 function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
   item.dispatched = true;
   promptQueueActiveRunIds.add(run.id);
@@ -868,11 +875,13 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
     const result = item.target.append(item, item.automatic);
     if (result && typeof result.catch === "function") {
       void result
+        .then(() => acceptQueuedPrompt(item))
         .then(() => consumePromptQueueDeepResearch(run, item))
         .catch((error) => {
           handleQueuedPromptAppendFailure(run, item, error);
         });
     } else {
+      acceptQueuedPrompt(item);
       consumePromptQueueDeepResearch(run, item);
     }
   } catch (error) {
@@ -1315,7 +1324,7 @@ function saveUnsentPromptQueues() {
   for (const run of promptQueueRuns.values()) {
     const items = run.items
       .slice(Math.max(run.index, 0))
-      .filter((item) => !item.dispatched && !item.target.temporary);
+      .filter((item) => !item.accepted && !item.target.temporary);
     const threadId = items[0]?.target.getDocumentThreadId();
     if (threadId) queues.set(threadId, items);
   }
