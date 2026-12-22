@@ -1191,11 +1191,44 @@ def test_loop_messages_fold_only_under_the_layers_checkpoint(monkeypatch):
     model.train()
     monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
-    # Installing the folding checkpoint is idempotent.
     monkeypatch.delenv("UNSLOTH_INKLING2_FOLD_MESSAGES")
+    # Block swap wraps the layers' checkpoints itself.
+    owner.layers._unsloth_block_swap = object()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    del owner.layers._unsloth_block_swap
+    # A second call before the layer ran does not stack another folding checkpoint.
     func = owner.layers[7]._gradient_checkpointing_func
     owner.message_input(states, partial, 1)
     assert owner.layers[7]._gradient_checkpointing_func is func
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_folding_leaves_the_layers_checkpoint_function_in_place(reentrant):
+    """Routing replay wraps every layer's checkpoint function per forward unless it is already wrapped: a folding
+    checkpoint left on the layer hid that, so the layer was recorded twice, with message addresses that differ between
+    the forward and the recompute. Wrappers also read the layer call's keywords from the checkpointed function."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    layer = model.model.language_model.layers[7]
+    inner, calls = layer._gradient_checkpointing_func, []
+
+    def recording(function, *args, **kwargs):
+        calls.append((set(function.keywords), all(isinstance(a, torch.Tensor) for a in args)))
+        return inner(function, *args, **kwargs)
+
+    layer._gradient_checkpointing_func = recording
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    for _ in range(2):
+        calls.clear()
+        _saved_bytes_and_grads(model, ids)
+        assert layer._gradient_checkpointing_func is recording
+        (first, first_tensors), (later, later_tensors) = calls  # one call per pass
+        assert first_tensors and later_tensors
+        assert "attention_mask" in first and first <= later
+    assert m.FOLD_MESSAGES_STATS["folded"] == 12
 
 
 def test_message_input_checkpoint_skips_inkling2_small():

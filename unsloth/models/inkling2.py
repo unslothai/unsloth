@@ -1420,23 +1420,28 @@ def _with_messages(
 
 
 class _FoldedMessagesCheckpoint:
-    """A loop layer's ``_gradient_checkpointing_func`` that replaces _DeferredMessages (its third positional argument,
-    `messages`) by the two tensors they come from, computing them inside the checkpoint. Any other call passes
-    through. A class (not a closure) so the layer still pickles and deep-copies."""
+    """``layer``'s ``_gradient_checkpointing_func`` for one call, then the original is put back: routing replay, the
+    router aux loss switch and pipeline parallelism look at that attribute between layer calls. It passes the two
+    tensors _DeferredMessages (the third positional argument, `messages`) come from and computes the messages inside
+    the checkpoint."""
 
-    _unsloth_folded_messages = True
-
-    def __init__(self, checkpoint):
-        self._unsloth_folded_inner = checkpoint
+    def __init__(self, layer, checkpoint):
+        self._layer = layer
+        self._checkpoint = checkpoint
 
     def __call__(self, function, *args, **kwargs):
         import functools
+
+        if self._layer._gradient_checkpointing_func is self:
+            self._layer._gradient_checkpointing_func = self._checkpoint
         if len(args) >= 3 and isinstance(args[2], _DeferredMessages):
             deferred = args[2]
             if deferred._value is None:
                 FOLD_MESSAGES_STATS["folded"] += 1
-                return self._unsloth_folded_inner(
-                    functools.partial(_with_messages, function, deferred.compute),
+                # Checkpoint wrappers (routing replay) read the layer call's keywords from the function.
+                keywords = getattr(function, "keywords", None) or {}
+                return self._checkpoint(
+                    functools.partial(_with_messages, function, deferred.compute, **keywords),
                     args[0],
                     args[1],
                     deferred.block_states,
@@ -1445,21 +1450,12 @@ class _FoldedMessagesCheckpoint:
                     **kwargs,
                 )
             args = (args[0], args[1], deferred._value, *args[3:])
-        return self._unsloth_folded_inner(function, *args, **kwargs)
-
-
-# Attributes other Unsloth checkpoint wrappers keep their inner checkpoint under.
-_CHECKPOINT_CHAIN_ATTRIBUTES = (
-    "_unsloth_folded_inner",
-    "_unsloth_replay_checkpoint",
-    "__wrapped__",
-)
+        return self._checkpoint(function, *args, **kwargs)
 
 
 def _install_folded_checkpoint(layer) -> bool:
-    """Make ``layer``'s checkpoint function fold the messages (idempotent). False (no folding) when the layer has no
-    checkpoint function of its own, block swap streams it (its wrapper reads the layer call's keyword arguments) or
-    its block-compiled forward checkpoints inside the compiled region."""
+    """Make ``layer``'s next checkpoint call fold the messages. False (no folding) when the layer has no checkpoint
+    function of its own or its block-compiled forward checkpoints inside the compiled region."""
     function = getattr(layer, "_gradient_checkpointing_func", None)
     if not callable(function):
         return False
@@ -1468,22 +1464,8 @@ def _install_folded_checkpoint(layer) -> bool:
         forward, "_unsloth_block_checkpoint_outside", False
     ):
         return False
-    link, seen = function, 0
-    while link is not None and seen < 16:
-        if getattr(link, "_unsloth_block_swap", None) is not None:
-            return False
-        if getattr(link, "_unsloth_folded_messages", False):
-            return True
-        link = next(
-            (
-                getattr(link, name)
-                for name in _CHECKPOINT_CHAIN_ATTRIBUTES
-                if callable(getattr(link, name, None))
-            ),
-            None,
-        )
-        seen += 1
-    layer._gradient_checkpointing_func = _FoldedMessagesCheckpoint(function)
+    if not isinstance(function, _FoldedMessagesCheckpoint):
+        layer._gradient_checkpointing_func = _FoldedMessagesCheckpoint(layer, function)
     return True
 
 
@@ -1494,13 +1476,16 @@ def _has_forward_hooks(module):
 
 
 def _message_consumer(text_model, loop_layer_idx):
-    """The decoder layer that reads loop message ``loop_layer_idx`` (transformers' loop text forward), else None."""
+    """The decoder layer that reads loop message ``loop_layer_idx`` (transformers' loop text forward), else None (also
+    under block swap)."""
     config = getattr(text_model, "config", None)
     layers = getattr(text_model, "layers", None)
     start = getattr(config, "loop_layer_index_start", None)
     end = getattr(config, "loop_layer_index_end", None)
     if not isinstance(start, int) or not isinstance(end, int) or layers is None:
         return None
+    if getattr(layers, "_unsloth_block_swap", None) is not None:
+        return None  # block swap wraps each layer's checkpoint itself
     if not 0 <= loop_layer_idx < end - start or start + loop_layer_idx >= len(layers):
         return None
     return layers[start + loop_layer_idx]
