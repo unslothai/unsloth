@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""trainable_token_indices saves the trained rows only: a reload must still grow the base table to hold them."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -46,7 +44,7 @@ def test_added_tokens_that_were_not_trained_get_rows_too(tmp_path):
     config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [32])
     peft.get_peft_model(model, config).save_pretrained(tmp_path, save_embedding_layers = False)
     base = _model()
-    base._saved_temp_tokenizer = [None] * 36  # only its length counts
+    base._saved_temp_tokenizer = [None] * 36
     assert _grow_vocab_for_adapter(base, str(tmp_path))
     assert base.get_input_embeddings().weight.shape[0] == 36
 
@@ -62,7 +60,6 @@ def test_a_plain_adapter_changes_nothing(tmp_path):
 
 @pytest.mark.parametrize("index, expected", [(33, False), (3, "auto")])
 def test_auto_offload_is_skipped_when_the_table_will_grow(tmp_path, monkeypatch, index, expected):
-    # The resize after the load replaces the embedding, which would drop its offload hooks.
     from unsloth.models import loader
 
     model = _model()
