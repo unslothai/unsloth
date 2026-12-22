@@ -8649,6 +8649,16 @@ export function syncKeepModelsLoaded(mode: unknown): void {
   }
 }
 
+export function isOnNewChatModel(
+  state: Pick<ChatRuntimeStore, "params" | "activeGgufVariant" | "newChatModel">,
+): boolean {
+  const { modelId, ggufVariant } = state.newChatModel;
+  return (
+    state.params.checkpoint === modelId &&
+    (ggufVariant === null || ggufVariant === state.activeGgufVariant)
+  );
+}
+
 /** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first.
  *  `pickedInChat` is read at the pick, as another chat may be open by the time it loads. */
 export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {

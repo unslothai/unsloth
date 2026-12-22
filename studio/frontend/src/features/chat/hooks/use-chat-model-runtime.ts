@@ -318,6 +318,8 @@ export type SelectedModelInput = {
   keepSpeculative?: boolean;
   /** Only take a model already serving exactly as this pick would load it; never reach /load. */
   adoptOnly?: boolean;
+  /** `chatOwnsModel` at the click: New chat can open while the pick still reads its settings. */
+  pickedInChat?: boolean;
   /** For an adoptOnly pick: false once the chat that asked for it is no longer open. */
   stillWanted?: () => boolean;
   config?: PerModelConfig;
@@ -1328,7 +1330,9 @@ export function useChatModelRuntime() {
 
   const selectModel = useCallback(
     async (selection: string | SelectedModelInput) => {
-      const pickedInChat = useChatRuntimeStore.getState().chatOwnsModel;
+      const pickedInChat =
+        (typeof selection === "string" ? undefined : selection.pickedInChat) ??
+        useChatRuntimeStore.getState().chatOwnsModel;
       const modelId = typeof selection === "string" ? selection : selection.id;
       const loadPath =
         (typeof selection === "string" ? null : selection.loadId) || modelId;
@@ -1773,7 +1777,7 @@ export function useChatModelRuntime() {
             });
             useChatRuntimeStore
               .getState()
-              .setCheckpoint(modelId, confirmedStatus.gguf_variant);
+              .setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat });
             applyActiveModelStatusToStore(confirmedStatus, {
               previousCheckpoint: selectedCheckpoint,
               previousGgufVariant,

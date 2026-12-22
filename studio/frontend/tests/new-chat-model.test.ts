@@ -16,6 +16,7 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const {
   clearDeletedProviderSelection,
   forgetNewChatModel,
+  isOnNewChatModel,
   noteLoadedModelForNewChat,
   readLoadedStatus,
   useChatRuntimeStore,
@@ -196,6 +197,20 @@ test("an NPU load belongs to the chat it was picked in, whichever is open when i
   assert.equal(storage.has(REMEMBERED), false);
 });
 
+test("a saved chat's pick that lands in New chat leaves it off its own model until restored", () => {
+  store().setCheckpoint(CLOUD, null);
+  assert.equal(isOnNewChatModel(store()), true);
+  store().setCheckpoint(LOCAL, "Q4_K_M", { pickedInChat: true });
+  assert.equal(isOnNewChatModel(store()), false);
+  store().setCheckpoint(CLOUD, null);
+  assert.equal(isOnNewChatModel(store()), true);
+
+  // A pick made in New chat is never a mismatch, whatever its quant.
+  store().setCheckpoint(LOCAL, "Q4_K_M");
+  store().setCheckpoint(LOCAL, "Q8_0");
+  assert.equal(isOnNewChatModel(store()), true);
+});
+
 test("a local model does not keep the cloud model's hosted tools", () => {
   const hosted = {
     supportsBuiltinWebSearch: true,
@@ -218,9 +233,11 @@ test("the chat page scopes the model before any effect and restores without load
     page,
     /useLayoutEffect\(\(\) => \{\s*useChatRuntimeStore\.setState\(\{ chatOwnsModel \}\);/,
   );
+  // Read with the click's own state, not after the pick's settings reads.
+  assert.match(page, /pickedInChat: store\.chatOwnsModel,/);
   const restore = page.slice(
     page.indexOf("const restoreNewChatModel = useCallback("),
-    page.indexOf("const newChatModelKey ="),
+    page.indexOf("const onNewChatModel ="),
   );
   assert.match(
     restore,

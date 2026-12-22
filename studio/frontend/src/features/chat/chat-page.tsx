@@ -326,6 +326,7 @@ import {
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
   forgetNewChatModel,
+  isOnNewChatModel,
   loadOptionalBool,
   localMediaReadyFromStatus,
   noteEffortDisplacedByPin,
@@ -4818,6 +4819,7 @@ export function ChatPage({
           nativePathToken: meta?.nativePathToken,
           nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
           forceReload: meta?.forceReload ?? (isSameLoadedModel || undefined),
+          pickedInChat: store.chatOwnsModel,
           adoptOnly: meta?.adoptOnly,
           stillWanted: meta?.stillWanted,
         };
@@ -5355,12 +5357,7 @@ export function ChatPage({
     const store = useChatRuntimeStore.getState();
     const { modelId, ggufVariant, loadId, nativePathToken, nativePathExpiresAtMs } =
       store.newChatModel;
-    if (
-      store.params.checkpoint === modelId &&
-      (ggufVariant === null || ggufVariant === store.activeGgufVariant)
-    ) {
-      return;
-    }
+    if (isOnNewChatModel(store)) return;
     if (selectableModelIds.has(modelId) && isExternalModelId(modelId)) {
       handleCheckpointChange(modelId, { source: "external", adoptOnly: true });
       return;
@@ -5383,40 +5380,36 @@ export function ChatPage({
     }
     void refresh({ includeLoras: false, preserveIdleUnloaded: true, previous });
   }, [handleCheckpointChange, refresh, selectableModelIds]);
-  // Once per new chat, after the last chat's settings are off and any load in flight has settled.
-  const newChatModelKey =
+  // Every change made in New chat is its model's too, so a mismatch is the last chat's: its own
+  // selection, or a pick there that landed late. Waits for that chat's settings and any load.
+  const onNewChatModel = useChatRuntimeStore(isOnNewChatModel);
+  const restoresNewChatModel =
     active &&
     !chatOwnsModel &&
     !modelOperationInProgress &&
-    (activeThreadId === null || isAssistantLocalThreadId(activeThreadId))
-      ? unsavedChatKey
-      : null;
-  const newChatModelRestoredRef = useRef<string | null>(null);
+    !onNewChatModel &&
+    (activeThreadId === null || isAssistantLocalThreadId(activeThreadId));
   useEffect(() => {
-    if (chatOwnsModel) newChatModelRestoredRef.current = null;
-    if (!newChatModelKey || newChatModelRestoredRef.current === newChatModelKey) return;
-    newChatModelRestoredRef.current = newChatModelKey;
-    restoreNewChatModel();
-  }, [chatOwnsModel, newChatModelKey, restoreNewChatModel]);
+    if (restoresNewChatModel) restoreNewChatModel();
+  }, [restoresNewChatModel, restoreNewChatModel]);
   // New chat with a default assistant opens a saved chat that has not run on any model yet.
   const restoreNewChatModelRef = useRef(restoreNewChatModel);
   useEffect(() => {
     restoreNewChatModelRef.current = restoreNewChatModel;
   }, [restoreNewChatModel]);
   useEffect(() => {
-    if (!noticeOpenKey) return;
+    if (!noticeOpenKey || modelOperationInProgress) return;
     let open = true;
-    const picks = userPickCountRef.current;
     void getStoredChatThread(noticeOpenKey)
       .then((thread) => {
-        if (!open || !thread || thread.modelId || userPickCountRef.current !== picks) return;
-        if (!useChatRuntimeStore.getState().modelLoading) restoreNewChatModelRef.current();
+        const picked = userPickCountRef.current !== picksAtOpenRef.current;
+        if (open && thread && !thread.modelId && !picked) restoreNewChatModelRef.current();
       })
       .catch(() => undefined);
     return () => {
       open = false;
     };
-  }, [noticeOpenKey]);
+  }, [noticeOpenKey, modelOperationInProgress]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {
