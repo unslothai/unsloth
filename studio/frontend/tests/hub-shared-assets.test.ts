@@ -7,6 +7,7 @@ import {
   nestSharedAssets,
   planDeleteWithUsers,
   sharedAssetsLabel,
+  splitPinnedWithSharedAssets,
 } from "../src/features/hub/catalog/shared-assets.ts";
 import type { InventoryItem } from "../src/features/hub/catalog/inventory-sort.ts";
 
@@ -102,4 +103,15 @@ test("an orphaned asset cached in two folders is left for Free up space", () => 
     multi_copy_companions: ["u/vae"],
   });
   assert.deepEqual(planDeleteWithUsers(selected, [one]), { bytes: 0, extra: [] });
+});
+
+test("a shared-assets row follows its pinned model into the pinned list", () => {
+  const items = [
+    cached(GGUF),
+    cached("unsloth/gemma-3-270m-it-GGUF"),
+    cached("unsloth/Qwen-Image-2.1-Turbo-FP8", { companionPrefetch: true, sharedBy: [GGUF] }),
+  ];
+  const { pinned, unpinned } = splitPinnedWithSharedAssets(items, 1);
+  assert.deepEqual(ids(pinned), [GGUF, "  unsloth/Qwen-Image-2.1-Turbo-FP8"]);
+  assert.deepEqual(ids(unpinned), ["unsloth/gemma-3-270m-it-GGUF"]);
 });

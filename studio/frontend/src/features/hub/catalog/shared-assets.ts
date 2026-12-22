@@ -58,6 +58,24 @@ export function nestSharedAssets(items: InventoryItem[]): NestableInventoryItem[
   return out;
 }
 
+/** Split at the pin boundary, moving unpinned shared-assets rows up when a model using them is pinned. */
+export function splitPinnedWithSharedAssets(
+  items: InventoryItem[],
+  pinnedCount: number,
+): { pinned: NestableInventoryItem[]; unpinned: NestableInventoryItem[] } {
+  const pinned = items.slice(0, pinnedCount);
+  const pinnedIds = new Set(
+    pinned.map((item) => item.row.repoId?.toLowerCase()).filter(Boolean),
+  );
+  const unpinned: InventoryItem[] = [];
+  for (const item of items.slice(pinnedCount)) {
+    const follows =
+      item.row.companionPrefetch &&
+      (item.row.sharedBy ?? []).some((id) => pinnedIds.has(id.toLowerCase()));
+    (follows ? pinned : unpinned).push(item);
+  }
+  return { pinned: nestSharedAssets(pinned), unpinned: nestSharedAssets(unpinned) };
+}
 
 /** Bytes a "delete these too" frees, and the other shared assets that end up orphaned once every user is gone. */
 export function planDeleteWithUsers(

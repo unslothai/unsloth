@@ -46,7 +46,7 @@ import {
 } from "./catalog-states";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { type NestableInventoryItem, nestSharedAssets } from "./shared-assets";
+import { type NestableInventoryItem, splitPinnedWithSharedAssets } from "./shared-assets";
 import {
   CATALOG_COLUMN_GAP_PX,
   InventoryRow,
@@ -372,12 +372,8 @@ export function DownloadedList({
       }).length,
     [inventoryItems, pinnedIds, isDataset],
   );
-  const pinnedItems = useMemo(
-    () => nestSharedAssets(inventoryItems.slice(0, pinnedCount)),
-    [inventoryItems, pinnedCount],
-  );
-  const unpinnedItems = useMemo(
-    () => nestSharedAssets(inventoryItems.slice(pinnedCount)),
+  const { pinned: pinnedItems, unpinned: unpinnedItems } = useMemo(
+    () => splitPinnedWithSharedAssets(inventoryItems, pinnedCount),
     [inventoryItems, pinnedCount],
   );
   const [virtualRowsWrapper, setVirtualRowsWrapper] =
