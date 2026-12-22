@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { FenceLine } from "@/components/assistant-ui/code-fence-defer";
+import {
+  FenceTokenChunk,
+  lineForeground,
+} from "@/components/assistant-ui/code-fence-defer";
+import { fenceLineForeground } from "@/components/assistant-ui/code-fence-foreground";
 import { requestFullHighlight } from "@/components/assistant-ui/use-reasoning-highlight";
 import { CodeSourceView } from "@/components/code-source-view";
 import { attachmentTextLanguage } from "@/features/chat/attachment-content";
@@ -27,7 +31,7 @@ import {
   withoutWhitespaceChanges,
 } from "@/lib/diff-rows";
 import { cn } from "@/lib/utils";
-import { type WordRange, markedPieces, wordRanges } from "@/lib/word-diff";
+import { markedPieces, wordRanges } from "@/lib/word-diff";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { HighlightResult } from "@streamdown/code";
@@ -67,51 +71,6 @@ const side = (rows: readonly DiffRow[], left: "add" | "remove") =>
     .map((row) => (row.kind === "same" || row.kind === left ? row.text : ""))
     .join("\n");
 
-function LineText({
-  text,
-  tokens,
-  ranges,
-  kind,
-}: {
-  text: string;
-  tokens: Tokens[number] | undefined;
-  ranges: readonly WordRange[] | undefined;
-  kind: DiffRow["kind"];
-}) {
-  const line = tokens?.length ? tokens : null;
-  if (!ranges?.length)
-    return line && <FenceLine line={line} windowed={true} inline={true} />;
-  const pieces = markedPieces(
-    line ?? ([{ content: text, offset: 0 }] as Tokens[number]),
-    ranges,
-  );
-  return (
-    <>
-      {pieces.map((piece, index) => {
-        const words = line ? (
-          <FenceLine line={piece.tokens} windowed={true} inline={true} />
-        ) : (
-          piece.tokens.map((token) => token.content).join("")
-        );
-        return (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: a line's pieces never reorder
-            key={index}
-            data-changed-words={piece.marked ? "" : undefined}
-            className={cn(
-              piece.marked && "rounded-[4px] box-decoration-clone",
-              piece.marked &&
-                (kind === "add" ? "diff-words-add" : "diff-words-remove"),
-            )}
-          >
-            {words}
-          </span>
-        );
-      })}
-    </>
-  );
-}
-
 type Colours = {
   before: Tokens | null;
   after: Tokens | null;
@@ -144,30 +103,67 @@ const Rows = memo(function Rows({
       colours?.whole && !removed ? (row.after ?? 1) - 1 : (index ?? -1);
     const tokens = (removed ? colours?.before : colours?.after)?.[at];
     const ranges = index === null ? undefined : colours?.words(index);
+    const coloured = Boolean(tokens?.length);
+    const pieces =
+      coloured || ranges?.length
+        ? markedPieces(
+            coloured
+              ? (tokens as Tokens[number])
+              : ([{ content: row.text, offset: 0 }] as Tokens[number]),
+            ranges ?? [],
+          )
+        : [];
+    const foreground = fenceLineForeground(
+      pieces.flatMap((piece) => piece.tokens),
+    );
+    const own = lineForeground(foreground);
+    let start = 0;
     return (
       <div
         key={key}
         data-diff-row={row.kind}
         data-before={number(row.before)}
         data-after={number(row.after)}
+        className={own.className}
         style={
           wrap
             ? ({
+                ...own.style,
                 "--diff-indent": `${indentOf(row.text)}ch`,
               } as CSSProperties)
-            : undefined
+            : own.style
         }
       >
-        {tokens?.length || ranges?.length ? (
-          <LineText
-            text={row.text}
-            tokens={tokens}
-            ranges={ranges}
-            kind={row.kind}
-          />
-        ) : (
-          row.text || " "
-        )}
+        {pieces.length
+          ? pieces.map((piece) => {
+              const from = start;
+              start += piece.tokens.length;
+              const words = coloured ? (
+                <FenceTokenChunk
+                  key={from}
+                  tokens={piece.tokens}
+                  foreground={foreground}
+                  start={from}
+                />
+              ) : (
+                piece.tokens.map((token) => token.content).join("")
+              );
+              return piece.marked ? (
+                <span
+                  key={from}
+                  data-changed-words=""
+                  className={cn(
+                    "rounded-[4px] box-decoration-clone",
+                    removed ? "diff-words-remove" : "diff-words-add",
+                  )}
+                >
+                  {words}
+                </span>
+              ) : (
+                words
+              );
+            })
+          : row.text || " "}
       </div>
     );
   };
