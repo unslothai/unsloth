@@ -192,7 +192,6 @@ def test_a_waiting_queue_is_not_read_as_a_blind_probe(page):
 
 
 def test_a_held_queue_reads_as_settled(page):
-    """A held queue sends nothing by itself: its button is a plain Send, on a thread that is done."""
     cap = _capture(page, HELD_QUEUE)
     assert cap["streaming"] is False, cap
     assert cap["in_flight"] == [] and cap["in_flight_unplaced"] is False, cap
