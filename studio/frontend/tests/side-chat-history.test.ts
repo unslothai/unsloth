@@ -9,6 +9,7 @@ import {
   bindSideChatTab,
   closedSideChats,
   forgetSideChats,
+  mergeSideChats,
   saveSideChat,
   sideChatTitle,
   storedSideChats,
@@ -66,4 +67,20 @@ test("a side chat is named after its first question and says how long ago it was
   const now = 1_000 * 86_400_000;
   for (const [seconds, text] of [[5, ""], [300, "5 min. ago"], [3 * 3600, "3 hr. ago"], [49 * 3600, "2 days ago"]] as const)
     assert.equal(timeAgo("en", now - seconds * 1000, now), text);
+});
+
+test("another window's saves and deletions arrive, and this window's unsaved side chats stay", () => {
+  save("mine", "single:a");
+  save("temp", "single:t", true);
+  const theirs = { ...useSideChatHistory.getState().sessions[1], id: "theirs", updatedAt: 5 };
+  // Theirs was saved, "mine" deleted there.
+  const merged = mergeSideChats([theirs], useSideChatHistory.getState().sessions);
+  assert.deepEqual(merged.map((session) => session.id), ["theirs", "temp"]);
+});
+
+test("saved side chats fit a total budget, newest first", () => {
+  const big = { messages: ["x".repeat(900_000)] };
+  for (const id of ["old", "middle", "new"]) saveSideChat({ id, chat: "single:a", title: id, updatedAt: 1, repo: big });
+  assert.deepEqual(stored().sessions.map((session) => session.id), ["new", "middle"]);
+  assert.deepEqual(closed("single:a"), ["new", "middle", "old"]);
 });

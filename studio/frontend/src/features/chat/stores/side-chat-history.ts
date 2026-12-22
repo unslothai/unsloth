@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import {
+  type StateStorage,
+  createJSONStorage,
+  persist,
+} from "zustand/middleware";
 
 export type SideChatSession = {
   id: string;
@@ -22,15 +26,35 @@ const MAX_PER_CHAT = 10;
 const MAX_SESSIONS = 200;
 // A side chat with large attachments stays in memory only; one entry must not fill localStorage.
 const MAX_SAVED_CHARS = 1_000_000;
+// All of them, newest first: localStorage holds about 5M for the whole app.
+const MAX_TOTAL_CHARS = 2_000_000;
 
-export function storedSideChats(state: State): Pick<State, "sessions"> {
+export function storedSideChats(
+  state: Pick<State, "sessions">,
+): Pick<State, "sessions"> {
+  let left = MAX_TOTAL_CHARS;
   return {
-    sessions: state.sessions.filter(
-      (session) =>
-        !session.temporary &&
-        JSON.stringify(session.repo).length <= MAX_SAVED_CHARS,
-    ),
+    sessions: state.sessions.filter((session) => {
+      if (session.temporary) return false;
+      const size = JSON.stringify(session.repo).length;
+      if (size > Math.min(left, MAX_SAVED_CHARS)) return false;
+      left -= size;
+      return true;
+    }),
   };
+}
+
+/** What another window saved or deleted, with this one's unsaved side chats kept. */
+export function mergeSideChats(
+  saved: readonly SideChatSession[],
+  mine: SideChatSession[],
+): SideChatSession[] {
+  const stored = new Set(storedSideChats({ sessions: mine }).sessions);
+  const unsaved = mine.filter((session) => !stored.has(session));
+  const ids = new Set(unsaved.map((session) => session.id));
+  return [...unsaved, ...saved.filter((session) => !ids.has(session.id))].sort(
+    (a, b) => b.updatedAt - a.updatedAt,
+  );
 }
 
 // Per window, like the tabs: a stale binding would hide its side chat from Reopen.
@@ -57,18 +81,39 @@ function readOpen(): Record<string, string> {
   }
 }
 
+const HISTORY_KEY = "unsloth_side_chat_history";
+
+const historyStorage: StateStorage = {
+  getItem: (key) => localStorage.getItem(key),
+  removeItem: (key) => localStorage.removeItem(key),
+  setItem: (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Storage full: these last this page, and the next save tries again.
+    }
+  },
+};
+
 export const useSideChatHistory = create<State>()(
   persist((): State => ({ sessions: [], open: readOpen() }), {
-    name: "unsloth_side_chat_history",
-    storage: createJSONStorage(() => localStorage),
+    name: HISTORY_KEY,
+    storage: createJSONStorage(() => historyStorage),
     partialize: storedSideChats,
     merge: (persisted, current) => ({
       ...current,
-      sessions:
-        (persisted as Partial<State> | undefined)?.sessions ?? current.sessions,
+      sessions: mergeSideChats(
+        (persisted as Partial<State> | undefined)?.sessions ?? [],
+        current.sessions,
+      ),
     }),
   }),
 );
+
+// Every save writes the whole list, so a stale one would erase another window's side chats.
+globalThis.addEventListener?.("storage", (event) => {
+  if (event.key === HISTORY_KEY) void useSideChatHistory.persist.rehydrate();
+});
 
 useSideChatHistory.subscribe((state, previous) => {
   if (state.open === previous.open) return;
