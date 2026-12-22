@@ -4,6 +4,9 @@
 import "@/i18n/en/surfaces";
 import {
   ArrowLeft01Icon,
+  BellIcon,
+  Clock01Icon,
+  Settings01Icon,
   TrashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -11,7 +14,9 @@ import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isVali
 import { toast } from "sonner";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
+import { SegmentedPill } from "@/components/segmented-control";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -25,6 +30,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
 import { type TranslationKey, useT } from "@/i18n";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { FileGlyph } from "@/lib/file-icon";
 import { cn } from "@/lib/utils";
 import { deleteClawConversation, getClawJobs, listClawConversations, listClawFiles } from "../api";
@@ -119,6 +125,12 @@ export function useOpenPanel(): (tab: PanelTab) => void {
 type VisibleTab = "activity" | "chats" | "jobs" | "customize";
 
 const VISIBLE_TABS: readonly VisibleTab[] = ["activity", "chats", "jobs", "customize"];
+const TAB_ICONS: Record<VisibleTab, typeof BellIcon> = {
+  activity: BellIcon,
+  chats: MessageCircleIcon,
+  jobs: Clock01Icon,
+  customize: Settings01Icon,
+};
 
 type FilterKind = "progress" | "attention" | "completed";
 type Filter = { kind: FilterKind | null; hideScheduled: boolean };
@@ -264,28 +276,41 @@ export function ClawSidePanel(): ReactElement {
         <Tabs
           value={visible}
           onValueChange={(value) => openPanel(value === "customize" ? "settings" : (value as Exclude<VisibleTab, "customize">))}
-          className="mt-5 shrink-0"
+          className="mx-5 mt-5 mb-3 flex shrink-0 items-center"
         >
           <TabsList
             unstyled={true}
             aria-label={t("claw.tabs.label")}
-            className="flex w-full items-stretch border-b border-border/60 px-3"
+            className="hub-tab-toggle relative gap-1 rounded-2xl p-1"
           >
             {VISIBLE_TABS.map((value) => (
               <TabsTrigger
                 key={value}
                 value={value}
-                title={labels[value]}
-                className="h-10 min-w-0 flex-auto cursor-pointer rounded-none px-2 py-0 text-ui-13 [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-1.5"
-                indicatorClassName="inset-x-2 top-auto -bottom-px h-0.5 rounded-full bg-foreground"
+                indicator={<SegmentedPill group="claw-panel-tabs" className="rounded-xl" />}
+                className="h-auto flex-none cursor-pointer rounded-xl border-0 p-0"
                 data-claw-tab={value}
               >
-                <span className="truncate">{labels[value]}</span>
-                {value === "activity" && waiting > 0 ? (
-                  <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white tabular-nums">
-                    {waiting}
-                  </span>
-                ) : null}
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <span className="flex h-9 w-13 items-center justify-center">
+                      <span className="relative flex">
+                        <HugeiconsIcon
+                          icon={TAB_ICONS[value]}
+                          strokeWidth={value === visible ? 2 : 1.75}
+                          className="size-[calc(var(--icon-size)*1.1)]"
+                        />
+                        {value === "activity" && waiting > 0 ? (
+                          <span className="absolute -top-1.5 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
+                            {waiting}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="sr-only">{labels[value]}</span>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{labels[value]}</TooltipContent>
+                </Tooltip>
               </TabsTrigger>
             ))}
           </TabsList>
