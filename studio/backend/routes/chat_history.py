@@ -305,6 +305,46 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
     }
 
 
+_PERMISSION_RANK = {"ask": 0, "auto": 1, "off": 2}
+
+
+def _permission_rank(settings: dict, inherited: int = _PERMISSION_RANK["auto"]) -> int:
+    mode = settings.get("permissionMode")
+    if mode is None and settings.get("confirmToolCalls") is not None:
+        mode = "ask" if settings["confirmToolCalls"] else "off"
+    return _PERMISSION_RANK.get(mode, inherited)
+
+
+def _refuse_looser_permissions(before: dict, after: dict, **inherited: int) -> None:
+    if (
+        (after.get("fullAccess") is True and before.get("fullAccess") is not True)
+        or (after.get("sandboxLevel") == "low" and before.get("sandboxLevel") != "low")
+        or (after.get("confirmToolCalls") is False and before.get("confirmToolCalls") is not False)
+        or _permission_rank(after, **inherited) > _permission_rank(before, **inherited)
+    ):
+        raise HTTPException(
+            status_code = 403, detail = "Tool permissions can only be loosened from the Unsloth UI."
+        )
+
+
+def _guard_api_thread_permissions(thread_id: str, write: dict) -> None:
+    if not policy.api_full_access_refused():
+        return
+    stored = (get_chat_thread(thread_id) or {}).get("settings")
+    stored = stored if isinstance(stored, dict) else {}
+    if write.get("merge") is not None:
+        after = {**(write["defaults"] or {}), **stored, **write["merge"]}
+    else:
+        after = write.get("replace") or {}
+    _refuse_looser_permissions(stored, after, inherited = _permission_rank(list_chat_settings()))
+
+
+def _guard_api_chat_settings(updates: dict) -> None:
+    if policy.api_full_access_refused():
+        stored = list_chat_settings()
+        _refuse_looser_permissions(stored, {**stored, **updates})
+
+
 class ChatThreadPatch(BaseModel):
     title: Optional[str] = None
     # Apply only while the row still holds this title, so a rename beats a background rewrite.
@@ -988,6 +1028,10 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
+    if payload.settings is not None:
+        _guard_api_thread_permissions(
+            payload.id, {"replace": payload.settings.model_dump(exclude_unset = True)}
+        )
     try:
         with chat_revision_probe(payload.id) as probe:
             saved = upsert_chat_thread(payload.model_dump())
@@ -1050,6 +1094,8 @@ def patch_thread(
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
+    if settings_write is not None:
+        _guard_api_thread_permissions(thread_id, settings_write)
     try:
         with chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
@@ -2738,10 +2784,12 @@ def compare_and_set_settings(
         parsed = ConditionalChatSettingsPayload.model_validate(payload)
     except ValidationError as exc:
         raise HTTPException(status_code = 400, detail = safe_validation_errors(exc.errors())) from exc
+    patch = parsed.patch.model_dump(exclude_unset = True)
+    _guard_api_chat_settings(patch)
     try:
         settings, applied = upsert_chat_settings_merge_if_current(
             parsed.expected.model_dump(exclude_unset = True),
-            parsed.patch.model_dump(exclude_unset = True),
+            patch,
             parsed.expectedAbsent,
             parsed.expectedAbsentPaths,
             operation_id = parsed.operationId,
@@ -2766,11 +2814,11 @@ def put_settings(payload: dict[str, Any], current_subject: str = Depends(get_cur
     except ValidationError as exc:
         # Raw errors echo input; a NaN would make the 400 handler 500.
         raise HTTPException(status_code = 400, detail = safe_validation_errors(exc.errors())) from exc
+    updates = parsed.model_dump(exclude_unset = True)
+    _guard_api_chat_settings(updates)
     # Atomic read + deep-merge + write in one BEGIN IMMEDIATE so concurrent updates don't clobber.
     try:
-        return ChatSettingsResponse(
-            settings = upsert_chat_settings_merge(parsed.model_dump(exclude_unset = True))
-        )
+        return ChatSettingsResponse(settings = upsert_chat_settings_merge(updates))
     except CorruptSettingsError as exc:
         raise log_and_http_error(
             exc,
