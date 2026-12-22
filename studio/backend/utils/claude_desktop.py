@@ -19,6 +19,8 @@ PROFILE_ID = "00000000-0000-4000-8000-756e736c6f74"
 KEY_NAME = "Claude Desktop"
 # Studio serves its main model under any name; the picker needs a claude- one.
 MODEL_NAME = "claude-unsloth"
+# Claude's own instructions and tools, before any user text.
+PROMPT_TOKENS = 23_000
 CACHE_ENV = {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
@@ -361,6 +363,11 @@ def quit_app(timeout: float = 30) -> bool:
 def claude_autocompact_pct(window: int) -> str:
     headroom = min(window // 10, 32_768)
     return str((window - headroom) * 100 // window)
+
+
+def compacts_at(window: int) -> int:
+    # Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
+    return min(window * 9 // 10, window - min(window // 4, 20_000) - 3_000)
 
 
 def context_env(window: int) -> dict:

@@ -173,6 +173,12 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
     window = int(model.get("context_length") or model.get("max_context_length") or 0)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
+    if desktop.compacts_at(window) < desktop.PROMPT_TOKENS:
+        _fail(
+            f"{model['id']} is loaded with {window:,} tokens of context, too few for Claude Desktop: "
+            f"its own instructions and tools take about {desktop.PROMPT_TOKENS:,}. Raise the context "
+            "length in Run settings to at least 40,960, or load a model with a longer context."
+        )
     _quit(quit)
     previous = desktop.state()
     if not _revoke(previous):

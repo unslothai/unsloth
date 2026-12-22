@@ -98,7 +98,7 @@ _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
 # First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
-_CLAUDE_PROMPT_TOKENS = 23_000
+_CLAUDE_PROMPT_TOKENS = _claude_desktop.PROMPT_TOKENS
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
@@ -227,9 +227,6 @@ _PI_USER_PROVIDERS_MANIFEST = ".unsloth-user-providers.json"
 _OPENCODE_PROVIDER = "unsloth-studio"
 # OpenCode sends min(limit.output, this) as max_tokens unless the env var below raises it.
 _OPENCODE_OUTPUT_TOKEN_MAX = 32_000
-_CLAUDE_COMPACT_OUTPUT_RESERVE = 20_000
-# Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
-_CLAUDE_COMPACT_BUFFER = 3_000
 claude_autocompact_pct = _claude_desktop.claude_autocompact_pct
 
 
@@ -7124,8 +7121,7 @@ def _agent_compacts_at(
     max_tokens: Optional[int] = None,
 ) -> int:
     if agent == "claude":
-        output = min(opencode_output_limit(window), _CLAUDE_COMPACT_OUTPUT_RESERVE)
-        return min(window * 9 // 10, window - output - _CLAUDE_COMPACT_BUFFER)
+        return _claude_desktop.compacts_at(window)
     if agent == "vibe":
         return min(window * 9 // 10, window - min(24_000, math.ceil(window / 4)))
     return window - opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
@@ -9823,6 +9819,17 @@ def claude(
 
     def check_context(entry, *, loaded = True):
         nonlocal lean
+        if app:
+            return _check_agent_context(
+                "claude",
+                "Claude Desktop",
+                entry,
+                _CLAUDE_PROMPT_TOKENS,
+                loaded = loaded,
+                model = model,
+                gguf_variant = gguf_variant,
+                ctx = ctx,
+            )
         window = _model_window(entry)
         if profile:
             lean = profile != "auto" or bool(
@@ -9863,7 +9870,7 @@ def claude(
         )
 
     context_check = None
-    if max_seq_length > 0 and not as_subagent and not app:
+    if max_seq_length > 0 and not as_subagent:
         context_check = _early_context_check(
             model,
             functools.partial(
@@ -9890,7 +9897,7 @@ def claude(
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
-        if not as_subagent and not app:
+        if not as_subagent and not (app and entry.get("connection")):
             check_context(entry)
     except BaseException:
         _shutdown_auto_served()
