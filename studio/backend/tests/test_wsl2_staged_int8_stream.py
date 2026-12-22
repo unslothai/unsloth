@@ -389,12 +389,9 @@ def test_a_refusal_at_any_block_renders_the_same_and_leaves_nothing_pinned(monke
     assert not live
 
 
-def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkeypatch):
-    """Studio's own entry point, not diffusers directly: the int8 blocks it leaves on the card keep an unpinned host
-    copy, so the prompt encode gets that card memory back. "meta" stands in for the card."""
+def _streaming_offload(monkeypatch, net, resident_mib):
+    """Studio's own entry point, not diffusers directly, on a fake card ("meta"). Returns the pipe and what it asked."""
     hooks = pytest.importorskip("diffusers.hooks")
-    net = _int8_net()
-    host = {id(p): _host_pointer(p) for p in net.parameters()}
     pipe = types.SimpleNamespace(components = {"transformer": net}, transformer = net)
     real_apply, real_keep, asked = hooks.apply_group_offloading, dm._keep_groups_resident, []
 
@@ -420,7 +417,6 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
             }
 
     _kernel(monkeypatch, WSL2)
-    _refuse_pins()
     monkeypatch.setattr(hooks, "apply_group_offloading", apply)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
     monkeypatch.setattr(
@@ -429,11 +425,93 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
         lambda m, room, onload, *a, **k: real_keep(m, room, "meta", *a, **k),
     )
     monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: Stream())
-    dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 100)
+    dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = resident_mib)
+    return pipe, asked
+
+
+def _where(net):
+    return [op._plain_leaves(b.weight)[0].device.type for b in net.blocks]
+
+
+def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkeypatch):
+    """The int8 blocks left on the card keep an unpinned host copy, so the prompt encode gets that memory back."""
+    net = _int8_net()
+    host = {id(p): _host_pointer(p) for p in net.parameters()}
+    _kernel(monkeypatch, WSL2)
+    _refuse_pins()
+    pipe, asked = _streaming_offload(monkeypatch, net, 100)
     assert asked[0]["use_stream"] is True and asked[0]["low_cpu_mem_usage"] is True
-    assert {op._plain_leaves(p)[0].device.type for p in net.parameters()} == {"meta"}
+    assert set(_where(net)) == {"meta"}
     dm.release_resident_groups(pipe, 1, None, reason = "the prompt encode")
     assert {id(p): _host_pointer(p) for p in net.parameters()} == host
+
+
+@pytest.mark.parametrize(
+    "resident,encode_mib,budget_mib,want",
+    (
+        (4, 0, 1 << 20, []),  # every block stays on the card: nothing is read from RAM again
+        (4, 2, 1 << 20, [2, 3]),  # two of them leave for each prompt encode
+        (2, 0, 1 << 20, [2, 3]),  # two stream on every step
+        (2, 1, 1 << 20, [1, 2, 3]),
+        (0, 0, 1 << 20, [0, 1, 2, 3]),
+        (2, 1, 3, [2, 3]),  # room for two: the ones copied on every step first
+        (0, 0, 0, []),
+    ),
+)
+def test_only_int8_blocks_that_leave_the_card_pin(
+    monkeypatch, resident, encode_mib, budget_mib, want
+):
+    """Pinned RAM only buys speed for a block that is copied again. A block is just over 1 MiB."""
+    net = _int8_net(width = 1030)
+    weights = [b.weight.dequantize().clone() for b in net.blocks]
+    pinned = set()
+
+    def host_copy(src):
+        copied = src.clone()
+        pinned.add(copied.data_ptr())
+        keep.append(copied)
+        return copied
+
+    def is_pinned(self, *args, **kwargs):
+        return all(
+            t.device.type == "cpu" and t.data_ptr() in pinned for t in op._plain_leaves(self)
+        )
+
+    keep = []
+    monkeypatch.setattr(dm, "registered_host_copy", host_copy)
+    monkeypatch.setattr(torch.Tensor, "is_pinned", is_pinned)
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda pageable = False: budget_mib)
+    monkeypatch.setattr(dm, "_PARTIAL_PIN_MIN_MIB", 1)
+    monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda logger = None: True)
+    monkeypatch.setattr(dm, "wsl2_pin_headroom", contextlib.nullcontext)
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    pipe, asked = _streaming_offload(monkeypatch, net, resident and resident + 1)
+    assert asked[0]["low_cpu_mem_usage"] is True and _where(net).count("meta") == resident
+    setattr(pipe, dm._ENCODE_SURPLUS_ATTR, encode_mib)
+    dm.finish_background_pins(pipe)
+    groups = [next(g for g in dm._offload_groups(net) if b in g.modules) for b in net.blocks]
+    copies = [g.cpu_param_dict[b.weight] for g, b in zip(groups, net.blocks)]
+    assert [i for i, c in enumerate(copies) if c.is_pinned()] == want
+    dm.release_resident_groups(
+        pipe, 100, None
+    )  # every block back in RAM, from whichever copy it has
+    assert set(_where(net)) == {"cpu"}
+    assert [i for i, b in enumerate(net.blocks) if b.weight.is_pinned()] == want
+    assert all(torch.equal(b.weight.dequantize(), w) for b, w in zip(net.blocks, weights))
+
+
+def test_native_linux_pins_int8_blocks_up_front_as_before(monkeypatch):
+    net = _int8_net()
+    _kernel(monkeypatch, NATIVE)
+    assert dm._pins_int8_later(net) is False
+    assert dm._late_denoiser_pin_enabled(net, True) is False
+    _kernel(monkeypatch, WSL2)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
+    assert dm._pins_int8_later(net) is True
+    monkeypatch.setenv(SWITCH, "0")
+    assert dm._pins_int8_later(net) is False
 
 
 @pytest.mark.parametrize(
