@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The on-device image models a chat can render with. The chat picker lists these and the chat swap
-resolves names against the same list, so a listed model is one the swap can load."""
+"""The on-device image models chat can render with: the list its picker shows and its swap resolves against."""
 
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ from core.inference.media_model_index import (
 class ChatImageModel:
     name: str
     pick: MediaModelPick
-    # The Hub repo id, for a model in the Hugging Face cache.
     repo_id: Optional[str] = None
 
 
@@ -68,8 +66,13 @@ def chat_image_models() -> list[ChatImageModel]:
 
 def _cached_checkpoint(name: str) -> Optional[MediaModelPick]:
     """A single file in the Hub cache: the scan misses one whose repo does not say it is an image model."""
+    from utils.paths.path_utils import is_network_or_device_path
+
     repo_id, _, filename = name.partition(":")
-    if not filename.lower().endswith(".safetensors") or not _cached_repo_file(repo_id, filename):
+    # The cache lookup joins and stats the filename, and on Windows a UNC one authenticates over SMB.
+    if not filename.lower().endswith(".safetensors") or is_network_or_device_path(filename):
+        return None
+    if not _cached_repo_file(repo_id, filename):
         return None
     pick = MediaModelPick(repo_id, repo_id, filename, "single_file")
     return pick if _loads_for_chat(pick) else None

@@ -199,6 +199,14 @@ def test_a_hub_checkpoint_the_scan_cannot_classify_comes_back(tmp_path, library,
         asyncio.run(image.prepare("org/sdxl-merge:gone.safetensors"))
 
 
+@pytest.mark.parametrize("share", ["\\\\host\\share", "//host/share"])
+def test_a_network_path_named_as_a_repo_file_is_never_probed(library, monkeypatch, share):
+    probed = []
+    monkeypatch.setattr(chat_models, "_cached_repo_file", lambda *a: probed.append(a))
+    assert chat_models.resolve_chat_image_model(f"org/repo:{share}/x.safetensors") is None
+    assert probed == []
+
+
 def test_the_swap_prepares_a_loose_checkpoint_by_the_name_chat_sends(library):
     folder = library("comfy/sdxl-merge.safetensors").parent
     image = swap.StudioImage("unsloth", render = None)
