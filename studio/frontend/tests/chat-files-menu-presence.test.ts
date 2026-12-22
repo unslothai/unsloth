@@ -76,7 +76,6 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/ui/touch-click": {},
       "../lib/chat-summary": {
         summaryOutputs: outputs,
-        isAttachmentCopy: () => false,
       },
       "./chat-summary": {
         ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
@@ -91,7 +90,11 @@ test("new inventories only build file groups and rows while the popover content 
       "../lib/chat-edits": {},
       "../api/chat-api": {},
       "../stores/chat-edits-store": { useChatEdits: () => [] },
-      "../hooks/use-chat-projects": {},
+      "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
+      "../stores/activity-sidebar-store": {
+        useActivitySidebar: (select: (s: { open: boolean }) => unknown) => select({ open: false }),
+        useActivitySidebarFits: () => true,
+      },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
@@ -242,6 +245,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../api/chat-api": {},
     "../stores/chat-edits-store": {},
     "../hooks/use-chat-projects": {},
+    "../stores/activity-sidebar-store": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},

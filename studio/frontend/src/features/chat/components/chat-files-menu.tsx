@@ -97,7 +97,7 @@ import {
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
-import { refreshChatProjects } from "../hooks/use-chat-projects";
+import { refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -109,8 +109,12 @@ import {
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
-import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
+import { summaryOutputs } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
+import {
+  useActivitySidebar,
+  useActivitySidebarFits,
+} from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { userPromptPreview } from "../utils/rewind";
 import {
@@ -823,7 +827,7 @@ function ChatFilesContents({
           <button
             type="button"
             onClick={onBack}
-            aria-label={t("chatFiles.summary.back")}
+            aria-label={t("browser.siteInfo.back")}
             className={cn(CHAT_FILE_ICON_BUTTON, "-me-1")}
           >
             <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
@@ -1232,17 +1236,18 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
 
 function SummaryOutputs({
   files,
+  outputs,
   onJump,
   onOpened,
   onViewAll,
 }: {
   files: ChatFile[];
+  outputs: ChatFile[];
   onJump: JumpToMessage;
   onOpened: () => void;
   onViewAll: () => void;
 }) {
   const t = useT();
-  const outputs = useMemo(() => summaryOutputs(files), [files]);
   return (
     <>
       {outputs.slice(0, SUMMARY_PREVIEW_ROWS).map((file) => (
@@ -1259,31 +1264,116 @@ function SummaryOutputs({
 }
 
 /** The menu clips its rounded corners, so the list scrolls inside it under its own thumb. */
-function SummaryScroll({ children }: { children: ReactNode }) {
+function SummaryScroll({ docked, children }: { docked: boolean; children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative flex min-h-0 flex-col">
+    <div className={cn("relative flex min-h-0 flex-col", docked && "size-full")}>
       <div
         ref={list}
         data-summary-scroll=""
-        className="chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]"
+        className={cn(
+          "chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]",
+          docked && "flex-1 !px-[calc(8px*var(--ui-space-scale,1))] !pt-[calc(6px*var(--ui-space-scale,1))]",
+        )}
       >
         {children}
       </div>
-      <ListScrollbar target={list} edge={true} inset={20} />
+      <ListScrollbar
+        target={list}
+        edge={true}
+        inset={docked ? 4 : 20}
+        thumbClassName={
+          docked
+            ? "composer-list-thumb w-[calc(6px*var(--ui-space-scale,1))] group-hover/bar:w-[calc(8px*var(--ui-space-scale,1))]"
+            : undefined
+        }
+      />
     </div>
+  );
+}
+
+export function useActivityShown(): boolean {
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  return useChatHasMessages() || hasFiles;
+}
+
+export function ActivityPages({
+  page,
+  onPage,
+  onClose,
+  search,
+  docked,
+}: {
+  page: "summary" | "files";
+  onPage: (page: "summary" | "files") => void;
+  onClose: () => void;
+  search: RefObject<HTMLInputElement | null>;
+  docked: boolean;
+}) {
+  const files = useChatFiles((state) => state.files);
+  const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
+  const projectId = useFilesProjectId();
+  const { projects } = useChatProjects();
+  const ownFolder = projects.some(
+    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
+  );
+  const edits = useChatEdits();
+  const outputs = useMemo(
+    () =>
+      summaryOutputs(
+        files,
+        ownFolder ? new Set(edits.map(({ path }) => path)) : undefined,
+      ),
+    [files, ownFolder, edits],
+  );
+  const jump: JumpToMessage = (messageId, findTarget) => {
+    onClose();
+    requestJumpToMessage(messageId, findTarget);
+  };
+  if (page === "files" && files.length > 0)
+    return (
+      <ChatFilesContents
+        files={files}
+        onJump={jump}
+        onOpened={onClose}
+        view={view}
+        onViewChange={setView}
+        search={search}
+        onBack={() => onPage("summary")}
+        panel={docked}
+      />
+    );
+  return (
+    <SummaryScroll docked={docked}>
+      <ChatSummaryPage
+        outputs={
+          outputs.length > 0 ? (
+            <SummaryOutputs
+              files={files}
+              outputs={outputs}
+              onJump={jump}
+              onOpened={onClose}
+              onViewAll={() => onPage("files")}
+            />
+          ) : null
+        }
+        onJump={(messageId) => jump(messageId)}
+        onClose={onClose}
+      />
+    </SummaryScroll>
   );
 }
 
 export function ChatFilesMenu() {
   const t = useT();
-  const files = useChatFiles((state) => state.files);
-  const hasMessages = useChatHasMessages();
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  const shown = useActivityShown();
+  const fits = useActivitySidebarFits();
+  const docked = useActivitySidebar((state) => state.open) && fits;
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
   const [page, setPage] = useState<"summary" | "files">("summary");
-  const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
   const openedByTouch = useRef(false);
   const search = useRef<HTMLInputElement>(null);
   const changeOpen = (next: boolean, to: "summary" | "files" = "summary") => {
@@ -1297,35 +1387,39 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      changeOpen(!open, "files");
+      if (docked) useActivitySidebar.setState({ page: "files" });
+      else changeOpen(!open, "files");
     },
-    { enabled: files.length > 0 },
+    { enabled: hasFiles },
   );
-  const shown = files.length > 0 || hasMessages;
   if (!shown) {
     if (open) {
       setOpen(false);
     }
     return null;
   }
-  const jump: JumpToMessage = (messageId, findTarget) => {
-    setOpen(false);
-    requestJumpToMessage(messageId, findTarget);
-  };
-  const filesPage = page === "files" && files.length > 0;
+  const filesPage = page === "files" && hasFiles;
   const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open} onOpenChange={(next) => changeOpen(next)}>
+    <Popover open={open && !docked} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
             <button
               type="button"
-              className={CHAT_MENU_TRIGGER}
+              className={cn(
+                CHAT_MENU_TRIGGER,
+                "aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground",
+              )}
               aria-label={title}
+              aria-pressed={docked}
               data-chat-summary-trigger=""
               onClick={(event) => {
                 openedByTouch.current = isTouchClick(event);
+                if (!fits) return;
+                event.preventDefault();
+                setOpen(false);
+                useActivitySidebar.setState({ open: !docked, page: "summary" });
               }}
             >
               <HugeiconsIcon
@@ -1373,34 +1467,13 @@ export function ChatFilesMenu() {
             : { maxHeight: "min(calc(var(--radix-popover-content-available-height) - 8px), calc(640px * var(--ui-space-scale, 1)))" }
         }
       >
-        {filesPage ? (
-          <ChatFilesContents
-            files={files}
-            onJump={jump}
-            onOpened={() => setOpen(false)}
-            view={view}
-            onViewChange={setView}
-            search={search}
-            onBack={() => setPage("summary")}
-          />
-        ) : (
-          <SummaryScroll>
-            <ChatSummaryPage
-              outputs={
-                files.some((file) => !isAttachmentCopy(file)) ? (
-                  <SummaryOutputs
-                    files={files}
-                    onJump={jump}
-                    onOpened={() => setOpen(false)}
-                    onViewAll={() => setPage("files")}
-                  />
-                ) : null
-              }
-              onJump={(messageId) => jump(messageId)}
-              onClose={() => setOpen(false)}
-            />
-          </SummaryScroll>
-        )}
+        <ActivityPages
+          page={page}
+          onPage={setPage}
+          onClose={() => setOpen(false)}
+          search={search}
+          docked={false}
+        />
       </PopoverContent>
     </Popover>
   );

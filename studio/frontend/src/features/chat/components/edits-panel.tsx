@@ -80,6 +80,7 @@ import { Counts, MenuIcon, MoreMenu, RowAction } from "./edits";
 import {
   GitConfirm,
   type GitQuestion,
+  useAskedChanges,
   useGitAction,
   useGitState,
   useReplyRunning,
@@ -691,6 +692,13 @@ export function EditsPanel() {
   const { busy, act } = useGitAction();
   const running = useReplyRunning();
   const listRef = useRef<HTMLUListElement>(null);
+
+  const asked = useAskedChanges((state) => state.scope);
+  useEffect(() => {
+    if (!asked) return;
+    setPicked(asked);
+    useAskedChanges.setState({ scope: null });
+  }, [asked]);
 
   const refresh = `${reloads}:${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
   const wanted = (picked && folderScope(picked)) || "uncommitted";

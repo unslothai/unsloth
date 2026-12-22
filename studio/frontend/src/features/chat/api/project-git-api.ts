@@ -28,12 +28,32 @@ export type GitState = {
   last: { sha: string; subject: string; undoable: boolean } | null;
 };
 
+export type GitRef = {
+  /** `head` is the branch this folder is on. */
+  kind: "head" | "branch" | "remote" | "tag";
+  name: string;
+};
+
 export type GitCommit = {
   sha: string;
+  parents: string[];
   author: string;
+  avatar: string | null;
   date: number;
   subject: string;
+  pull: number | null;
+  refs: GitRef[];
   local: boolean;
+};
+
+export type GitLog = {
+  commits: GitCommit[];
+  more: boolean;
+  /** Only the first page counts and compares. */
+  total: number | null;
+  compared: { base: string; ahead: number; behind: number } | null;
+  /** owner/name, when the project is on GitHub. */
+  github: string | null;
 };
 
 export type GitBranch = {
@@ -157,12 +177,24 @@ export const gitSwitch = (
   body: { name: string; create?: boolean; remote?: string },
 ) => request<{ branch: string }>(projectId, "/switch", { body });
 
-export const gitLog = (projectId: string, skip: number, signal?: AbortSignal) =>
-  request<{ commits: GitCommit[]; more: boolean }>(
+export const gitLog = (
+  projectId: string,
+  ask: { skip: number; limit: number; query: string; every: boolean },
+  signal?: AbortSignal,
+) =>
+  request<GitLog>(
     projectId,
-    `/log?skip=${skip}`,
+    `/log?${new URLSearchParams({
+      skip: String(ask.skip),
+      limit: String(ask.limit),
+      q: ask.query,
+      every: String(ask.every),
+    })}`,
     { signal },
   );
+
+export const gitFetch = (projectId: string) =>
+  request<{ remotes: number }>(projectId, "/fetch", { method: "POST" });
 
 export const gitDraft = (
   projectId: string,

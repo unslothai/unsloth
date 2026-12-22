@@ -27,7 +27,9 @@ LOCK_SECONDS = 10.0
 LARGE_FILE_BYTES = 50 * 1024 * 1024
 DISCARD_MAX_BYTES = 200 * 1024 * 1024
 MESSAGE_MAX_CHARS = 20000
-LOG_PAGE = 30
+LOG_PAGE = 100
+LOG_MAX = 1000
+SEARCH_MAX = 50_000
 BRANCHES_MAX = 100
 DRAFT_MAX_BYTES = 24 * 1024
 DRAFT_MAX_FILES = 40
@@ -111,6 +113,10 @@ _OPERATIONS = {
     "REVERT_HEAD": "revert",
 }
 _SHA = re.compile(r"\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_GITHUB = re.compile(r"\A(?:(?:www\.)?github\.com|ssh\.github\.com:443)/([\w-]+/[\w.-]+)\Z", re.I)
+# "12345+name@..." or, on older accounts, "name@...".
+_GITHUB_EMAIL = re.compile(r"\A(?:(\d+)\+.+|([A-Za-z0-9-]+))@users\.noreply\.github\.com\Z")
+_PULL = re.compile(r"\(#(\d+)\)\Z|\AMerge pull request #(\d+) ")
 _REMOTE_NAME = re.compile(r"\A[A-Za-z0-9_][\w./-]*\Z")
 _EMPTY_TREES = {
     40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
@@ -812,6 +818,19 @@ def _move_to(repo: Repo, commit: str) -> None:
     )
 
 
+def fetch(repo: Repo) -> dict:
+    """Reads what the remote has now. No file or branch here changes."""
+    branch = _status(repo).branch or ""
+    _network(repo)
+    remotes = {_push_remote(repo, branch), repo.settings.get(f"branch.{branch}.remote")}
+    remotes = [name for name in remotes if name and _REMOTE_NAME.match(name)]
+    if not remotes:
+        raise GitRefused("no_remote")
+    for remote in remotes:
+        _fetch(repo, remote)
+    return {"remotes": len(remotes)}
+
+
 def pull(repo: Repo, branch: str) -> dict:
     status = _status(repo)
     if status.branch != branch:
@@ -1229,31 +1248,136 @@ def _read(root: str, *args: str) -> bytes:
         raise GitRefused("failed") from exc
 
 
-def log(root: str, skip: int = 0) -> dict:
+def _refs(root: str) -> tuple[dict, dict]:
+    """Labels by commit, the current branch first, and what every full ref name points at."""
     out = _read(
+        root,
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+    ).decode("utf-8", "replace")
+    labels, targets, heads = {}, {}, set()
+    for line in out.splitlines():
+        ref, sha, tagged, here, symref = line.split("\0")
+        targets[ref] = symref or sha
+        _, group, name = ref.split("/", 2)
+        if symref:
+            continue
+        sha = tagged or sha
+        kind = {"heads": "branch", "remotes": "remote", "tags": "tag"}[group]
+        if group == "heads":
+            heads.add((sha, name))
+        elif group == "remotes" and (sha, name.partition("/")[2]) in heads:
+            continue
+        entry = {"kind": "head" if here == "*" else kind, "name": name}
+        labels.setdefault(sha, []).insert(0 if here == "*" else len(labels.get(sha, [])), entry)
+    return labels, targets
+
+
+def _compared(root: str, targets: dict) -> Optional[dict]:
+    """How far this branch is from the main one on its remote."""
+    main = targets.get("refs/remotes/origin/HEAD")
+    for ref in (main, "refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if ref in targets:
+            counts = _read(root, "rev-list", "--left-right", "--count", f"HEAD...{ref}", "--")
+            ahead, behind = counts.split()
+            name = ref.removeprefix("refs/remotes/")
+            return {"base": name, "ahead": int(ahead), "behind": int(behind)}
+    return None
+
+
+def _github(root: str) -> Optional[str]:
+    """owner/name of the repository pull requests go to: a fork's `upstream` before the fork."""
+    for remote in ("upstream", "origin"):
+        try:
+            url = _read(root, "config", "--get", f"remote.{remote}.url").decode("utf-8", "replace")
+        except GitRefused:
+            continue
+        found = _GITHUB.match(_shown_url(url.strip()))
+        if found:
+            return found[1]
+    return None
+
+
+def _avatar(email: str) -> Optional[str]:
+    found = _GITHUB_EMAIL.match(email)
+    if not found:
+        return None
+    if found[1]:
+        return f"https://avatars.githubusercontent.com/u/{found[1]}?s=48"
+    return f"https://github.com/{found[2]}.png?size=48"
+
+
+def log(
+    root: str,
+    skip: int = 0,
+    limit: int = LOG_PAGE,
+    query: str = "",
+    every: bool = False,
+) -> dict:
+    labels, targets = _refs(root)
+    tips = ["HEAD", *(["--branches", "--remotes"] if every else [])]
+    fields = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s"
+    query = query.strip().casefold()
+    page = [f"--max-count={SEARCH_MAX}"] if query else [f"--skip={skip}", f"--max-count={limit + 1}"]
+    out = _read(root, "log", "-z", "--topo-order", *page, f"--format={fields}", *tips, "--")
+    commits = []
+    for record in filter(None, out.decode("utf-8", "replace").split("\0")):
+        sha, parents, author, email, date, subject = record.split("\x1f", 5)
+        if query and not (sha.startswith(query) or query in f"{subject}\n{author}".casefold()):
+            continue
+        commits.append((sha, parents.split(), author, email, int(date), subject))
+    if query:
+        total = len(commits)
+        commits = commits[skip : skip + limit + 1]
+    else:
+        total = None if skip else int(_read(root, "rev-list", "--count", *tips, "--"))
+    # Someone's other commits often name the GitHub account that these do not.
+    faces = {}
+    known = _read(
         root,
         "log",
         "-z",
-        f"--skip={max(0, skip)}",
-        f"--max-count={LOG_PAGE + 1}",
-        "--format=%H%x1f%an%x1f%at%x1f%s",
-        "HEAD",
+        "--max-count=1000",
+        "--fixed-strings",
+        "--author=@users.noreply.github.com",
+        "--format=%an%x1f%ae",
+        *tips,
         "--",
-    ).decode("utf-8", "replace")
-    commits = []
-    for record in filter(None, out.split("\0")):
-        sha, author, date, subject = record.split("\x1f", 3)
-        commits.append({"sha": sha, "author": author, "date": int(date), "subject": subject})
+    )
+    for record in filter(None, known.decode("utf-8", "replace").split("\0")):
+        name, _, email = record.partition("\x1f")
+        faces.setdefault(name, _avatar(email))
     local: set = set()
-    if commits and _read(root, "for-each-ref", "--count=1", "refs/remotes"):
-        local = set(
-            _read(root, "rev-list", "--max-count=1000", "HEAD", "--not", "--remotes")
-            .decode()
-            .split()
+    if any(ref.startswith("refs/remotes/") for ref in targets):
+        unpushed = ("rev-list", "--max-count=1000", *tips, "--not", "--remotes", "--")
+        local = set(_read(root, *unpushed).decode().split())
+    github = _github(root)
+    found = []
+    for sha, parents, author, email, date, subject in commits[:limit]:
+        pull = _PULL.search(subject) if github else None
+        found.append(
+            {
+                "sha": sha,
+                "parents": parents,
+                "author": author,
+                "avatar": _avatar(email) or faces.get(author),
+                "date": date,
+                "subject": subject,
+                "pull": int(pull[1] or pull[2]) if pull else None,
+                "refs": labels.get(sha, []),
+                "local": sha in local,
+            }
         )
-    for entry in commits:
-        entry["local"] = entry["sha"] in local
-    return {"commits": commits[:LOG_PAGE], "more": len(commits) > LOG_PAGE}
+    return {
+        "commits": found,
+        "more": len(commits) > limit,
+        "total": total,
+        "github": github,
+        "compared": None if skip else _compared(root, targets),
+    }
 
 
 def _commit_range(root: str, sha: str) -> tuple[str, str]:

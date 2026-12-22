@@ -498,16 +498,10 @@ def test_branches_are_listed_made_and_switched(repo, remote):
     assert repo.read("config.json") == "mine\n"
 
 
-def test_history_and_one_commit(repo, remote):
+def test_one_commit_and_its_changes(repo):
     root, first = str(repo.root), repo.head
     repo.git("mv", "b.txt", "moved.txt")
     repo.save("Second", {"a.txt": "one\nmore\n", ".ssh/id": "key\n"})
-    found = project_git.log(root)
-    assert [(c["subject"], c["author"], c["local"]) for c in found["commits"]] == [
-        ("Second", "Ada", True),
-        ("First", "Ada", False),
-    ]
-    assert not found["more"] and len(project_git.log(root, skip = 1)["commits"]) == 1
     assert project_git.commit_changes(root, repo.head)["changes"] == [
         {"path": "a.txt", "status": "modified", "added": 1, "removed": 0},
         {"path": "moved.txt", "status": "renamed", "oldPath": "b.txt", "added": 0, "removed": 0},
@@ -517,6 +511,47 @@ def test_history_and_one_commit(repo, remote):
     with pytest.raises(project_git.ProjectPathError):
         project_git.commit_file_diff(root, repo.head, ".ssh/id")
     refused("changed", project_git.commit_changes, root, "f" * 40)
+
+
+def test_history_labels_searches_and_pages(repo, clone):
+    root, first = str(repo.root), repo.head
+    repo.git("tag", "-am", "x", "v1")
+    clone.publish("Theirs (#12)")
+    repo.do("fetch")
+    repo.git("switch", "-qc", "topic")
+    repo.git("config", "user.email", "7+ada@users.noreply.github.com")
+    repo.save("Mine")
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #9 from x/y", "origin/main")
+    found = project_git.log(root)
+    top, *_, last = found["commits"]
+    assert (found["total"], found["more"], len(top["parents"])) == (4, False, 2)
+    assert found["compared"] == {"base": "origin/main", "ahead": 2, "behind": 0}
+    assert (top["refs"], top["local"]) == ([{"kind": "head", "name": "topic"}], True)
+    assert (last["sha"], last["local"]) == (first, False)
+    assert last["refs"] == [{"kind": "branch", "name": "main"}, {"kind": "tag", "name": "v1"}]
+    # Ada's own commits lend their picture to the one made with another address.
+    ada = "https://avatars.githubusercontent.com/u/7?s=48"
+    assert {c["avatar"] for c in found["commits"]} == {ada}
+    assert found["github"] is None and top["pull"] is None
+    repo.git("remote", "add", "upstream", "git@github.com:o/r.git")
+    found = project_git.log(root)
+    assert found["github"] == "o/r"
+    assert {c["subject"]: c["pull"] for c in found["commits"]} == {
+        "Merge pull request #9 from x/y": 9,
+        "Mine": None,
+        "Theirs (#12)": 12,
+        "First": None,
+    }
+    page = project_git.log(root, skip = 1, limit = 2)
+    assert (len(page["commits"]), page["more"], page["total"]) == (2, True, None)
+    repo.git("switch", "-q", "main")
+    assert project_git.log(root)["total"] == 1
+    assert project_git.log(root, every = True)["total"] == 4
+    for query, count in (("THEIRS", 1), ("ada", 4), (first[:9], 1), ("nowhere", 0)):
+        assert project_git.log(root, query = query, every = True)["total"] == count
+    repo.git("remote", "remove", "upstream")
+    repo.git("remote", "remove", "origin")
+    refused("no_remote", repo.do, "fetch")
 
 
 def test_a_draft_covers_every_file_within_its_budget(repo, monkeypatch):

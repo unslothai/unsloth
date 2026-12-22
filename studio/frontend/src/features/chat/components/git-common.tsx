@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useBrowserStore } from "@/features/browser";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useState } from "react";
@@ -23,6 +24,16 @@ import { rereadProject } from "./chat-files-menu";
 
 /** Unsent commit messages by project: a closed panel must not lose one. */
 export const useCommitDrafts = create<Record<string, string>>(() => ({}));
+
+/** A view the Changes panel should open on, asked for from elsewhere. */
+export const useAskedChanges = create<{
+  scope: "uncommitted" | "history" | null;
+}>(() => ({ scope: null }));
+
+export function openChanges(scope: "uncommitted" | "history"): void {
+  useAskedChanges.setState({ scope });
+  useBrowserStore.getState().openSurface({ surface: "edits" });
+}
 
 type GitRead = Awaited<ReturnType<typeof getGitState>>;
 const NOTHING: GitRead = { state: null, refused: null };

@@ -34,11 +34,10 @@ import {
   useState,
 } from "react";
 import {
-  type StudioDevice,
-  getStudioDevice,
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { useChatProjects } from "../hooks/use-chat-projects";
+import { useStudioDevice } from "../hooks/use-studio-device";
 import { useInDetachedChat } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
@@ -66,29 +65,6 @@ const ROW_LABEL =
 const SEARCH_FROM = 6;
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
-
-let deviceRequest: Promise<StudioDevice> | null = null;
-
-function useStudioDevice(): StudioDevice | null {
-  const [device, setDevice] = useState<StudioDevice | null>(null);
-  useEffect(() => {
-    let live = true;
-    deviceRequest ??= getStudioDevice().catch((error) => {
-      deviceRequest = null;
-      throw error;
-    });
-    deviceRequest.then(
-      (value) => {
-        if (live) setDevice(value);
-      },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  return device;
-}
 
 const HALF_STROKE = 0.5;
 

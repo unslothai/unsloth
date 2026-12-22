@@ -163,6 +163,12 @@ def push(project_id: str, body: PushRequest):
         return project_git.push(repo, body.branch, body.head, body.url)
 
 
+@router.post("/fetch")
+def fetch(project_id: str):
+    with _writing(project_id) as repo:
+        return project_git.fetch(repo)
+
+
 @router.post("/pull")
 def pull(project_id: str, body: PullRequest):
     with _writing(project_id) as repo:
@@ -201,9 +207,15 @@ def switch(project_id: str, body: SwitchRequest):
 
 
 @router.get("/log")
-def log(project_id: str, skip: int = Query(0, ge = 0, le = 1_000_000)):
+def log(
+    project_id: str,
+    skip: int = Query(0, ge = 0, le = 1_000_000),
+    limit: int = Query(project_git.LOG_PAGE, ge = 1, le = project_git.LOG_MAX),
+    q: str = Query("", max_length = 200),
+    every: bool = False,
+):
     with _refusals():
-        return project_git.log(_root(project_id), skip)
+        return project_git.log(_root(project_id), skip, limit, q, every)
 
 
 @router.get("/commits/{sha}")

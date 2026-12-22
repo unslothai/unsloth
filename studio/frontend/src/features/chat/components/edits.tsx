@@ -69,11 +69,13 @@ export function RowAction({
   icon,
   label,
   pressed,
+  busy,
   onClick,
 }: {
   icon: IconSvgElement;
   label: string;
   pressed?: boolean;
+  busy?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -83,10 +85,18 @@ export function RowAction({
           type="button"
           aria-label={label}
           aria-pressed={pressed}
+          aria-busy={busy}
           onClick={onClick}
-          className={CHAT_FILE_ICON_BUTTON}
+          className={cn(
+            CHAT_FILE_ICON_BUTTON,
+            "aria-pressed:bg-accent aria-pressed:text-foreground",
+          )}
         >
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className={cn("size-4", busy && "animate-spin")}
+          />
         </button>
       </TooltipPrimitive.Trigger>
       <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
@@ -103,10 +113,15 @@ export function MenuIcon({ icon }: { icon: IconSvgElement }) {
 export function MoreMenu({
   children,
   className,
-}: { children: ReactNode; className?: string }) {
+  onOpenChange,
+}: {
+  children: ReactNode;
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const t = useT();
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
