@@ -5458,15 +5458,23 @@ html[data-chat-font] .aui-root {
 	}
 	[data-claw-bubble-page] {
 		--claw-bubble: #f3f3f3;
-		--claw-user: color-mix(in oklab, var(--primary) 25%, white);
+		--claw-tint: var(--primary);
+		--claw-user: color-mix(in oklab, var(--claw-tint) 25%, white);
+	}
+	html:not(.dark, [data-palette]) [data-claw-bubble-page] {
+		--claw-tint: color-mix(in oklab, var(--primary) 80%, #d3dc1e);
 	}
 	html.dark [data-claw-bubble-page] {
 		--claw-bubble: var(--glass-page-card);
-		--claw-user: color-mix(in oklab, var(--primary) 42%, #232323);
+		--claw-user: color-mix(in oklab, var(--claw-tint) 42%, #232323);
 	}
 	html:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
 		--background: color-mix(in oklab, var(--page-base) 98.5%, black);
 		--claw-bubble: white;
+	}
+	html:not(.dark, [data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--claw-card: white;
+		--claw-card-line: color-mix(in oklab, var(--border) 50%, transparent);
 	}
 	html.dark:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
 		--background: color-mix(in oklab, var(--page-base) 80%, black);
@@ -5476,11 +5484,11 @@ html[data-chat-font] .aui-root {
 	:is(html:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html[data-glass="macos"]) [data-claw-bubble-page] {
 		--claw-fill: clamp(62%, calc(66% * var(--glass-opacity, 1)), 92%);
 		--claw-bubble: color-mix(in srgb, var(--glass-page-card) var(--claw-fill), transparent);
-		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--primary) 30%, white) var(--claw-fill), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--claw-tint) 30%, white) var(--claw-fill), transparent);
 	}
 	:is(html.dark:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html.dark[data-glass="macos"]) [data-claw-bubble-page] {
 		--claw-bubble: color-mix(in srgb, color-mix(in srgb, var(--glass-page-card), white 8%) var(--claw-fill), transparent);
-		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--primary) 46%, #232323) calc(var(--claw-fill) + 8%), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--claw-tint) 46%, #232323) calc(var(--claw-fill) + 8%), transparent);
 	}
 	html:is([data-glass], [data-glass-clear]) [data-claw-panel-fade] {
 		display: none;

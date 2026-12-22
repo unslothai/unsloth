@@ -4258,7 +4258,7 @@ export const nl = {
         connectedApps: "Gekoppelde apps",
         skillList: "Lijst met skills",
         width: "Menubreedte",
-        widthDescription: "Als percentage van de breedte van het berichtvak. Minimaal 40%.",
+        widthDescription: "Als percentage van de breedte van het berichtvak.",
         groupAdd: "Toevoegen",
         groupTools: "Tools",
         groupChat: "Chat",

@@ -3990,7 +3990,7 @@ export const ptBR = {
         connectedApps: "Apps conectados",
         skillList: "Lista de habilidades",
         width: "Largura do menu",
-        widthDescription: "Como porcentagem da largura da caixa de mensagem. No mínimo 40%.",
+        widthDescription: "Como porcentagem da largura da caixa de mensagem.",
         groupAdd: "Adicionar",
         groupTools: "Ferramentas",
         groupChat: "Chat",

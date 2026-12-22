@@ -4244,7 +4244,7 @@ export const uk = {
         connectedApps: "Підключені застосунки",
         skillList: "Список навичок",
         width: "Ширина меню",
-        widthDescription: "У відсотках від ширини поля повідомлення. Щонайменше 40%.",
+        widthDescription: "У відсотках від ширини поля повідомлення.",
         groupAdd: "Додати",
         groupTools: "Інструменти",
         groupChat: "Чат",

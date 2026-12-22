@@ -4018,7 +4018,7 @@ export const fr = {
         connectedApps: "Applications connectées",
         skillList: "Liste des compétences",
         width: "Largeur du menu",
-        widthDescription: "En pourcentage de la largeur de la zone de message. Au moins 40 %.",
+        widthDescription: "En pourcentage de la largeur de la zone de message.",
         groupAdd: "Ajouter",
         groupTools: "Outils",
         groupChat: "Chat",

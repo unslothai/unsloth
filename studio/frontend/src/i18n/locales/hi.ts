@@ -3983,7 +3983,7 @@ export const hi = {
         connectedApps: "कनेक्टेड ऐप्स",
         skillList: "कौशल सूची",
         width: "मेनू की चौड़ाई",
-        widthDescription: "संदेश बॉक्स की चौड़ाई के प्रतिशत के रूप में। कम से कम 40%।",
+        widthDescription: "संदेश बॉक्स की चौड़ाई के प्रतिशत के रूप में।",
         groupAdd: "जोड़ें",
         groupTools: "टूल",
         groupChat: "चैट",

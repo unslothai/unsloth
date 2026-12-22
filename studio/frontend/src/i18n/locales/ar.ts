@@ -3975,7 +3975,7 @@ export const ar = {
         connectedApps: "التطبيقات المتصلة",
         skillList: "قائمة المهارات",
         width: "عرض القائمة",
-        widthDescription: "كنسبة مئوية من عرض مربع الرسالة. 40% على الأقل.",
+        widthDescription: "كنسبة مئوية من عرض مربع الرسالة.",
         groupAdd: "إضافة",
         groupTools: "الأدوات",
         groupChat: "الدردشة",

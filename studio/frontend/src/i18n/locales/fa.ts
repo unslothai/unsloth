@@ -4203,7 +4203,7 @@ export const fa = {
         connectedApps: "برنامه‌های متصل",
         skillList: "فهرست مهارت‌ها",
         width: "عرض منو",
-        widthDescription: "به‌صورت درصدی از عرض کادر پیام. دست‌کم ۴۰٪.",
+        widthDescription: "به‌صورت درصدی از عرض کادر پیام.",
         groupAdd: "افزودن",
         groupTools: "ابزارها",
         groupChat: "گفتگو",

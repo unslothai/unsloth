@@ -3945,7 +3945,7 @@ export const ja = {
         connectedApps: "連携アプリ",
         skillList: "スキル一覧",
         width: "メニューの幅",
-        widthDescription: "メッセージ欄の幅に対する割合。最小 40%。",
+        widthDescription: "メッセージ欄の幅に対する割合。",
         groupAdd: "追加",
         groupTools: "ツール",
         groupChat: "チャット",

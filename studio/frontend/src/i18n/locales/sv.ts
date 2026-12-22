@@ -4136,7 +4136,7 @@ export const sv = {
         connectedApps: "Anslutna appar",
         skillList: "Färdighetslista",
         width: "Menybredd",
-        widthDescription: "I procent av meddelanderutans bredd. Minst 40 %.",
+        widthDescription: "I procent av meddelanderutans bredd.",
         groupAdd: "Lägg till",
         groupTools: "Verktyg",
         groupChat: "Chatt",

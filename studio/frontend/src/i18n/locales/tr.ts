@@ -4217,7 +4217,7 @@ export const tr = {
         connectedApps: "Bağlı uygulamalar",
         skillList: "Beceri listesi",
         width: "Menü genişliği",
-        widthDescription: "Mesaj kutusunun genişliğinin yüzdesi olarak. En az %40.",
+        widthDescription: "Mesaj kutusunun genişliğinin yüzdesi olarak.",
         groupAdd: "Ekle",
         groupTools: "Araçlar",
         groupChat: "Sohbet",

@@ -53,7 +53,7 @@ function Row({
     <div
       className={cn(
         "group/row relative flex transition-colors",
-        active ? "bg-muted/50" : onClick && "hover:bg-muted/35",
+        active ? "bg-muted dark:bg-muted/50" : onClick && "hover:bg-muted/70 dark:hover:bg-muted/35",
       )}
     >
       <button

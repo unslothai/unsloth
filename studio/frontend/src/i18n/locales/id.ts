@@ -4218,7 +4218,7 @@ export const id = {
         connectedApps: "Aplikasi terhubung",
         skillList: "Daftar skill",
         width: "Lebar menu",
-        widthDescription: "Sebagai persentase lebar kotak pesan. Minimal 40%.",
+        widthDescription: "Sebagai persentase lebar kotak pesan.",
         groupAdd: "Tambah",
         groupTools: "Alat",
         groupChat: "Chat",

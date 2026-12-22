@@ -4216,7 +4216,7 @@ export const vi = {
         connectedApps: "Ứng dụng đã kết nối",
         skillList: "Danh sách kỹ năng",
         width: "Độ rộng menu",
-        widthDescription: "Tính theo phần trăm độ rộng ô tin nhắn. Tối thiểu 40%.",
+        widthDescription: "Tính theo phần trăm độ rộng ô tin nhắn.",
         groupAdd: "Thêm",
         groupTools: "Công cụ",
         groupChat: "Trò chuyện",

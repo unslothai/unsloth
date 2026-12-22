@@ -4010,7 +4010,7 @@ export const es = {
         connectedApps: "Aplicaciones conectadas",
         skillList: "Lista de habilidades",
         width: "Ancho del menú",
-        widthDescription: "Como porcentaje del ancho del cuadro de mensaje. Al menos 40 %.",
+        widthDescription: "Como porcentaje del ancho del cuadro de mensaje.",
         groupAdd: "Añadir",
         groupTools: "Herramientas",
         groupChat: "Chat",

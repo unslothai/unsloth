@@ -3917,7 +3917,7 @@ export const zhCN = {
         connectedApps: "已连接的应用",
         skillList: "技能列表",
         width: "菜单宽度",
-        widthDescription: "占消息框宽度的百分比，至少 40%。",
+        widthDescription: "占消息框宽度的百分比。",
         groupAdd: "添加",
         groupTools: "工具",
         groupChat: "聊天",

@@ -4256,7 +4256,7 @@ export const pl = {
         connectedApps: "Połączone aplikacje",
         skillList: "Lista umiejętności",
         width: "Szerokość menu",
-        widthDescription: "Jako procent szerokości pola wiadomości. Co najmniej 40%.",
+        widthDescription: "Jako procent szerokości pola wiadomości.",
         groupAdd: "Dodaj",
         groupTools: "Narzędzia",
         groupChat: "Czat",

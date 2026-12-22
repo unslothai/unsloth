@@ -4234,7 +4234,7 @@ export const cs = {
         connectedApps: "Propojené aplikace",
         skillList: "Seznam dovedností",
         width: "Šířka nabídky",
-        widthDescription: "V procentech šířky pole zprávy. Nejméně 40 %.",
+        widthDescription: "V procentech šířky pole zprávy.",
         groupAdd: "Přidat",
         groupTools: "Nástroje",
         groupChat: "Chat",

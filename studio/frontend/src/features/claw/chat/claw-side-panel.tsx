@@ -25,6 +25,7 @@ import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { CARD_FILL } from "../settings/settings-ui";
 import { saveClawSummaryOpen } from "../api";
 import type { ClawTab } from "../claw-search";
 import { keepPanelOpen, useClawStore } from "../store";
@@ -203,7 +204,7 @@ function NeedsYou(): ReactElement | null {
   const change = t("claw.approvals.change", { name });
   return (
     <section
-      className="mx-5 mb-3 flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-[20px] border border-border/60 bg-muted/50 dark:border-transparent"
+      className={cn("mx-5 mb-3 flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-[20px]", CARD_FILL)}
       data-claw-needs-you=""
     >
       <header className="flex items-center gap-2 pt-2.5 pr-2.5 pl-4">
@@ -284,7 +285,7 @@ export function ClawSidePanel(): ReactElement {
     <aside
       ref={asideRef}
       style={{ "--claw-panel-width": `${width * scale}px` } as CSSProperties}
-      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 flex-col border-l border-border/60 bg-background max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
+      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 flex-col border-l border-border bg-background dark:border-border/60 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
       data-claw-panel={pane === "chat" ? "activity" : pane}
     >
       <PanelResizeHandle

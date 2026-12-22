@@ -4051,7 +4051,7 @@ export const zhTW = {
         connectedApps: "已連結的應用程式",
         skillList: "技能清單",
         width: "選單寬度",
-        widthDescription: "佔訊息框寬度的百分比，至少 40%。",
+        widthDescription: "佔訊息框寬度的百分比。",
         groupAdd: "新增",
         groupTools: "工具",
         groupChat: "聊天",

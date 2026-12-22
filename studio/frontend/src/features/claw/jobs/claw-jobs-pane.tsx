@@ -12,7 +12,7 @@ import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { getClawJobs } from "../api";
 import { useAskClaw } from "../chat/use-ask-claw";
 import { useClawView } from "../chat/use-claw-view";
-import { SETTINGS_CARD } from "../settings/settings-ui";
+import { CARD_FILL, SETTINGS_CARD } from "../settings/settings-ui";
 import { onClawEffect, useClawStore } from "../store";
 import type { ClawJobs } from "../types";
 import { ClawJobDialog } from "./claw-job-dialog";
@@ -124,7 +124,7 @@ export function ClawJobsPane(): ReactElement {
           </p>
           <button
             type="button"
-            className="max-w-sm cursor-pointer rounded-2xl bg-muted/50 px-4 py-3 text-foreground transition-colors hover:bg-muted dark:bg-muted/40"
+            className={`max-w-sm cursor-pointer rounded-2xl ${CARD_FILL} px-4 py-3 text-foreground transition-colors hover:bg-muted`}
             onClick={() => ask(example)}
           >
             {example}

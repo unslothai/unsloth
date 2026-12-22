@@ -4012,7 +4012,7 @@ export const en = {
         connectedApps: "Connected apps",
         skillList: "Skill list",
         width: "Menu width",
-        widthDescription: "As a percentage of the message box's width. At least 40%.",
+        widthDescription: "As a percentage of the message box's width.",
         groupAdd: "Add",
         groupTools: "Tools",
         groupChat: "Chat",

@@ -14,7 +14,7 @@ import { createWakeDedupe } from "@/lib/wake-dedupe";
 import { ClawApiError, getClawFile, saveClawFile } from "../api";
 import { useAskClaw } from "../chat/use-ask-claw";
 import { useClawView } from "../chat/use-claw-view";
-import { SETTINGS_CARD } from "../settings/settings-ui";
+import { CARD_FILL, SETTINGS_CARD } from "../settings/settings-ui";
 import { onClawEffect, refreshClawStatus, useClawStore } from "../store";
 import { MemoryDoc, type MemoryParts, joinMemory, splitMemory } from "./memory-doc";
 import { FIELD_FILES, memoryDescriptionKey, memoryTitleKey } from "./memory-files";
@@ -267,7 +267,7 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
             onChange={(event) => editBody(event.target.value)}
             placeholder={t("claw.memory.bodyPlaceholder", { name })}
             aria-label={title}
-            className={`${parts.fields.length > 0 ? "min-h-24" : "min-h-56"} resize-none rounded-2xl border-0 bg-muted/50 px-4 py-3 text-sm leading-relaxed md:text-sm dark:bg-muted/40 dark:focus-visible:bg-muted/60`}
+            className={`${parts.fields.length > 0 ? "min-h-24" : "min-h-56"} resize-none rounded-2xl border-0 ${CARD_FILL} px-4 py-3 text-sm leading-relaxed md:text-sm dark:focus-visible:bg-muted/60`}
             data-claw-editor=""
           />
           {nearCap && cap != null ? (

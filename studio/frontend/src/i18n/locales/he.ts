@@ -4047,7 +4047,7 @@ export const he = {
         connectedApps: "אפליקציות מחוברות",
         skillList: "רשימת מיומנויות",
         width: "רוחב התפריט",
-        widthDescription: "כאחוז מרוחב תיבת ההודעה. לפחות 40%.",
+        widthDescription: "כאחוז מרוחב תיבת ההודעה.",
         groupAdd: "הוספה",
         groupTools: "כלים",
         groupChat: "צ'אט",

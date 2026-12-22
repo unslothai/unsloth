@@ -84,8 +84,13 @@ export function SettingsRow({
   );
 }
 
-export const SETTINGS_CARD =
-  "flex flex-col divide-y divide-border/60 rounded-2xl bg-muted/50 px-4 py-1 @md:px-5 @xl:px-6 dark:bg-muted/40";
+export const CARD_FILL =
+  "bg-[var(--claw-card,color-mix(in_oklab,var(--muted)_50%,transparent))] shadow-[0_0_0_1px_var(--claw-card-line,transparent)] dark:bg-muted/40";
+
+export const SETTINGS_CARD = cn(
+  "flex flex-col divide-y divide-border/60 rounded-2xl px-4 py-1 @md:px-5 @xl:px-6",
+  CARD_FILL,
+);
 
 export const SELECT_TRIGGER =
   "h-9 w-full justify-between gap-1 rounded-full border border-border bg-background pr-2.5 pl-3 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";

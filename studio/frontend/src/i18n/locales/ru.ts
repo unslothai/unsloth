@@ -3989,7 +3989,7 @@ export const ru = {
         connectedApps: "Подключённые приложения",
         skillList: "Список навыков",
         width: "Ширина меню",
-        widthDescription: "В процентах от ширины поля сообщения. Не менее 40%.",
+        widthDescription: "В процентах от ширины поля сообщения.",
         groupAdd: "Добавить",
         groupTools: "Инструменты",
         groupChat: "Чат",

@@ -3764,7 +3764,7 @@ export const it = {
         connectedApps: "App collegate",
         skillList: "Elenco competenze",
         width: "Larghezza del menu",
-        widthDescription: "In percentuale della larghezza della casella del messaggio. Almeno il 40%.",
+        widthDescription: "In percentuale della larghezza della casella del messaggio.",
         groupAdd: "Aggiungi",
         groupTools: "Strumenti",
         groupChat: "Chat",

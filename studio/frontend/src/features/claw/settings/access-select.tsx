@@ -27,11 +27,12 @@ export function ClawPermissionList({
       <div
         role="radiogroup"
         aria-label={t("settings.general.permissions.sectionTitle")}
-        className="-mx-4 -my-1 flex flex-col overflow-hidden rounded-2xl @md:-mx-5 @xl:-mx-6"
+        className="-mx-4 -my-1 flex flex-col p-1.5 @md:-mx-5 @xl:-mx-6"
         data-claw-choice="permission"
       >
-        {PERMISSION_MODE_OPTIONS.map((option) => {
+        {PERMISSION_MODE_OPTIONS.map((option, index) => {
           const chosen = option.value === value;
+          const line = index > 0 && !chosen && PERMISSION_MODE_OPTIONS[index - 1].value !== value;
           const full = option.value === "full";
           return (
             <button
@@ -46,13 +47,24 @@ export function ClawPermissionList({
                 else onChange(option.value);
               }}
               className={cn(
-                "group/permission w-full cursor-pointer px-4 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @md:px-5 @xl:px-6 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent",
+                "group/permission w-full cursor-pointer rounded-[calc(var(--radius-2xl)-0.375rem)] px-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @md:px-3.5 @xl:px-4.5 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent",
+                // The line below belongs to the next row.
+                "[&:hover+button>span]:border-transparent",
                 full && "text-orange-700 dark:text-orange-400",
+                !chosen ? "hover:bg-muted/60" : full ? "bg-orange-500/10" : "bg-[color-mix(in_oklab,var(--claw-tint,var(--primary))_12%,transparent)]",
               )}
               data-claw-permission={option.value}
             >
-              <span className="flex items-center gap-3 border-t border-border/60 py-3 group-first/permission:border-transparent">
-                <option.icon className="size-4.5 shrink-0" strokeWidth={1.75} />
+              <span
+                className={cn(
+                  "flex items-center gap-3 border-t py-3 transition-colors group-hover/permission:border-transparent",
+                  line ? "border-border/60" : "border-transparent",
+                )}
+              >
+                <option.icon
+                  className={cn("size-4.5 shrink-0 transition-colors", chosen && !full && "text-primary")}
+                  strokeWidth={1.75}
+                />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-sm leading-snug font-medium">{t(option.labelKey)}</span>
                   <span className={cn("text-xs leading-snug", full ? "opacity-80" : "text-muted-foreground")}>
@@ -65,15 +77,20 @@ export function ClawPermissionList({
                 <span
                   aria-hidden={true}
                   className={cn(
-                    "flex size-4.5 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-colors",
-                    chosen
-                      ? full
-                        ? "border-current"
-                        : "border-primary text-primary"
-                      : "border-muted-foreground/40 group-hover/permission:border-muted-foreground/70",
+                    "flex size-5 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-colors",
+                    !chosen
+                      ? "border-muted-foreground/40 group-hover/permission:border-muted-foreground/70"
+                      : full
+                        ? "border-orange-500 bg-orange-500"
+                        : "border-primary bg-primary",
                   )}
                 >
-                  {chosen ? <span className="size-2 rounded-full bg-current" /> : null}
+                  <span
+                    className={cn(
+                      "size-2 rounded-full bg-white transition-transform duration-200 motion-reduce:transition-none",
+                      !chosen && "scale-0",
+                    )}
+                  />
                 </span>
               </span>
             </button>

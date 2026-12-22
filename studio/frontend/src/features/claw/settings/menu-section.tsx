@@ -10,7 +10,7 @@ import {
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useContext } from "react";
 import {
   ChatMenuOrderList,
   type ItemMeta,
@@ -23,7 +23,7 @@ import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { type AgentMenuItemId, agentMenuAtDefaults, useAgentMenuPrefsStore } from "../menu-prefs-store";
-import { SettingsSection } from "./settings-ui";
+import { CARD_FILL, PlainSectionsContext, SETTINGS_CARD, SettingsSection } from "./settings-ui";
 
 const ITEMS: [AgentMenuItemId, TranslationKey, IconSvgElement][] = [
   ["chatWithFiles", "claw.settings.studio.knowledge", FileSearchIcon],
@@ -46,7 +46,9 @@ export function AgentMenuSection(): ReactElement {
   const pristine = useAgentMenuPrefsStore(agentMenuAtDefaults);
   const reset = useAgentMenuPrefsStore((state) => state.resetMenu);
   const headings = useAgentMenuHeadings();
-  const source = { usePrefs: useAgentMenuPrefsStore, headings };
+  const plain = useContext(PlainSectionsContext);
+  const card = plain ? undefined : `rounded-2xl border-0 ${CARD_FILL}`;
+  const source = { usePrefs: useAgentMenuPrefsStore, headings, card };
   const items: Record<string, ItemMeta> = Object.fromEntries(
     ITEMS.map(([id, label, icon]) => [id, { label: t(label), icon: <HugeiconsIcon icon={icon} strokeWidth={2} /> }]),
   );
@@ -61,7 +63,9 @@ export function AgentMenuSection(): ReactElement {
       }
     >
       <MenuPrefsContext.Provider value={source}>
-        <PlusMenuLookRows />
+        <div className={plain ? undefined : `mt-2 ${SETTINGS_CARD}`}>
+          <PlusMenuLookRows />
+        </div>
         <div className="pt-3">
           <ChatMenuOrderList items={items} />
         </div>

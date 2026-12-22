@@ -3953,7 +3953,7 @@ export const ko = {
         connectedApps: "연결된 앱",
         skillList: "스킬 목록",
         width: "메뉴 너비",
-        widthDescription: "메시지 상자 너비에 대한 비율입니다. 최소 40%.",
+        widthDescription: "메시지 상자 너비에 대한 비율입니다.",
         groupAdd: "추가",
         groupTools: "도구",
         groupChat: "채팅",

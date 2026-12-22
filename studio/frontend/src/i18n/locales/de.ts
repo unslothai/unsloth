@@ -4021,7 +4021,7 @@ export const de = {
         connectedApps: "Verbundene Apps",
         skillList: "Fähigkeitenliste",
         width: "Menübreite",
-        widthDescription: "In Prozent der Breite des Nachrichtenfelds. Mindestens 40 %.",
+        widthDescription: "In Prozent der Breite des Nachrichtenfelds.",
         groupAdd: "Hinzufügen",
         groupTools: "Werkzeuge",
         groupChat: "Chat",

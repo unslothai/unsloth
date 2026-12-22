@@ -4081,7 +4081,7 @@ export const th = {
         connectedApps: "แอปที่เชื่อมต่อ",
         skillList: "รายการสกิล",
         width: "ความกว้างของเมนู",
-        widthDescription: "เป็นเปอร์เซ็นต์ของความกว้างช่องข้อความ อย่างน้อย 40%",
+        widthDescription: "เป็นเปอร์เซ็นต์ของความกว้างช่องข้อความ",
         groupAdd: "เพิ่ม",
         groupTools: "เครื่องมือ",
         groupChat: "แชต",
