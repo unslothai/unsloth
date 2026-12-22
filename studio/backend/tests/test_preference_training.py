@@ -394,9 +394,11 @@ def test_reply_that_starts_like_the_prompt_keeps_its_first_turn(system):
 
 def test_greeting_before_the_question_is_not_part_of_the_reply():
     answer = {"role": "assistant", "content": "4"}
-    chosen = [_SYSTEM, _GREETING, _QUESTION, answer]
-    ds = _dataset([{"prompt": "2+2?", "chosen": chosen, "rejected": "5"}])
-    assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == [answer]
+    more = [answer, {"role": "user", "content": "double it"}, {"role": "assistant", "content": "8"}]
+    opening = [_SYSTEM, _GREETING, _QUESTION]
+    ds = _dataset([{"prompt": "2+2?", "chosen": opening + more, "rejected": opening + [answer]}])
+    pair = _pref().build_preference_dataset(ds, "dpo")[0][0]
+    assert (pair["chosen"], pair["rejected"]) == (more, [answer])
 
 
 @pytest.mark.parametrize("asked", ["Translate.", "Translate.\n\nGood day"])

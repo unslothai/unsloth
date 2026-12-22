@@ -216,9 +216,12 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
         shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":
         return messages[shared:]
-    asked = [_trimmed(prompt_turns)[-1] for prompt_turns in prompts]
-    if turns[0]["role"] == "assistant" and not any(turn in asked for turn in _trimmed(turns)):
-        return turns
+    if turns[0]["role"] == "assistant":
+        # A greeting may come before the prompt's last turn; the reply starts after that turn.
+        asked = [_trimmed(prompt_turns)[-1] for prompt_turns in prompts]
+        start = next((i for i, turn in enumerate(_trimmed(turns[:-1]), 1) if turn in asked), 0)
+        if turns[start]["role"] == "assistant":
+            return turns[start:]
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 
