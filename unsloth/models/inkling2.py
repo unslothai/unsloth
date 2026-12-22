@@ -1631,6 +1631,9 @@ class _CheckpointedMessageInput:
 
         import torch
 
+        # First: torch.compile traces this call, and torch 2.10 cannot trace the checks below.
+        if torch.compiler.is_compiling():
+            return None
         if (
             os.environ.get(_FOLD_MESSAGES_ENV, "1") == "0"
             or tm is None
@@ -1642,7 +1645,6 @@ class _CheckpointedMessageInput:
             or not isinstance(args[0], torch.Tensor)
             or not isinstance(args[1], torch.Tensor)
             or not torch.is_grad_enabled()
-            or torch.compiler.is_compiling()
             or _weights_offloaded(mi)
             or _has_forward_hooks(mi)
         ):
