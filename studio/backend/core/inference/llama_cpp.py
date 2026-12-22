@@ -14597,7 +14597,7 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
-# fit omits the expert cache's later allocations; free VRAM fell to 126-278 MiB at the planned target, +160 MiB leaves 256+.
+# fit omits later allocations such as recorded CUDA graphs. Long prompts still fill VRAM to a fixed 128 MiB floor at any target.
 _MOE_CACHE_BORROW_MARKER = b"to the compute buffer, %d slots"
 _CACHE_FIT_TARGET_EXTRA_MIB = 160
 
