@@ -9863,7 +9863,12 @@ def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) ->
     return _FIT_REFUSED_AT_CTX_MARKER in (output or "")
 
 
-def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
+def _halved_ctx_after_oom(
+    cmd: Sequence[str],
+    output: str,
+    is_memory_failure,
+    floor: int = _CTX_HALVE_FLOOR,
+) -> Optional[int]:
     """Half the -c after a memory or fit-refusal failure; callers pass only Studio-chosen contexts."""
     if "-c" not in cmd:
         return None
@@ -9876,7 +9881,7 @@ def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) ->
     except (IndexError, ValueError):
         return None
     half = (ctx // 2) // 256 * 256
-    return half if half >= _CTX_HALVE_FLOOR else None
+    return half if half >= floor else None
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -16346,6 +16351,7 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
+_LISTED_ROCM_FREE_TIMEOUT_S = 10.0
 # WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
 _WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
 _WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
@@ -22171,7 +22177,9 @@ class LlamaCppBackend:
 
     @staticmethod
     def _run_list_device_rows(
-        binary: str, env: Optional[Mapping[str, str]] = None
+        binary: str,
+        env: Optional[Mapping[str, str]] = None,
+        timeout: float = 30,
     ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
@@ -22197,7 +22205,7 @@ class LlamaCppBackend:
                 capture_output = True,
                 encoding = "utf-8",
                 errors = "replace",
-                timeout = 30,
+                timeout = timeout,
                 env = utf8_child_env(probe_env),
                 **_windows_hidden_subprocess_kwargs(),
             )
@@ -27688,6 +27696,123 @@ class LlamaCppBackend:
         carve_out_free_mib = max(0, carve_out - used) / (1024 * 1024)
         shared_mib = int(rows[0][1]) + _IGPU_HOST_RESERVE_MIB - carve_out_free_mib
         return float(min(_IGPU_PAGED_FIT_HEADROOM_MIB, max(0, math.ceil(shared_mib))))
+
+    # (key, monotonic time, residency generation, MiB)
+    _LISTED_ROCM_FREE: Optional[tuple[tuple, float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _listed_rocm_free_mib(binary: str, env: Optional[Mapping[str, str]]) -> Optional[int]:
+        """Free MiB llama.cpp reads for the one ROCm device this child lists, or None. PyTorch ships its
+        own HIP runtime, whose reading differs (78470 against 100303 MiB on one gfx1151)."""
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        source = os.environ if env is None else env
+        key = (
+            LlamaCppBackend._binary_stamp(_resolve_llama_binary(binary)),
+            str(binary),
+            tuple(source.get(name) for name in _DEVICE_VISIBILITY_ENV),
+        )
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._LISTED_ROCM_FREE
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[0] == key
+            and cached[2] == generation
+            and time.monotonic() - cached[1] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[3]
+        rows = LlamaCppBackend._run_list_device_rows(
+            binary, env, timeout = _LISTED_ROCM_FREE_TIMEOUT_S
+        )
+        free = None
+        if rows and len(rows) == 1 and _LISTED_ROCM_ID_RE.match(rows[0][0]):
+            memory = _LISTED_DEVICE_MEMORY_RE.match(rows[0][1])
+            if memory and int(memory.group(3)) > 0:
+                free = int(memory.group(3))
+        LlamaCppBackend._LISTED_ROCM_FREE = (key, time.monotonic(), generation, free)
+        return free
+
+    @staticmethod
+    def _rocm_apu_unbacked_free_mib(
+        gpu_ids: Iterable[int],
+        binary: str,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> tuple[int, Optional[int]]:
+        """(unbacked, backed) MiB of the free memory llama.cpp reads on a lone Windows ROCm APU, by RAM
+        plus the unused carve-out (PAL adds the WDDM shared heap, #18316) and by the HIP shared cap;
+        (0, None) elsewhere, under managed memory, or when unreadable."""
+        ids = list(gpu_ids or ())
+        if sys.platform != "win32" or len(ids) != 1:
+            return 0, None
+        if LlamaCppBackend._managed_allocation_requested():
+            return 0, None
+        idx = ids[0]
+        if idx not in LlamaCppBackend._rocm_unified_memory_gpu_ids():
+            return 0, None
+        try:
+            free_mib = LlamaCppBackend._listed_rocm_free_mib(binary, env)
+        except Exception as e:  # noqa: BLE001 -- unreadable: leave the margin as it was
+            logger.debug("Could not read the APU's free memory from llama.cpp: %s", e)
+            free_mib = None
+        if free_mib is None:
+            return 0, None
+        avail = LlamaCppBackend._available_system_memory_mib()
+        carve_out_mib = LlamaCppBackend._windows_apu_carve_out_free_mib()
+        limits = [LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()]
+        # Unknown carve-out is not zero: a 96 GiB one would push every layer off the GPU.
+        if avail is not None and carve_out_mib is not None:
+            limits.append(avail + carve_out_mib)
+        elif avail is not None and free_mib > avail:
+            logger.info(
+                f"ROCm device {idx} reports {free_mib}MiB free over {avail}MiB of RAM, but its "
+                "unused carve-out is unreadable (more than one AMD or Intel adapter, or no GPU "
+                "memory counters?); not limiting --fit-target by RAM"
+            )
+        limits = [v for v in limits if v is not None]
+        if not limits:
+            return 0, None
+        backed_mib = min(free_mib, *limits)
+        unbacked = free_mib - backed_mib
+        if unbacked:
+            logger.info(
+                f"ROCm device {idx} reports {free_mib}MiB free, but Windows can back only "
+                f"{backed_mib}MiB of it; raising --fit-target by {unbacked}MiB"
+            )
+        return unbacked, backed_mib
+
+    @staticmethod
+    def _paged_fit_headroom_with_lift(
+        argv: Iterable[str],
+        env: Optional[Mapping[str, str]],
+        user_args: Optional[Iterable[str]],
+        rows: list,
+        headroom_mib: float,
+        *,
+        binary: str,
+        is_vulkan_backend: bool,
+    ) -> tuple[list[str], float]:
+        """``_paged_fit_headroom_flags`` plus the APU's unbacked MiB, and the headroom used.
+        llama-server is asked only when a margin is going on."""
+        flag = lambda mib: LlamaCppBackend._paged_fit_headroom_flags(
+            argv, env, user_args, gpu_count = len(rows), headroom_mib = mib
+        )
+        flags = flag(headroom_mib)
+        managed = "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in (env or {})
+        if flags and not is_vulkan_backend and not managed:
+            unbacked, backed = LlamaCppBackend._rocm_apu_unbacked_free_mib(
+                [row[0] for row in rows], binary, env
+            )
+            if backed is not None:
+                # A target at or above the backed memory makes the fitter offload no layers at all,
+                # so the headroom takes at most half of what the margin already there leaves.
+                margin = _single_device_fit_margin(argv, None)
+                base = _LLAMA_FIT_TARGET_DEFAULT_MIB if margin is None else margin
+                headroom_mib = min(headroom_mib, max(0, int(backed - base) // 2)) + unbacked
+                flags = flag(headroom_mib)
+        return flags, headroom_mib
 
     @staticmethod
     def _igpu_dedicated_used_bytes() -> Optional[int]:
@@ -52724,9 +52849,29 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 _paged_headroom = []
+                _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
+
+                def _launch_fit_headroom(argv: list) -> list:
+                    nonlocal _paged_headroom_mib, _ctx_halve_floor
+                    planned_mib = _paged_headroom_mib
+                    flags, _paged_headroom_mib = self._paged_fit_headroom_with_lift(
+                        argv,
+                        env,
+                        extra_args,
+                        _reachable_gpus,
+                        _paged_headroom_mib,
+                        binary = argv[0],
+                        is_vulkan_backend = is_vulkan_backend,
+                    )
+                    if _paged_headroom_mib != planned_mib:
+                        # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                        _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
+                    _paged_headroom.extend(flags)
+                    return _paged_headroom
+
                 cmd, _pageable_note = self._page_an_oversized_unmapped_load(
                     cmd,
                     env,
@@ -52735,16 +52880,7 @@ class LlamaCppBackend:
                     lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                         model_path, server_caps, argv, env
                     ),
-                    fit_headroom_flags = lambda argv: _paged_headroom.extend(
-                        self._paged_fit_headroom_flags(
-                            argv,
-                            env,
-                            extra_args,
-                            gpu_count = len(_reachable_gpus),
-                            headroom_mib = _paged_headroom_mib,
-                        )
-                    )
-                    or _paged_headroom,
+                    fit_headroom_flags = _launch_fit_headroom,
                 )
                 _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                     _fit_target_margins_by_idx,
@@ -54507,6 +54643,7 @@ class LlamaCppBackend:
                                 run_cmd,
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_gpu_memory_start_failure,
+                                _ctx_halve_floor,
                             )
                             if (
                                 _studio_chose_ctx
@@ -55390,6 +55527,25 @@ class LlamaCppBackend:
                         _retry_headroom_mib = self._paged_fit_headroom_mib(
                             _retry_rows, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                         )
+
+                        def _retry_fit_headroom(argv: list) -> list:
+                            nonlocal _retry_headroom_mib, _ctx_halve_floor
+                            planned_mib = _retry_headroom_mib
+                            flags, _retry_headroom_mib = self._paged_fit_headroom_with_lift(
+                                argv,
+                                env,
+                                extra_args,
+                                _retry_rows,
+                                _retry_headroom_mib,
+                                binary = argv[0],
+                                is_vulkan_backend = is_vulkan_backend,
+                            )
+                            if _retry_headroom_mib != planned_mib:
+                                # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                                _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
+                            _retry_headroom.extend(flags)
+                            return _retry_headroom
+
                         cmd, _retry_pageable_note = self._page_an_oversized_unmapped_load(
                             cmd,
                             env,
@@ -55398,16 +55554,7 @@ class LlamaCppBackend:
                             lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                                 model_path, server_caps, argv, env
                             ),
-                            fit_headroom_flags = lambda argv: _retry_headroom.extend(
-                                self._paged_fit_headroom_flags(
-                                    argv,
-                                    env,
-                                    extra_args,
-                                    gpu_count = len(_retry_rows),
-                                    headroom_mib = _retry_headroom_mib,
-                                )
-                            )
-                            or _retry_headroom,
+                            fit_headroom_flags = _retry_fit_headroom,
                         )
                         _fit_target_margins_by_idx = self._margins_with_paged_headroom(
                             _fit_target_margins_by_idx,
