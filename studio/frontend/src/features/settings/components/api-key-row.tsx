@@ -178,7 +178,10 @@ export function ApiKeyRow({
             <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          className={inferenceOnly ? "w-56" : undefined}
+        >
           <DropdownMenuItem onClick={() => onRename(apiKey)}>
             <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5 mr-2" />
             {t("common.rename")}
