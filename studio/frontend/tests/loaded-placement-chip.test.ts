@@ -21,6 +21,7 @@ const {
   offloadCountsFrom,
   offloadWarning: offloadWarningOf,
   placementChip,
+  placementForSelection,
   placementPool,
   placementResident,
 } = await import(
@@ -155,10 +156,27 @@ test("the chip sits beside the composer's model picker and hides for API models,
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /<LoadedPlacementChip \/>\s*<ComposerModelPicker side=\{menuSide\} \/>/);
   const chip = readSrc("features/chat/components/loaded-placement-chip.tsx");
-  assert.match(chip, /if \(placement === null \|\| loading \|\| isExternalModelId\(checkpoint\)\) return null;/);
-  assert.match(chip, /if \(!placementResident\(loadedModels, checkpoint, variant\)\) return null;/);
-  assert.match(chip, /if \(!gpu\.available && !appleSilicon\) return null;/);
-  assert.match(chip, /copyToClipboard\(chip\.summary\)/);
+  assert.match(chip, /!isExternalModelId\(checkpoint\)/);
+  assert.match(chip, /placementResident\(loadedModels, checkpoint, variant\)/);
+  assert.match(chip, /gpu\.available \|\| appleSilicon/);
+  assert.match(chip, /copyToClipboardFrom/);
+});
+
+test("a placement refresh follows the selected slot, never the primary fallback", () => {
+  const model = "unsloth/Qwen3-GGUF";
+  const status = {
+    active_model: model, model_identifier: model, gguf_variant: "Q4_K_M",
+    is_gguf: true, offloaded_layers: 14, offload_total_layers: 29,
+    gpu_weights_mib: 210, host_weights_mib: 145, host_mapped_weights_mib: 145,
+  };
+  const read = (update: Partial<typeof status> | { active_model: null }) =>
+    placementForSelection({ ...status, ...update }, model, "Q4_K_M");
+  assert.equal(read({ active_model: null }), null);
+  assert.equal(read({ model_identifier: "other/model" }), null);
+  assert.equal(read({ gguf_variant: "Q8_0" }), null);
+  assert.equal(read({ is_gguf: false }), null);
+  assert.equal(read({ model_identifier: model + ":Q4_K_M" })?.hostMappedMib, 145);
+  assert.equal(read({ offloaded_layers: 9 })?.offloaded, 9);
 });
 
 test("the chip shows only while the selected model is still loaded", () => {

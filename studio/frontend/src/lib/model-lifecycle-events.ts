@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { InferenceStatusResponse } from "@/features/chat/types/api";
+
 // Raised in the API so every caller notifies; Images, Video and the models indicator listen.
 
 export const MODEL_EJECTED_EVENT = "unsloth:model-ejected";
@@ -194,4 +196,17 @@ async function boundedRead(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Share successful inventory reads without caching model data across loads or accounts.
+type StatusListener = (status: InferenceStatusResponse, started: number) => void;
+const statusListeners = new Set<StatusListener>();
+
+export function subscribeInferenceStatus(listener: StatusListener): () => void {
+  statusListeners.add(listener);
+  return () => statusListeners.delete(listener);
+}
+
+export function publishInferenceStatus(status: InferenceStatusResponse, started: number): void {
+  for (const listener of statusListeners) listener(status, started);
 }

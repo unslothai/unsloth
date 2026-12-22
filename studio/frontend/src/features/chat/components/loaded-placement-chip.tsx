@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { subscribeInferenceStatus } from "@/lib/model-lifecycle-events";
+import { shallow } from "zustand/shallow";
+import { useCallback, useEffect, useRef } from "react";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { isTouchClick } from "@/components/ui/touch-click";
+import { servedCheckpoint } from "../../hub/lib/model-identity";
+import { syncInferenceStatusToStore } from "../hooks/use-chat-model-runtime";
+import type { InferenceStatusResponse } from "../types/api";
+import { getInferenceStatus } from "../api/chat-api";
 import { GpuIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
@@ -10,21 +23,25 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
-import { useInferenceGpuDevices, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
+import {
+  useInferenceGpuDevices,
+  useInferenceGpuInfo,
+} from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { isExternalModelId } from "../external-providers";
 import {
   placementChip,
+  placementForSelection,
   placementPool,
   placementResident,
 } from "../lib/partial-offload";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
 /** Where the loaded GGUF's weights landed, for as long as it stays loaded (#24609). The load toast says it once;
- *  this keeps "N of M layers on the GPU" and the VRAM / RAM / mmap split one hover away, and a click copies it. */
+ *  this keeps "N of M layers on the GPU" and the VRAM / RAM / mmap split one hover away, and a tap opens the same details with a copy action. */
 export function LoadedPlacementChip() {
   const t = useT();
   const placement = useChatRuntimeStore((s) => s.loadedPlacement);
@@ -38,54 +55,186 @@ export function LoadedPlacementChip() {
   const gpu = useInferenceGpuInfo(placement !== null);
   // llama.cpp's inventory: on a cross-vendor host the torch list names other GPUs.
   const devices = useInferenceGpuDevices();
-  if (placement === null || loading || isExternalModelId(checkpoint)) return null;
-  if (!placementResident(loadedModels, checkpoint, variant)) return null;
-  // Without a GPU, "all layers on the CPU" is the only placement there is, not news.
-  if (!gpu.available && !appleSilicon) return null;
-  const pool = placementPool({ appleSilicon, devices, loadedGpuIds, loadedGpuIndexKind });
+  const served = servedCheckpoint(loadedModels, checkpoint, variant);
+  const touchPress = useRef(false);
+  const pending = useRef<AbortController | null>(null);
+  const lastRead = useRef(0);
+  const applyStatus = useCallback(
+    (status: InferenceStatusResponse, shared: boolean) => {
+      const current = useChatRuntimeStore.getState();
+      if (
+        current.modelLoading ||
+        current.loadedModels !== loadedModels ||
+        current.loadedPlacement !== placement ||
+        current.params.checkpoint !== checkpoint ||
+        current.activeGgufVariant !== variant
+      )
+        return null;
+      // A recovering slot can briefly have no buffers.
+      if (!status.active_model && status.loading?.length) return null;
+      const next = placementForSelection(status, served, variant);
+      // The inventory also reports other slots. Only a targeted request can
+      // treat a missing match as evidence that this selection is gone.
+      if (shared && (!next || (variant && !status.gguf_variant))) return null;
+      if (!shallow(next, placement)) {
+        useChatRuntimeStore.setState({ loadedPlacement: next });
+      }
+      // Reconcile the picker through the normal sequenced sync only on a lost slot.
+      if (!status.active_model) {
+        void syncInferenceStatusToStore({
+          includeLoras: false,
+          preserveIdleUnloaded: true,
+          quiet: true,
+        });
+      }
+      return next;
+    },
+    [checkpoint, loadedModels, placement, served, variant],
+  );
+
+  const refresh = useCallback(async () => {
+    lastRead.current = performance.now();
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    const timeout = window.setTimeout(() => request.abort(), 5000);
+    try {
+      const status = await getInferenceStatus(request.signal, served);
+      return request.signal.aborted ? null : applyStatus(status, false);
+    } catch {
+      // Keep the last display on transient failures, but never copy unverified placement.
+      return null;
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending.current === request) pending.current = null;
+    }
+  }, [applyStatus, served]);
+
+  const visible =
+    placement !== null &&
+    !loading &&
+    !isExternalModelId(checkpoint) &&
+    placementResident(loadedModels, checkpoint, variant) &&
+    (gpu.available || appleSilicon);
+  useEffect(() => {
+    if (!visible) return;
+    // A visible inventory already reads status every five seconds. Only fall
+    // back to a targeted read after ten seconds without this slot's placement.
+    lastRead.current = performance.now();
+    let timer: number;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!document.hidden && !pending.current) void refresh();
+        schedule();
+      }, 10_000);
+    };
+    schedule();
+    const unsubscribe = subscribeInferenceStatus((status, started) => {
+      if (document.hidden || pending.current || started <= lastRead.current)
+        return;
+      if (!applyStatus(status, true)) return;
+      lastRead.current = started;
+      schedule();
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+      pending.current?.abort();
+    };
+  }, [visible, refresh, applyStatus]);
+
+  if (!visible) return null;
+  const pool = placementPool({
+    appleSilicon,
+    devices,
+    loadedGpuIds,
+    loadedGpuIndexKind,
+  });
   const chip = placementChip(placement, t, pool);
   if (chip === null) return null;
   const title = t("generationStats.placement.title");
   const copy = async () => {
-    if (await copyToClipboard(chip.summary)) {
+    const copied = await copyToClipboardFrom(async () => {
+      const latest = await refresh();
+      return (latest && placementChip(latest, t, pool)?.summary) ?? "";
+    });
+    if (copied) {
       toast.success(t("generationStats.placement.copied"));
     }
   };
+  const details = (
+    <>
+      <span className="font-medium">{title}</span>
+      {chip.layers !== null && <span>{chip.layers}</span>}
+      {chip.memory !== null && (
+        <span className="tabular-nums">{chip.memory}</span>
+      )}
+    </>
+  );
   return (
-    <Tooltip>
-      <TooltipTrigger asChild={true}>
+    <Popover key={JSON.stringify([served, variant])}>
+      <Tooltip>
+        <TooltipTrigger asChild disableClickToggle>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-slot="loaded-placement-chip"
+              data-tone={chip.tone}
+              aria-label={`${title}: ${chip.summary}`}
+              // WebKit can synthesize a mouse click after a touch pointerdown.
+              onPointerDown={(event) => {
+                touchPress.current = event.pointerType === "touch";
+              }}
+              onClick={(event) => {
+                const touch =
+                  event.detail !== 0 &&
+                  (touchPress.current || isTouchClick(event));
+                touchPress.current = false;
+                if (touch) return;
+                event.preventDefault();
+                void copy();
+              }}
+              className={cn(
+                "flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-ui-12 tabular-nums transition-colors hover:bg-accent",
+                chip.tone === "warn"
+                  ? "text-amber-700 dark:text-amber-400"
+                  : "text-muted-foreground",
+              )}
+            >
+              <HugeiconsIcon
+                icon={GpuIcon}
+                strokeWidth={1.75}
+                className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0"
+                aria-hidden={true}
+              />
+              {chip.label !== null && <span>{chip.label}</span>}
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="flex max-w-80 flex-col gap-0.5">
+          {details}
+          <span className="opacity-70">
+            {t("generationStats.placement.clickToCopy")}
+          </span>
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        side="top"
+        sideOffset={6}
+        aria-label={title}
+        className="gap-1"
+      >
+        {details}
         <button
           type="button"
-          data-slot="loaded-placement-chip"
-          data-tone={chip.tone}
-          aria-label={`${title}: ${chip.summary}`}
+          data-slot="placement-copy"
+          className="mt-1 min-h-9 rounded-md bg-muted"
           onClick={() => void copy()}
-          className={cn(
-            "flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-ui-12 tabular-nums transition-colors hover:bg-accent",
-            chip.tone === "warn"
-              ? "text-amber-700 dark:text-amber-400"
-              : "text-muted-foreground",
-          )}
         >
-          <HugeiconsIcon
-            icon={GpuIcon}
-            strokeWidth={1.75}
-            className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0"
-            aria-hidden={true}
-          />
-          {chip.label !== null && <span>{chip.label}</span>}
+          {t("chatMenu.copy")}
         </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" className="flex max-w-80 flex-col gap-0.5">
-        <span className="font-medium">{title}</span>
-        {chip.layers !== null && <span>{chip.layers}</span>}
-        {chip.memory !== null && (
-          <span className="tabular-nums">{chip.memory}</span>
-        )}
-        <span className="opacity-70">
-          {t("generationStats.placement.clickToCopy")}
-        </span>
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }

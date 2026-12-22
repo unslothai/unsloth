@@ -7,7 +7,7 @@ import type { LoadedPlacement } from "../stores/chat-runtime-store";
 import { cpuFallbackMessage } from "../utils/mmproj-fallback";
 import { sharesHostMemory } from "../../../hooks/gpu-vram";
 import type { GpuIndexKind, SystemGpuDevice } from "../../../hooks/gpu-selection";
-import { modelIdsMatch, servedCheckpoint } from "../../hub/lib/model-identity";
+import { ggufVariantsMatch, modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "../../hub/lib/model-identity";
 
 // React-free so node:test can import it.
 
@@ -346,4 +346,21 @@ export function placementPool({
     : devices;
   if (resident.length === 0 || (pinned !== null && resident.length !== pinned.length)) return null;
   return resident.every(sharesHostMemory) ? "shared" : null;
+}
+
+/** A missing slot can return the primary model instead. Never adopt its placement. */
+export function placementForSelection(
+  status: Parameters<typeof loadedPlacementFrom>[0] & {
+    active_model: string | null;
+    model_identifier?: string | null;
+    gguf_variant?: string | null;
+  },
+  checkpoint: string,
+  variant: string | null | undefined,
+): LoadedPlacement | null {
+  if (!status.active_model) return null;
+  const id = status.model_identifier ?? status.active_model;
+  if (!modelIdsMatch(withoutNamedQuant(id, status.gguf_variant), withoutNamedQuant(checkpoint, variant))) return null;
+  if (variant && status.gguf_variant && !ggufVariantsMatch(variant, status.gguf_variant)) return null;
+  return loadedPlacementFrom(status);
 }
