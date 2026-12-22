@@ -23,7 +23,11 @@ STEPS = 2
 
 
 @pytest.fixture(autouse = True)
-def _few_threads():
+def _few_threads(monkeypatch):
+    from core.inference import diffusion_attention
+
+    # real probe answers would leak into the fake-torch tests of a later file
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
     threads = torch.get_num_threads()
     torch.set_num_threads(min(2, threads))
     yield
