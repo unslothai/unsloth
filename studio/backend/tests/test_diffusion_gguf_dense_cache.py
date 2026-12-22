@@ -818,6 +818,24 @@ def test_video_kept_weights_go_when_free_memory_falls_mid_clip(monkeypatch):
     assert mac.kept() == 0, "no refill until the model is reloaded"
 
 
+def test_a_release_frees_the_kept_weights_without_a_garbage_collection(monkeypatch):
+    # Metal memory comes back when the last reference goes; the first forward's capture may not hold one in a cycle.
+    import gc
+    import weakref
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 2)
+    mac.load()
+    gc.collect()
+    gc.disable()
+    try:
+        mac.step()
+        kept = [weakref.ref(layer.__dict__[dc._ENTRY][1]) for layer in mac.net.layers]
+        assert dc.release_kept("test") > 0
+        assert [ref() for ref in kept] == [None, None]
+    finally:
+        gc.enable()
+
+
 def test_video_kept_weights_go_when_free_memory_falls_between_clips(monkeypatch):
     import asyncio
 

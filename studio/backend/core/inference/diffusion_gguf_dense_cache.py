@@ -374,7 +374,10 @@ def _capture_linear(call: Callable[[], Any]) -> tuple[Any, list]:
 
     with _Capture():
         out = call()
-    return out, seen
+    # The mode's class is a reference cycle that holds ``seen``: left filled, a released weight stays until a collection.
+    captured = seen[:]
+    seen.clear()
+    return out, captured
 
 
 _TABLE: dict = {}
