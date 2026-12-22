@@ -2164,6 +2164,36 @@ def revoke_matching_api_key(
         conn.close()
 
 
+def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
+    conn = get_connection()
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM api_keys WHERE id = ? AND created_at = ? AND is_active = 1",
+                (key_id, created_at),
+            ).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
+
+
+def revoke_desktop_key(key_id: int, created_at: Optional[str]) -> bool:
+    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB."""
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "UPDATE api_keys SET is_active = 0 WHERE id = ? AND created_at = ? AND is_internal = 0",
+            (key_id, created_at),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def update_api_key(
     username: str,
     key_id: int,

@@ -3761,9 +3761,11 @@ export const ko = {
         description:
           "로드한 모델을 Claude Desktop 앱에서 사용합니다. 연결하면 Claude가 다시 시작됩니다.",
         disconnect: "연결 해제",
+        open: "열기",
         quitBody:
           "전환하려면 종료해야 합니다. 보내지 않은 내용은 사라집니다.",
         quitTitle: "Claude Desktop이 열려 있습니다",
+        stateChanged: "연결 상태가 변경되었습니다. 다시 시도하세요.",
       },
       dryRun: {
         title: "실행하지 않고 미리 보기",

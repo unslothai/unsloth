@@ -3726,9 +3726,11 @@ export const zhCN = {
         description:
           "在 Claude Desktop 应用中使用已加载的模型。连接时会重启 Claude。",
         disconnect: "断开连接",
+        open: "打开",
         quitBody:
           "切换前需要退出它。尚未发送的内容将会丢失。",
         quitTitle: "Claude Desktop 已打开",
+        stateChanged: "连接状态已更改。请重试。",
       },
       dryRun: {
         title: "仅预览，不启动",

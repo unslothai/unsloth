@@ -3827,9 +3827,11 @@ export const de = {
         description:
           "Nutze dein geladenes Modell in der Claude Desktop-App. Beim Verbinden wird Claude neu gestartet.",
         disconnect: "Trennen",
+        open: "Öffnen",
         quitBody:
           "Zum Umschalten muss es beendet werden. Alles, was du nicht gesendet hast, geht verloren.",
         quitTitle: "Claude Desktop ist geöffnet",
+        stateChanged: "Die Verbindung hat sich geändert. Versuche es erneut.",
       },
       dryRun: {
         title: "Vorschau ohne Start",

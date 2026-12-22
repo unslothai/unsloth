@@ -4059,9 +4059,11 @@ export const es419 = {
         description:
           "Usa tu modelo cargado en la app Claude Desktop. Al conectar, Claude se reinicia.",
         disconnect: "Desconectar",
+        open: "Abrir",
         quitBody:
           "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
         quitTitle: "Claude Desktop está abierto",
+        stateChanged: "La conexión cambió. Inténtalo de nuevo.",
       },
       dryRun: {
         title: "Vista previa sin iniciar",

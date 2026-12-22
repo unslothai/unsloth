@@ -3824,9 +3824,11 @@ export const fr = {
         description:
           "Utilisez votre modèle chargé dans l'application Claude Desktop. La connexion redémarre Claude.",
         disconnect: "Déconnecter",
+        open: "Ouvrir",
         quitBody:
           "Il doit se fermer pour basculer. Tout ce que vous n'avez pas envoyé sera perdu.",
         quitTitle: "Claude Desktop est ouvert",
+        stateChanged: "La connexion a changé. Réessayez.",
       },
       dryRun: {
         title: "Prévisualiser sans lancer",

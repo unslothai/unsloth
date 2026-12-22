@@ -3879,9 +3879,11 @@ export const th = {
         description:
           "ใช้โมเดลที่โหลดไว้ในแอป Claude Desktop การเชื่อมต่อจะรีสตาร์ท Claude",
         disconnect: "ยกเลิกการเชื่อมต่อ",
+        open: "เปิด",
         quitBody:
           "ต้องปิดแอปเพื่อสลับ สิ่งที่คุณยังไม่ได้ส่งจะหายไป",
         quitTitle: "Claude Desktop เปิดอยู่",
+        stateChanged: "สถานะการเชื่อมต่อเปลี่ยนไป ลองอีกครั้ง",
       },
       dryRun: {
         title: "ดูตัวอย่างโดยไม่เปิด",

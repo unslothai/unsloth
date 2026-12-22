@@ -4028,9 +4028,11 @@ export const cs = {
         description:
           "Používejte načtený model v aplikaci Claude Desktop. Připojení restartuje Claude.",
         disconnect: "Odpojit",
+        open: "Otevřít",
         quitBody:
           "Pro přepnutí se musí ukončit. Vše, co jste neodeslali, bude ztraceno.",
         quitTitle: "Claude Desktop je otevřený",
+        stateChanged: "Připojení se změnilo. Zkuste to znovu.",
       },
       dryRun: {
         title: "Náhled bez spuštění",

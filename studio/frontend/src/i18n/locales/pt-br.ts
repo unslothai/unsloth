@@ -3799,9 +3799,11 @@ export const ptBR = {
         description:
           "Use o modelo carregado no app Claude Desktop. Conectar reinicia o Claude.",
         disconnect: "Desconectar",
+        open: "Abrir",
         quitBody:
           "Ele precisa ser encerrado para alternar. Tudo o que você não enviou será perdido.",
         quitTitle: "O Claude Desktop está aberto",
+        stateChanged: "A conexão mudou. Tente novamente.",
       },
       dryRun: {
         title: "Visualizar sem iniciar",

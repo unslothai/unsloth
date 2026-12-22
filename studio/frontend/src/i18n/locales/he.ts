@@ -3843,9 +3843,11 @@ export const he = {
         description:
           "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
         disconnect: "התנתקות",
+        open: "פתיחה",
         quitBody:
           "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
         quitTitle: "Claude Desktop פתוח",
+        stateChanged: "מצב החיבור השתנה. נסו שוב.",
       },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",

@@ -4050,9 +4050,11 @@ export const pl = {
         description:
           "Używaj załadowanego modelu w aplikacji Claude Desktop. Połączenie uruchamia Claude ponownie.",
         disconnect: "Rozłącz",
+        open: "Otwórz",
         quitBody:
           "Aby przełączyć, musi zostać zamknięty. Wszystko, czego nie wysłano, zostanie utracone.",
         quitTitle: "Claude Desktop jest otwarty",
+        stateChanged: "Połączenie się zmieniło. Spróbuj ponownie.",
       },
       dryRun: {
         title: "Podgląd bez uruchamiania",
