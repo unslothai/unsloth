@@ -109,6 +109,11 @@ except Exception:
     pass
 del fix_trl_fused_lm_head_backbone
 
+from .import_fixes import fix_transformers_trainer_removed_attributes
+
+fix_transformers_trainer_removed_attributes()
+del fix_transformers_trainer_removed_attributes
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 

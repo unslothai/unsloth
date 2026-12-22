@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -199,9 +200,42 @@ def test_numeric_match_compares_whole_fractions():
             "1,000/4",
             "Use 1/2 cup.",
         ],
-        ["2", "0.5", "3", "2.5", "4", "0.5"],
+        ["2", "0.5", "3", "2.5", "250", "0.5"],
     ) == [0, 1, 1, 1, 1, 1]
     assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_fractions_before_a_comma(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    half = _chat("The probability is 1/2, or one half.")
+    assert _score(
+        spec,
+        [half, half, "1/0, undefined", "0.5", "1/2,500"],
+        ["0.5", "2", "0", "1/2, exactly", "0.5"],
+    ) == [1, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, denominator",
+    [
+        ("1,000/2", "500", "2"),
+        ("1/2,500, roughly", "0.0004", "2500"),
+        ("-3,000 / 1,000,", "-3", "1000"),
+        (r"-\frac{1,500}{3}", "-500", "3"),
+        (r"$\frac{1}{1,000}$", "0.001", "1000"),
+    ],
+)
+def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, value, denominator):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, fraction, value, denominator]
+    assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
+    parse_number = _grpo_module().parse_number
+    assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
@@ -365,6 +399,24 @@ def test_validate_rewards(rewards, message):
 def _dataset(rows):
     datasets = pytest.importorskip("datasets")
     return datasets.Dataset.from_list(rows)
+
+
+def test_openmath_expected_answer_is_the_reference():
+    row = {"problem": "Double 7", "generated_solution": "7 + 7", "expected_answer": "14"}
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    assert info["dataset"][0] == evaluation[0]
+    assert info["dataset"][0] == {
+        "prompt": [{"role": "user", "content": "Double 7"}],
+        "answer": "14",
+    }
+    grpo = _grpo_module()
+    assert grpo.build_prompt_dataset(_dataset([{**row, "answer": "0"}]))[2] == "answer"
+    chat = [{"role": "user", "content": "Double 7"}, {"role": "assistant", "content": "14"}]
+    mapped, _, answer = grpo.build_prompt_dataset(
+        _dataset([{"messages": chat, "expected_answer": "0"}])
+    )
+    assert (answer, mapped[0]["answer"]) == ("messages", "14")
 
 
 def test_question_answer_columns_become_chat_prompts():
@@ -1483,6 +1535,73 @@ def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
     )
     empty = [{"role": "user", "content": "", "value": "ignored"}]
     assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
+
+
+@pytest.mark.parametrize("explicit_answer", [False, True])
+def test_prepare_grpo_dataset_preserves_history_reasoning(explicit_answer):
+    jinja = pytest.importorskip("jinja2")
+    source = _BACKEND.parent.parent / "unsloth" / "chat_templates.py"
+    tree = ast.parse(source.read_text(encoding = "utf-8"))
+    template = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(target, "id", None) == "qwen3_template" for target in node.targets)
+    )
+    render = jinja.Environment(trim_blocks = True, lstrip_blocks = True).from_string(template).render
+    history = [
+        {"role": "user", "content": "What is 17 times 23?"},
+        {
+            "role": "assistant",
+            "content": '<tool_call>{"name":"calculator","arguments":{"expression":"17*23"}}</tool_call>',
+            "reasoning_content": "Check the product with the calculator.",
+        },
+        {"role": "tool", "content": "391"},
+    ]
+    final = {
+        "role": "assistant",
+        "content": "391",
+        "reasoning_content": "The calculator returned 391.",
+    }
+    plain = [{"role": "user", "content": "2+2?"}]
+    if explicit_answer:
+        plain_row = {"prompt": plain, "answer": "4"}
+        reasoning_row = {"prompt": history, "answer": "391"}
+    else:
+        plain_row = {"messages": plain + [{"role": "assistant", "content": "4"}]}
+        reasoning_row = {"messages": history + [final]}
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([plain_row] * 1000 + [reasoning_row]),
+        {"rewards": [{"type": "numeric_match"}]},
+        eval_dataset = _dataset([reasoning_row, plain_row]),
+    )
+    expected = render(messages = history, add_generation_prompt = True, tools = [])
+    assert history[1]["reasoning_content"] in expected
+    for row in (info["dataset"][-1], evaluation[0]):
+        assert render(messages = row["prompt"], add_generation_prompt = True, tools = []) == expected
+        assert row["answer"] == "391"
+    assert info["dataset"][0]["prompt"][0].get("reasoning_content") is None
+    assert evaluation[1]["answer"] == "4"
+
+
+def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    question = {"role": "user", "content": "2+2?"}
+    answer = {"role": "assistant", "content": "4"}
+    history = {"role": "assistant", "content": "Which base?", "reasoning_content": "Ask first."}
+    rows = [{"messages": [question, answer]}] * 1000
+    rows.append({"messages": [question, history, {"role": "user", "content": "Ten."}, answer]})
+    path = tmp_path / "chat.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+    dataset = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    info, _ = _prepare_harness()._prepare_grpo_dataset(
+        dataset, {"rewards": [{"type": "numeric_match"}]}
+    )
+    last = info["dataset"][-1]
+    assert last["prompt"][1] == history
+    assert last["answer"] == "4"
 
 
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():

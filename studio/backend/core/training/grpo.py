@@ -162,9 +162,10 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 
 # A fraction is one number: grade it by its value, not by its denominator.
+_INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 
 
@@ -174,10 +175,11 @@ def _trailing_fraction(text: str, number_end: int):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
             continue
+        if top is None:
+            top, bottom = latex_top, latex_bottom
         try:
-            if top is not None:
-                return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
+            return -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False
@@ -196,8 +198,11 @@ def parse_number(value: Any) -> Optional[float]:
         pass
     if last is None:
         return None
-    if "/" in text or "frac" in text:
-        fraction = _trailing_fraction(text, last.end())
+    # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
+    if text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
+        # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
+        number_end = last.start() + len(last.group().rstrip(","))
+        fraction = _trailing_fraction(text, number_end)
         if fraction is not False:
             return fraction
     try:
@@ -474,6 +479,9 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
+    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
+    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
+        answer = "expected_answer"
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -486,6 +494,42 @@ def _message_text(message: dict) -> str:
     # Arrow fills absent fields with null when a dataset mixes the two schemas.
     content = message.get("content")
     return _content_text(message.get("value") if content is None else content)
+
+
+def _messages(value: Any) -> Optional[list[dict]]:
+    if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
+        return None
+    out = []
+    for m in value:
+        role = str(m.get("role") or m.get("from") or "user").strip().lower()
+        role = {"human": "user", "gpt": "assistant"}.get(role, role)
+        message = {"role": role, "content": _message_text(m)}
+        reasoning = m.get("reasoning_content")
+        if role == "assistant" and isinstance(reasoning, str) and reasoning:
+            message["reasoning_content"] = reasoning
+        out.append(message)
+    return out
+
+
+def _reasoning_message_features(dataset, columns):
+    features = getattr(dataset, "features", None) or {}
+    for name in columns:
+        column = features.get(name)
+        turn = (
+            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
+        )
+        # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
+        untyped = "Json" in (type(column).__name__, type(turn).__name__)
+        if untyped or (isinstance(turn, dict) and "reasoning_content" in turn):
+            from datasets import Value
+            return [
+                {
+                    "role": Value("string"),
+                    "content": Value("string"),
+                    "reasoning_content": Value("string"),
+                }
+            ]
+    return None
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
@@ -502,18 +546,8 @@ def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -
 
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
-    if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
-        messages = [
-            {
-                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
-                "content": _message_text(m),
-            }
-            for m in value
-        ]
-        messages = [
-            {**m, "role": {"human": "user", "gpt": "assistant"}.get(m["role"], m["role"])}
-            for m in messages
-        ]
+    messages = _messages(value)
+    if messages is not None:
         # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
         while messages and messages[-1]["role"] == "assistant":
             messages.pop()
@@ -597,7 +631,18 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
-    mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
+    mapping_kwargs = {}
+    message_features = _reasoning_message_features(dataset, [prompt_col])
+    if message_features is not None:
+        from datasets import Features, Value
+
+        output_features = {"prompt": message_features}
+        if answer_col is not None or answer_from_messages:
+            output_features["answer"] = Value("string")
+        mapping_kwargs["features"] = Features(output_features)
+    mapped = dataset.map(
+        _row, remove_columns = columns, desc = "Building GRPO prompts", **mapping_kwargs
+    )
     selector = pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 

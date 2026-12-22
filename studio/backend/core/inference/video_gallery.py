@@ -235,6 +235,8 @@ def first_frame_webp(
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
         raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     if isinstance(source, Path):
         target, protocols = str(source), "file"
     else:
@@ -253,6 +255,8 @@ def first_frame_webp(
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
             image = frame.to_image(**tagged_rgb_kwargs(frame))
+            # Phone clips store portrait as a display matrix that to_image() ignores.
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(

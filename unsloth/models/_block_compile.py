@@ -738,6 +738,8 @@ def graph_buckets_wanted():
         _CUDAGRAPH_MODE == "auto"
         and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
         and _auto_platform_reason() is None
+        # Context parallel turns auto graphs off at the first probed block: do not pad the batches before it.
+        and _auto_cp_reason() is None
     )
 
 
@@ -883,6 +885,10 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
+        if packed and _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
+            # Auto mode never graphs packed rows on several ranks (_auto_observe): padding would only add tokens.
+            BUCKET_STATS["kept"] += 1
+            return inputs
         if packed and not _packed_rows_graphable_here():
             BUCKET_STATS["kept"] += 1
             return inputs
@@ -1280,6 +1286,16 @@ def _release_graph_pool():
         "released",
         f"Unsloth: released the block CUDA graph pool ({max(freed, 0) / 2**30:.2f} GiB reserved freed).",
     )
+
+
+def free_graph_pool(why):
+    """Turn the block CUDA graphs off and release their pool. False when there is no pool or it cannot be released."""
+    state = _CUDAGRAPH_STATE
+    if state["off"] is not None or not state["managers"]:
+        return False
+    _graphs_off("memory", f"Unsloth: block CUDA graphs turned off: {why}.")
+    _release_graph_pool()
+    return state["release"] == "done"
 
 
 # Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
@@ -2685,6 +2701,8 @@ def _auto_platform_reason():
     """Why auto mode can never turn graphs on in this process (None: it may)."""
     if is_rocm_torch(torch):
         return "ROCm"
+    if not torch.cuda.is_available():
+        return "no CUDA device"
     from packaging.version import Version
 
     if Version(torch.__version__.split("+")[0]) < Version(_AUTO_MIN_TORCH):
