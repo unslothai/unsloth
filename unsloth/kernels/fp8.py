@@ -26,6 +26,15 @@ from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
 
+# torch 2.16's opt-in C++ fake tensors (CPP_FAKETENSOR=1) are plain torch.Tensor objects: type() and isinstance()
+# checks miss them. Absent on older torch, whose fakes are all FakeTensor.
+_is_cpp_fake = getattr(torch._C, "_is_fake_tensor", None)
+
+
+def is_cpp_fake_tensor(x):
+    return _is_cpp_fake is not None and isinstance(x, torch.Tensor) and _is_cpp_fake(x)
+
+
 torch_matmul = torch.matmul
 
 
@@ -2452,7 +2461,7 @@ def _scaled_mm_fp16_bias(x, weight):
     if bias is None:
         with torch.inference_mode(False), torch.no_grad():
             bias = torch.zeros(n, dtype = torch.float16, device = device)
-        if type(bias) is torch.Tensor:  # never cache a fake tensor
+        if type(bias) is torch.Tensor and not is_cpp_fake_tensor(bias):  # never cache a fake tensor
             if len(_SCALED_MM_FP16_ZERO_BIAS_CACHE) >= _SCALED_MM_FP16_ZERO_BIAS_CACHE_MAX:
                 _SCALED_MM_FP16_ZERO_BIAS_CACHE.clear()
             _SCALED_MM_FP16_ZERO_BIAS_CACHE[key] = bias
@@ -2472,7 +2481,8 @@ def _fp8_unit_scale(device):
     capturing = device.type == "cuda" and torch.cuda.is_current_stream_capturing()
     with torch.inference_mode(False), torch.no_grad():
         one = torch.ones((), dtype = torch.float32, device = device)
-    if type(one) is torch.Tensor and not capturing:  # never cache a fake or graph-pool tensor
+    # Never cache a fake or graph-pool tensor.
+    if type(one) is torch.Tensor and not is_cpp_fake_tensor(one) and not capturing:
         if device.type == "cuda":
             torch.cuda.synchronize(device)  # filled before any stream reads it
         _FP8_UNIT_SCALE_CACHE[device] = one

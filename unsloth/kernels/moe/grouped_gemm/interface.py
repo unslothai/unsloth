@@ -216,11 +216,17 @@ def supports_tma():
     return _SUPPORTS_TMA
 
 
+# torch 2.16's opt-in C++ fake tensors (CPP_FAKETENSOR=1) are plain torch.Tensor objects; absent on older torch.
+_is_cpp_fake = getattr(torch._C, "_is_fake_tensor", None)
+
+
 def _is_tracing(*tensors):
     """True if tensors are fake tensors used during torch.compile tracing (Triton cannot run). Not torch.compiler.is_compiling(): that is True during both tracing AND execution, and only tracing must skip the kernels."""
     for t in tensors:
         name = type(t).__name__
         if name in ("FakeTensor", "FunctionalTensor", "FunctionalTensorWrapper"):
+            return True
+        if _is_cpp_fake is not None and isinstance(t, torch.Tensor) and _is_cpp_fake(t):
             return True
     return False
 

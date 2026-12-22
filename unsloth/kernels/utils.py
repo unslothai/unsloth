@@ -32,7 +32,13 @@ from ..device_type import (
 from ..bnb_availability import native_kernels_ready
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
-from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
+from .fp8 import (
+    is_cpp_fake_tensor,
+    weight_dequant,
+    fp8_linear,
+    can_use_fp8_rowwise_gemv,
+    fp8_rowwise_gemv,
+)
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
@@ -2215,6 +2221,7 @@ def _shim_rows_declined(X, W = None):
         or _function_modes_active()
         or torch.jit.is_tracing()
         or type(X) is not torch_Tensor
+        or is_cpp_fake_tensor(X)
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
         or (W is not None and _shim_weight_declined(W))
     )
@@ -2229,6 +2236,8 @@ def _shim_weight_declined(W):
         not issubclass(cls, torch.nn.Parameter)
         or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
     ):
+        return True
+    if is_cpp_fake_tensor(W):
         return True
     return _functorch_wrapped is not None and _functorch_wrapped(W)
 
