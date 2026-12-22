@@ -38,8 +38,11 @@ const { useChatPreferencesStore } = await import(
   "../src/features/chat/stores/chat-preferences-store.ts"
 );
 const {
+  carryIntentOver,
+  forgetToolIntent,
+  recallToolIntent,
+  rememberToolIntent,
   resolveToolActivityOpen,
-  startsNewToolRound,
   syncToolActivityPreference,
   toolActivityOpen,
 } =
@@ -333,15 +336,37 @@ test("a hand-opened controlled card keeps its open when the answer starts", () =
 });
 
 
-test("the round boundary is the call starting again", () => {
-  assert.equal(startsNewToolRound(true, false), true);
-  assert.equal(startsNewToolRound(true, true), false);
-  assert.equal(startsNewToolRound(false, true), false);
-  assert.equal(startsNewToolRound(false, false), false);
+test("activity flips keep hand-set state (the collapse regression)", () => {
+  // The bug: a hand-expanded card collapsed when the NEXT tool call appended,
+  // because the sync treated the pending-flag false->true flip as a new round
+  // and discarded the override. Flips must keep it now.
+  const handOpen = {
+    visibility: "collapsed" as const,
+    active: false,
+    override: true,
+  };
+  const appended = syncToolActivityPreference(handOpen, "collapsed", true);
+  assert.equal(appended.override, true, "the append flip dropped the override");
+  assert.equal(toolActivityOpen(appended), true);
+  const finished = syncToolActivityPreference(appended, "collapsed", false);
+  assert.equal(toolActivityOpen(finished), true);
+  // The hook resolves the same way: override wins while visibility is unchanged.
+  assert.equal(
+    resolveToolActivityOpen({
+      currentOpen: true,
+      visibility: "collapsed",
+      previousVisibility: "collapsed",
+      isRunning: true,
+      hasText: true,
+      override: true,
+    }),
+    true,
+  );
 });
 
-test("a new round hands a controlled card back to the setting", () => {
-  // Regenerate reuses the card, so the previous round's manual state must not survive.
+test("a replaced work (regenerate) hands a controlled card back to the setting", () => {
+  // Regenerate reuses the card, so the previous work's manual state must not
+  // survive; the work identity (intentKey change) is what signals replacement.
   const rerun = (
     visibility: "collapsed" | "auto" | "expanded",
     override: boolean | null,
@@ -353,44 +378,53 @@ test("a new round hands a controlled card back to the setting", () => {
       isRunning: true,
       hasText: true,
       override,
-      startedNewRound: true,
+      intentChanged: true,
     });
   assert.equal(
     rerun("auto", false),
     true,
-    "a card closed in the old round stayed closed for the new run",
+    "a card closed in the old work stayed closed for the new run",
   );
   assert.equal(
     rerun("collapsed", true),
     false,
-    "a card opened in the old round stayed pinned open for the new run",
+    "a card opened in the old work stayed pinned open for the new run",
   );
   assert.equal(rerun("expanded", false), true);
 });
 
 
-test("an uncontrolled card starts fresh when its call runs again", () => {
-  const closedInOldRound = {
+test("an uncontrolled card keeps its hand-set state across activity flips", () => {
+  const closedByUser = {
     visibility: "auto" as const,
     active: false,
     override: false,
   };
   assert.equal(
-    toolActivityOpen(syncToolActivityPreference(closedInOldRound, "auto", true)),
-    true,
-    "a card closed in the old round stayed shut for the regenerated run",
+    toolActivityOpen(syncToolActivityPreference(closedByUser, "auto", true)),
+    false,
+    "a card the user closed stays closed when the next call runs",
   );
-  const openedInOldRound = {
+  const openedByUser = {
     visibility: "collapsed" as const,
     active: false,
     override: true,
+    intentKey: "gen-1",
   };
   assert.equal(
     toolActivityOpen(
-      syncToolActivityPreference(openedInOldRound, "collapsed", true),
+      syncToolActivityPreference(openedByUser, "collapsed", true),
+    ),
+    true,
+    "a card the user opened stays open when the next call runs",
+  );
+  // ...but a replaced work (regenerate) still hands it back to the setting.
+  assert.equal(
+    toolActivityOpen(
+      syncToolActivityPreference(openedByUser, "collapsed", true, "gen-2"),
     ),
     false,
-    "a card opened in the old round stayed pinned open for the regenerated run",
+    "a replaced work must not inherit the old work's hand-set state",
   );
   assert.equal(
     syncToolActivityPreference(
@@ -402,6 +436,45 @@ test("an uncontrolled card starts fresh when its call runs again", () => {
   );
 });
 
+
+test("hand-set intent carries over when a generation suffix lands", () => {
+  rememberToolIntent("m:c:", true);
+  const s = syncToolActivityPreference(
+    { visibility: "collapsed" as const, active: false, override: true, intentKey: "m:c:" },
+    "collapsed",
+    true,
+    "m:c:g1",
+  );
+  assert.equal(s.override, true, "the suffix gain is not a replacement");
+  carryIntentOver("m:c:", "m:c:g1");
+  assert.equal(recallToolIntent("m:c:g1"), true, "the entry followed the key");
+  assert.equal(recallToolIntent("m:c:"), null);
+  // Idempotent: root and hook may both carry the same transition (StrictMode,
+  // double render); the second carry must find nothing left to move.
+  carryIntentOver("m:c:", "m:c:g1");
+  assert.equal(recallToolIntent("m:c:g1"), true);
+  assert.equal(recallToolIntent("m:c:"), null);
+});
+
+test("carryIntentOver is inert across replacement and for equal/undefined keys", () => {
+  rememberToolIntent("m:c:g1", true);
+  carryIntentOver("m:c:g1", "m:c:g2");
+  assert.equal(recallToolIntent("m:c:g2"), null, "replacement must not carry");
+  assert.equal(recallToolIntent("m:c:g1"), true);
+  carryIntentOver(undefined, "x");
+  carryIntentOver("x", undefined);
+  carryIntentOver("x", "x");
+  assert.equal(recallToolIntent("x"), null, "inert carries store nothing");
+  forgetToolIntent("m:c:g1");
+});
+
+test("intent keys are isolated per message and the store is bounded", () => {
+  rememberToolIntent("m1:c:", true);
+  assert.equal(recallToolIntent("m2:c:"), null, "reused toolCallId in another message");
+  for (let i = 0; i < 600; i += 1) rememberToolIntent(`bulk-${i}`, true);
+  assert.equal(recallToolIntent("m1:c:"), null, "oldest entries evict");
+  assert.equal(recallToolIntent("bulk-599"), true);
+});
 
 test("fallback cards react to live preference changes", () => {
   const manuallyOpen = {
@@ -597,7 +670,7 @@ test("the shared hook resolves through the preference and the shared policy", as
     "previousVisibility",
     "isRunning",
     "hasText",
-    "startedNewRound",
+    "intentChanged",
   ]) {
     assert.ok(passed.has(field), `the policy is called without ${field}`);
   }

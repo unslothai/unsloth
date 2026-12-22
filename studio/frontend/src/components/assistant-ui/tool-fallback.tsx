@@ -82,8 +82,13 @@ import {
   toolFallbackLabel,
 } from "./tool-arg-text";
 import {
+  carryIntentOver,
+  forgetToolIntent,
+  recallToolIntent,
+  rememberToolIntent,
   syncToolActivityPreference,
   toolActivityOpen,
+  type ToolActivityPreferenceState,
 } from "./tool-activity-open-state";
 
 const ANIMATION_DURATION = 200;
@@ -95,6 +100,9 @@ export type ToolFallbackRootProps = Omit<
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
+  /** Stable identity of the card's tool work; a change here (regenerate/retry/restore)
+   *  drops hand-set open state, activity flips do not. */
+  intentKey?: string;
   /** Pins the card open above `open` and the collapse preference while awaiting a decision. */
   awaitingApproval?: boolean;
 };
@@ -104,23 +112,37 @@ function ToolFallbackRoot({
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
   defaultOpen = false,
+  intentKey,
   awaitingApproval = false,
   children,
   ...props
 }: ToolFallbackRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const visibility = useChatPreferencesStore((state) => state.toolVisibility);
-  const [uncontrolledState, setUncontrolledState] = useState(() => ({
-    visibility,
-    active: defaultOpen,
-    override: null as boolean | null,
-  }));
+  const [uncontrolledState, setUncontrolledState] =
+    useState<ToolActivityPreferenceState>(() => ({
+      visibility,
+      active: defaultOpen,
+      override: recallToolIntent(intentKey) as boolean | null,
+      intentKey,
+    }));
   const syncedUncontrolledState = syncToolActivityPreference(
     uncontrolledState,
     visibility,
     defaultOpen,
+    intentKey,
   );
   if (syncedUncontrolledState !== uncontrolledState) {
+    if (
+      uncontrolledState.override !== null &&
+      syncedUncontrolledState.override === null
+    ) {
+      // Forget the PREVIOUS work's entry: the new key must keep whatever it has.
+      forgetToolIntent(uncontrolledState.intentKey);
+    } else if (uncontrolledState.intentKey !== intentKey) {
+      // Same work, new identity (generation suffix landed): carry the intent over.
+      carryIntentOver(uncontrolledState.intentKey, intentKey);
+    }
     setUncontrolledState(syncedUncontrolledState);
   }
   const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION + CLOSE_FALLBACK_MARGIN_MS);
@@ -144,6 +166,7 @@ function ToolFallbackRoot({
       }
       if (!isControlled) {
         setUncontrolledState({ ...syncedUncontrolledState, override: open });
+        rememberToolIntent(intentKey, open);
       }
       controlledOnOpenChange?.(open);
     },
@@ -617,6 +640,14 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 }) => {
   // Confirmation controls come from thread.tsx's `withToolConfirmation`; this stays presentational.
   const provenance = (rest as { provenance?: unknown }).provenance;
+  // Stable identity of this card's tool work; changes only when the work is
+  // replaced (regenerate/retry/restore), never when later calls append.
+  const intentKey = useAuiState(
+    ({ part, message }) =>
+      part.type === "tool-call"
+        ? `${message.id}:${part.toolCallId}:${(part as { generationToolCallId?: string }).generationToolCallId ?? ""}`
+        : null,
+  );
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
@@ -657,6 +688,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       data-chat-tool-call={toolCallId}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
+      intentKey={intentKey ?? undefined}
     >
       <ToolFallbackTrigger
         toolName={toolName}
