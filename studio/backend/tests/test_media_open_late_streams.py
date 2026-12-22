@@ -82,6 +82,7 @@ def test_no_media_is_opened_for_reading_with_options():
             name = ast.unparse(node.func)
             words = {word.arg: ast.unparse(word.value) for word in node.keywords}
             mode = ast.unparse(node.args[1]) if len(node.args) > 1 else words.get("mode", "'r'")
-            if name in ("av.open", "_av_open") and "options" in words and mode != "'w'":
+            unsafe = {"options", "stream_options"} & words.keys()
+            if name in ("av.open", "_av_open") and unsafe and mode != "'w'":
                 found.append(f"{path.relative_to(BACKEND)}:{node.lineno}")
     assert not found, f"pass container_options instead (PyAV before 19 can crash): {found}"
