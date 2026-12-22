@@ -92,7 +92,6 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
-    # A small Inkling-2 file on a build with the looped expert cache fix, and with the guard's kill switch.
     "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
     "pin_oi_lib_loop_off": {
         "pin_oi_lib": True,

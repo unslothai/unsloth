@@ -45,7 +45,6 @@ ALL = (
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
     "GGML_CPU_REPACK_MMID_GEMM",
-    # wrong results before the fix, not speed
     "LLAMA_MOE_CACHE_SEED",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -1015,8 +1014,6 @@ def _loop_gguf(
     count = 3,
     scale = 128,
 ) -> str:
-    """One expert tensor (type per layer) and its per-expert scale row for each block."""
-
     def s(text):
         raw = text.encode()
         return struct.pack("<Q", len(raw)) + raw
@@ -1049,12 +1046,10 @@ def _lone(path: str) -> tuple:
 
 
 def test_lone_loop_layers_from_the_header(tmp_path):
-    # Blocks 1..3 loop; block 0 shares block 2's layout but runs once.
     assert _lone(_loop_gguf(tmp_path / "a.gguf", (40, 16, 40, 16, 40))) == (2,)
     assert _lone(_loop_gguf(tmp_path / "b.gguf", (16, 40, 40, 40, 16))) == ()
     assert _lone(_loop_gguf(tmp_path / "c.gguf", (40, 40, 40, 40), count = 1)) == ()
     assert _lone(_loop_gguf(tmp_path / "d.gguf", (40, 16, 17, 18), count = 1)) == ()
-    # Same type, another scale row length: another cache group.
     assert _lone(_loop_gguf(tmp_path / "e.gguf", (40, 40, (40, 64), 40))) == (2,)
 
 
@@ -1065,7 +1060,6 @@ def test_lone_loop_layers_over_every_shard(tmp_path):
             _loop_gguf(path, layouts)
         return paths
 
-    # None: the block is in the other shard. Shard 1 alone would say () for the first model and (1,) for the second.
     paths = split("lone", (40, 40, 40, None), (None, None, None, 16))
     assert _lone(str(paths[0])) == (3,)
     assert _lone(str(split("even", (16, 40, None, None), (None, None, 40, 40))[0])) == ()
@@ -1103,19 +1097,16 @@ def test_looped_layer_alone_in_its_cache_group_turns_the_refill_off(tmp_path, mo
     assert run(args = ("--moe-cache-mib", "1500")) == on
     env = {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}
     assert run(args = (), env = env) == ([LOOP_SEED], {**env, LOOP_SEED: "0"})
-    # No cache, an unaffected file, another model, a fixed or an unknown build: as before.
     for args in ((), ("--moe-cache-mib", "0")):
         assert run(args = args) == ([], {}), args
     assert run(model = even) == ([], {})
     assert run(arch = "qwen4exp") == ([], {})
     assert run(model = str(tmp_path / "missing.gguf")) == ([], {})
     assert run(binary = fixed) == ([], {})
-    # Sharing the slots of the first visit came before the fix, so its log line does not count as fixed.
     early = tmp_path / "early"
     early.mkdir()
     shared = "a looped layer reads the slots of its first visit"
     assert run(binary = _build(early, {"libllama.so.1.1.1": (LOOP_SEED, shared)})) == on
-    # The user's own value wins, and the kill switch works; =on does not override the fix.
     assert run(env = {LOOP_SEED: "1"}) == ([], {LOOP_SEED: "1"})
     monkeypatch.setenv(LOOP_GUARD, "on")
     assert run(binary = fixed) == ([], {})

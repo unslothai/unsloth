@@ -14644,14 +14644,12 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
 
 
 _LOOP_ARCH = "inkling2_loop"
-# Read by the looped expert copies, which depend on the slot table fix and ship in the same release.
 _MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
 
 
 @functools.lru_cache(maxsize = 64)
 def _gguf_lone_loop_layers(shards: tuple) -> tuple:
-    """Looped layers whose expert layout no other looped layer has: llama.cpp caches equal layouts as one group.
-    ``shards``: (path, size, mtime_ns) of every file of the model."""
+    """Looped layers alone in their expert layout (llama.cpp caches equal layouts as one group)."""
     from core.inference.offload_layout import _BLOCK_RE
 
     loop = dict.fromkeys(("start", "end", "count"), 0)
@@ -15164,14 +15162,13 @@ _PIN_OPT_INS = (
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_MXFP4}),
     ),
-    # Correctness, not speed: up to r14.2 the later passes of a looped layer alone in its cache group read the slot
-    # table from before the end-of-prompt refill, so they use other experts' weights.
+    # Correctness, not speed: up to r14.2, a lone looped layer's later passes read the pre-refill slot table.
     _PinOptIn(
         "LLAMA_MOE_CACHE_SEED",
         "UNSLOTH_INKLING_CACHE_REFILL_GUARD",
         _LLAMA_LIB_GLOBS,
         frozenset({_LOOP_ARCH}),
-        backends = frozenset(),  # shared cache code, the same on every GPU backend
+        backends = frozenset(),
         single_gpu = False,
         when = _moe_cache_lone_loop_layer,
         value = "0",

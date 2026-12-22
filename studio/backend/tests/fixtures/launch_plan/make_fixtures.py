@@ -57,7 +57,6 @@ MODELS = {
         "8078d149",
         ["Inkling-2-Mini-UD-Q4_K_XL.gguf"],
     ),
-    # Looped layers 6, 8 and 16 are each alone in their expert layout.
     "inkling2_mini_iq2xxs": (
         "unsloth/Inkling-2-Mini-GGUF",
         "8078d149",
