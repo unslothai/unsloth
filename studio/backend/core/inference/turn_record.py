@@ -19,15 +19,19 @@ import os
 import re
 from collections import Counter
 from collections.abc import Callable
+from itertools import zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
 
-MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "1024"))
+MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
 # Share of the prompt budget each reset keeps free for the record; 0 turns it off.
 MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
 _MIN_TOKENS = 48
-_MAX_CALLS = 10
+# A small window may spend room the reset left free beyond its share, up to this many tokens.
+_FREE_TOKENS = 1024
+_MIN_CALLS = 10
+_CALLS_SHARE = 0.4
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
@@ -47,6 +51,8 @@ _TOKEN = re.compile(rf"[{_CJK}]+|[^\W_]+(?:['’][^\W_]+)?")
 _CJK_RUN = re.compile(rf"[{_CJK}]+")
 _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+# What separates the things one request asks for.
+_ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 
 
@@ -68,6 +74,13 @@ class _Unit(NamedTuple):
 
 def token_budget(prompt_target: int) -> int:
     return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
+
+
+def room_for(prompt_target: int, *, left: int, free: int) -> int:
+    """Tokens the record may take: its share of the ``left`` tokens the prompt can still grow by, and
+    more only from the ``free`` ones under the headroom line."""
+    share = token_budget(prompt_target)
+    return min(max(min(share, left), free), max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
 def _text_of(message: dict) -> str:
@@ -126,6 +139,11 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
             at[key] = len(found)
             found.append(exchange)
     return found
+
+
+def _injected(message: dict) -> bool:
+    ids = [message.get("tool_call_id"), *(c.get("id") for c in message.get("tool_calls") or ())]
+    return any(isinstance(value, str) and value.startswith(_INJECTED) for value in ids)
 
 
 def _shown(messages: list[dict]) -> set[tuple[str, str]]:
@@ -326,15 +344,49 @@ def _units(dropped: list[_Exchange], source_of: list[int], wanted: frozenset) ->
     return units
 
 
-def _ranked(units: list[_Unit], wanted: frozenset) -> list[_Unit]:
-    """Most useful first: each pick counts mostly for what no earlier pick covered, so a request for
-    six things gets six passages rather than six versions of the best match."""
+def _items(request: str) -> list[frozenset]:
+    """The content words of each thing a request lists."""
+    found = [_features(part) for part in _ITEMS.split(request)]
+    return list(dict.fromkeys(item for item in found if item))
+
+
+def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
+    """Most useful first. A request that lists things gets the best passage for each in turn, then
+    the next best for each: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
+    wanted = frozenset().union(*items)
     counts = Counter(feature for unit in units for feature in unit.features)
     weight = {
         feature: math.log(1 + len(units) / counts[feature]) * (2 if type(feature) is tuple else 1)
         for feature in wanted
         if counts[feature]
     }
+    covering = _covering(units, weight)
+    if len(items) < 2:
+        return covering
+    columns = []
+    for item in items:
+        whole = sum(weight.get(feature, 0) for feature in item)
+        scored = []
+        for unit in units:
+            shared = item & unit.features
+            value = sum(weight[feature] for feature in shared)
+            if value and value >= whole * 0.5:
+                # Of two passages naming the item, the one that adds fewer words of its own.
+                scored.append((-value, _extra_words(unit.text, item), unit.order, unit))
+        columns.append([row[3] for row in sorted(scored, key = lambda row: row[:3])[:8]])
+    turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
+    return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64]
+
+
+def _extra_words(text: str, item: frozenset) -> int:
+    """Content words around the item on the line that names most of it."""
+    best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
+    return sum(type(feature) is str for feature in _features(best) - item)
+
+
+def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
+    """Each pick counts mostly for what no earlier pick covered, so a question about several things
+    gets several passages rather than several versions of the best match."""
     covered: set = set()
     by_source: set = set()
     left = [unit for unit in units if unit.features]
@@ -368,7 +420,19 @@ def _ranked(units: list[_Unit], wanted: frozenset) -> list[_Unit]:
     return ranked
 
 
-def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool) -> str:
+def _listed(lines: list[str], room: float) -> int:
+    """How many of the newest calls to list in ``room`` tokens; every one a quote cites is listed too."""
+    left = room * _CHARS_PER_TOKEN * _CALLS_SHARE
+    listed = 0
+    for line in reversed(lines):
+        left -= len(line) + 5
+        if left < 0 and listed >= _MIN_CALLS:
+            break
+        listed += 1
+    return listed
+
+
+def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool, listed: int) -> str:
     many = count != 1
     out = [
         _HEADER.format(
@@ -378,7 +442,7 @@ def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool) 
             them = "them" if many else "it",
         )
     ]
-    first = max(0, len(lines) - _MAX_CALLS)
+    first = max(0, len(lines) - listed)
     cited = {unit.source for unit in units}
     hidden = [index for index in range(first) if index not in cited]
     if hidden:
@@ -461,7 +525,9 @@ class _Draft:
         self._messages = messages
         self._source = source
         self._exchanges = exchanges
-        self._wanted = _features(_URL.sub(" ", request)[:8000])
+        self._items = _items(_URL.sub(" ", request)[:8000])
+        self._wanted = frozenset().union(*self._items)
+        self._most: Optional[int] = None
 
     def _split(self, kept: list[dict]) -> tuple[list[_Exchange], list[_Exchange]]:
         shown = _shown(self._record.originals(kept))
@@ -473,10 +539,22 @@ class _Draft:
         return dropped, live
 
     def reserve(self, kept: list[dict], prompt_target: int) -> int:
-        return token_budget(prompt_target) if self._split(kept)[0] else 0
+        """Tokens to keep free: a large window gives up history only for what a record would hold."""
+        if not self._split(kept)[0]:
+            return 0
+        share = token_budget(prompt_target)
+        if share <= _FREE_TOKENS:
+            return share
+        if self._most is None:
+            lines, source_of = _progress(self._exchanges, [])
+            ranked = _ranked(_units(self._exchanges, source_of, self._wanted), self._items)
+            text = _render(len(self._exchanges), lines, ranked, True, _listed(lines, share))
+            self._most = _FREE_TOKENS // 4 + int(len(text) / _CHARS_PER_TOKEN)
+        return min(share, self._most)
 
     def _position(self, kept: list[dict], projected: list[dict]) -> Optional[int]:
-        """Right after the last message dropped, which is where the stand-in's own call was."""
+        """Right after the last of the turn's own messages dropped, where the stand-in's call was.
+        Recalled passages do not count: they were added after results that are still shown."""
         from core.inference.checkpoint import _followup_index
 
         question = _followup_index(self._messages, self._source)
@@ -484,7 +562,8 @@ class _Draft:
             return None
         alive = {id(message) for message in kept}
         order = {id(message): index for index, message in enumerate(self._messages)}
-        last = max([question, *(order[id(m)] for m in self._messages if id(m) not in alive)])
+        gone = (m for m in self._messages if id(m) not in alive and not _injected(m))
+        last = max([question, *(order[id(m)] for m in gone)])
         return next(
             (i for i, message in enumerate(projected) if order.get(id(message), -1) > last), None
         )
@@ -507,11 +586,11 @@ class _Draft:
     ) -> tuple[list[dict], int]:
         dropped, live = self._split(kept)
         at = self._position(kept, projected) if dropped else None
-        room = min(room, MAX_TOKENS)
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
         lines, source_of = _progress(dropped, live)
-        ranked = _ranked(_units(dropped, source_of, self._wanted), self._wanted)
+        listed = _listed(lines, room)
+        ranked = _ranked(_units(dropped, source_of, self._wanted), self._items)
         host = self._host(dropped)
         name = dropped[-1].name
 
@@ -522,12 +601,12 @@ class _Draft:
                     "role": "tool",
                     "tool_call_id": host["tool_calls"][0]["id"],
                     **({"name": name} if name else {}),
-                    "content": _render(len(dropped), lines, picked, searchable),
+                    "content": _render(len(dropped), lines, picked, searchable, listed),
                 },
             )
             return [*projected[:at], *pair, *projected[at:]], pair
 
-        spare = room * _CHARS_PER_TOKEN - len(_render(len(dropped), lines, [], searchable))
+        spare = room * _CHARS_PER_TOKEN - len(_render(len(dropped), lines, [], searchable, listed))
         size = 0
         for unit in ranked:
             spare -= len(unit.text) + 24
@@ -558,4 +637,4 @@ def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]
     return {id(m) for m in messages if record.owns(m)} if record is not None else set()
 
 
-__all__ = ["TurnRecord", "stand_in_ids", "token_budget"]
+__all__ = ["TurnRecord", "room_for", "stand_in_ids", "token_budget"]

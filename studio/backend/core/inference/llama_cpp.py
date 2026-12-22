@@ -650,7 +650,7 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
-from core.inference.turn_record import TurnRecord
+from core.inference.turn_record import TurnRecord, token_budget as turn_record_budget
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -62747,6 +62747,7 @@ class LlamaCppBackend:
         # drops what the last one recalled, so it may recall again.
         _conversation_recall_done = False
         _epoch_recall_ids: set[int] = set()
+        _recall_released = False
         # Apply the sticky boundary once; refits run on already-fitted history.
         _sticky_boundary_applied = False
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
@@ -62793,14 +62794,14 @@ class LlamaCppBackend:
                     _epoch_recall_ids.add(id(message))
 
         def _release_recalled(fitted: list[dict], truncation: Optional[dict]) -> None:
-            nonlocal _conversation_recall_done
+            nonlocal _conversation_recall_done, _recall_released
             if not (truncation and truncation.get("checkpoint_started") and _epoch_recall_ids):
                 return
             gone = _epoch_recall_ids.difference(map(id, fitted))
             if gone:
                 _epoch_recall_ids.difference_update(gone)
                 _rolling_anchor_ids.difference_update(gone)
-                _conversation_recall_done = False
+                _conversation_recall_done, _recall_released = False, True
 
         for message in reversed(conversation):
             if message.get("role") == "user":
@@ -63691,6 +63692,15 @@ class LlamaCppBackend:
                                     reply_returns = True,
                                 ),
                                 _fit_recall_cap,
+                                # The first reset recalls in full. The same passages again at each
+                                # later one would fill the room it made and bring on the next.
+                                turn_record_budget(
+                                    prompt_budget(
+                                        self._effective_context_length, _iteration_max_tokens
+                                    )
+                                )
+                                if _recall_released
+                                else float("inf"),
                             ),
                             count_tokens = lambda fitted: self.count_chat_tokens(
                                 neutralize_control_markup_in_messages(

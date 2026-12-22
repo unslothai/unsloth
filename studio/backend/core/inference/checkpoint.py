@@ -1081,18 +1081,16 @@ def fit_checkpoint_context(
     if is_new_epoch:
         receipt_limit = hold_target if ratio is not None else prompt_target - prompt_target // 16
         if draft is not None:
-            from core.inference.turn_record import token_budget
-
-            # Its reserve even past the headroom line; more only from room the reset left free.
-            room = max(
-                min(token_budget(prompt_target), receipt_limit - current_tokens),
-                hold_target - current_tokens,
-            )
+            from core.inference.turn_record import room_for
             projected, current_tokens = draft.attach(
                 fitted,
                 projected,
                 current_tokens,
-                room = room,
+                room = room_for(
+                    prompt_target,
+                    left = receipt_limit - current_tokens,
+                    free = hold_target - current_tokens,
+                ),
                 count_tokens = count_tokens,
                 searchable = _resolved(searchable),
             )

@@ -402,3 +402,82 @@ def test_an_earlier_instruction_is_still_carried_beside_the_record():
 
     assert checkpoint._OPEN in prompts[-1][0]["content"] and rule in prompts[-1][0]["content"]
     assert "Harbour fee: 412" in shown(record, prompts[-1])[0]
+
+
+def test_dropping_a_recalled_passage_does_not_move_the_record_past_a_newer_read():
+    """A recalled pair is added after the newest read, so where it was says nothing about the turn."""
+    first, second, third = call(1, body = "one"), call(2, body = "two"), call(3, body = "three")
+    recalled = call(9, name = "search_conversation", body = "an earlier passage")
+    recalled[0]["tool_calls"][0]["id"] = recalled[1]["tool_call_id"] = "conv_recall_1"
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    messages = [question, *first, *second, *third, *recalled]
+    kept = [question, *second, *third]
+    record = TurnRecord(lambda: [question, *first, *second, *third])
+
+    fitted, _ = record.open(messages, None).attach(
+        kept, kept, count(kept), room = 400, count_tokens = count, searchable = False
+    )
+
+    order = [m["tool_call_id"] for m in fitted if m["role"] == "tool"]
+    assert order == ["call_1", "call_2", "call_3"] and record.owns(fitted[2])
+
+
+def _code_session(size, note = ""):
+    """A long coding request: reads and test runs, the first test naming what broke."""
+    out = []
+    for index in range(size):
+        body = f"def part_{index}():\n" + f"    return step(value_{index}, {index})\n" * 60
+        out.append(
+            call(index, name = "terminal", body = body, command = f"cat src/part_{index}.py", note = note)
+        )
+    return out
+
+
+def test_a_large_window_lists_far_more_calls_than_a_small_one():
+    listed = {}
+    for window, size in ((8192, 60), (65_536, 260)):
+        record, prompts, resets = loop(
+            "Fix the parser.", _code_session(size), context_length = window
+        )
+        assert resets >= 1
+        listed[window] = shown(record, prompts[-1])[0].count("cat src/part_")
+        budget = turn_record.token_budget(checkpoint.prompt_budget(window, None))
+        assert len(shown(record, prompts[-1])[0]) // 4 <= max(budget, turn_record._FREE_TOKENS)
+    assert listed[8192] <= 25 and listed[65_536] >= 80
+
+
+def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
+    """The reserve is what the record needs, not the whole share."""
+    record, prompts, _ = loop(
+        "Fix the parser.",
+        [call(i, name = "terminal", body = FILLER * 1200, command = f"make {i}") for i in range(14)],
+        context_length = 262_144,
+    )
+    draft = record.open(prompts[-1], None)
+    target = checkpoint.prompt_budget(262_144, None)
+
+    assert turn_record.token_budget(target) == 8192
+    assert 0 < draft.reserve(prompts[-1][:2], target) < 1500
+
+
+def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
+    """The near miss shares every word of the item, so covering words alone never came back for it."""
+    regions = ("Northern", "Southern", "Eastern", "Western")
+    rows = [
+        f'## {r} Best {g} Album\nWinner: "{r} {g} Star"' for g in ("Rock", "Rap") for r in regions
+    ]
+    rows += ['## Southern Best Latin Album\nWinner: "Juniper Delta"']
+    rows += ['## Best Latin Album\nWinner: "Tundra Krill"']
+    text = "\n\n".join(f"{row}\n\n{FILLER * 6}" for row in rows)
+    exchanges = [
+        page(i, at, text[at : at + 2400]) for i, at in enumerate(range(0, len(text), 2400))
+    ]
+    exchanges += [page(90 + i, 60_000 + i, FILLER * 30) for i in range(4)]
+
+    record, prompts, _ = loop(
+        "Who won Southern Best Rock Album, Eastern Best Rap Album and Best Latin Album?", exchanges
+    )
+
+    [quoted] = shown(record, prompts[-1])
+    for winner in ("Southern Rock Star", "Eastern Rap Star", "Tundra Krill"):
+        assert winner in quoted

@@ -4006,8 +4006,11 @@ def _recalling_loop(
     monkeypatch,
     streams,
     *,
-    result_chars = 5000,
+    result = "R" * 5000,
     context_policy = "checkpoint",
+    earlier = True,
+    max_tool_iterations = 12,
+    respawn_context = None,
 ):
     """A saved chat whose resets each recall one numbered passage."""
     from core.rag import conversation_archive
@@ -4022,13 +4025,27 @@ def _recalling_loop(
             20 + len(str(message.get("content") or "")) // 4 for message in candidate
         ),
     )
-    _record_tool_calls(monkeypatch, "R" * result_chars)
+    _record_tool_calls(monkeypatch, result)
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
     monkeypatch.setattr(conversation_archive, "can_archive", lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(conversation_archive, "archive_turns", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(conversation_archive, "note_branch", lambda *_args, **_kwargs: None)
+    archived: list[dict] = []
+
+    def fake_archive(
+        _thread_id,
+        evicted,
+        live = None,
+        branch = None,
+        cancel_check = None,
+    ):
+        archived.extend([*evicted, *(live or ()), *(branch or ())])
+        return 1
+
+    monkeypatch.setattr(conversation_archive, "archive_turns", fake_archive)
+    monkeypatch.setattr(
+        conversation_archive, "note_branch", lambda _thread, before, *_args: archived.extend(before)
+    )
     recalls: list[str] = []
 
     def fake_recall(_thread_id, query, **_kwargs):
@@ -4036,29 +4053,47 @@ def _recalling_loop(
         return f"PASSAGE-{len(recalls)}", [{"text": "p"}]
 
     monkeypatch.setattr(conversation_archive, "recall", fake_recall)
+
+    def fake_respawn():
+        backend._effective_context_length = respawn_context
+        return respawn_context is not None
+
+    monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
+    before = [
+        {"role": "user", "content": "always answer in French"},
+        {"role": "assistant", "content": "D'accord."},
+    ]
     events = _run_tool_loop(
         backend,
         [
-            {"role": "user", "content": "always answer in French"},
-            {"role": "assistant", "content": "D'accord."},
-            {"role": "user", "content": "read every page and report"},
+            *(before if earlier else ()),
+            {"role": "user", "content": "read every page and report the harbour fee"},
         ],
         [_web_search_tool(), {"type": "function", "function": {"name": "search_conversation"}}],
-        max_tool_iterations = 12,
+        max_tool_iterations = max_tool_iterations,
         max_tokens = 400,
         context_overflow = "truncate_oldest",
         context_policy = context_policy,
         thread_id = "recall-epochs",
     )
-    shown = [
-        [
-            message["content"]
-            for message in payload["messages"]
-            if str(message.get("tool_call_id") or "").startswith("conv_recall_")
-        ]
-        for payload in payloads
+    return events, payloads, recalls, archived
+
+
+def _recalled_in(payload):
+    return [
+        message["content"]
+        for message in payload["messages"]
+        if str(message.get("tool_call_id") or "").startswith("conv_recall_")
     ]
-    return events, shown, recalls
+
+
+def _records_in(messages):
+    return [
+        message["content"]
+        for message in messages
+        if message.get("role") == "tool"
+        and str(message.get("content")).startswith("[Compacted to save room:")
+    ]
 
 
 def _page_reads(rounds):
@@ -4076,21 +4111,94 @@ def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(monkey
     """Only the first reset recalled, and its passages stayed in every later prompt."""
     streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
-    events, shown, recalls = _recalling_loop(monkeypatch, streams)
+    events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams)
 
     resets = [e for e in events if e.get("type") == "context_truncated" and e["checkpoint_started"]]
     assert len(resets) >= 3 and len(recalls) == len(resets)
-    assert max(map(len, shown)) == 1
-    assert shown[-1] == [f"PASSAGE-{len(resets)}"]
+    assert max(len(_recalled_in(payload)) for payload in payloads) == 1
+    assert _recalled_in(payloads[-1]) == [f"PASSAGE-{len(resets)}"]
 
 
 def test_a_rolling_request_still_recalls_once(monkeypatch):
     streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
-    events, shown, recalls = _recalling_loop(monkeypatch, streams, context_policy = "rolling")
+    events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams, context_policy = "rolling")
 
     assert sum(event.get("type") == "context_truncated" for event in events) >= 2
-    assert len(recalls) == 1 and shown[-1] == ["PASSAGE-1"]
+    assert len(recalls) == 1 and _recalled_in(payloads[-1]) == ["PASSAGE-1"]
+    assert not any(_records_in(payload["messages"]) for payload in payloads)
+
+
+def _fee_first():
+    """The first page read states the fee; every later one is filler."""
+    pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
+    return lambda _name: next(pages, "R" * 5000)
+
+
+def test_a_long_request_keeps_what_its_first_result_said(monkeypatch):
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, payloads, recalls, archived = _recalling_loop(
+        monkeypatch, streams, result = _fee_first(), earlier = False
+    )
+
+    assert sum(bool(event.get("checkpoint_started")) for event in events) >= 3
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record
+    # The record covers this turn, and there is no earlier one to search.
+    assert recalls == []
+    # The originals are what gets stored and searched, never the record.
+    assert archived and not _records_in(archived)
+
+
+def test_the_record_stays_ahead_of_every_result_still_shown(monkeypatch):
+    """A recalled passage is added after the newest read, so dropping it says nothing about where the
+    turn's own dropped results were."""
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    _, payloads, recalls, _ = _recalling_loop(monkeypatch, streams, result = "R" * 3000)
+
+    assert len(recalls) >= 2 and _records_in(payloads[-1]["messages"])
+    for payload in payloads:
+        own = [
+            int(message["tool_call_id"].removeprefix("call_"))
+            for message in payload["messages"]
+            if message.get("role") == "tool" and message["tool_call_id"].startswith("call_")
+        ]
+        assert own == sorted(own)
+
+
+def test_the_final_answer_pass_keeps_the_record(monkeypatch):
+    """The loop stops at its tool limit; the closing pass fits and answers on its own."""
+    streams = [*_page_reads(8), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    _, payloads, _, archived = _recalling_loop(
+        monkeypatch, streams, result = _fee_first(), earlier = False, max_tool_iterations = 8
+    )
+
+    assert len(payloads) == 9
+    [record] = _records_in(payloads[-1]["messages"])
+    assert "Harbour fee: 412 euros" in record and not _records_in(archived)
+
+
+@pytest.mark.parametrize("at", [3, 6])
+def test_a_respawn_into_a_smaller_window_rebuilds_the_record(monkeypatch, at):
+    reads = _page_reads(8)
+    streams = [
+        *reads[:at],
+        httpx.ConnectError("server is down"),
+        *reads[at:],
+        [_sse({"content": "answer"}), _finish("stop"), _done()],
+    ]
+
+    _, payloads, _, archived = _recalling_loop(
+        monkeypatch, streams, result = _fee_first(), earlier = False, respawn_context = 3000
+    )
+
+    for payload in payloads[at + 1 :]:
+        [record] = _records_in(payload["messages"])
+        assert "Harbour fee: 412 euros" in record
+    assert not _records_in(archived)
 
 
 def test_a_respawn_refit_that_misses_its_target_still_archives_and_reports(monkeypatch):
