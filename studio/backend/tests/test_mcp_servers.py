@@ -1582,6 +1582,14 @@ def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, k
     assert str(error) == f"Invalid API key: ... ({others})"
 
 
+def test_an_error_that_quotes_a_command_argument_encoded_hides_it():
+    from core.inference import mcp_client
+
+    error = RuntimeError("Redirect to /s/AbC%2FSECRET1%3D/mcp/")
+    mcp_client._hide_address(error, "npx some-server --api-key AbC/SECRET1=")
+    assert str(error) == "Redirect to /s/.../mcp/"
+
+
 @pytest.mark.parametrize(
     "address",
     [
@@ -1632,6 +1640,26 @@ def test_what_a_server_sends_for_the_log_hides_the_key(tmp_path, monkeypatch, ca
 
     asyncio.run(call())
     assert "rejected ... at /mcp/..." in caplog.text and "SECRET1" not in caplog.text
+
+
+def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, capsys):
+    from core.inference import mcp_client
+    from routes import mcp_servers as routes
+    from structlog.testing import capture_logs
+    import asyncio
+    import sys
+
+    script = tmp_path / "server.py"
+    script.write_text(
+        "import sys\nsys.exit('error: unrecognized arguments: ' + ' '.join(sys.argv[1:]))\n"
+    )
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    command = mcp_client.join_stdio_command([sys.executable, str(script), "--api-key", "SECRET1"])
+    with capture_logs() as logs:
+        result = asyncio.run(routes._test_server(command, None, False, {}))
+    shown = "unrecognized arguments: --api-key ..."
+    for text in (result.error, repr(logs), capsys.readouterr().err):
+        assert shown in text and "SECRET1" not in text
 
 
 def test_a_needed_sign_in_still_logs_no_sdk_traceback(caplog):

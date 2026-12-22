@@ -29,7 +29,7 @@ import uuid
 from contextlib import aclosing, contextmanager
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from loggers import get_logger
@@ -570,7 +570,7 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
 _NOT_A_KEY = re.compile(r"--.*|[/\\~.@].*|[a-z._:/-]+(@.*)?")
 
 
-def _hide_address(error: BaseException, url: str) -> None:
+def _address_hider(url: str):
     """Hides what could be a key: each key-like piece of the app's address wherever it appears, and all but the
     host of a URL with a login or a query. Other URLs stay: a docs link, or the address a redirect says to use."""
     exe, urls, words, values = "", [url], [], []
@@ -588,10 +588,11 @@ def _hide_address(error: BaseException, url: str) -> None:
             values += [p.partition("=")[2] or p for p in parts.query.split("&")]
             values += userinfo.split(":")
     except ValueError:
-        return
+        return lambda text: text
     values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
-    # A server quotes a key decoded.
-    private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
+    # A server can quote a key decoded, or encoded from a command's.
+    forms = [form for v in values for form in {v, unquote(v), quote(v, safe = "")}]
+    private = [form for form in forms if len(form) >= 6]
 
     def rewrite(text):
         if exe:
@@ -603,15 +604,17 @@ def _hide_address(error: BaseException, url: str) -> None:
             lambda url: _host_only(url) if re.search("[?@]", url[0]) else url[0], text
         )
 
-    _rewrite_error(error, rewrite)
+    return rewrite
+
+
+def _hide_address(error: BaseException, url: str) -> None:
+    _rewrite_error(error, _address_hider(url))
 
 
 async def _log_from_server(url: str, message) -> None:
     from fastmcp.client.logging import default_log_handler
-
-    text = RuntimeError(str(message.data))
-    _hide_address(text, url)
-    await default_log_handler(message.model_copy(update = {"data": str(text)}))
+    text = _address_hider(url)(str(message.data))
+    await default_log_handler(message.model_copy(update = {"data": text}))
 
 
 class _HideAddresses(logging.Filter):
@@ -724,7 +727,7 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         text = ""
         try:
             sink.seek(0)
-            text = sink.read().decode("utf-8", "replace")
+            text = _address_hider(url)(sink.read().decode("utf-8", "replace"))
             sink.close()
             if text and sys.stderr is not None:
                 sys.stderr.write(text)
