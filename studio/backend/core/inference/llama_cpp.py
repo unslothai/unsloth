@@ -14794,9 +14794,11 @@ _KV_LEND_CELLS = 20480
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
 # 16 GB class (RX 9060 XT, RTX 5060 Ti)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
-# unslothai/llama.cpp#796 from 3652123d9842 lends qwen4exp's indexer cache and names it in this refusal text; older
-# builds read LLAMA_KV_LEND but refuse llama_memory_hybrid_idx, so lending would be a no-op.
-_KV_LEND_HYBRID_IDX_MARKER = b"_iswa / _idx only"
+# 24 GB class (RTX 4090 at 24100 MiB free)
+_KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+# The build of unslothai/llama.cpp#796 whose KV growth holds on a full card and with an MTP draft; earlier ones can
+# fail every later request or abort there, so every lending row asks for this log text.
+_KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 # unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
@@ -14820,6 +14822,12 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if raw is None:
         raw = env.get("LLAMA_ARG_CTX_SIZE")
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
+
+
+def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A KV lend launch of the one quant measured (a smaller one caches most experts without lending)."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
+    return "ud-q4_k_xl" in os.path.basename(model).lower() and _kv_lend_launch(cmd, env)
 
 
 def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -14985,45 +14993,61 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
-    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only.
+    # KV starts small, the unreached tail goes to the MoE cache and grows back in place. The first time a chat passes 20480
+    # tokens it pays once: the growth, then the experts it uploads again into the empty cache. A plan lends if that costs at
+    # most 0.3 s, or if the decode gain past the growth earns it back within 10 replies of 300 tokens. Off: Qwen4 on CUDA
+    # (+2.1 s on a 64K prompt at 24 GB, +1.2 s on 32K at 16 GB, no gain past it), Gemma 4 on ROCm (+3.2 s, 23 replies).
+    # Off until measured on the build with the growth fix: Inkling 2.
     # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
     # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
-        _GEMMA4_ARCHS | _INKLING2_ARCHS,
+        _GEMMA4_ARCHS,
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # 16 GB class on CUDA and ROCm, measured on Studio Auto plans (numbers in #24802)
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
         _GEMMA4_ARCHS,
-        backends = frozenset({"cuda", "rocm"}),
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        backends = frozenset({"cuda", "rocm"}),
-        when = _kv_lend_launch,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_q4_k_xl_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
-        markers = (_KV_LEND_HYBRID_IDX_MARKER,),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
     _PinOptIn(
