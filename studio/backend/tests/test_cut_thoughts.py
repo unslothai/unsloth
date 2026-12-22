@@ -12,8 +12,8 @@ import pytest
 from core.inference import llama_cpp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cut_calls import _ANSWER, _count, _reply, _run
-from test_length_truncated_reasoning_continuation import _done, _finish, _sse, _usage
+from test_cut_calls import _ANSWER, _QUESTION, _count, _reply, _run
+from test_length_truncated_reasoning_continuation import _done, _finish, _make_backend, _sse, _usage
 
 
 def _thought(name, steps):
@@ -154,3 +154,85 @@ def test_a_final_thought_without_end_is_closed_once_for_the_answer(monkeypatch, 
     payloads, _ = _final_pass(monkeypatch, tmp_path, [_cut(f"p{n}", 220, 3500) for n in range(40)])
     budgets = [payload.get("thinking_budget_tokens") for payload in payloads]
     assert len(budgets) > 5 and budgets[-1] and not any(budgets[:-1])
+
+
+def _plain(
+    monkeypatch,
+    streams,
+    *,
+    window = 4096,
+    **kwargs,
+):
+    """A chat without tools."""
+    payloads = []
+    backend = _make_backend(monkeypatch, streams, payloads)
+    backend._effective_context_length = window
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    kwargs.setdefault("messages", [dict(_QUESTION)])
+    out = list(backend.generate_chat_completion(context_overflow = "truncate_oldest", **kwargs))
+    texts = [part for part in out if isinstance(part, str)]
+    return payloads, texts, [part for part in out if isinstance(part, dict)][-1]
+
+
+def test_without_tools_the_reader_sees_one_thought(monkeypatch):
+    answer = [_sse({"content": "Fin"}), _sse({"content": "ished."}), _finish("stop"), _usage(5)]
+    streams = [*(_cut(f"p{n}", 220, 2500) for n in range(6)), [*answer, _done()]]
+    payloads, texts, meta = _plain(monkeypatch, streams)
+    assert len(payloads) == 7
+    whole = "".join(_thought(f"p{n}", 220) for n in range(6))
+    assert texts[-1] == f"<think>{whole}</think>Finished."
+    # Each step only adds to the one before it, which is how a caller finds what is new.
+    assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
+    for n, payload in enumerate(payloads[1:]):
+        assert _open_thought(payload).endswith(_thought(f"p{n}", 220).strip()[-4000:])
+        assert payload["messages"][:-1] == payloads[0]["messages"]
+        assert "thinking_budget_tokens" not in payload
+    assert meta["finish_reason"] == "stop" and "reasoning_checkpoint" not in meta
+    assert meta["usage"]["completion_tokens"] == 6 * 2500 + 5
+
+
+def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch):
+    payloads, texts, meta = _plain(monkeypatch, [_cut(f"p{n}", 220, 3500) for n in range(40)])
+    budgets = [payload.get("thinking_budget_tokens") for payload in payloads]
+    assert budgets[-1] and not any(budgets[:-1])
+    assert meta["finish_reason"] == "length"
+    assert meta["usage"]["completion_tokens"] == 3500 * len(payloads)
+
+
+def test_without_tools_an_uncut_reply_is_passed_on_as_it_came(monkeypatch):
+    lines = [
+        *(_sse({"reasoning_content": f"step {n} "}) for n in range(3)),
+        *(_sse({"content": f"word {n} "}) for n in range(3)),
+        _finish("length"),
+        _usage(9),
+        _done(),
+    ]
+    whole = "".join(lines)
+    from core.inference.cut_thought import read_on
+
+    def reopen(*_):
+        raise AssertionError("an answer is not a thought")
+
+    for size in (1, 7, 200, len(whole)):
+        pieces = [whole[at : at + size] for at in range(0, len(whole), size)]
+        assert "".join(read_on(pieces, reopen)) == whole
+
+
+@pytest.mark.parametrize("cap, requests", [(2500, 1), (4000, 2)])
+def test_without_tools_the_callers_output_limit_still_ends_it(monkeypatch, cap, requests):
+    streams = [_cut("one", 220, 2500), _cut("two", 220, 1500), _ANSWER]
+    payloads, _, meta = _plain(monkeypatch, streams, max_tokens = cap)
+    assert len(payloads) == requests
+    assert meta["usage"]["completion_tokens"] <= cap
+    assert [payload["max_tokens"] for payload in payloads] == [cap, cap - 2500][:requests]
+
+
+def test_the_thought_the_user_continues_is_taken_up_with_it(monkeypatch):
+    begun = _thought("begun", 60)
+    messages = [dict(_QUESTION), {"role": "assistant", "content": "", "reasoning_content": begun}]
+    payloads, texts, _ = _plain(
+        monkeypatch, [_cut("one"), _ANSWER], messages = messages, continue_final_message = True
+    )
+    assert [message["role"] for message in payloads[1]["messages"]] == ["user", "assistant"]
+    assert (begun + _thought("one", 220)).strip().endswith(_open_thought(payloads[1]))
+    assert texts[-1] == f"<think>{_thought('one', 220)}</think>Finished."

@@ -62123,21 +62123,30 @@ class LlamaCppBackend:
                     yield {"type": "context_truncated", **truncation}
             except Exception as exc:
                 logger.warning("Could not preflight the rolling context window: %s", exc)
-        _budget = self._window_thinking_budget(
-            openai_messages,
-            None,
-            max_tokens,
-            thinking_budget_tokens,
-            enable_thinking,
-            _reasoning_kw,
-            bool(payload.get("continue_final_message")),
-            cancel_event,
-            recoverable = (
-                record_cut_thought
-                and _request_uses_checkpoint(context_policy)
-                and (_can_reset if retry_preflight_context_length is not None else _retry_can_reset)
-            ),
-        )
+
+        def _closing_budget(sent):
+            return self._window_thinking_budget(
+                sent["messages"],
+                None,
+                max_tokens,
+                thinking_budget_tokens,
+                enable_thinking,
+                _reasoning_kw,
+                bool(sent.get("continue_final_message")),
+                cancel_event,
+                recoverable = (
+                    record_cut_thought
+                    and _request_uses_checkpoint(context_policy)
+                    and (
+                        _can_reset
+                        if retry_preflight_context_length is not None
+                        else _retry_can_reset
+                    )
+                ),
+            )
+
+        _reopens_thoughts = self._reopens_thoughts(context_overflow)
+        _budget = thinking_budget_tokens if _reopens_thoughts else _closing_budget(payload)
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
         answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
@@ -62230,6 +62239,15 @@ class LlamaCppBackend:
                     cancel_event,
                     first_token_deadline = first_token_deadline,
                 )
+                if _reopens_thoughts:
+                    from core.inference.cut_thought import read_on
+                    chunks = read_on(
+                        chunks,
+                        self._thought_reader(
+                            url, payload, cancel_event, resumed_reasoning, _closing_budget
+                        ),
+                        resumed_reasoning,
+                    )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
                         chunks, expect_answer_boundary = expect_marco_answer_boundary
@@ -62468,6 +62486,74 @@ class LlamaCppBackend:
         # llama-server reports no reasoning count; if /tokenize fails, estimate ~4 chars/token.
         count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
         return min(count, int(completion_tokens))
+
+    def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
+        """Whether a thought the window cuts goes on in a new request, so that none has to be closed."""
+        return bool(
+            self._supports_reasoning
+            and getattr(self, "_resumes_thoughts", False)
+            and context_overflow == "truncate_oldest"
+            and self._effective_context_length
+            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
+        )
+
+    def _thought_reader(self, url, payload, cancel_event, thought, closing_budget):
+        """``reopen`` for `cut_thought.read_on`: the request that goes on with a cut thought."""
+        from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+        from core.inference.cut_calls import open_thought
+
+        window = self._effective_context_length
+        base = payload["messages"][: -1 if thought else None]
+        cuts = [0, 0]
+
+        def _read(sent):
+            with self._open_stream(url, sent, cancel_event) as (response, deadline):
+                yield from self._iter_text_cancellable(
+                    response, cancel_event, first_token_deadline = deadline
+                )
+
+        def reopen(whole, written, usage):
+            spent, prompt = usage["completion_tokens"], usage.get("prompt_tokens") or 0
+            cap = payload.get("max_tokens")
+            left = cap - cuts[1] - spent if cap and cap < window else None
+            over = cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS
+            if (
+                over
+                or (left is not None and left <= 0)
+                or (cancel_event is not None and cancel_event.is_set())
+                or is_repetition_dominated(written)
+            ):
+                return None
+            kept = open_thought(
+                whole, written = len(written), spent = spent, prompt_tokens = prompt, window = window
+            )
+            if len(kept) * spent / len(written) < _reply_floor(window) // 2:
+                return None
+            cuts[0], cuts[1] = cuts[0] + 1, cuts[1] + spent
+            last = {"role": "assistant", "content": "", "reasoning_content": kept}
+            sent = {
+                **payload,
+                "messages": [
+                    *base,
+                    *neutralize_control_markup_in_messages([last], None, self.markup_profile),
+                ],
+                "continue_final_message": True,
+                "add_generation_prompt": False,
+            }
+            if left is not None:
+                sent["max_tokens"] = left
+            if cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS:
+                budget = closing_budget(sent)
+                if budget is not None:
+                    sent["thinking_budget_tokens"] = budget
+            logger.info(
+                "Thought cut off after %d tokens; going on from its last %d characters",
+                spent,
+                len(kept),
+            )
+            return _read(sent)
+
+        return reopen
 
     def _window_thinking_budget(
         self,
@@ -63358,13 +63444,7 @@ class LlamaCppBackend:
                 return None
             return max(0, max_tokens - _accumulated_completion_tokens - spent_this_attempt)
 
-        _reopens_thoughts = bool(
-            self._supports_reasoning
-            and getattr(self, "_resumes_thoughts", False)
-            and context_overflow == "truncate_oldest"
-            and self._effective_context_length
-            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
-        )
+        _reopens_thoughts = self._reopens_thoughts(context_overflow)
 
         def _cut_replies_go_on():
             return (

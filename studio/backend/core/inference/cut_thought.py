@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
+import re
 import sys
 import threading
 import time
@@ -202,6 +204,83 @@ def window_budget(
         return requested
     budget = room - max(room // 4, min(room // 2, 1024))
     return budget if requested is None or requested < 0 else min(budget, requested)
+
+
+_ENDS = re.compile(r'"finish_reason"\s*:\s*"')
+_ANSWERS = re.compile(r'"content"\s*:\s*"[^"]|"tool_calls"\s*:\s*\[\s*\{')
+
+
+def _events(lines):
+    for line in lines:
+        if line.startswith("data: {"):
+            try:
+                yield json.loads(line[6:])
+            except ValueError:
+                continue
+
+
+def _with_earlier(line: str, tokens: int, timings: dict) -> str:
+    """The closing line of the last request, counting what the ones before it wrote."""
+    for event in _events([line]):
+        usage, own = event.get("usage"), event.get("timings")
+        if usage:
+            for key in {"completion_tokens", "total_tokens"} & set(usage):
+                usage[key] = (usage[key] or 0) + tokens
+        if own:
+            own.update({key: (own.get(key) or 0) + value for key, value in timings.items()})
+        if usage or own:
+            return f"data: {json.dumps(event, ensure_ascii = False)}"
+    return line
+
+
+def read_on(
+    chunks,
+    reopen: Callable,
+    thought: str = "",
+):
+    """The stream of one reply in which a thought the window cuts goes on: ``reopen(thought,
+    written, usage)`` gives the stream of the request that takes it up, or None. The caller reads
+    one thought; the lines that end a cut stream are held back, and the last ones count all of it."""
+    tokens, timings = 0, {}
+    while True:
+        lines, ending, buffer, answered = [], [], "", False
+        chunks = iter(chunks)
+        for chunk in chunks:
+            *complete, buffer = (buffer + chunk).split("\n")
+            for line in complete:
+                answered = answered or bool(_ANSWERS.search(line))
+                if ending or _ENDS.search(line):
+                    ending.append(line)
+                    continue
+                if not answered:
+                    lines.append(line)
+                yield f"{line}\n"
+            if answered and not tokens:
+                # Nothing left to go on with, and nothing to add to the counts.
+                yield "".join(f"{line}\n" for line in ending) + buffer
+                yield from chunks
+                return
+        if buffer:
+            ending.append(buffer)
+        written, finish, usage, own = "", None, {}, {}
+        for event in _events([] if answered else lines + ending):
+            usage, own = event.get("usage") or usage, event.get("timings") or own
+            for choice in event.get("choices") or []:
+                written += (choice.get("delta") or {}).get("reasoning_content") or ""
+                finish = choice.get("finish_reason") or finish
+        spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
+        thought += written
+        more = None
+        if finish == "length" and written.strip() and spent:
+            more = reopen(thought, written, {**usage, "completion_tokens": spent})
+        if more is None:
+            for line in ending:
+                yield f"{_with_earlier(line, tokens, timings) if tokens else line}\n"
+            return
+        chunks = more
+        tokens += spent
+        for key in ("predicted_n", "predicted_ms"):
+            timings[key] = timings.get(key, 0) + (own.get(key) or 0)
 
 
 def _persisted(thread_id: str) -> bool:
