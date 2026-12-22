@@ -238,6 +238,50 @@ def test_stopped_edit_ends_before_the_next_part(monkeypatch, tiny, where, enable
             handle.remove()
 
 
+def test_stop_of_another_user_in_the_batch_leaves_the_render_running(tiny):
+    import threading
+
+    from utils.account_context import AccountContext, bind_account, reset_account
+
+    name, pipe = tiny
+    backend = _backend(name, pipe)
+    rider, stops = threading.Event(), []
+
+    def edit():
+        return backend.generate(
+            prompt = "make it blue",
+            width = 256,
+            height = 256,
+            steps = STEPS,
+            guidance = 1.0,
+            seeds = [71],
+            workflow = "reference" if name == "flux.2-klein" else "edit",
+            init_image = _png("yellow"),
+        )["images"][0]
+
+    expected = edit().tobytes()
+    token = bind_account(AccountContext("b" * 32, "bob"))
+    try:
+        riding = backend.generation_rider(rider)
+        riding.__enter__()
+    finally:
+        reset_account(token)
+
+    def stop(_module, _args):
+        stops.append(backend.cancel_generate(expected_account = "b" * 32))
+
+    handles = [
+        module.register_forward_pre_hook(stop) for module in (pipe.transformer, pipe.vae.decoder)
+    ]
+    try:
+        assert edit().tobytes() == expected
+    finally:
+        riding.__exit__(None, None, None)
+        for handle in handles:
+            handle.remove()
+    assert stops and all(stops) and rider.is_set()
+
+
 def test_scope_frees_offloaded_components_and_restores_the_pipeline():
     import threading
 

@@ -60,6 +60,7 @@ def stop_before_calls(
         if not callable(register):
             continue
         try:
+            # first, so a stopped call has not onloaded its weights yet
             handles.append(register(before_call, prepend = True))
         except Exception:  # noqa: BLE001
             pass
