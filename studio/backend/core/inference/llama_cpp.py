@@ -14931,12 +14931,12 @@ _PIN_OPT_INS = (
         when = _extra_args_requests_dflash,
     ),
     # In-graph MoE cache lookup for mmap-loaded (CPU_Mapped) experts. Measured archs only: Gemma 4 never engages
-    # (per-expert scales keep the lookup on the host), other MoE families unmeasured.
+    # (per-expert scales keep the lookup on the host), Qwen4 runs out of VRAM on 12 GB and is no faster overall.
     _PinOptIn(
         "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
         "UNSLOTH_MOE_CACHE_INGRAPH_MAPPED",
         _LLAMA_LIB_GLOBS,
-        frozenset({"nemochonk", "qwen4exp"}),
+        _NEMOCHONK_ARCHS,
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
