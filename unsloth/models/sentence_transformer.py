@@ -2416,7 +2416,10 @@ class FastSentenceTransformer(FastModel):
                 pass
             else:
                 raise OSError(f"{module_path} is in the repo but was not downloaded")
-        return module_class()
+        module = module_class()
+        if module.state_dict():
+            raise OSError(f"the weights of {module_path} were not found")
+        return module
 
     @staticmethod
     def _load_modules(
@@ -2500,7 +2503,7 @@ class FastSentenceTransformer(FastModel):
                             load_path, load_error = None, e
 
                     # A module saved without files (Normalize before sentence-transformers 6) has no folder to load.
-                    # Below 6.1 load_dir_path returns the missing path of a Hub repo, which load() handles.
+                    # Older load_dir_path returns the missing path of a Hub repo, which load() handles.
                     if load_path is None or (
                         os.path.isdir(model_name) and not os.path.isdir(load_path)
                     ):

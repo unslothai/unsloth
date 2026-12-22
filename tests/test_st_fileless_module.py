@@ -201,5 +201,32 @@ def test_a_missing_folder_of_a_module_without_defaults_is_reported(tmp_path, mon
     fast = _fast(REPO_ID, folder)
 
     assert _module_names(fast) == ["Transformer", "Normalize"]
-    # "Could not download module 1_Pooling", or "Failed to load module 1" below 6.1.
+    # "Could not download module 1_Pooling", or "Failed to load module 1" on older versions.
     assert "module 1" in capsys.readouterr().out
+
+
+def test_a_missing_folder_of_a_module_with_weights_is_not_replaced_by_random_ones(
+    tmp_path, monkeypatch, capsys
+):
+    from sentence_transformers.models import Pooling
+
+    class Head(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(16, 16)
+
+        @classmethod
+        def load(cls, path, **kwargs):
+            raise FileNotFoundError(path)
+
+    folder = _saved_model(tmp_path)
+    shutil.rmtree(folder / "2_Normalize", ignore_errors = True)
+    _serve_as_hub_repo(monkeypatch, folder)
+    monkeypatch.setattr(
+        FastSentenceTransformer,
+        "_resolve_module_class",
+        staticmethod(lambda ref, *args, **kwargs: Pooling if ref.endswith("Pooling") else Head),
+    )
+
+    assert _module_names(_fast(REPO_ID, folder)) == ["Transformer", "Pooling"]
+    assert "module 2" in capsys.readouterr().out
