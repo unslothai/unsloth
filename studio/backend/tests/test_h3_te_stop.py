@@ -256,6 +256,7 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         ).hidden_states[4]
         expected_txt = install_ref(input_ids = ids, output_hidden_states = True).hidden_states[4]
 
+    # Negative control; the late leaf is specific to this toy encoder, the real one only keeps parts on the GPU.
     te_unsettled = copy.deepcopy(ref)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     bad_handle = te_unsettled.model.visual.blocks[1].register_forward_pre_hook(

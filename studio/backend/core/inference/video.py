@@ -1977,7 +1977,7 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
 
 @contextlib.contextmanager
 def _h3_encode_stop(pipe: Any, check_cancel: Any):
-    """Stop before each VAE encoder call. Call n waits on call n-1's device marker, so at most one earlier encode is pending."""
+    """Stop before each VAE encoder call. Call n waits for call n-2 to finish, so at most one earlier encode is pending."""
     handles: list = []
     previous: list = []
 

@@ -2057,7 +2057,8 @@ def install_h3_te_read_capture(
 
 
 def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
-    """Reset a leaf-streamed conditioner after a Stop: drop the layer order a partial first forward recorded."""
+    """After a Stop, return encoder parts left on the GPU to host memory and restart the recorded layer order.
+    Later encodes are correct without this; it only frees that memory."""
     from .diffusion_memory import _offload_groups
 
     target = getattr(text_encoder, "model", None)
