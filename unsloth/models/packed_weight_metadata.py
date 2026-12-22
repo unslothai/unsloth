@@ -29,7 +29,8 @@ def weight_metadata(
     dtype,
     device = None,
 ):
-    """Zero-stride stand-in for PEFT metadata reads, else None; sharded weights too (PEFT needs their DTensor type)."""
+    """One-element stand-in (values are not real) while PEFT only reads metadata, else None: a real read decodes the
+    matrix. `device`: layer's card when blocks sit in host RAM. Sharded weights decode: PEFT needs their DTensor type."""
     if not getattr(_READING, "depth", 0) or hasattr(packed, "device_mesh"):
         return None
     return torch.zeros((), dtype = dtype, device = device or packed.device).expand(tuple(shape))
@@ -52,7 +53,7 @@ def _metadata_only(original):
 
 
 def patch_peft_weight_metadata_reads():
-    """Wrap only value-free readers; DoRA and base-weight-factoring inits need the real weight."""
+    """Only readers that never use a value: DoRA and the inits that factor the base weight run outside them."""
     try:
         from peft.tuners.lora import layer, model
         from peft.tuners.tuners_utils import BaseTunerLayer
