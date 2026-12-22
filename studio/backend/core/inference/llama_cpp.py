@@ -15079,6 +15079,17 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
+    # Strix Halo: 3 to 4% faster 8K and 16K prompts, same text and decode speed. Only measured on Qwen4 on this chip.
+    _PinOptIn(
+        "GGML_CUDA_MOE_REDUCE_COL_GRID",
+        "UNSLOTH_MOE_REDUCE_COL_GRID",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
         "LLAMA_MOE_CACHE_EARLY_RESIDENT",

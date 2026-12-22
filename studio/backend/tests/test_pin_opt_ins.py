@@ -43,6 +43,7 @@ ALL = (
     "LLAMA_HIP_PROMPT_DOWN_DMA",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
+    "GGML_CUDA_MOE_REDUCE_COL_GRID",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -872,6 +873,36 @@ def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):
         raise AssertionError("a build without the switch must not pay the arch probe")
 
     assert _run(binary, MTP, arch = "qwen4exp", backend = "rocm", hip_arch = _arch) == ([], {})
+
+
+COL_GRID = "GGML_CUDA_MOE_REDUCE_COL_GRID"
+
+
+def test_moe_reduce_col_grid_qwen4_on_strix_halo_rocm_only(tmp_path, monkeypatch):
+    binary = _build(tmp_path, {"libggml-hip.so": (COL_GRID,)})
+    q4 = {"arch": "qwen4exp", "hip_arch": "gfx1151"}
+    on = ([COL_GRID], {COL_GRID: "1"})
+    for backend in ("rocm", "unified"):
+        for args in ([], MTP):  # a prompt gain: no drafter needed
+            assert _run(binary, args, backend = backend, **q4) == on
+        for gfx in ("gfx1201", "gfx1200", "gfx1100", "", None):
+            got = _run(binary, [], arch = "qwen4exp", backend = backend, hip_arch = gfx)
+            assert got == ([], {})
+    for backend in ("cuda", "vulkan", "cpu", "unknown"):
+        assert _run(binary, [], backend = backend, **q4) == ([], {})
+    for arch in ("gemma4", "inkling2", "nemochonk"):
+        assert _run(binary, [], arch = arch, backend = "unified", hip_arch = "gfx1151") == ([], {})
+    assert _run(binary, ["-ngl", "0"], backend = "unified", **q4) == ([], {})
+    assert _run(binary, [], backend = "unified", n_gpus = 2, **q4) == ([], {})
+    for value in ("0", "1"):  # a value the user set stays
+        got = _run(binary, [], env = {COL_GRID: value}, backend = "unified", **q4)
+        assert got == ([], {COL_GRID: value})
+    # The CUDA library reads the same name: it does not open the ROCm rule.
+    (tmp_path / "cuda").mkdir()
+    cuda = _build(tmp_path / "cuda", {"libggml-cuda.so": (COL_GRID,)})
+    assert _run(cuda, [], backend = "unified", **q4) == ([], {})
+    monkeypatch.setenv("UNSLOTH_MOE_REDUCE_COL_GRID", "off")
+    assert _run(binary, [], backend = "unified", **q4) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
