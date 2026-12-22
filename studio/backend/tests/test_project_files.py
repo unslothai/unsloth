@@ -472,6 +472,22 @@ def test_a_diff_never_leaves_the_folder(tmp_path):
     _refused(project_files.git_file_diff, str(secret), "edit.py")
 
 
+@needs_git
+def test_a_diff_is_of_one_file_never_a_folder(tmp_path):
+    _init_repo(tmp_path)
+    for folder in ("here", "gone"):
+        (tmp_path / folder / ".ssh").mkdir(parents = True)
+        (tmp_path / folder / ".ssh" / "config").write_text("old\n")
+    _git(tmp_path, "add", "-f", ".")
+    _git(tmp_path, "commit", "-qm", "more")
+    (tmp_path / "here" / ".ssh" / "config").write_text("secret\n")
+    shutil.rmtree(tmp_path / "gone")
+    (tmp_path / "drop.py").unlink()
+    for path in ("here", "gone", "here/.ssh/config"):
+        _refused(project_files.git_file_diff, str(tmp_path), path)
+    assert "-drop.py" in project_files.git_file_diff(str(tmp_path), "drop.py")["diff"]
+
+
 def test_git_can_find_the_users_config_on_windows(monkeypatch):
     monkeypatch.setenv("USERPROFILE", "C:\\Users\\lab")
     assert project_files._git_env("/repo")["USERPROFILE"] == "C:\\Users\\lab"

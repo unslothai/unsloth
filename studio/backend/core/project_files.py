@@ -560,6 +560,16 @@ def git_file_diff(
     here = [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
     filters = _disabled_filters(git, root, deadline)
     try:
+        names = _run_git(
+            git,
+            root,
+            [*here, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--", rel],
+            filters,
+            deadline,
+        )
+        # A folder matches every file below it, ones the listing hides included.
+        if any(name != rel.encode() for name in names.split(b"\0") if name):
+            raise ProjectPathError(path)
         out = _run_git(
             git,
             root,
