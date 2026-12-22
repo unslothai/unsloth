@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend as B  # noqa: E402
 
 IGPU, CARD = 0, 1
@@ -28,6 +29,7 @@ def host(monkeypatch):
         rocm_apus = (1,),
     ):
         rows = [dict(index = i, is_igpu = igpu, type_known = known, name = "") for i, igpu in types]
+        monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
         monkeypatch.setattr(B, "_is_vulkan_backend", staticmethod(lambda binary = None: vulkan))
         monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: rows))
         monkeypatch.setattr(B, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(rocm_apus)))
