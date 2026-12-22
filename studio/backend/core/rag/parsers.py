@@ -72,7 +72,11 @@ _HTML_BLOCK_TAGS = frozenset(
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 # atomic inline boxes separate neighbouring text without breaking the line
 _HTML_BOX_TAGS = frozenset(("button", "img", "select"))
-_HTML_TEXT_INPUT_TYPES = frozenset(("text", "search", "tel", "url", "email"))
+# a browser shows any type not listed here, even an unknown one, as a text field
+_HTML_OTHER_INPUT_TYPES = frozenset(
+    "button checkbox color date datetime-local file hidden image month number password radio"
+    " range reset submit time week".split()
+)
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -466,7 +470,7 @@ class _Stripper(HTMLParser):
             input_type = (input_attrs.get("type") or "text").lower()
             if input_type in ("checkbox", "radio"):
                 self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
-            elif input_type in _HTML_TEXT_INPUT_TYPES and (value := input_attrs.get("value")):
+            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
                 value = value.replace("\r", "").replace("\n", "")
                 self.handle_data(f" {value} ")
             elif not self._pre:

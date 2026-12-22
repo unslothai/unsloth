@@ -1320,6 +1320,16 @@ def test_html_text_inputs_keep_visible_values(tmp_path):
     )
 
 
+def test_html_inputs_with_unknown_type_are_text_fields(tmp_path):
+    text = _parse_html(
+        tmp_path,
+        '<p>Phone:<input type="phone" value="555 0100"></p>'
+        '<p>Sent:<input type="datetime" value="Friday"></p>'
+        '<p>Go:<input type="submit" value="Send"><input type="range" value="50"></p>',
+    )
+    assert text == "Phone: 555 0100\nSent: Friday\nGo:"
+
+
 def test_html_list_numbers_stay_in_their_cell(tmp_path):
     text = _parse_html(tmp_path, '<table><tr><td><ol><li><img src="x"></td><td>B</td></tr></table>')
     assert text == "1. | B"
