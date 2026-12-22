@@ -1195,9 +1195,11 @@ def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
     """The one canvas the run trains on, from the first clip's DISPLAYED aspect ratio."""
     import av
 
+    from core.inference.video_frames import pixel_aspect
+
     with av.open(str(clip_path)) as container:
         stream = container.streams.video[0]
-        source_w = int(stream.codec_context.width)
+        source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
         # A rotated clip's coded size differs from its displayed size; the matrix travels per frame.
         theta = 0

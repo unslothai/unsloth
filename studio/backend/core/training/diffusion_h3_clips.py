@@ -211,6 +211,7 @@ def decode_clip(
     from PIL import Image
 
     from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
 
     target_samples = h3_audio_sample_count(num_frames)
     with av.open(str(path)) as container:
@@ -241,6 +242,7 @@ def decode_clip(
             if int(next_target * source_fps / H3_FPS) > source_index:
                 continue
             image = frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB")
+            image = square_pixels(image, stream)
             # Before the crop: the canvas is in display orientation.
             image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             image = _cover_resize(image, width, height, Image)

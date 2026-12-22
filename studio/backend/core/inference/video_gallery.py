@@ -19,6 +19,7 @@ from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
 from core.inference.video_color import copy_color_tags, tagged_rgb_kwargs
+from core.inference.video_frames import square_pixels
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
@@ -252,7 +253,7 @@ def first_frame_webp(
             frame = next(src.decode(stream), None)
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
-            image = frame.to_image(**tagged_rgb_kwargs(frame))
+            image = square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream)
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(
