@@ -636,6 +636,9 @@ def _hdr_key(path) -> tuple[str, ...]:
 
     try:
         with av.open(str(path)) as container:
+            next(
+                container.decode(video = 0), None
+            )  # some HEVC clips carry the HLG tag only in the frame data
             transfer = hdr_transfer(container.streams.video[0])
     except Exception:  # noqa: BLE001 -- decode_clip raises the real error
         return ()

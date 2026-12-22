@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def _clip(
             plane[i * band : (i + 1) * band] = round(value)
     options = {"crf": "4"}
     if codec == "libx265":
-        options["x265-params"] = "log-level=error"
+        options["x265-params"] = "log-level=error" + (":atc-sei=18" if transfer == 14 else "")
     with av.open(str(path), "w", format = "mp4") as out:
         stream = out.add_stream(codec, rate = 24, options = options)
         stream.width, stream.height, stream.pix_fmt = _WIDTH, _HEIGHT, "yuv420p10le"
@@ -171,6 +172,15 @@ def test_cached_training_latents_follow_the_conversion(tmp_path, monkeypatch):
     assert now and now == flat
 
 
+def test_an_hlg_tag_in_the_frame_data_alone_is_converted_and_keyed(tmp_path):
+    from core.training.diffusion_h3_trainer import _hdr_key
+
+    path = _clip(tmp_path / "c.mp4", 14, codec = "libx265")
+    expected = np.array([row[1] for row in _CHART])
+    assert np.abs(_bands(_READERS["restyle"](path)) - expected).max() <= 6
+    assert _hdr_key(path) == (f"sdr{HLG}",)
+
+
 def _stream(transfer):
     return SimpleNamespace(codec_context = SimpleNamespace(color_trc = transfer, color_primaries = 9))
 
@@ -203,3 +213,31 @@ def test_mixed_clips_and_threads_get_the_same_pixels_as_one_frame_alone():
 def test_a_stream_without_tags_is_left_alone():
     image = Image.new("RGB", (8, 8))
     assert sdr_image(image, SimpleNamespace()) is image
+
+
+@pytest.mark.parametrize("reader", _READERS)
+def test_an_ffmpeg_without_the_filter_reads_the_coded_values(tmp_path, monkeypatch, reader):
+    from core.training.diffusion_h3_trainer import _hdr_key
+
+    path = _clip(tmp_path / "c.mp4", HLG, audio = reader == "h3_training")
+    monkeypatch.setenv(HDR_TO_SDR_ENV, "0")
+    coded = _pixels(_READERS[reader](path))
+    monkeypatch.delenv(HDR_TO_SDR_ENV)
+    assert _hdr_key(path)
+
+    def missing(*_args):
+        raise ValueError("no filter 'haldclut'")
+
+    probe = functools.lru_cache(video_color._can_convert.__wrapped__)
+    monkeypatch.setattr(video_color, "_can_convert", probe)
+    monkeypatch.setattr(video_color, "_hdr_graph", missing)
+    video_color._idle_graph.clear()
+    np.testing.assert_array_equal(_pixels(_READERS[reader](path)), coded)
+    assert _hdr_key(path) == ()
+
+
+def test_a_large_frame_is_not_kept_alive():
+    sdr_image(Image.new("RGB", (64, 64)), _stream(HLG))
+    assert len(video_color._idle_graph) == 1
+    sdr_image(Image.new("RGB", (3840, 2160)), _stream(HLG))
+    assert not video_color._idle_graph

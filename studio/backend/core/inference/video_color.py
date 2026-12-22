@@ -81,7 +81,7 @@ def hdr_transfer(stream: Any) -> int:
     except (AttributeError, TypeError, ValueError):
         return 0
     # BT.2020 or untagged primaries
-    return transfer if transfer in (_PQ, _HLG) and primaries in (2, 9) else 0
+    return transfer if transfer in (_PQ, _HLG) and primaries in (2, 9) and _can_convert() else 0
 
 
 def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
@@ -107,7 +107,18 @@ def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
     return graph, sources[0], sink
 
 
+@functools.lru_cache(maxsize = 1)
+def _can_convert() -> bool:
+    """False on an FFmpeg build without a usable haldclut: HDR clips then keep their coded values."""
+    try:
+        _hdr_graph(_HLG, 16, 16)
+    except Exception:  # noqa: BLE001 -- PyAV's error type for a missing filter or option varies
+        return False
+    return True
+
+
 _idle_graph: dict = {}  # the last graph used, for the next frame of the clip
+_IDLE_MAX_PIXELS = 1920 * 1088  # a graph holds on to its last frames
 
 
 def sdr_image(image: Any, stream: Any) -> Any:
@@ -127,7 +138,8 @@ def sdr_image(image: Any, stream: Any) -> Any:
     held[1].push(frame)
     converted = held[2].pull().to_image()
     _idle_graph.clear()
-    _idle_graph[key] = held, count + 1
+    if image.width * image.height <= _IDLE_MAX_PIXELS:
+        _idle_graph[key] = held, count + 1
     return converted
 
 
