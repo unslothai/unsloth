@@ -46012,7 +46012,7 @@ class LlamaCppBackend:
                                 _floor_fit = None
                                 for _s in _reasoning_floor_slot_steps(_slots_asked):
                                     n_parallel = _s  # allow-slot-clamp: a reasoning model's per-slot context floor
-                                    _effective_ubatch = _ubatch_for_slots(_s)
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     planned_kv_unified = _kv_unified_from_args(
                                         extra_args,
                                         default = _s > 1
