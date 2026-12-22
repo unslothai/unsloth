@@ -3483,6 +3483,10 @@ async def _tunnel_safe_json(coro, *, label: str):
                 yield _deferred_error_body(
                     exc.status_code, restore_inventory_handles(exc.detail), exc.headers
                 )
+            except account_access.GpuBusyForAnotherAccountError:
+                # The routes' gpu_busy_route wrapper answers this one, but only before the reply started.
+                error = account_access.gpu_busy_error()
+                yield _deferred_error_body(error.status_code, error.detail, error.headers)
             except Exception as exc:
                 logger.exception(f"{label} failed after the response was committed")
                 # Exception text may quote a host path; map it back to inventory handles.
@@ -3490,7 +3494,10 @@ async def _tunnel_safe_json(coro, *, label: str):
                     500, restore_inventory_handles(f"{type(exc).__name__}: {exc}")
                 )
             else:
-                yield json.dumps(jsonable_encoder(restore_inventory_handles(payload))).encode()
+                if isinstance(payload, JSONResponse):
+                    yield payload.body
+                else:
+                    yield json.dumps(jsonable_encoder(restore_inventory_handles(payload))).encode()
             return
 
     return _SameTaskStreamingResponse(
@@ -3498,6 +3505,18 @@ async def _tunnel_safe_json(coro, *, label: str):
         media_type = "application/json",
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _padded_for_page(request: Request, coro, *, label: str):
+    """``_tunnel_safe_json`` for Studio's pages, which ask for it by header; an API client keeps real status codes.
+
+    A media run can hold its reply for minutes. When that silent connection is reset, Chromium sends the POST again by
+    itself (its first TCP keep-alive probe goes out after 45 s) and each copy starts another run. It never does that
+    once a reply has started, and the padding keeps the connection from going silent."""
+    headers = getattr(request, "headers", None) or {}  # None when a route calls another in-process
+    if headers.get("x-unsloth-padded-reply") != "1":
+        return await coro
+    return await _tunnel_safe_json(coro, label = label)
 
 
 async def _aclose_stream_resources(
@@ -27827,6 +27846,12 @@ async def generate_audio(
 ):
     """Generate audio (TTS) from the latest user message, as base64 WAV.
     Works with both GGUF (llama-server) and Unsloth/transformers backends."""
+    return await _padded_for_page(
+        request, _generate_audio(payload, request, current_subject), label = "Audio generation"
+    )
+
+
+async def _generate_audio(payload: AudioGenerateRequest, request: Request, current_subject: str):
     import base64
 
     # Refuse unvoiceable parts as the completion does: _extract_content_parts keeps only text.
@@ -28684,7 +28709,9 @@ async def run_audio_workflow(
     Separate); clips go to history. Audio is named by id and resolved here in the caller's account;
     the worker gets a prepared copy's path, never bytes."""
     if not request.url.path.startswith("/v1/"):
-        return await _dispatch_audio_run(body, request, current_subject)
+        return await _padded_for_page(
+            request, _dispatch_audio_run(body, request, current_subject), label = "Audio run"
+        )
     # Only API runs are monitored, like /v1/audio/speech; the Audio page's are not.
     async with _monitored_media_request(
         request,
@@ -59480,6 +59507,12 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
+    return await _padded_for_page(
+        http_request, _generate_direct_image(request, http_request), label = "Image generation"
+    )
+
+
+async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
     # A run admitted mid-switch renders the old model with the new pick's settings, or is cancelled by the swap.
