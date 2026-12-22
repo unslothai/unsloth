@@ -617,8 +617,7 @@ def _format_dataset(
 
                     def _apply_auto_mapping(examples):
                         conversations = []
-                        # SFTTrainer reads these columns ahead of rendered text. Keep
-                        # both sides in chat format for completion-only masking.
+                        # SFTTrainer reads these columns first; keep both sides as chat messages.
                         pair = {}
                         if (
                             {"prompt", "completion"} <= message_columns
