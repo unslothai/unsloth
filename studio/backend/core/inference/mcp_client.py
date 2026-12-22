@@ -581,12 +581,13 @@ def _address_hider(url: str):
             userinfo = parts.netloc.rpartition("@")[0]
             words += parts.path.split("/")
             values += [p.partition("=")[2] or p for p in parts.query.split("&")]
-            values += userinfo.split(":")
+            values += userinfo.partition(":")[::2]
     except ValueError:
         return lambda text: text
     values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
     # A server can quote a key decoded, or encoded from a command's.
-    forms = [form for v in values for form in {v, unquote(v), quote(v, safe = "")}]
+    forms = {form for v in values for form in (v, unquote(v))}
+    forms |= {quote(form, safe = "") for form in forms}
     private = [form for form in forms if len(form) >= 6]
 
     def rewrite(text):
