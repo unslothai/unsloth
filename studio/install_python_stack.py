@@ -70,6 +70,7 @@ from backend.utils.wheel_utils import (
     int8_gemm_wheel_url,
     install_wheel,
     mslk_wheel_url,
+    package_installs_offline_env,
     probe_torch_wheel_env,
     url_exists,
     wheel_platform_tag,
@@ -7366,7 +7367,7 @@ def _ensure_xformers_mslk() -> None:
     }
     mslk_url = mslk_wheel_url(env)
     importlib.invalidate_caches()
-    if _mslk_matches(mslk_url) or _mslk_importable():
+    if _mslk_matches(mslk_url) or _mslk_importable() or package_installs_offline_env():
         return
 
     def _install(label: str, url: str, verify, reinstall: bool) -> str:
@@ -7384,7 +7385,8 @@ def _ensure_xformers_mslk() -> None:
                 reinstall = reinstall,
             )
 
-    if mslk_url and url_exists(mslk_url):
+    # Only a 404 proves nothing is published: a mirror may refuse the HEAD check yet serve the wheel.
+    if mslk_url and url_exists(mslk_url) is not False:
         outcome = _install(
             "mslk",
             mslk_url,
@@ -7398,7 +7400,7 @@ def _ensure_xformers_mslk() -> None:
             # torchao imports a resident mslk unguarded, so one that cannot load must not stay.
             _uninstall_distribution("mslk")
     xformers_url = xformers_wheel_url(env)
-    if xformers_url and url_exists(xformers_url):
+    if xformers_url and url_exists(xformers_url) is not False:
         if (
             _install("xFormers", xformers_url, lambda: not xformers_requires_mslk(), True)
             == "installed"

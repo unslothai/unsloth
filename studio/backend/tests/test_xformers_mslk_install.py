@@ -45,6 +45,8 @@ class _Venv:
         self.installed: list[tuple[str, bool]] = []
         self.uninstalled: list[str] = []
         self.imports = 0
+        for name in ("UV_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+            monkeypatch.delenv(name, raising = False)
         for name in ("NO_TORCH", "IS_MACOS", "IS_WINDOWS", "UV_NEEDS_SYSTEM"):
             monkeypatch.setattr(ips, name, False)
         monkeypatch.setattr(ips, "wheel_platform_tag", lambda: "linux_x86_64")
@@ -97,6 +99,23 @@ def test_installs_the_matching_mslk_once(ips, monkeypatch, mslk):
     ips._ensure_xformers_mslk()
     assert len(venv.installed) == 1
     assert venv.imports == 1
+
+
+@pytest.mark.parametrize(
+    "answer, installed", [(None, [(_MSLK, True)]), (False, [])], ids = ["unchecked", "404"]
+)
+def test_only_a_404_skips_the_wheel(ips, monkeypatch, answer, installed):
+    venv = _Venv(ips, monkeypatch)
+    monkeypatch.setattr(ips, "url_exists", lambda url: answer)
+    ips._ensure_xformers_mslk()
+    assert venv.installed == installed
+
+
+def test_an_offline_setup_downloads_nothing(ips, monkeypatch):
+    venv = _Venv(ips, monkeypatch)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    ips._ensure_xformers_mslk()
+    assert venv.installed == []
 
 
 def test_another_mslk_that_loads_is_kept(ips, monkeypatch):
