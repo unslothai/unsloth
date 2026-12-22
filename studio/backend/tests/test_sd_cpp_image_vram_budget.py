@@ -28,7 +28,15 @@ DEFAULT = vram_budget_settings.VRAM_FRACTION_DEFAULT
 _OPTIONS = frozenset({"--max-vram", "--stream-layers"})
 
 
-def _budget(flags = (), *, free = 20 * GiB, total = 24 * GiB, fraction = 0.80, options = _OPTIONS, env = None):
+def _budget(
+    flags = (),
+    *,
+    free = 20 * GiB,
+    total = 24 * GiB,
+    fraction = 0.80,
+    options = _OPTIONS,
+    env = None,
+):
     return args_mod.lowered_vram_budget_flags(
         flags,
         free_bytes = free,
