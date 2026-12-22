@@ -46,6 +46,7 @@ import {
 import { DROP_CUE_CLASS } from "@/features/chat/hooks/use-sidebar-drag";
 import {} from "@/features/chat/model-catalog";
 import { providerLogoPath } from "@/features/chat/provider-logo-path";
+import { ensureServedModelControls } from "@/features/chat/served-model-catalog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import {
@@ -1997,6 +1998,7 @@ export function ComposerModelPicker({
       setLocalOpen(next);
     }
   };
+  useEffect(() => ensureServedModelControls(checkpoint), [checkpoint, open]);
   const [configTarget, setConfigTarget] = useState<ModelPickTarget | null>(
     null,
   );

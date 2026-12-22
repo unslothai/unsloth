@@ -216,33 +216,48 @@ test("an unreachable llama.cpp server does not hold up the other connections", a
   }
 });
 
-test("picking a llama.cpp model whose server came up after Studio opened reads its thinking controls", async () => {
-  const { ensureServedWindow } = await vite.ssrLoadModule(
-    "/src/features/chat/served-window-refresh.ts",
+test("a llama.cpp model still loading when Studio opened gets its thinking controls when the picker opens", async () => {
+  const { ensureServedModelControls } = await vite.ssrLoadModule(
+    "/src/features/chat/served-model-catalog.ts",
   );
   const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
     "/src/features/chat/provider-capabilities.ts",
   );
   const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const { useExternalProvidersStore: store } = await vite.ssrLoadModule(
+    "/src/features/chat/stores/external-providers-store.ts",
+  );
   const connection = { id: "late", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8081/v1" };
   const model = "my-finetune";
   const caps = () =>
     getExternalReasoningCapabilities("llama_cpp", model, { baseUrl: connection.baseUrl });
+  const before = store.getState();
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) =>
-    Response.json([
-      String(input).includes("model-capabilities")
-        ? { id: model, reasoning: { supported_efforts: ["low", "high"] } }
-        : { id: model, context_length: 4096 },
-    ])) as typeof fetch;
+  let asked = 0;
+  let loading = true;
+  globalThis.fetch = (async () => {
+    asked += 1;
+    return loading
+      ? new Response("{}", { status: 502 })
+      : Response.json([{ id: model, reasoning: { supported_efforts: ["low", "high"] } }]);
+  }) as typeof fetch;
+  const open = async (now: number) => {
+    ensureServedModelControls(`external::late::${model}`, now);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  };
   try {
-    assert.equal(caps().supportsReasoning, false);
-    ensureServedWindow(connection);
-    for (let i = 0; i < 50 && !caps().supportsReasoning; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    store.setState({ providers: [connection], connectionsEnabled: true });
+    await open(0);
+    assert.deepEqual([asked, caps().supportsReasoning], [1, false]);
+    loading = false;
+    await open(1_000);
+    assert.equal(asked, 1, "a server that just failed is not asked again at once");
+    await open(6_000);
     assert.deepEqual([...caps().reasoningEffortLevels], ["none", "low", "high"]);
+    await open(60_000);
+    assert.equal(asked, 2, "an answered model is not asked about again");
   } finally {
+    store.setState(before, true);
     globalThis.fetch = realFetch;
     catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
   }
