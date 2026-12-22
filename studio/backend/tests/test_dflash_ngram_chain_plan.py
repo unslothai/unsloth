@@ -23,7 +23,7 @@ import _launch_plan_harness as H  # noqa: E402
 
 CHAIN = "ngram-mod,dflash:7+md"
 ALONE = "dflash:7+md"
-_TIGHT_CUT = 0.05  # below the 7.0% the chain costs on the cuda-linux 24 GB plan
+_TIGHT_CUT = 0.01  # below the 2.5% the chain costs on the cuda-linux 24 GB plan
 
 _WRAPPER = """
 import runpy, sys
@@ -71,7 +71,7 @@ def plans(tmp_path_factory):
         for group in ("cuda-linux", "cuda-win"):
             cdir = root / f"{arm}-{group}"
             cdir.mkdir()
-            cells = _cells(group, ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8"])
+            cells = _cells(group, ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user"])
             (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
             env = dict(os.environ)
             env.pop("UNSLOTH_DFLASH_NGRAM_CHAIN", None)
@@ -131,6 +131,23 @@ def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
     assert c_off * (1 - 0.08) <= c < c_off
 
 
+def _measured_cost_tokens(ctx):
+    """RTX 5090, native Windows: what the chain takes over DFlash2 alone, in context tokens."""
+    if 568_576 <= ctx <= 587_776:
+        return 0
+    return 5_632 if 200_192 <= ctx <= 232_192 else 21_400
+
+
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+@pytest.mark.parametrize("profile", ["auto", "mmfloor_user"])
+def test_chain_is_never_priced_below_its_measured_cost(plans, group, profile):
+    _argv, summ = _plan(plans, "default", group, profile)
+    _argv, off = _plan(plans, "off", group, profile)
+    assert summ["spec"] == CHAIN
+    c = int(summ["c"])
+    assert int(off["c"]) - c >= _measured_cost_tokens(c)
+
+
 @pytest.mark.parametrize("profile", ["auto", "mmfloor_q8"])
 def test_context_cut_past_the_limit_stands_the_chain_down(plans, profile):
     argv, summ = _plan(plans, "tight", "cuda-linux", profile)
@@ -144,7 +161,7 @@ import sys
 sys.path.insert(0, {tests!r})
 sys.path.insert(0, {backend!r})
 import _launch_plan_harness as H
-H.PROFILES["picked_dflash"] = {{"spec": "dflash"}}
+H.PROFILES["picked_dflash"] = {{"spec": "dflash", "vram_used_mib": 3000}}
 H.PROFILES["picked_dflash_2gpu"] = {{
     "spec": "dflash",
     "second_gpu": "NVIDIA GeForce RTX 5090|32607|31500",
@@ -164,7 +181,7 @@ def _picked_plans(tmp_path, profile):
         _PICKED_WRAPPER.format(tests = str(_TESTS_DIR), backend = str(_BACKEND_DIR), harness = harness),
         encoding = "utf-8",
     )
-    # 32 GB: on 24 GB a picked DFlash keeps the BF16 projector, which the chain's rows would move (stands down).
+    # 32 GB with 3000 MiB in use: the chain is free at the full 32 GB context, and on 24 GB a picked DFlash keeps the BF16 projector, which the chain's rows would move (stands down).
     cell = dict(
         id = f"cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|{profile}",
         group = "cuda-linux",

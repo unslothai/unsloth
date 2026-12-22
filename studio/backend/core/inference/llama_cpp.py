@@ -8853,6 +8853,22 @@ _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
 _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda"})
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
+# Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
+# 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
+_DFLASH_NGRAM_CHAIN_COST_ARCH = "muse-glimmer"
+_DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE = 1.36
+_DFLASH_NGRAM_CHAIN_MID_CTX = (200_192, 232_192)
+_DFLASH_NGRAM_CHAIN_MID_BYTES = 77 * 1024 * 1024
+_DFLASH_NGRAM_CHAIN_FREE_CTX = (568_576, 587_776)
+
+
+def _dflash_ngram_chain_rows_bytes(rows_bytes: int, ctx: int, *, measured: bool) -> int:
+    """Muse chain cost at ``ctx`` from its flat row price; only a ``measured`` launch shape may pay less."""
+    if ctx >= _DFLASH_NGRAM_CHAIN_FREE_CTX[0]:
+        return 0 if measured and ctx <= _DFLASH_NGRAM_CHAIN_FREE_CTX[1] else rows_bytes
+    if measured and _DFLASH_NGRAM_CHAIN_MID_CTX[0] <= ctx <= _DFLASH_NGRAM_CHAIN_MID_CTX[1]:
+        return _DFLASH_NGRAM_CHAIN_MID_BYTES
+    return math.ceil(rows_bytes * _DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE)
 
 
 def _dflash_ngram_chain_default(
@@ -31879,7 +31895,7 @@ class LlamaCppBackend:
         _inkling2_chunk_elems's rows, for one stream and one per slot (every slot count up to 16
         when unknown). A superset only costs probes; empty wherever the price is monotone."""
         if getattr(self, "_architecture", None) not in _INKLING2_ARCHS:
-            return ()
+            return getattr(self, "_dflash_ngram_chain_drops", ())
         if _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
             return ()
         if self._inkling2_banded().backend != "vulkan":
@@ -39013,6 +39029,7 @@ class LlamaCppBackend:
 
             # Set by the planner: whether ngram-mod may chain before DFlash2 on this plan (None: not planned).
             self._dflash_ngram_chain_plan = None
+            self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
             # #11308: DFlash2 + --split-mode tensor aborts at startup (ggml-org/llama.cpp#27819) and the
@@ -41463,7 +41480,15 @@ class LlamaCppBackend:
                     def _dflash_chain_wanted_here() -> bool:
                         if _chain_gate["wanted"] is None:
                             _chain_gate["wanted"] = _dflash_chain_wanted_uncached()
+                            if _chain_gate["wanted"] and _dflash_chain_cost_known():
+                                self._dflash_ngram_chain_drops = (
+                                    _DFLASH_NGRAM_CHAIN_MID_CTX[0],
+                                    _DFLASH_NGRAM_CHAIN_FREE_CTX[0],
+                                )
                         return _chain_gate["wanted"]
+
+                    def _dflash_chain_cost_known() -> bool:
+                        return getattr(self, "_architecture", None) == _DFLASH_NGRAM_CHAIN_COST_ARCH
 
                     def _dflash_chain_wanted_uncached() -> bool:
                         _caps = self.probe_server_capabilities(binary) or {}
@@ -41533,6 +41558,28 @@ class LlamaCppBackend:
                     ) -> int:
                         # Compute growth priced from the LIGHTER KV axis (the heavier scalar hides a paired quantized one); replicated per device; read at call time.
                         _ub = _ubatch_for_slots(slots) if slots else _effective_ubatch
+                        _rows_n_max = _spec_rows_n_max()
+                        # Drafterless spec verify rows: --fit off launches price nothing else for them.
+                        _rows_bytes = self._spec_verify_output_bytes(
+                            n_ubatch = _ub,
+                            n_parallel = slots or n_parallel,
+                            spec_draft_n_max = _rows_n_max,
+                        )
+                        if (
+                            _rows_bytes > 0
+                            and n_gpus <= 1
+                            and _dflash_chain_priced()
+                            and _dflash_chain_cost_known()
+                        ):
+                            _rows_bytes = _dflash_ngram_chain_rows_bytes(
+                                _rows_bytes,
+                                ctx,
+                                measured = (slots or n_parallel) == 4
+                                and int(_ub or self._DEFAULT_N_UBATCH) == 512
+                                and _rows_n_max == _NGRAM_MOD_DEFAULT_N_MAX
+                                and _kv_bytes_per_elem(cache_type or _scratch_cache_type_kv) == 2.0
+                                and self._dflash_draft_gpu_backend(binary) == "cuda",
+                            )
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
                             _ub,
@@ -41542,12 +41589,7 @@ class LlamaCppBackend:
                             n_parallel = slots or n_parallel,
                             swa_full = swa_full,
                             rows_gpu_ids = _planned_card_ids() if n_gpus <= 1 else None,
-                            # Drafterless spec verify rows: --fit off launches price nothing else for them.
-                            spec_rows_bytes = self._spec_verify_output_bytes(
-                                n_ubatch = _ub,
-                                n_parallel = slots or n_parallel,
-                                spec_draft_n_max = _spec_rows_n_max(),
-                            ),
+                            spec_rows_bytes = _rows_bytes,
                             kv_unified = planned_kv_unified,
                         )
 

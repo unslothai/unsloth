@@ -270,3 +270,33 @@ def test_a_launch_the_planner_cannot_check_keeps_dflash_alone(
     assert types == ["draft-dflash"]
     assert "--spec-ngram-mod-n-max" not in cmd
     assert max(priced or [0]) == 0
+
+
+_MIB = 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    "ctx, cost_mib",
+    [
+        (8_192, 271.57),
+        (180_224, 271.57),
+        (195_072, 271.57),
+        (199_936, 271.57),
+        (200_192, 71.17),
+        (232_192, 71.17),
+        (232_448, 271.57),
+        (568_320, 271.57),
+        (568_576, 0),
+        (587_776, 0),
+    ],
+)
+def test_muse_chain_cost_follows_the_measured_steps(ctx, cost_mib):
+    flat = 217 * _MIB
+    price = lc._dflash_ngram_chain_rows_bytes(flat, ctx, measured = True)
+    assert cost_mib * _MIB <= price <= cost_mib * 1.1 * _MIB
+    # Another slot count, micro-batch, KV type or backend never gets a discount.
+    assert lc._dflash_ngram_chain_rows_bytes(flat, ctx, measured = False) >= flat
+
+
+def test_muse_chain_cost_above_the_measured_range_is_unchanged():
+    assert lc._dflash_ngram_chain_rows_bytes(1000, 1_048_576, measured = True) == 1000
