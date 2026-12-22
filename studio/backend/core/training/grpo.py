@@ -166,8 +166,9 @@ _POWER_OF_TEN = _re.compile(
 )
 # What makes the power only part of a larger expression: 2 - 10^3, \sqrt{2} \times 10^3, \frac{1}{10^3}, 1{,}200.
 _INSIDE_EXPRESSION = _re.compile(
-    r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div|log|ln|lg)|[}^]\s*\{|\{,\})"
-    rf"{_TEX_SPACE}$"
+    r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div)|\}\s*\{|\{,\}"
+    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\}))?)"
+    rf"{_TEX_SPACE}(?:\\left)?[({{]?{_TEX_SPACE}$"
 )
 
 
@@ -189,8 +190,12 @@ def _power_of_ten_value(match) -> Optional[float]:
         return None
 
 
-def _trailing_power_of_ten(text: str, number_end: int):
+def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
+    text = text.replace("\N{MINUS SIGN}", "-")
+    number_end = None
+    for last in _NUMBER.finditer(text):
+        number_end = last.start() + len(last.group().rstrip(","))
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
             digits = match.start() + (match.group()[0] in "+-")
@@ -228,7 +233,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     start, number = last.start(), None
     if "^" in text:
-        power = _trailing_power_of_ten(text, start + len(last.group().rstrip(",")))
+        power = _trailing_power_of_ten(text)
         if power is not None:
             start, number = power.start(), _power_of_ten_value(power)
             if number is None:
@@ -305,7 +310,7 @@ def _numeric_match(spec: dict) -> Callable:
             limit = tolerance
             # An absolute tolerance above 1.6 \times 10^{-19} would accept 0 and any other tiny value.
             if 0 < abs(want) <= tolerance and (
-                _POWER_OF_TEN.search(reference) or _POWER_OF_TEN.search(text)
+                _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
             ):
                 limit = tolerance * min(1.0, abs(want))
             scores.append(1.0 if abs(got - want) <= limit else 0.0)

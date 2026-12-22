@@ -261,6 +261,11 @@ def test_numeric_match_scientific_notation_spellings_agree(notation):
         ("5 - 10^3", 3.0),
         (r"\frac{1}{10^{10}}", 10.0),
         ("2^{10^6}", 6.0),
+        (r"\log_{10}(10^3)", 3.0),
+        (r"\log_{10} 10^3", 3.0),
+        (r"\lg\left(10^3\right)", 3.0),
+        (r"\sqrt{10^6}", 6.0),
+        ("1/(10^3)", 3.0),
         ("110^2", 2.0),
         ("2^{10}", 10.0),
         (r"3 \times 10^{2.5}", 2.5),
@@ -279,7 +284,9 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     completions = [answer, "1.6e-19", r"9 \times 10^{-31}", "0"]
     assert _score(spec, completions, [answer] * 4) == [1, 1, 0, 0]
     assert _score(spec, [r"9 \times 10^{-31}"], ["1.6e-19"]) == [0]
-    # Any other answer keeps the absolute tolerance.
+    assert _score(spec, ["0", "1.6e-19"], ["1.6 × 10^{−19}"] * 2) == [0, 1]
+    # Any other answer keeps the absolute tolerance, whatever the working before it used.
+    assert _score(spec, ["We used 10^3. Final answer: 0.0000015"], ["0.000001"]) == [1]
     assert _score(spec, ["0.0010000005", r"1 \times 10^{-3}"], ["0.001", "0.001"]) == [1, 1]
     wide = {"type": "numeric_match", "tolerance": 5e6}
     assert _score(wide, ["7000000", "9000000"], [r"3 \times 10^{6}"] * 2) == [1, 0]
