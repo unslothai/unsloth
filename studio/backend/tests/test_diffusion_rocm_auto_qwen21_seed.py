@@ -207,8 +207,8 @@ def test_rocm_discrete_rdna_real_planner_seeds_16gb_plus_and_skips_8_to_12gb(
 def test_rocm_discrete_rdna_reader_builds_native_w8a8_convrot_linears_roundtrip(
     monkeypatch, tmp_path
 ):
-    import diffusers
     import json
+    import sys
     from safetensors.torch import save_file
     from core.inference import diffusion_convrot as convrot
     from core.inference import diffusion_denoiser_prequant as DP
@@ -282,7 +282,10 @@ def test_rocm_discrete_rdna_reader_builds_native_w8a8_convrot_linears_roundtrip(
         filename = ckpt.name,
     )
     monkeypatch.setattr(DP, "denoiser_prequant_source", lambda *a, **k: source)
-    monkeypatch.setattr(diffusers, fam.transformer_class, _TinyQwen21DiT, raising = False)
+    # Backend CI has no diffusers; the seed only looks the class up on it.
+    diffusers = types.ModuleType("diffusers")
+    setattr(diffusers, fam.transformer_class, _TinyQwen21DiT)
+    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     seeded = DP.denoiser_prequant_pipe_kwargs(
         fam,
         QWEN21_TURBO[0],
