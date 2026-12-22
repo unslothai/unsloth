@@ -1168,8 +1168,6 @@ export const fr = {
     },
     navigation: {
       newChat: "Nouvelle discussion",
-      returnToChat: "Retour à la discussion",
-      returnToChats: "Retour à {count} discussions",
       chatGenerating: "Génération en cours",
       chatAwaitingApproval: "En attente d’approbation",
       chatUnread: "Non lu",
@@ -1465,6 +1463,7 @@ export const fr = {
       custom: "Application personnalisée",
       add: "Ajouter",
       manageApps: "Gérer les applications connectées",
+      moreAppsOn: "Autres apps activées ({count})",
       connect: "Connecter",
       signIn: "Se connecter",
       signOut: "Se déconnecter",
@@ -4468,6 +4467,11 @@ export const fr = {
       requestUsage: {
         label: "Signaler l’utilisation des jetons",
         description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
+      },
+      remoteToolsOnly: {
+        label: "Ne jamais exécuter d’outils sur cet ordinateur",
+        description:
+          "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
       },
       firstTokenWait: {
         useSettings: "Limite des paramètres",

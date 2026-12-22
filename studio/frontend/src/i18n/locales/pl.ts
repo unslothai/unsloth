@@ -1271,8 +1271,6 @@ export const pl = {
     },
     navigation: {
       newChat: "Nowy czat",
-      returnToChat: "Wróć do czatu",
-      returnToChats: "Wróć do czatów ({count})",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",
       chatUnread: "Nieprzeczytane",
@@ -1572,6 +1570,7 @@ export const pl = {
       custom: "Własna aplikacja",
       add: "Dodaj",
       manageApps: "Zarządzaj połączonymi aplikacjami",
+      moreAppsOn: "Więcej włączonych aplikacji ({count})",
       connect: "Połącz",
       signIn: "Zaloguj się",
       signOut: "Wyloguj się",
@@ -4652,6 +4651,11 @@ export const pl = {
       requestUsage: {
         label: "Raportuj użycie tokenów",
         description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
+      },
+      remoteToolsOnly: {
+        label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
+        description:
+          "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
       },
       firstTokenWait: {
         useSettings: "Limit z ustawień",

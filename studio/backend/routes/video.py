@@ -20,6 +20,7 @@ import hashlib as _hashlib
 import inspect
 import itertools
 import json
+import os
 import hmac as _hmac
 import re as _re
 import secrets as _secrets
@@ -27,6 +28,7 @@ import threading
 import time as _time
 import uuid
 import weakref
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from dataclasses import field as _dc_field
 from datetime import datetime, timezone
@@ -1122,8 +1124,7 @@ async def _start_page_video(
         if account_access.managed_account():
             await asyncio.to_thread(account_access.require_media_generation_access, status, "video")
         try:
-            await asyncio.to_thread(
-                _begin_video_generate,
+            await _reserve_page_video(
                 backend,
                 queued_account,
                 {
@@ -2645,7 +2646,40 @@ class _QueuedAccountDisabled(Exception):
     pass
 
 
-def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwargs: dict):
+async def _reserve_page_video(backend, queued_account: Optional[AccountContext], kwargs: dict):
+    entry = None
+    if (
+        queued_account is not None
+        and kwargs.get("reference_videos")
+        and os.environ.get("UNSLOTH_H3_QUEUE_REF_STOP", "1") != "0"
+    ):
+        entry = _own_queued_video(kwargs["video_id"])
+    if entry is None:
+        return await asyncio.to_thread(_begin_video_generate, backend, queued_account, kwargs)
+
+    start = entry.reference_start = Future()
+    try:
+        return await asyncio.to_thread(
+            _begin_video_generate, backend, queued_account, kwargs, start
+        )
+    except Exception:
+        if start.cancelled():
+            raise _ReferenceStartCancelled() from None
+        raise
+    finally:
+        entry.reference_start = None
+
+
+class _ReferenceStartCancelled(Exception):
+    pass
+
+
+def _begin_video_generate(
+    backend,
+    queued_account: Optional[AccountContext],
+    kwargs: dict,
+    reference_start: Optional[Future] = None,
+):
     if queued_account is None:
         return backend.begin_generate(**kwargs)
 
@@ -2654,7 +2688,27 @@ def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwa
             raise _QueuedAccountDisabled()
 
     _still_active()
-    return backend.begin_generate(**kwargs, before_commit = _still_active)
+    if reference_start is None:
+        return backend.begin_generate(**kwargs, before_commit = _still_active)
+
+    from core.inference.video_minimax_h3 import reference_start_check
+
+    def check() -> None:
+        if reference_start.cancelled():
+            raise _ReferenceStartCancelled()
+
+    def commit() -> None:
+        _still_active()
+        # Under the backend lock, so Cancel either already won or waits for the reservation.
+        if not reference_start.set_running_or_notify_cancel():
+            raise _ReferenceStartCancelled()
+
+    token = reference_start_check.set(check)
+    try:
+        check()
+        return backend.begin_generate(**kwargs, before_commit = commit)
+    finally:
+        reference_start_check.reset(token)
 
 
 async def _start_openai_video(
@@ -2912,6 +2966,7 @@ class _QueuedVideo:
     batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
+    reference_start: Optional[Future] = _dc_field(default = None, compare = False, repr = False)
 
     @property
     def shown_prompt(self) -> Optional[str]:
@@ -3663,6 +3718,8 @@ async def _settle_failed_queued_video(entry: _QueuedVideo, exc: BaseException) -
 async def _await_queued_start(entry: _QueuedVideo) -> bool:
     deadline = _time.monotonic() + _DELETE_SETTLE_TIMEOUT_S
     while entry.starting and _time.monotonic() < deadline:
+        if entry.reference_start is not None and entry.reference_start.cancel():
+            return True
         await asyncio.sleep(0.05)
     return not entry.starting
 
@@ -3738,6 +3795,9 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                 )
             await arun_as(entry.account, start)
             started = True
+        except _ReferenceStartCancelled:
+            # Cancel / DELETE already dropped the entry and recorded its outcome.
+            return _QUEUE_MOVED
         except _QueuedAccountDisabled:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
             _drop_queued_video(entry)
