@@ -1039,7 +1039,6 @@ def _merge_lora(
         else:
             dtype = W.dtype
             if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
-                # On the adapter's GPU, or on the CPU when this layer does not fit there.
                 try:
                     return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
                 except torch.cuda.OutOfMemoryError:

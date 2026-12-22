@@ -2590,8 +2590,6 @@ def _int8_rollout_decode(bases) -> bool:
 
 
 def _free_training_only_gpu_memory():
-    """Give back what only training uses: the pool of the block CUDA graphs (1.44 GiB for Qwen3.5-2B on an 8 GB card)
-    and the cache of decoded 4-bit weights."""
     try:
         from ..kernels.dequant_cache import clear_dequant_cache
         clear_dequant_cache()
@@ -2607,9 +2605,7 @@ def _free_training_only_gpu_memory():
 
 
 def _masters_short_of_room(bases, drop_codes):
-    """Whether the base weights waiting in host RAM do not fit their GPU (a split model: each its own), layer by layer,
-    each one's int8 codes going as its weight arrives. False when it cannot be measured (the out-of-memory path then
-    decides)."""
+    """Whether host-RAM base weights are short of GPU room, layer by layer. False if unmeasurable: the OOM path decides."""
     try:
         need = {}
         for module in bases:
@@ -2629,9 +2625,7 @@ def _masters_short_of_room(bases, drop_codes):
 
 
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """Back from the int8 / fp8 base to its own weights. `keep_if_short` (for_inference, which also runs after the last
-    training step): running out of GPU memory does not raise; the layers that do not fit keep the int8 / fp8 base they
-    trained with, and a later call tries again. Undoing a conversion and merging need every layer, so they raise."""
+    """`keep_if_short` (not in a rollout): a layer that does not fit stays int8 / fp8 for a later call, instead of raising."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -2669,7 +2663,6 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         else:
             codes_to = "drop"
     how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
-    # A rollout (GRPO) needs every layer back and plans its own memory: it raises at once, as before.
     rollout = mode is not None or _in_rollout()
     freed = not rollout and _masters_short_of_room(bases, drop_codes = how["codes_to"] != "gpu")
     if freed:
@@ -2682,7 +2675,6 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
             left.pop(0)
             continue
         except torch.cuda.OutOfMemoryError:
-            # The layer is untouched: its weight is still in host RAM and its int8 / fp8 codes on the GPU.
             if rollout or (freed and not keep_if_short):
                 raise
         if freed:
@@ -2705,13 +2697,11 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
 
 
 _REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
-# Set while some layers are back in 16 bit and the rest, for lack of GPU memory, are not.
 _PARTLY_RESTORED = "_unsloth_fp8_lora_partly_restored"
 
 
 def fp8_lora_attached(model) -> bool:
-    """Whether the model is set up to train on its int8 / fp8 base. A partly restored one is not: train() must attach
-    the other layers again."""
+    """Whether it trains on its int8 / fp8 base. A partly restored one does not: train() must attach the rest again."""
     try:
         owner = _fp8_lora_owner(model).__dict__
         return bool(owner.get("_unsloth_fp8_lora_bases")) and not owner.get(_PARTLY_RESTORED)

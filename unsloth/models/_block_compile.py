@@ -1283,8 +1283,7 @@ def _release_graph_pool():
 
 
 def free_graph_pool(why):
-    """Between steps, when something else needs the memory now: turn the block CUDA graphs off and release their pool.
-    Later blocks run compiled without graphs. False when there is no pool or it cannot be released."""
+    """Turn the block CUDA graphs off and release their pool. False when there is no pool or it cannot be released."""
     state = _CUDAGRAPH_STATE
     if state["off"] is not None or not state["managers"]:
         return False
