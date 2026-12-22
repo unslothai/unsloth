@@ -981,6 +981,12 @@ function syncBackground(): void {
   }
 }
 
+/** The app keeps mute by tab id, which a reopened or restored tab does not have there yet. */
+async function muteFirst(tabId: string): Promise<void> {
+  if (!useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.muted) return;
+  await call("browser_view_mute", { tabId, muted: true }).catch(() => undefined);
+}
+
 async function openInBackground(tabId: string, url: string, key: number): Promise<void> {
   openingInBackground.add(tabId);
   const resumed = resume.get(tabId);
@@ -992,6 +998,7 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
       const bounds = viewBounds.get(tabId) ??
         shownBounds ?? { x: 0, y: 0, width: Math.round(window.innerWidth / 2), height: window.innerHeight, viewportWidth: window.innerWidth };
       openedTabs.add(tabId);
+      await muteFirst(tabId);
       await call("browser_view_open_background", { tabId, url: resumed?.entry === key ? resumed.url : url, bounds });
       viewBounds.set(tabId, bounds);
       recency = [...recency.filter((id) => id !== tabId), tabId];
@@ -1306,6 +1313,10 @@ async function applyView(desired: Desired): Promise<void> {
     if (rezoom && parkedView === tabId) {
       zooms.set(tabId, zoom);
       await call("browser_view_zoom", { tabId, zoom });
+      if (stale()) return;
+    }
+    if (!existed) {
+      await muteFirst(tabId);
       if (stale()) return;
     }
     await call("browser_view_show", { tabId, url: resumed?.entry === entry ? resumed.url : url, bounds });

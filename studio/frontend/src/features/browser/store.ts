@@ -818,7 +818,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }));
           set({ tabs });
           // Not releaseFiles: a later reopen's blob is stored but not referenced yet.
-          if (!tabs.some((other) => other.history.some((item) => item.kind === "file" && item.fileId === shown.fileId))) {
+          const kept = [...tabs, ...get().closed.map((item) => item.tab)];
+          if (!kept.some((other) => other.history.some((item) => item.kind === "file" && item.fileId === shown.fileId))) {
             files.delete(shown.fileId);
           }
         });
@@ -939,7 +940,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       set({ closed: closed.filter((item) => item !== last) });
       const { tab, at } = last;
       if (tab.openKey && focusExisting(tab.openKey)) return;
-      const copy = { ...copyTab(tab), openKey: tab.openKey };
+      const copy = { ...copyTab(tab), openKey: tab.openKey, muted: tab.muted };
       openTab(copy);
       get().moveTab(copy.id, at);
     },
