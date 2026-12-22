@@ -562,8 +562,10 @@ export function ChatSettingsPanel({
       );
       if (frame && frame !== next) {
         frame.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+        frame.removeAttribute("data-run-settings-docked");
       }
       frame = next;
+      frame?.setAttribute("data-run-settings-docked", "");
       // Unrounded: offsetWidth leaves a sub-pixel seam.
       frame?.style.setProperty(
         CHAT_SETTINGS_DOCKED_WIDTH_VAR,
@@ -581,6 +583,7 @@ export function ChatSettingsPanel({
       observer.disconnect();
       pinObserver.disconnect();
       frame?.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+      frame?.removeAttribute("data-run-settings-docked");
     };
   }, [open, isCompact]);
   const currentCheckpoint = params.checkpoint;

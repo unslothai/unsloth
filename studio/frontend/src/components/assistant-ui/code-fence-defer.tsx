@@ -51,6 +51,7 @@ import {
   needsHighlightBatches,
   retainHighlightProgress,
 } from "./fence-highlight-progress";
+import { parkOffscreenScroller, useOffscreenCodeScroller } from "./offscreen-code-scroller";
 import { unslothDarkTheme, unslothLightTheme } from "./code-themes";
 import { installTokenClasses, tokenClassesFor } from "./fence-token-classes";
 import {
@@ -213,6 +214,7 @@ function FenceShell({
         className="overflow-x-auto rounded-md border border-border bg-background p-4 text-sm"
         data-language={language ?? undefined}
         data-streamdown="code-block-body"
+        ref={parkOffscreenScroller}
       >
         <pre>
           <code>{plain ? <PlainFenceText source={source} /> : shellBody(source)}</code>
@@ -1901,6 +1903,7 @@ export const FenceBody = memo(function FenceBody({
     tokens, isIncomplete, windowing, language, source, code, frame, surface, offscreenPlain,
   );
   usePinnedWhileStreaming(surface, isIncomplete, tokens, language, source);
+  useOffscreenCodeScroller(surface, !!tokens?.length);
   const languageClass = language === null ? null : `language-${language}`;
 
   const rootStyle = useMemo(() => {
