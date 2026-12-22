@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A call that fills most of the window still shows the model what it returned."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from core.inference import tools as tools_module
+
+from .test_no_progress_tool_results import _WEB_SEARCH_TOOL, _done, _make_backend, _sse
+
+_CTX = 4096
+_ERROR = (
+    "Error: edit 1's 'old_string' was found 3 times in game.html. Add the lines around it, "
+    "or set replace_all. The matches are at lines 12, 48 and 90."
+)
+_LINE = "x = compute_step(12345)\n"
+
+
+def _count(messages, *_args, **_kwargs):
+    return sum(
+        20
+        + (
+            len(str(message.get("content") or ""))
+            + len(json.dumps(message.get("tool_calls") or ""))
+        )
+        // 4
+        for message in messages
+    )
+
+
+def _call(name, arguments):
+    function = {"name": name, "arguments": json.dumps(arguments)}
+    return [_sse({"tool_calls": [{"index": 0, "id": "c1", "function": function}]}), _done()]
+
+
+def _run(
+    monkeypatch,
+    lines,
+    result,
+    *,
+    tool = "terminal",
+    overflow = "truncate_oldest",
+):
+    rooms, payloads = [], []
+
+    def execute(_name, _arguments, **kwargs):
+        rooms.append(kwargs.get("result_budget_tokens"))
+        token = tools_module._REQUEST_RESULT_BUDGET.set(rooms[-1])
+        try:
+            return tools_module._fit_result_to_room(result, tool)
+        finally:
+            tools_module._REQUEST_RESULT_BUDGET.reset(token)
+
+    key = "command" if tool == "terminal" else "code"
+    backend = _make_backend(
+        monkeypatch,
+        [_call(tool, {key: _LINE * lines}), [_sse({"content": "Done."}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = _CTX
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    offered = {**_WEB_SEARCH_TOOL, "function": {**_WEB_SEARCH_TOOL["function"], "name": tool}}
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Fix the game."}],
+            tools = [offered],
+            max_tool_iterations = 4,
+            context_overflow = overflow,
+        )
+    )
+    shown = next(event["result"] for event in events if event.get("type") == "tool_end")
+    sent = payloads[-1]["messages"]
+    call = next(message for message in sent if message.get("tool_calls"))["tool_calls"][0]
+    return rooms[0], shown, call["function"]["arguments"], sent
+
+
+@pytest.mark.parametrize("lines", [440, 480, 520])
+@pytest.mark.parametrize("tool", ["terminal", "python"])
+def test_a_short_error_reaches_the_model_after_a_large_call(monkeypatch, lines, tool):
+    room, shown, _, sent = _run(monkeypatch, lines, _ERROR, tool = tool)
+
+    assert room > 256
+    assert _ERROR in shown and "no context room left" not in shown
+    assert any(_ERROR in str(message.get("content")) for message in sent)
+
+
+def test_a_call_whose_result_fits_beside_it_keeps_its_text(monkeypatch):
+    _, shown, arguments, _ = _run(monkeypatch, 440, _ERROR)
+
+    assert _ERROR in shown
+    assert _LINE * 3 in json.loads(str(arguments))["command"]
+
+
+def test_a_call_gives_up_its_text_for_a_result_that_does_not_fit_beside_it(monkeypatch):
+    _, shown, arguments, sent = _run(monkeypatch, 480, _ERROR)
+
+    assert _ERROR in shown
+    assert "the call already ran" in str(arguments) and _LINE * 3 not in str(arguments)
+    assert _count(sent) < _CTX - _CTX // 4
+
+
+def test_a_call_with_room_for_a_short_result_is_priced_as_before(monkeypatch):
+    room, shown, arguments, _ = _run(monkeypatch, 380, "line of output\n" * 400)
+
+    assert 256 <= room < 600
+    assert len(shown) < 4 * room
+    assert _LINE * 3 in json.loads(str(arguments))["command"]
+
+
+def test_a_small_call_in_a_full_window_has_nothing_to_give_up(monkeypatch):
+    room, _, arguments, _ = _run(monkeypatch, 1, _ERROR)
+
+    assert room > 2000
+    assert json.loads(str(arguments))["command"] == _LINE
