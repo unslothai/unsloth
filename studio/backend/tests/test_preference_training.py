@@ -261,6 +261,52 @@ def test_explicit_prompt_keeps_multi_turn_completions():
     assert [m["content"] for m in krow["completion"]] == ["4", "double it", "8"]
 
 
+_SYSTEM = {"role": "system", "content": "Be brief."}
+_QUESTION = {"role": "user", "content": "2+2?"}
+
+
+@pytest.mark.parametrize(
+    "prompt, opening",
+    [
+        ("2+2?", [_SYSTEM, _QUESTION]),
+        ([_SYSTEM, _QUESTION], [_QUESTION]),
+        ([_SYSTEM, _QUESTION], [dict(_SYSTEM, content = "Explain."), _QUESTION]),
+        ("2+2?", [dict(_QUESTION, content = "2+2?\n")]),
+        ([dict(_QUESTION, content = "2+2? ")], [_QUESTION]),
+        ("2+2?", [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ([_SYSTEM, _QUESTION], [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ("2+2?", [_SYSTEM]),
+    ],
+)
+def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening):
+    build = _pref().build_preference_dataset
+    more = [{"role": "assistant", "content": "4"}, {"role": "user", "content": " double it\n"}]
+    good = more + [{"role": "assistant", "content": "8"}]
+    bad = more + [{"role": "assistant", "content": "10"}]
+    pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
+    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    for method in ("dpo", "orpo"):
+        assert build(pair, method)[0][0] == {
+            "prompt": prompt_turns,
+            "chosen": good,
+            "rejected": bad,
+        }
+    assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
+    labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
+    assert build(labelled, "kto")[0][0]["completion"] == good
+
+
+def test_unrelated_conversation_with_a_system_turn_keeps_its_last_reply():
+    turns = [_SYSTEM, _QUESTION, {"role": "assistant", "content": "4"}, _QUESTION]
+    reply = {"role": "assistant", "content": "8"}
+    row = {"prompt": "Other", "chosen": turns + [reply], "rejected": "5"}
+    build = _pref().build_preference_dataset
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == [reply]
+    # An equal system turn is a shared opening, so everything after it stays.
+    row["prompt"] = [_SYSTEM, {"role": "user", "content": "Other"}]
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == turns[1:] + [reply]
+
+
 def test_preference_retains_assistant_reasoning():
     build = _pref().build_preference_dataset
     user = {"role": "user", "content": "2+2?"}

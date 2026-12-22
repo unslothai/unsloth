@@ -182,6 +182,14 @@ def _shared_prefix_row(
     }
 
 
+def _trimmed(turn: dict) -> dict:
+    return {**turn, "content": turn["content"].strip()}
+
+
+def _after_system(turns: list[dict]) -> list[dict]:
+    return turns[1:] if turns[0]["role"] == "system" else turns
+
+
 def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]:
     """A response next to an explicit prompt column. A conversation that repeats the prompt keeps every
     turn after it, so multi-turn completions are not cut down to their last reply."""
@@ -195,12 +203,17 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
     if not messages[-1]["content"].strip():
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
-    limit = min(len(prompt_turns), len(messages) - 1)
-    shared = 0
-    while shared < limit and messages[shared] == prompt_turns[shared]:
-        shared += 1
-    if shared or messages[0]["role"] == "assistant":
-        return messages[shared:]
+    # Second pass: only one side may open with a system turn, or the two may differ.
+    for turns, opening in (
+        (messages, prompt_turns),
+        (_after_system(messages), _after_system(prompt_turns)),
+    ):
+        limit = min(len(opening), len(turns) - 1)
+        shared = 0
+        while shared < limit and _trimmed(turns[shared]) == _trimmed(opening[shared]):
+            shared += 1
+        if shared or turns[0]["role"] == "assistant":
+            return turns[shared:]
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 
