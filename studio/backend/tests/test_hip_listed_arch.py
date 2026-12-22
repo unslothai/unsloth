@@ -29,7 +29,7 @@ def _row(
         ("AMD Radeon 8050S Graphics", "gfx1151"),
         ("AMD Radeon(TM) 890M Graphics", None),
         ("AMD Radeon RX 7900 XTX", None),
-        ("AMD Radeon RX 9060 XT", None),
+        ("AMD Radeon RX 9060 XT", "gfx1200"),
         ("AMD Radeon Graphics", None),
     ],
 )
