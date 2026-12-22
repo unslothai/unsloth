@@ -58,3 +58,30 @@ def test_a_plain_adapter_changes_nothing(tmp_path):
     base = _model()
     assert not _grow_vocab_for_adapter(base, str(tmp_path))
     assert base.get_input_embeddings().weight.shape[0] == 32
+
+
+@pytest.mark.parametrize("index, expected", [(33, False), (3, "auto")])
+def test_auto_offload_is_skipped_when_the_table_will_grow(tmp_path, monkeypatch, index, expected):
+    # The resize after the load replaces the embedding, which would drop its offload hooks.
+    from unsloth.models import loader
+
+    model = _model()
+    model.save_pretrained(tmp_path / "base")
+    model.resize_token_embeddings(34)
+    config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [index])
+    trained = peft.get_peft_model(model, config)
+    trained.peft_config["default"].base_model_name_or_path = str(tmp_path / "base")
+    trained.save_pretrained(tmp_path / "adapter", save_embedding_layers = False)
+
+    class Loaded(Exception):
+        pass
+
+    def load(*args, offload_embedding, **kwargs):
+        raise Loaded(offload_embedding)
+
+    monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", load)
+    with pytest.raises(Loaded) as caught:
+        loader.FastModel.from_pretrained(
+            str(tmp_path / "adapter"), load_in_4bit = False, use_gradient_checkpointing = False
+        )
+    assert caught.value.args == (expected,)

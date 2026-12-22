@@ -4516,14 +4516,17 @@ class FastModel(FastBaseModel):
         # _grow_vocab_for_adapter resizes the embedding after the load, which the offload hooks do not survive.
         _adapter_grows_vocab = False
         if is_peft and not fast_inference and offload_embedding == OFFLOAD_EMBEDDING_AUTO:
-            _adapter_rows = _adapter_vocab_rows(
-                old_model_name,
+            _adapter_hub_kwargs = dict(
                 token = token,
                 revision = adapter_revision,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
-                header_only = True,
             )
+            _adapter_rows = _adapter_vocab_rows(
+                old_model_name, header_only = True, **_adapter_hub_kwargs
+            )
+            if _adapter_rows is None:
+                _adapter_rows = _adapter_token_rows(old_model_name, **_adapter_hub_kwargs)
             _text_config = (
                 model_config.get_text_config()
                 if hasattr(model_config, "get_text_config")
