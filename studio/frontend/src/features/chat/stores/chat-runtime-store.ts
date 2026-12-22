@@ -1793,6 +1793,11 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
   return settings;
 }
 
+/** The open chat's settings as a save would write them; null when another chat's are applied. */
+export function threadScopedSettingsSnapshot(threadId: string): ThreadScopedSettings | null {
+  return threadId === threadScopedSettingsThreadId ? buildThreadScopedSnapshot(threadId) : null;
+}
+
 type PendingThreadField = { value: unknown; status?: "failed" | "settled" };
 type PendingThreadFields = Map<string, PendingThreadField>;
 const pendingThreadFields = new Map<string, PendingThreadFields>();

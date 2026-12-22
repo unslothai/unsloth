@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as zustand from "zustand";
+
+import type { TemporaryCharacterChat } from "../src/features/characters/api.ts";
+import {
+  applyScenePatch,
+  queueTemporaryCharacterChat,
+  scenePatchOf,
+  takeTemporaryCharacterChat,
+} from "../src/features/characters/temporary-chat.ts";
+import type { ChatScene } from "../src/features/characters/types.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const scene = (ids: string[], extra: Partial<ChatScene> = {}): ChatScene => ({
+  threadId: "t",
+  personaId: null,
+  settings: {},
+  cast: ids.map((characterId, position) => ({ characterId, position, muted: false })),
+  ...extra,
+});
+
+test("a queued chat opens once, and only in the new chat it was made for", () => {
+  const chat = { headId: "h" } as TemporaryCharacterChat;
+  queueTemporaryCharacterChat("n1", chat);
+  assert.equal(takeTemporaryCharacterChat("other"), null);
+  assert.equal(takeTemporaryCharacterChat("n1"), chat);
+  assert.equal(takeTemporaryCharacterChat("n1"), null);
+});
+
+test("scene edits follow the server's rules: null clears, the author's note merges, a lone member speaks", () => {
+  let next = applyScenePatch(scene(["ann"]), {
+    settings: { scenario: "A train.", authorsNote: { text: "Brief." } },
+    personaId: "me",
+  });
+  next = applyScenePatch(next, { settings: { scenario: null, authorsNote: { depth: 2 } } });
+  assert.deepEqual(next.settings, { authorsNote: { text: "Brief.", depth: 2 } });
+  assert.equal(next.personaId, "me");
+  next = applyScenePatch(next, { add: ["bo", "ann"], mute: { ann: true, gone: true } });
+  assert.deepEqual(next.cast.map((m) => [m.characterId, m.position, m.muted]), [["ann", 0, true], ["bo", 1, false]]);
+  next = applyScenePatch(next, { remove: ["bo"] });
+  assert.deepEqual(next.cast, [{ characterId: "ann", position: 0, muted: false }]);
+});
+
+test("a cast too large to save is refused while the chat is still temporary", () => {
+  const ids = Array.from({ length: 16 }, (_, i) => `c${i}`);
+  assert.throws(() => applyScenePatch(scene(ids), { add: ["one-more"] }), /up to 16/);
+});
+
+test("the edit that saves a scene rebuilds it on an empty chat, and again changes nothing", () => {
+  const kept = scene(["ann", "bo"], { personaId: "me", settings: { view: "stage" } });
+  kept.cast[1].muted = true;
+  const once = applyScenePatch(scene([]), scenePatchOf(kept));
+  assert.deepEqual(once, kept);
+  assert.deepEqual(applyScenePatch(once, scenePatchOf(kept)), kept);
+});
+
+type Store = {
+  getState: () => {
+    scenes: Record<string, ChatScene | null>;
+    chatIndex: Record<string, string[]>;
+    temporaryChats: Record<string, unknown>;
+    loadScene: (id: string, force?: boolean) => Promise<ChatScene | null>;
+    patchScene: (id: string, patch: object) => Promise<ChatScene>;
+    setScene: (scene: ChatScene) => void;
+    setTemporaryScene: (scene: ChatScene, settings: object) => void;
+  };
+};
+
+test("a temporary chat's scene never reaches the server, and leaves memory-only mode when saved", async () => {
+  const calls: string[] = [];
+  const request = (name: string) => (id: string) => {
+    calls.push(`${name} ${id}`);
+    return Promise.resolve(scene(["ann"], { threadId: id }));
+  };
+  const { useCharactersStore } = loadWithStubs<{ useCharactersStore: Store }>(
+    new URL("../src/features/characters/store.ts", import.meta.url),
+    {
+      zustand,
+      "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "cleared" },
+      "./api": { getChatScene: request("GET"), updateChatScene: request("PUT") },
+      "./meta": {},
+      "./temporary-chat": { applyScenePatch },
+    },
+  );
+  const store = () => useCharactersStore.getState();
+  store().setTemporaryScene(scene(["ann"]), { toolsEnabled: false });
+  await store().patchScene("t", { settings: { view: "novel" } });
+  assert.equal((await store().loadScene("t", true))?.settings.view, "novel");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(store().chatIndex, {});
+
+  store().setScene(scene(["ann"]));
+  assert.deepEqual(store().temporaryChats, {});
+  assert.deepEqual(store().chatIndex, { t: ["ann"] });
+  await store().patchScene("t", { settings: { view: "chat" } });
+  assert.deepEqual(calls, ["PUT t"]);
+});
+
+test("characters picked in a temporary chat stay temporary", () => {
+  const picker = readSrc("features/characters/chat/start-picker.tsx");
+  assert.match(picker, /if \(useChatRuntimeStore\.getState\(\)\.incognito\) \{\s*void open\(ids, \{ temporary: true \}\);\s*return;/);
+});
+
+test("the opening is imported only after the thread is tagged temporary and has its scene", () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const body = provider.slice(provider.indexOf("async function openTemporaryCharacterChat("), provider.indexOf("function ThreadNewChatSwitch("));
+  const order = ["setIncognito(true)", ".initialize()", "isCurrent()", ".setTemporaryScene(", ".import({", ".setActiveThreadId("];
+  const at = order.map((step) => body.indexOf(step, body.indexOf("try {")));
+  assert.ok(at.every((index) => index > 0), String(at));
+  assert.deepEqual(at, [...at].sort((a, b) => a - b));
+});
+
+test("a save stores the characters before the messages, inside the same rollback", () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const body = provider.slice(provider.indexOf("export async function persistTemporaryThread("), provider.indexOf("function createStudioDbAdapter("));
+  const at = ["try {", "await ensureThreadRecord(", "await character.saveScene()", "await syncStoredChatMessages(", "character.saved(scene)", "} catch (error)"].map((step) => body.indexOf(step));
+  assert.ok(at.every((index) => index > 0), String(at));
+  assert.deepEqual(at, [...at].sort((a, b) => a - b));
+});

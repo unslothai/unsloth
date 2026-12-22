@@ -3,7 +3,8 @@
 
 import type { ThreadMessage } from "@assistant-ui/react";
 import { getLocale, translate } from "@/i18n";
-import { getCharacter } from "./api";
+import { getCharacter, updateChatScene } from "./api";
+import { castNames, castTitle } from "./chat-title";
 import { isCharacterChat } from "./chat-gate";
 import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
@@ -19,6 +20,7 @@ import {
 import { characterPromptOptions, useCharacterPreferences } from "./preferences-store";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
+import { scenePatchOf } from "./temporary-chat";
 import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
 
 export const CHARACTER_SPEAKER_RUN_KEY = "roleplaySpeakerId";
@@ -125,6 +127,24 @@ function isKnownCharacterChat(threadId: string | null | undefined): boolean {
   if (!threadId) return false;
   const store = useCharactersStore.getState();
   return Boolean(store.scenes[threadId]) || threadId in store.chatIndex;
+}
+
+/** What saving a temporary character chat adds to an ordinary save; null for any other chat. */
+export function temporaryCharacterChatRecord(threadId: string) {
+  const { scenes, temporaryChats, characters } = useCharactersStore.getState();
+  const scene = scenes[threadId];
+  const settings = temporaryChats[threadId];
+  // With every character deleted, it is saved as an ordinary chat.
+  if (!settings || !scene || scene.cast.length === 0) return null;
+  return {
+    title: castTitle(castNames(scene, characters) ?? []),
+    settings,
+    saveScene: () => updateChatScene(threadId, scenePatchOf(scene)),
+    saved: (stored: ChatScene | null) => {
+      if (stored) useCharactersStore.getState().setScene(stored);
+      void useCharactersStore.getState().refresh().catch(() => undefined);
+    },
+  };
 }
 
 function stampOf(message: ThreadMessage | undefined): Date | undefined {
