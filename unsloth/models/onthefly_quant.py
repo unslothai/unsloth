@@ -27,6 +27,7 @@ UNSLOTH_FP4_CACHE=1 keeps FP4 conversions on disk for later loads (UNSLOTH_FP4_C
 
 import contextlib
 import contextvars
+import copy
 import functools
 import glob
 import hashlib
@@ -45,6 +46,8 @@ __all__ = [
     "onthefly_fp4_loading",
     "onthefly_fp4_stats",
     "onthefly_fp4_active",
+    "onthefly_fp4_planner_inputs",
+    "onthefly_fp4_block_swap_planner",
 ]
 
 
@@ -1134,6 +1137,198 @@ def _prepare(
     return marked
 
 
+# ---- planning: the sizes offload_layers = "auto" and device_map = "unsloth" see ------------------------------
+
+# fp32 copies of one chunk alive at most while a weight is quantized (measured: 7.7 for Linears, 9.9 for experts).
+_QUANTIZE_CHUNK_COPIES = 10
+# transformers 5 holds the sources, the merged expert stack and allocator holes: the planner's own multiple.
+_MERGE_COPIES = 3
+
+
+def _packed_expert_bytes(experts, experts_fmt):
+    """{stack: (bytes, bytes that stay on the card when the layer is offloaded)} the load will leave, read off the
+    loader's own quantizer run on one zero expert; empty when it keeps the stacks 16 bit."""
+    clone = object.__new__(experts.__dict__["_unsloth_fp4_original_class"])
+    clone.__dict__.update(experts.__dict__)
+    count = experts._parameters["gate_up_proj"].shape[0]
+    clone.__dict__["_parameters"] = {
+        name: torch.nn.Parameter(torch.zeros(1, *p.shape[1:], dtype = p.dtype), requires_grad = False)
+        for name, p in experts._parameters.items()
+        if name in ("gate_up_proj", "down_proj")
+    }
+    if not _quantize_expert_stacks(clone, experts_fmt):
+        return {}
+    out = {}
+    for name, p in clone._parameters.items():
+        kept = sum(t.nbytes for t in p.__dict__.values() if isinstance(t, torch.Tensor))
+        out[name] = ((p.nbytes + kept) * count, kept * count)
+    return out
+
+
+def _planned_parameter(nbytes):
+    return torch.nn.Parameter(
+        torch.empty(nbytes, dtype = torch.uint8, device = "meta"), requires_grad = False
+    )
+
+
+def _apply_planned_sizes(
+    model,
+    fmt,
+    stacks_in_place = False,
+):
+    """Give a meta model the sizes `_prepare` and the quantizers will leave, and return the most a card needs beside
+    its final weights while one 16-bit tensor is merged and quantized. Expert stacks are sized through the zoo
+    planner's attribute, or in place for transformers' own device map."""
+    from unsloth.kernels import fp4_quantize
+    from unsloth_zoo import packed_experts
+    from unsloth_zoo.device_map_planner import _PACKED_STACKS_ATTR, _load_transient_by_unit
+
+    peak = _MERGE_COPIES * max(_load_transient_by_unit(model, [("", 0)]).values(), default = 0)
+    names = {id(module): name for name, module in model.named_modules()}
+    row_bytes, expert_bytes, stacks = {}, {}, {}
+    for module in _prepare(model, fmt):
+        if type(module) is _PendingFP4Linear:
+            weight = module._parameters["weight"]
+            rows, cols = weight.shape
+            if cols not in row_bytes:
+                # Rows this far apart make MXFP4 keep 16-bit block scales, its largest layout.
+                probe = torch.tensor([[1.0], [1e-30]]).expand(2, cols)
+                packed, scale, _ = fp4_quantize.fp4_quantize_weight(probe.contiguous(), fmt)
+                row_bytes[cols] = (packed.nbytes + scale.nbytes) // 2
+            chunk = min(rows, fp4_quantize._ROW_CHUNK) * cols * 4
+            peak = max(peak, weight.nbytes + _QUANTIZE_CHUNK_COPIES * chunk)
+            # uint8 stands for the codes, block scales and the fp32 global scale.
+            module._parameters["weight"] = _planned_parameter(rows * row_bytes[cols] + 4)
+            continue
+        prefix = names[id(module)] + "." if names[id(module)] else ""
+        experts_fmt = module.__dict__["_unsloth_onthefly_experts_fmt"]
+        shapes = [tuple(module._parameters[name].shape) for name in ("gate_up_proj", "down_proj")]
+        key = (type(module), *shapes)
+        if key not in expert_bytes:
+            expert_bytes[key] = _packed_expert_bytes(module, experts_fmt)
+        sizes = expert_bytes[key]
+        stacks.update({prefix + name: value for name, value in sizes.items()})
+        # Both 16-bit stacks are on the card by then; the FP4 quantizers work in tiles of 8 experts at most.
+        dense = [module._parameters[name] for name in sizes]
+        chunk = max((p[:8].numel() for p in dense), default = 0)
+        if experts_fmt in FP4_ONTHEFLY_FORMATS:
+            chunk = min(chunk, packed_experts._EXPERT_TILE_ELEMS)
+        peak = max(peak, sum(p.nbytes for p in dense) + _QUANTIZE_CHUNK_COPIES * chunk * 4)
+        if stacks_in_place:
+            for name, (nbytes, _) in sizes.items():
+                module._parameters[name] = _planned_parameter(nbytes)
+    if stacks and not stacks_in_place:
+        model.__dict__[_PACKED_STACKS_ATTR] = stacks
+    return peak
+
+
+def _fp4_device_map(infer):
+    """transformers' `_get_device_map` for "sequential", "auto" and "balanced", sized as the FP4 load leaves the
+    model: at 16 bit it sends layers that fit the GPU to the CPU, where they are not quantized."""
+
+    @functools.wraps(infer)
+    def _get_device_map(
+        model,
+        device_map,
+        max_memory = None,
+        *args,
+        **kwargs,
+    ):
+        fmt = onthefly_fp4_active()
+        if (
+            fmt is None
+            or not isinstance(device_map, str)
+            or getattr(model.config, "quantization_config", None) is not None
+        ):
+            return infer(model, device_map, max_memory, *args, **kwargs)
+        from accelerate.utils import get_max_memory
+
+        sized = copy.deepcopy(model)
+        peak = _apply_planned_sizes(sized, fmt, stacks_in_place = True)
+        budgets = get_max_memory(max_memory)
+        for index in [d for d in budgets if isinstance(d, int)]:
+            try:
+                from ._utils import usable_cuda_bytes
+                free = usable_cuda_bytes(index)
+            except Exception:  # not a CUDA device
+                free = budgets[index]
+            free = max(0, free - peak)
+            budgets[index] = free if max_memory is None else min(budgets[index], free)
+        cards = [d for d, size in budgets.items() if isinstance(d, int) and size > 0]
+        tensors = {id(t): t.nbytes for t in [*sized.parameters(), *sized.buffers()]}
+        if (
+            cards
+            and (len(cards) == 1 or device_map == "sequential")
+            and not getattr(model, "_no_placement_params", None)
+            and sum(tensors.values()) <= budgets[cards[0]]
+        ):
+            # accelerate also keeps the largest layer free for offloading, which a model that fits does not need.
+            return {"": cards[0]}
+        return infer(sized, device_map, budgets, *args, **kwargs)
+
+    return _get_device_map
+
+
+def onthefly_fp4_planner_inputs(model_name, **load_kwargs):
+    """None outside an FP4 load, else a callable returning `(meta model, sizes quantizer, dropped module paths)` for
+    the planners, with the weights sized as this load quantizes them. The model carries the memory a card needs
+    while loading as `_unsloth_load_peak_bytes`."""
+    fmt = onthefly_fp4_active()
+    if fmt is None:
+        return None
+
+    def build():
+        from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
+
+        model, hf_quantizer, _ = build_meta_model(model_name, **load_kwargs)
+        if hf_quantizer is None:  # else already quantized: it loads as stored
+            model.__dict__["_unsloth_load_peak_bytes"] = _apply_planned_sizes(model, fmt)
+        return model, hf_quantizer, drop_no_placement_modules(model)
+
+    return build
+
+
+def onthefly_fp4_block_swap_planner(plan_block_swap):
+    """`plan_block_swap` as is outside an FP4 load; inside one it plans on `onthefly_fp4_planner_inputs`."""
+    if onthefly_fp4_active() is None:
+        return plan_block_swap
+    accepted = inspect.signature(plan_block_swap).parameters
+    inputs = []
+
+    @functools.wraps(plan_block_swap)
+    def plan_fp4_block_swap(model_name, **kwargs):
+        load = {k: v for k, v in kwargs.items() if k not in accepted or k == "trust_remote_code"}
+        options = {k: v for k, v in kwargs.items() if k not in load}
+        if not inputs:
+            try:
+                inputs.append(onthefly_fp4_planner_inputs(model_name, **load)())
+            except Exception as error:
+                print(f"Unsloth: offload_layers = 'auto' plans this load in 16 bit ({error}).")
+                return plan_block_swap(model_name, **kwargs)
+        model, hf_quantizer, dropped = inputs[0]
+        options.update(model = model, hf_quantizer = hf_quantizer)
+        plan = plan_block_swap(model_name, **options)
+        peak = model.__dict__.get("_unsloth_load_peak_bytes", 0)
+        for _ in range(2):
+            # The training reserve is free while loading; an embedding that leaves afterwards still sits in it.
+            needed = peak + plan.embedding_bytes
+            if plan.reserve_bytes >= needed:
+                break
+            try:
+                plan = plan_block_swap(model_name, **{**options, "reserve_bytes": needed})
+            except RuntimeError:
+                # DeviceMapInfeasible, by a generous bound: the 16-bit plan offloads the most.
+                return plan_block_swap(model_name, **kwargs)
+        if plan.device_plan is not None and dropped:
+            from unsloth_zoo.device_map_planner import unmap_dropped_modules
+            plan.device_plan.device_map = unmap_dropped_modules(
+                plan.device_plan.device_map, model, dropped
+            )
+        return plan
+
+    return plan_fp4_block_swap
+
+
 def _routed_linear_parts():
     """The packed W4A16 layer of pre-quantized NVFP4 checkpoints, its forward, and the PEFT merge / DoRA patch."""
     from unsloth.models.loader_utils import (
@@ -1423,6 +1618,8 @@ def _install_hooks():
         def _load_pretrained_model(model, *args, **kwargs):
             return _around(model, lambda: original_fn(model, *args, **kwargs), args, kwargs)
 
+    if callable(mu.__dict__.get("_get_device_map")):
+        mu._get_device_map = _fp4_device_map(mu._get_device_map)
     _load_pretrained_model.__wrapped__ = original_fn
     PreTrainedModel._load_pretrained_model = (
         classmethod(_load_pretrained_model)

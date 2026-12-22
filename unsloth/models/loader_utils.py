@@ -1014,6 +1014,22 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
         hf_quantizer = hf_quantizer,
         **kwargs,
     )
+    peak = getattr(model, "__dict__", {}).get("_unsloth_load_peak_bytes", 0)
+    if plan is not None and any(
+        plan.free_bytes[d] < peak for d, used in plan.weight_bytes.items() if used
+    ):
+        # Weights quantized while they load need this much beside them on every card.
+        asked = kwargs.get("activation_reserve_bytes")
+        kwargs["activation_reserve_bytes"] = {
+            d: max(peak, _as_bytes(asked.get(d) if isinstance(asked, dict) else asked) or 0)
+            for d in plan.raw_budgets
+        }
+        try:
+            plan = plan_device_map(
+                model, max_memory = max_memory, hf_quantizer = hf_quantizer, **kwargs
+            )
+        except RuntimeError:
+            pass  # DeviceMapInfeasible, by a generous bound: keep the plan that fits
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
@@ -1148,6 +1164,17 @@ def resolve_unsloth_device_map(
                 # Under what is actually free: they may know of reservations we cannot measure, but planning above free is how a plan OOMs on dispatch.
                 budgets[device] = budget if measured is None else min(measured, budget)
         max_memory = budgets
+
+    if planner_inputs is None:
+        try:
+            from .onthefly_quant import onthefly_fp4_planner_inputs
+            planner_inputs = onthefly_fp4_planner_inputs(
+                model_name,
+                **{k: v for k, v in planner_kwargs.items() if k == "config"},
+                **config_kwargs,
+            )
+        except Exception:  # this function executed on its own (source-exec test harnesses)
+            pass
 
     try:
         if planner_inputs is not None:
@@ -1321,6 +1348,11 @@ def resolve_auto_block_swap(
         from unsloth_zoo.device_map_planner import plan_block_swap
     except ImportError:
         return _none("this unsloth_zoo cannot plan block swap")
+    try:
+        from .onthefly_quant import onthefly_fp4_block_swap_planner
+        plan_block_swap = onthefly_fp4_block_swap_planner(plan_block_swap)
+    except Exception:  # this function executed on its own (source-exec test harnesses)
+        pass
 
     planner_kwargs = dict(planner_kwargs or {})
     requested_memory = planner_kwargs.pop("max_memory", None)
@@ -3696,10 +3728,16 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
 
         packed = self.weight_packed
+        # While its layer waits in host RAM the packed tensor is an empty stand-in without the two dimensions.
+        shape = (
+            (packed.shape[0], packed.shape[1] * 2)
+            if packed.dim() == 2
+            else (self.out_features, self.in_features)
+        )
         packed.quant_state = NVFP4QuantState(
             self.weight_scale,
             self.weight_global_scale,
-            (packed.shape[0], packed.shape[1] * 2),
+            shape,
             getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16),
         )
         return packed
