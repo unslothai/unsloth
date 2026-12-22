@@ -411,6 +411,7 @@ export async function syncExternalProvidersFromBackend(
             : undefined,
         requestUsage:
           config.provider_type === "custom" ? config.request_usage === true : undefined,
+        remoteToolsOnly: config.remote_tools_only === true,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,

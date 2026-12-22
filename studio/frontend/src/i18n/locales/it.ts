@@ -948,8 +948,6 @@ export const it = {
     },
     navigation: {
       newChat: "Nuova chat",
-      returnToChat: "Torna alla chat",
-      returnToChats: "Torna alle {count} chat",
       chatGenerating: "Generazione in corso",
       chatAwaitingApproval: "In attesa di approvazione",
       chatUnread: "Non letta",
@@ -1245,6 +1243,7 @@ export const it = {
       custom: "App personalizzata",
       add: "Aggiungi",
       manageApps: "Gestisci app collegate",
+      moreAppsOn: "Altre app attive ({count})",
       connect: "Connetti",
       signIn: "Accedi",
       signOut: "Esci",
@@ -4249,6 +4248,11 @@ export const it = {
       requestUsage: {
         label: "Segnala l'uso dei token",
         description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
+      remoteToolsOnly: {
+        label: "Non eseguire mai strumenti su questo computer",
+        description:
+          "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
       },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",
@@ -8107,6 +8111,8 @@ export const it = {
     previous: "Precedente",
     next: "Successivo",
     scrollToBottom: "Scorri in fondo",
+    newRepliesOne: "1 nuova risposta",
+    newRepliesMany: "{count} nuove risposte",
     cancelled: "Annullato.",
     continuingAutomatically: "Continuazione automatica.",
     forkedFrom: "Diramata da {title}",

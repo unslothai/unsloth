@@ -1216,8 +1216,6 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
-      returnToChat: "Tillbaka till chatten",
-      returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",
@@ -1514,6 +1512,7 @@ export const sv = {
       custom: "Egen app",
       add: "Lägg till",
       manageApps: "Hantera anslutna appar",
+      moreAppsOn: "Fler aktiverade appar ({count})",
       connect: "Anslut",
       signIn: "Logga in",
       signOut: "Logga ut",
@@ -4603,6 +4602,11 @@ export const sv = {
       requestUsage: {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
+      remoteToolsOnly: {
+        label: "Kör aldrig verktyg på den här datorn",
+        description:
+          "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",
@@ -8275,6 +8279,8 @@ export const sv = {
     previous: "Föregående",
     next: "Nästa",
     scrollToBottom: "Rulla längst ned",
+    newRepliesOne: "1 nytt svar",
+    newRepliesMany: "{count} nya svar",
     cancelled: "Avbrutet.",
     continuingAutomatically: "Fortsätter automatiskt.",
     forkedFrom: "Förgrenad från {title}",

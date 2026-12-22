@@ -1166,8 +1166,6 @@ export const ptBR = {
     },
     navigation: {
       newChat: "Novo chat",
-      returnToChat: "Voltar ao chat",
-      returnToChats: "Voltar aos {count} chats",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
       chatUnread: "Não lida",
@@ -1462,6 +1460,7 @@ export const ptBR = {
       custom: "App personalizado",
       add: "Adicionar",
       manageApps: "Gerenciar apps conectados",
+      moreAppsOn: "Mais apps ativados ({count})",
       connect: "Conectar",
       signIn: "Entrar",
       signOut: "Sair",
@@ -4438,6 +4437,11 @@ export const ptBR = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
+      remoteToolsOnly: {
+        label: "Nunca executar ferramentas neste computador",
+        description:
+          "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
       },
       firstTokenWait: {
         useSettings: "Limite das configurações",
@@ -8062,6 +8066,8 @@ export const ptBR = {
     previous: "Anterior",
     next: "Próximo",
     scrollToBottom: "Rolar até o fim",
+    newRepliesOne: "1 nova resposta",
+    newRepliesMany: "{count} novas respostas",
     cancelled: "Cancelado.",
     continuingAutomatically: "Continuando automaticamente.",
     forkedFrom: "Bifurcado de {title}",

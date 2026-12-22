@@ -1197,8 +1197,6 @@ export const he = {
     },
     navigation: {
       newChat: "צ'אט חדש",
-      returnToChat: "חזרה לצ'אט",
-      returnToChats: "חזרה ל-{count} צ'אטים",
       chatGenerating: "מייצר תשובה",
       chatAwaitingApproval: "ממתין לאישור",
       chatUnread: "לא נקרא",
@@ -1493,6 +1491,7 @@ export const he = {
       custom: "אפליקציה מותאמת אישית",
       add: "הוסף",
       manageApps: "ניהול אפליקציות מחוברות",
+      moreAppsOn: "אפליקציות פעילות נוספות ({count})",
       connect: "חיבור",
       signIn: "כניסה",
       signOut: "יציאה",
@@ -4496,6 +4495,11 @@ export const he = {
       requestUsage: {
         label: "דיווח על שימוש בטוקנים",
         description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
+      remoteToolsOnly: {
+        label: "לעולם לא להפעיל כלים במחשב הזה",
+        description:
+          "אם ה-Unsloth המרוחק לא יכול להפעיל כלי, ההודעה שלך לא תישלח.",
       },
       firstTokenWait: {
         useSettings: "מגבלת ההגדרות",
@@ -8102,6 +8106,8 @@ export const he = {
     previous: "הקודם",
     next: "הבא",
     scrollToBottom: "גלול לתחתית",
+    newRepliesOne: "תשובה חדשה אחת",
+    newRepliesMany: "{count} תשובות חדשות",
     cancelled: "בוטל.",
     continuingAutomatically: "ממשיך אוטומטית.",
     forkedFrom: "פוצל מתוך {title}",

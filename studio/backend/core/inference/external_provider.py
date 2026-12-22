@@ -955,15 +955,42 @@ _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
+def llama_server_effort(
+    effort: str,
+    served_template: Optional[str],
+    model: str = "",
+) -> str:
+    """The level llama-server gets: one the served template names (clamped as a Studio load does), else low | medium | high."""
+    if effort not in _REASONING_EFFORT_LEVELS:
+        return effort
+    if served_template:
+        from core.inference.llama_cpp import (
+            _clamp_reasoning_effort_to_levels,
+            detect_reasoning_flags,
+        )
+
+        levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
+            "reasoning_effort_levels"
+        ]
+        # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
+        if levels == ["max"]:
+            levels = ["high", "max"]
+        if levels:
+            return _clamp_reasoning_effort_to_levels(effort, levels) or effort
+    return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+
+
 def llama_cpp_template_controls(
     enable_thinking: Optional[bool],
     reasoning_effort: Optional[str],
     preserve_thinking: Optional[bool],
+    served_template: Optional[str] = None,
+    model: str = "",
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
     controls = _local_template_controls(
-        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+        enable_thinking, llama_server_effort(effort, served_template, model)
     )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
@@ -981,10 +1008,16 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
 
 
 async def self_hosted_template_controls(
-    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    client,
+    provider_type: str,
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    model: str = "",
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
-    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+    if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
+        effort = llama_server_effort(effort, await client.served_chat_template(model), model)
+    elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
@@ -2198,6 +2231,7 @@ class ExternalProviderClient:
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
+        grammar_tools: Optional[list[dict[str, Any]]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
@@ -2457,7 +2491,7 @@ class ExternalProviderClient:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
             controls = await self_hosted_template_controls(
-                self, served_kind, enable_thinking, reasoning_effort
+                self, served_kind, enable_thinking, reasoning_effort, model
             )
             effort = controls.pop("reasoning_effort", None)
             if controls:
@@ -2521,6 +2555,12 @@ class ExternalProviderClient:
         # Forward tools/tool_choice on every OAI-compat route; dropping them silently loses function calling.
         if tools:
             body["tools"] = tools
+            if grammar_tools and served_kind == "llama_cpp":
+                # As in the GGUF loop: the parser needs every callable name, the cached prompt
+                # only the held listing.
+                from core.inference.chat_template_helpers import neutralize_tool_descriptions
+                body["tools"] = neutralize_tool_descriptions(grammar_tools)
+                body.setdefault("chat_template_kwargs", {})["tools"] = tools
         # FastFlowLM turns a bare "none" into a decoding constraint, which turns NPU speculation off.
         if tool_choice is not None and not (
             self.provider_type == "lemonade" and tool_choice_disabled and not tools
@@ -8470,6 +8510,20 @@ class ExternalProviderClient:
             await self.served_context_window(model)
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
+    @property
+    def supports_mcp_match_exchange(self) -> bool:
+        """Engines that accept calls to a tool missing from the prompt's list; ask after ``served_engine``."""
+        if self.provider_type == "llama_cpp":
+            return True
+        return (
+            self.provider_type == "custom"
+            and self.api_type == "chat_completions"
+            and (
+                self._served_as == "llama_cpp"
+                or (self._engine is not None and self._engine.id == "strata")
+            )
+        )
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
+from core.inference.video_color import copy_color_tags, tagged_rgb_kwargs
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
@@ -251,7 +252,7 @@ def first_frame_webp(
             frame = next(src.decode(stream), None)
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
-            image = frame.to_image()
+            image = frame.to_image(**tagged_rgb_kwargs(frame))
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(
@@ -331,7 +332,7 @@ def frame_png(
                         break
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
-            image = frame.to_image()
+            image = frame.to_image(**tagged_rgb_kwargs(frame))
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:
@@ -396,6 +397,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             out_v.width = in_v.codec_context.width
             out_v.height = in_v.codec_context.height
             out_v.pix_fmt = "yuv420p"
+            copy_color_tags(in_v.codec_context, out_v.codec_context)
             # VP9 realtime: cpu-used 8 + row-mt is much faster at a small quality cost.
             out_v.options = {"deadline": "realtime", "cpu-used": "8", "row-mt": "1"}
             # Keep LTX-2 audio (dropping it halves the WebM result); Opus needs 48 kHz and whole 960-sample frames via a FIFO
@@ -484,7 +486,11 @@ def _gif_scaled_frames(path: Path, step: int, width: int, height: int):
                 break
             kept += 1
             yield frame.reformat(
-                width = width, height = height, format = "rgb24", interpolation = "LANCZOS"
+                width = width,
+                height = height,
+                format = "rgb24",
+                interpolation = "LANCZOS",
+                **tagged_rgb_kwargs(frame),
             )
 
 
