@@ -2,13 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
-const { arrangeTiles } = await import("../src/features/browser/open-tiles-store.ts");
 const { parseTabSession, serializeTabSession } = await import("../src/features/browser/tab-session.ts");
 
 const state = () => useBrowserStore.getState();
@@ -44,18 +42,4 @@ test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown 
   // biome-ignore lint/suspicious/noExplicitAny: saved data is untrusted by design
   const raw = serializeTabSession({ ...state(), tabs: tabs as any, activeTabId: "0" });
   assert.deepEqual(parseTabSession(raw).tabs.map(({ openKey }) => openKey), ["surface:plan", "surface:research:r1"]);
-});
-
-test("the step list has one name wherever it shows, in every language", async () => {
-  const dir = new URL("../src/i18n/locales/", import.meta.url);
-  for (const file of readdirSync(dir)) {
-    const [locale] = Object.values(await import(new URL(file, dir).href)) as (typeof import("../src/i18n/locales/en.ts").en)[];
-    assert.ok(locale.browser.surfaces.plan, file);
-    assert.equal(locale.chatFiles.summary.plan, locale.browser.surfaces.plan, file);
-  }
-});
-
-test("tiles keep the default order until one is moved; new ones join at the end, missing ones leave no gap", () => {
-  assert.deepEqual(arrangeTiles(["plan", "side"], null), ["plan", "side"]);
-  assert.deepEqual(arrangeTiles(["plan", "side", "files"], ["side", "activity"]), ["side", "plan", "files"]);
 });

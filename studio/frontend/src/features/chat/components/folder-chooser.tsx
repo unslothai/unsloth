@@ -43,7 +43,6 @@ export async function projectForFolder(
       sameFolder(project.workingFolder, selection.serverPath),
   );
   if (existing) {
-    // Choosing a folder that went missing and came back links it again.
     return (existing.workingFolderStatus ?? "ok") === "ok"
       ? existing
       : setChatProjectWorkingFolderPath(existing.id, selection.serverPath);
@@ -72,7 +71,6 @@ export function useStartInProject(): (id: string | null) => Promise<void> {
   };
 }
 
-/** Whether the chat on screen can be given a folder: a temporary chat belongs to no project. */
 export function useCanAddFolder(): boolean {
   const canChoose = useCanChooseFolder();
   const incognito = useChatRuntimeStore((state) => state.incognito);
@@ -98,7 +96,7 @@ export function ChooseFolder({
       if (menu) {
         menu.moveToProject(id);
       } else {
-        // `new` keeps this a new chat; the project alone would open its page, with the panel over it.
+        // Without `new` this opens the project's page.
         await navigate({
           to: "/chat",
           search: ({ new: draft }: { new?: string }) => ({

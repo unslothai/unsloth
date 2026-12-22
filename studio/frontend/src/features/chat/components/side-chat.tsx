@@ -61,7 +61,7 @@ let mainThreadMessages: () => readonly MessageLike[] = () => [];
 export function MainThreadBridge() {
   const aui = useAui();
   const shown = useChatActive();
-  // Here, not in the side chat: a chat deleted with none open must still take its own along.
+  // Runs even when no side chat is open.
   useEffect(followMainChats, []);
   useEffect(() => {
     if (!shown) return;
@@ -143,7 +143,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       return sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
     };
     let restores = 0;
-    // The thread's own blank history can land after the first import and clear it.
+    // The thread's own blank history can land after the first import.
     const restore = () => {
       const thread = aui.thread().getState();
       const saved = thread.messages.length === 0 && !thread.isLoading && restores < MAX_RESTORES ? bound() : undefined;
@@ -215,7 +215,6 @@ function threadTitle(messages: readonly unknown[]): string {
 function useReopen(tabId: string): (session: SideChatSession) => void {
   const aui = useAui();
   return (session) => {
-    // Bound first: the import saves under whatever the tab is bound to.
     bindSideChatTab(tabId, session.id);
     aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
   };
@@ -346,7 +345,7 @@ function SideChatEmpty({ tabId, chat }: { tabId: string; chat: string }) {
   );
 }
 
-// The panel cannot nest another runtime, so each side chat runs beside it (SideChatHost) and draws into its tab's slot.
+// The panel cannot nest another runtime: each runs beside it and portals in.
 const useSideChatSlots = create<{ slots: Record<string, HTMLElement> }>(() => ({
   slots: {},
 }));

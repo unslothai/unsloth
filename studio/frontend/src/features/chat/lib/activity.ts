@@ -66,8 +66,7 @@ export function isHiddenTool(tool: string): boolean {
   return HIDDEN_TOOLS.has(tool) || MEMORY_READ.test(tool);
 }
 
-// TOOL_ERROR_PREFIXES in studio/backend/core/inference/tool_call_parser.py, less "Error " and
-// "Exit code": a page or a program's own output can start with those.
+// tool_call_parser.py's TOOL_ERROR_PREFIXES, less two a program's own output can start with.
 const ERROR_PREFIXES = [
   "Error:",
   "Search failed",
@@ -269,7 +268,7 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       return;
     const pending = part.result === undefined;
     items.push({
-      // Local tool ids ("call_0") restart each turn: only with the message do they name one call.
+      // Local tool ids ("call_0") restart each turn.
       id: `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`,
       messageId: message.id,
       ...(typeof part.toolCallId === "string"
@@ -445,7 +444,6 @@ export function groupActivity<T extends Line & { id: string }>(
   items: readonly T[],
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [];
-  // Newest first, so the last item is the one that stays as the group grows: it names the group.
   for (const item of items) {
     const key = groupKey(item);
     const last = groups.at(-1);

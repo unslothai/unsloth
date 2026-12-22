@@ -37,7 +37,7 @@ const useSurfaceHostStore = create<{ host: SurfaceHost }>(() => ({
   host: NO_HOST,
 }));
 
-/** Set once, at startup: a host's hooks differ, so swapping it under a mounted view breaks hook order. */
+/** Set once: swapping it under a mounted view breaks hook order. */
 export function setSurfaceHost(host: SurfaceHost): void {
   useSurfaceHostStore.setState({ host });
 }

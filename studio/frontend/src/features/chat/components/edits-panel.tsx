@@ -192,7 +192,7 @@ function holdInView(list: HTMLElement, path: string): void {
     if (Math.abs(off) > 1) list.scrollTop += off;
     requestAnimationFrame(step);
   };
-  // A frame later: the Enter that picked the file is still on its way up.
+  // A frame later, past the Enter that picked the file.
   requestAnimationFrame(() => {
     for (const input of ["wheel", "pointerdown", "touchmove", "keydown"])
       window.addEventListener(input, () => stop.abort(), {

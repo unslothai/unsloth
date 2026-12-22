@@ -13,7 +13,6 @@ export function splitBreadcrumb(path: string): Crumb[] {
   const isUnc = /^\\\\/.test(path);
   const isWindows = isWindowsDrive || isUnc;
   if (isUnc) {
-    // The share is the root: a server alone, or `/server/share`, is not a folder that opens.
     const [server = "", share = "", ...rest] = path
       .slice(2)
       .split(/[\\/]/)

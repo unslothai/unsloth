@@ -169,7 +169,6 @@ export function folderPath(path: string): string | null {
   return parts.length && !parts.includes("..") ? parts.join("/") : null;
 }
 
-// studio/backend/core/inference/tools.py: "Edited ./src/a.py (2 replacements)", "Created a.py (3 lines)".
 const RECEIPT = /^(Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
 
 function createdPath(result: unknown): string | null {
@@ -200,7 +199,7 @@ function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | nul
   const context = rest.findIndex((line) => !line.startsWith(" "));
   const changed = rest[context];
   const own = diff[first] as DiffLine;
-  // Both diffs must agree on the first changed line, or the numbers belong to another one.
+  // Else the numbers belong to another change.
   if (
     changed?.[0] !== own.kind ||
     !changed.includes(own.text.trim().slice(0, 40))

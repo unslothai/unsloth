@@ -3853,7 +3853,6 @@ export function ChatPage({
     };
   }, [search.compare, search.project, search.thread]);
 
-  // "Move to project" files the open chat without navigating; the page follows it.
   const chatSearch = useRef(search);
   chatSearch.current = search;
   useEffect(

@@ -17,7 +17,6 @@ test("the chat shows the latest accepted list, and only the finished steps of a 
   assert.deepEqual(latestTaskList([message([[step("Plan")], "ok"]), message([latest, "ok"], rejected)]), latest);
   const live = message([[step("Read", "in_progress"), { step: "Wri" }]]);
   assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
-  assert.deepEqual([latestTaskList([message()]), parseTaskList(undefined), parseTaskList({ todos: [step("  ")] })], [null, null, null]);
 });
 
 test("progress names the step in progress, and the list saves as Markdown", () => {

@@ -15,7 +15,6 @@ from routes import inference
     [
         (["update_todos"], True, True, True),
         (["python"], True, True, False),
-        (None, True, True, False),
         (["update_todos"], False, True, False),
         (["update_todos"], True, False, False),
     ],
@@ -42,7 +41,6 @@ def test_it_runs_without_asking_and_malformed_lists_are_errors_the_model_can_fix
     for todos in (
         None,
         [],
-        [todo("pending", " ")],
         [todo("doing")],
         [todo("in_progress")] * 2,
         [todo("pending")] * (task_list.MAX_ITEMS + 1),

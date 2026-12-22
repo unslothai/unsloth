@@ -213,7 +213,6 @@ type Placement = { side: "top" | "bottom"; alignOffset: number };
 const MENU_WIDTH = 272;
 const EDGE = 8;
 
-/** Fixed as it opens: searching shrinks the menu, which must not send it to the other side. */
 function placeMenu(trigger: HTMLElement | null): Placement {
   const rect = trigger?.getBoundingClientRect();
   if (!rect) return { side: "bottom", alignOffset: 0 };
@@ -304,7 +303,7 @@ const PILL = `${ROW_BUTTON} data-[state=open]:bg-accent data-[state=open]:text-f
 export function ComposerWorkspaceRow() {
   const t = useT();
   const projectId = useChatProjectScope();
-  // The address names an existing chat before its messages arrive; the thread reads as new until then.
+  // The address names a chat before its messages arrive.
   const openingChat = useRouterState({
     select: (state) =>
       Boolean((state.location.search as { thread?: unknown }).thread),

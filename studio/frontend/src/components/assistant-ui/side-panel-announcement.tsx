@@ -67,7 +67,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-// Per account, kept across sign-ins and resets: only the X hides it.
+// Kept across sign-ins and resets: only the X hides it.
 const DISMISSED_PREFIX = "unsloth_side_panel_intro_dismissed:";
 
 function dismissedKey(): string {
@@ -121,7 +121,6 @@ const CLOSE =
 const INSET =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
 
-/** Soft light over mint; nearly flat in dark mode. */
 const Backdrop: FC<{ className?: string }> = ({ className }) => (
   <span
     className={cn(
@@ -163,7 +162,6 @@ const Icon: FC<{ icon: IconSvgElement; className?: string }> = ({
   />
 );
 
-/** The header button's own icon, on the side the panel opens. */
 const PanelIcon: FC<{ className?: string }> = ({ className }) => {
   const onLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
   return (
@@ -552,7 +550,6 @@ const PAGES: readonly Page[] = [
   },
 ];
 
-/** Every page's text shares one grid cell, so the dialog keeps the tallest one's height. */
 const PageText: FC<{ page: Page; shown: boolean }> = ({ page, shown }) => {
   const t = useT();
   const Title = shown ? DialogTitle : "p";
@@ -638,7 +635,6 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
   const t = useT();
   const source = useComposerModelPickerSource();
   const dismissed = useSyncExternalStore(subscribe, readDismissed, () => true);
-  // Beside the onboarding dialog's edge it read as a doubled border.
   const onboarding = useOnboardingStore((s) => s.pages !== null);
   const underHint = usePlusMenuHintOnScreen();
   const panelAvailable = useBrowserPanelAvailable();
@@ -646,7 +642,6 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
   const [at, setAt] = useState(0);
   const openPanelOnClose = useRef(false);
 
-  // Chat only: Translate browses, and Compare and the API page own their composers.
   if (!source || source.browseOnly || source.selection || !panelAvailable) {
     return null;
   }

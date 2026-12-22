@@ -1022,7 +1022,6 @@ function ChatFilesList() {
   );
 }
 
-/** Null until a side is picked: a chat with no files of its own then shows its folder. */
 const useFilesSource = create<{ source: "chat" | "project" | null }>(() => ({ source: null }));
 
 export function openProjectFolderFiles(): void {
@@ -1033,7 +1032,6 @@ export function openProjectFolderFiles(): void {
 
 export function ChatFilesPanel() {
   const t = useT();
-  // The published scope, not context: the mobile and project overlays render outside the runtime.
   const projectId = useFilesProject((state) => state.projectId);
   const hasFiles = useChatFiles((state) => state.files.length > 0);
   const canAddFolder = useCanAddFolder();
@@ -1128,7 +1126,6 @@ export async function openEditedFile(
   );
 }
 
-/** A diff past the server's limit ends in a note, which every view of it shows as its last row. */
 export async function readProjectDiff(
   ...args: Parameters<typeof getProjectFileDiff>
 ): Promise<ProjectFileDiff> {

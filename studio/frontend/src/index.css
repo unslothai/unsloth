@@ -7292,7 +7292,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	}
 }
 
-/* Solid edge for added lines, hatched for removed: colour isn't the only sign. */
 [data-diff-view] {
 	--diff-add: #2f9e44;
 	--diff-remove: #d6454c;

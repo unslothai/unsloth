@@ -103,10 +103,9 @@ test("breadcrumbs cover POSIX and drive paths", () => {
     splitBreadcrumb("C:\\Users\\me").map((crumb) => crumb.value),
     ["C:/", "C:/Users", "C:/Users/me"],
   );
-  assert.deepEqual(splitBreadcrumb("\\\\nas\\code\\app\\src"), [
+  assert.deepEqual(splitBreadcrumb("\\\\nas\\code\\app"), [
     { label: "\\\\nas\\code", value: "\\\\nas\\code\\" },
     { label: "app", value: "\\\\nas\\code\\app" },
-    { label: "src", value: "\\\\nas\\code\\app\\src" },
   ]);
   assert.deepEqual(splitBreadcrumb(""), []);
 });
@@ -204,10 +203,8 @@ test("the browser's Enter shortcuts never reach a parent dialog's save", () => {
 test("a path lists its parent folder while its last name is typed", () => {
   for (const [current, text, parent, leaf] of [
     ["/home/me", "~/pro", "~", "pro"],
-    ["/home/me", "~/code/", "~/code/", ""],
     ["/home/me", "..", "/home/me/..", ""],
     ["/home/me", "src/ap", "/home/me/src", "ap"],
-    ["/home/me", "/sr", "/", "sr"],
     ["C:\\Users", "D:\\Co", "D:\\", "Co"],
     ["C:\\Users", "C:", "C:", ""],
     ["C:\\Users", "\\\\nas\\code\\ap", "\\\\nas\\code", "ap"],

@@ -87,7 +87,7 @@ const useClearedStore = create<{
 }>(() => ({ cleared: {}, unfolded: {} }));
 const NONE: ReadonlySet<string> = new Set();
 
-// Here, not in the rows: a step that finishes, or joins a group, moves to another list and remounts.
+// Not in the rows: a finished step moves to another list and remounts.
 const useOpenStore = create<{ open: Record<string, boolean> }>(() => ({
   open: {},
 }));
@@ -132,7 +132,7 @@ export function ActivityBridge() {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(chatToolActivity(thread.messages, live));
   });
-  // Compare keeps this runtime mounted behind it; its hidden chat's calls must not show there.
+  // Compare keeps this runtime mounted, hidden.
   const shown = useChatActive();
   useEffect(() => {
     const items = shown ? (JSON.parse(serialized) as ToolActivity[]) : [];
@@ -285,7 +285,6 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
           <span
             dir="auto"
             className={cn(
-              // text-left: dir only orders the words, or a right-to-left line leaves its icon.
               "min-w-0 flex-1 truncate text-left text-sm",
               item.state === "failed" && "text-destructive",
               item.state === "stopped" && "text-muted-foreground",

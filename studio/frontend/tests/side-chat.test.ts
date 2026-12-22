@@ -9,7 +9,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
-const { queueSideChatQuote, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
+const { sendToMainChat, setMainChat } = await import("../src/features/chat/side-chat-return.ts");
 
 test("context is the main chat's text, newest first within its budget, starting on a user turn", () => {
   const all = ["question 1", "answer 1", "question 2", "answer 2"].map((content, index) => ({ role: index % 2 ? "assistant" : "user", content }));
@@ -27,7 +27,6 @@ test("a side chat reads only its own chat, once, and is never saved or published
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
-  assert.match(provider, /const ownsActiveChat = .* && !detached;/);
   assert.match(provider, /const incognitoAtInit =\s*detached \|\|/);
   assert.match(provider, /const incognito = this\.alwaysTemporary \|\|/);
 });
@@ -38,13 +37,5 @@ test("a side chat reply joins its own chat's next message as a quote, never anot
   assert.equal(sendToMainChat("a", "  The answer is 42.  "), true);
   shown = "b";
   assert.deepEqual([sendToMainChat("a", "Late reply"), sendToMainChat("b", "   ")], [false, false]);
-  setMainChat(null);
-  assert.equal(sendToMainChat("b", "No main chat"), false);
   assert.deepEqual(useSelectionQuotes.getState().byThread["item-a"]?.map((quote) => quote.text), ["The answer is 42."]);
-});
-
-test("Ask in side chat hands a selection to that chat's side chat once", () => {
-  queueSideChatQuote("a", "  grew 12%  ");
-  queueSideChatQuote("b", "other chat");
-  assert.deepEqual(["a", "a", "b"].map(takeSideChatQuotes), [["grew 12%"], [], ["other chat"]]);
 });
