@@ -124,6 +124,9 @@ def test_what_a_16bit_layer_gives_back(card, monkeypatch):
     kernels = types.SimpleNamespace(offload_supported = lambda: True)
     monkeypatch.setattr(f8t, "_load_fp8_lora_kernels", lambda: kernels)
     assert f8t._nf4_int8_16bit_shrink(model) == 512 * 256 - 4 * 512
+    # A vision tower stays in 16 bit: it gives nothing back.
+    model.visual = torch.nn.Sequential(_Lora(torch.nn.Linear(256, 512, dtype = torch.bfloat16)))
+    assert f8t._nf4_int8_16bit_shrink(model) == 512 * 256 - 4 * 512
     kernels.offload_supported = lambda: False
     assert f8t._nf4_int8_16bit_shrink(model) == 0
 
@@ -191,6 +194,23 @@ def test_the_longest_row_of_the_dataset_counts(card):
     # 2 x 1024 tokens need 1 GiB: 1.7 GiB of room = 8 layers.
     assert _settle(card, dataset = rows) == f8t.INT8_LORA_NF4_ON
     assert card.enabled == 16
+
+
+def test_dropped_rows_do_not_count_and_uncut_rows_do(card):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_list([{"input_ids": [1] * n} for n in (5, 900, 3000)])
+    assert f8t._longest_row_tokens(rows.select([1, 0]), 2048) == 1024
+    card.model.max_seq_length = 2048
+    trainer = types.SimpleNamespace(
+        model = card.model,
+        train_dataset = rows,
+        args = types.SimpleNamespace(per_device_train_batch_size = 2),
+    )
+    f8t.note_longest_int8_batch(trainer)
+    assert card.model.__dict__["_unsloth_int8_lora_longest"] == (2, 3072)
+    trainer.args.max_length = 2048
+    f8t.note_longest_int8_batch(trainer)
+    assert card.model.__dict__["_unsloth_int8_lora_longest"] == (2, 2048)
 
 
 def test_trainers_that_generate_keep_the_old_rule(card):

@@ -1290,9 +1290,14 @@ def _nf4_int8_16bit_shrink(model):
             return 0
     except Exception:
         return 0
+    try:
+        is_hp = _precision.hp_filter(model, _precision.get_recipe(INT8_LORA_RECIPE).hp_layers)
+    except Exception:
+        is_hp = lambda module, fqn: False
+    tower_skips = _int8_tower_skips(model)
     codes = 2 if int8_lora._CACHE_T else 1
     freed = 0
-    for module in model.modules():
+    for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
         weight = getattr(base, "weight", None)
         if (
@@ -1305,6 +1310,10 @@ def _nf4_int8_16bit_shrink(model):
             or "_unsloth_fp8_lora" in base.__dict__
             or _has_variant(module)
             or int8_lora.eligible_base(base) is not None
+            # enable_fp8_lora leaves these in 16 bit.
+            or _name_in(name, tower_skips)
+            or is_hp(base, name + ".base_layer")
+            or is_hp(module, name)
         ):
             continue
         N, K = weight.shape
@@ -1376,16 +1385,29 @@ def _nf4_int8_fits(model, bases, reserve):
     return True, None
 
 
-def _longest_row_tokens(dataset, cap):
-    """Tokens of the longest row of a tokenized datasets.Dataset, at most `cap`; `cap` when it is not known."""
+def _longest_row_tokens(
+    dataset,
+    cap,
+    truncates = True,
+):
+    """Tokens of the longest row of a tokenized datasets.Dataset, at most `cap` if the trainer `truncates` to it;
+    `cap` when it is not known."""
     try:
         import pyarrow.compute as pc
 
         if "input_ids" not in dataset.column_names or dataset.format.get("type") == "custom":
             return cap
-        longest = pc.max(pc.list_value_length(dataset.data.column("input_ids"))).as_py()
+        lengths = pc.list_value_length(dataset.data.column("input_ids"))
+        if (
+            getattr(dataset, "_indices", None) is not None
+        ):  # filter() / select() keep the dropped rows
+            lengths = lengths.take(dataset._indices.column(0))
+        longest = pc.max(lengths).as_py()
+        if not longest:
+            return cap
         # Collators pad up to a bucket.
-        return min(cap, -(-int(longest) // 256) * 256) if longest else cap
+        longest = -(-int(longest) // 256) * 256
+        return min(cap, longest) if truncates else longest
     except Exception:
         return cap
 
@@ -1401,7 +1423,10 @@ def note_longest_int8_batch(trainer):
         return  # its step also holds a KV cache or a second model
     _, rows, seq_len, _ = _trainer_batch(trainer)
     if isinstance(seq_len, int) and seq_len > 0 and isinstance(rows, int) and rows > 0:
-        seq_len = _longest_row_tokens(getattr(trainer, "train_dataset", None), seq_len)
+        # A plain Trainer has no length argument: `seq_len` is the model's, and longer rows are not cut.
+        args = getattr(trainer, "args", None)
+        truncates = any(getattr(args, name, None) for name in ("max_length", "max_seq_length"))
+        seq_len = _longest_row_tokens(getattr(trainer, "train_dataset", None), seq_len, truncates)
         owner = _fp8_lora_owner(model).__dict__
         owner["_unsloth_int8_lora_longest"] = (rows, seq_len)
         steps = getattr(getattr(trainer, "state", None), "max_steps", None)
