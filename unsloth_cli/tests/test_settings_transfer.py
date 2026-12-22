@@ -506,3 +506,35 @@ def test_the_rag_model_rows_travel_and_reset_together(tmp_path):
     local = {**legacy, "rag_embedding_model": "/models/a"}
     document = settings_cmd.build_export_document(local, portable_only = False)
     assert document["portable"] == {} and document["machine_specific"] == local
+
+
+def test_null_rag_companions_stay_with_their_local_model(tmp_path):
+    source = {
+        "rag_embedding_model": "/models/a",
+        "rag_embedding_resolution": {"model": "/models/a"},
+        "rag_embedding_gguf_repo": None,
+        "rag_embedding_backend": None,
+    }
+    dest = {"rag_embedding_model": "org/b", "rag_embedding_gguf_repo": "other/b-GGUF"}
+    assert _transfer(tmp_path, source, dest) == dest
+    assert _transfer(tmp_path, source, dest, "--include-machine") == source
+
+
+@pytest.mark.parametrize(
+    ("key", "limit"), [("openai_api_model_aliases", 100), ("model_picker_pinned", 512)]
+)
+def test_kept_local_entries_never_exceed_the_limit(key, limit, capsys):
+    aliases = key == "openai_api_model_aliases"
+
+    def entries(model, count):
+        ids = [f"{model}{i}" for i in range(count)]
+        return [{"name": i.strip("/"), "model": i} for i in ids] if aliases else ids
+
+    imported, current = entries("org/m", limit - 1), entries("/m", 3)
+    if aliases:
+        imported = [{**entry, "name": f"n{i}"} for i, entry in enumerate(imported)]
+    changes = settings_cmd.plan_import(
+        {"portable": {key: imported}}, {key: current}, include_machine = False
+    )
+    assert changes[key] == imported + current[:1]
+    assert "2 of this machine's own will be removed" in capsys.readouterr().err

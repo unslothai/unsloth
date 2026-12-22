@@ -141,6 +141,9 @@ _MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
         "openai_api_model_aliases",
     }
 )
+# Studio's limits (MAX_MODEL_ALIASES, MAX_PINNED_MODELS). It ignores every alias when there are too many.
+_MAX_ALIASES = 100
+_MAX_PINS = 512
 # A path, or a provider connection saved in this machine's database.
 _LOCAL_MODEL = re.compile(r"(?:connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
 
@@ -268,11 +271,14 @@ def _is_local_model(entry: Any) -> bool:
     return isinstance(entry, str) and _LOCAL_MODEL.match(entry) is not None
 
 
+_LEFT_OUT = object()  # Not None: a stored null is a value, and travels with its group.
+
+
 def _portable_part(key: str, settings: dict[str, Any]) -> Any:
-    """The setting without the models only this machine has, or None when nothing is left."""
+    """The setting without the models only this machine has, or `_LEFT_OUT` when nothing is left."""
     value = settings[key]
     if key in _RAG_MODEL_KEYS and _is_local_model(settings.get("rag_embedding_model")):
-        return None
+        return _LEFT_OUT
     if key == "client_preferences" and isinstance(value, dict):
         translate = value.get("translate")
         custom = translate.get("customModel") if isinstance(translate, dict) else None
@@ -280,7 +286,7 @@ def _portable_part(key: str, settings: dict[str, Any]) -> Any:
             return {name: entry for name, entry in value.items() if name != "translate"}
         return value
     if key in _MODEL_REFERENCE_KEYS:
-        return None if _is_local_model(value) else value
+        return _LEFT_OUT if _is_local_model(value) else value
     if key in _MODEL_COLLECTION_KEYS:
         if isinstance(value, dict):
             kept: Any = {name: entry for name, entry in value.items() if not _is_local_model(name)}
@@ -288,8 +294,8 @@ def _portable_part(key: str, settings: dict[str, Any]) -> Any:
             kept = [entry for entry in value if not _is_local_model(entry)]
         else:
             return value
-        return kept if kept or not value else None
-    return value if key in PORTABLE_SETTING_KEYS else None
+        return kept if kept or not value else _LEFT_OUT
+    return value if key in PORTABLE_SETTING_KEYS else _LEFT_OUT
 
 
 def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> dict[str, Any]:
@@ -305,7 +311,7 @@ def build_export_document(settings: dict[str, Any], *, portable_only: bool) -> d
             value = settings[key]
             portable = _portable_part(key, settings)
             if section == "portable":
-                if portable is None and value is not None:
+                if portable is _LEFT_OUT:
                     continue
                 value = portable
             elif key in PORTABLE_SETTING_KEYS and portable == value:
@@ -380,7 +386,7 @@ def _same_json(left: Any, right: Any) -> bool:
     return json.dumps(left, sort_keys = True) == json.dumps(right, sort_keys = True)
 
 
-def _keep_local_entries(value: Any, current: Any) -> Any:
+def _keep_local_entries(key: str, value: Any, current: Any) -> Any:
     """Add this machine's own local models to an imported collection: the file could not know them."""
     if isinstance(value, dict) and isinstance(current, dict):
         local = {name: entry for name, entry in current.items() if _is_local_model(name)}
@@ -397,13 +403,22 @@ def _keep_local_entries(value: Any, current: Any) -> Any:
             if isinstance(entry, dict)
             for field in ("name", "model")
         }
-        return value + [
+        kept = [
             entry
             for entry in current
             if _is_local_model(entry)
             and entry not in value
             and not (isinstance(entry, dict) and str(entry.get("name")).lower() in names)
         ]
+        limit = _MAX_ALIASES if key == "openai_api_model_aliases" else _MAX_PINS
+        room = max(0, limit - len(value))
+        if len(kept) > room:
+            typer.echo(
+                f"Warning: '{key}' holds at most {limit} entries; "
+                f"{len(kept) - room} of this machine's own will be removed.",
+                err = True,
+            )
+        return value + kept[:room]
     return value
 
 
@@ -412,7 +427,7 @@ def plan_import(
 ) -> dict[str, Any]:
     """Return the settings that would change. JSON equality, so `1` and `true` differ."""
     incoming = {
-        key: _keep_local_entries(value, current.get(key))
+        key: _keep_local_entries(key, value, current.get(key))
         if key in _MODEL_COLLECTION_KEYS
         else value
         for key, value in sections.get("portable", {}).items()
