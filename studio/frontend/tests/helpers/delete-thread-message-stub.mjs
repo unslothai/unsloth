@@ -11,3 +11,5 @@ export const listChatMessages = unexpected("listChatMessages");
 export const ensureStoredChatThread = unexpected("ensureStoredChatThread");
 export const syncStoredChatMessages = unexpected("syncStoredChatMessages");
 export const saveStoredChatMessage = unexpected("saveStoredChatMessage");
+
+export class ChatMessagesMissingError extends Error {}
