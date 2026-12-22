@@ -51,6 +51,7 @@ import { ClawAwareAttachmentAdapter, isShownClawThread } from "@/features/claw";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
 import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis-adapter";
+import { trackedSpeechAdapter } from "./voice/active-speech";
 import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
@@ -313,7 +314,6 @@ import {
 } from "./utils/pre-stream-run-reservation";
 import {
   notifyPromptQueueRunFailed,
-  requestPromptQueueStop,
   requestTemporaryPromptQueueStop,
 } from "./utils/prompt-queue-boundary";
 import {
@@ -1588,7 +1588,7 @@ function scheduleGenerationRecovery(
     const carried = stored.carried;
     // Keyed exactly as the live stream (toolConfirmationScopeId) so cards are the same.
     const toolRecovery = createGenerationToolRecovery(carried, runId, cursor, {
-      register: (partId, approvalId, sessionId, toolName) =>
+      register: (partId, approvalId, sessionId, toolName, mcpConnection) =>
         useChatRuntimeStore
           .getState()
           .setToolConfirmation(
@@ -1601,6 +1601,8 @@ function scheduleGenerationRecovery(
             runId,
             undefined,
             toolName,
+            undefined,
+            mcpConnection,
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
@@ -2073,6 +2075,7 @@ function scheduleGenerationRecovery(
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
+      if (followStalled) notifyPromptQueueRunFailed(threadId);
       if (
         researchQuestion !== null &&
         !followStalled && !stopped &&
@@ -2727,8 +2730,7 @@ function createPersistedRunAdapter(
           releasePreStreamRunReservation(reservationToken);
         }
         // The history write ignores abortSignal, so a rejection here is a real failure (or clear-all)
-        // even after a steer. Queued runs carry no reservation, so this also stops pending work.
-        requestPromptQueueStop(persistedRunThreadIds);
+        // even after a steer.
         notifyPromptQueueRunFailed(
           options.unstable_threadId ?? persistedRunThreadIds[0] ?? null,
         );
@@ -3462,7 +3464,7 @@ function useStudioRuntimeAdapters(
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
-        ? new StudioSpeechSynthesisAdapter()
+        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter())
         : undefined,
     [],
   );

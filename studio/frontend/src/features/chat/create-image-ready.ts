@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type ChatImageModel,
   getDiffusionStatus,
+  listChatImageModels,
   unloadDiffusionModel,
 } from "@/features/images/api";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
@@ -48,7 +50,12 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   const status = await getDiffusionStatus().catch(() => null);
   // An Eject that landed during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
-  if (!status?.loaded) return stored;
+  if (!status?.loaded) {
+    if (stored) return stored;
+    const swap = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
+    if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
+    return swap?.chat_swap_model ?? null;
+  }
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
   if (!repoId) return stored;
@@ -73,6 +80,10 @@ export async function readyImageModel(): Promise<{ ready: boolean; name: string 
   if (!localMediaReadyFromStatus(status, null).image) return { ready: false, name: null };
   const repoId = status?.loaded ? (status.display_repo_id ?? status.repo_id ?? null) : null;
   return { ready: true, name: repoId ? generatorName(repoId, status?.gguf_filename) : null };
+}
+
+export function deviceImageModels(): Promise<ChatImageModel[]> {
+  return listChatImageModels().catch(() => []);
 }
 
 export async function loadedImageInfo(): Promise<{

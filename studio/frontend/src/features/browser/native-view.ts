@@ -529,6 +529,20 @@ function overlays(selector: string, rect: DOMRect | null, skip: string | null = 
   return boxes;
 }
 
+const BACKDROP_SELECTOR = '[data-slot$="-overlay"]';
+
+/** Dimming backdrops only: under a clear one (a panel drag, chat search) an early park shows blank. */
+function behindBackdrop(rect: DOMRect): boolean {
+  return outsideThread(OVERLAY_SELECTOR).some(
+    (element) =>
+      element.matches?.(BACKDROP_SELECTOR) === true &&
+      !element.closest("[data-native-page]") &&
+      !element.querySelector("[data-native-page]") &&
+      intersects(element.getBoundingClientRect(), rect) &&
+      opaque(getComputedStyle(element).backgroundColor),
+  );
+}
+
 function covering(rect: DOMRect): "none" | "tooltip" | "other" {
   if (overlays(OVERLAY_SELECTOR, rect).length > 0) return "other";
   return overlays(OVERLAY_SELECTOR, rect, null).length > 0 ? "tooltip" : "none";
@@ -853,7 +867,7 @@ function visibleRect(element: HTMLElement): DOMRect | null {
 }
 
 type Shown = { tabId: string; url: string; entry: number; zoom: number; bounds: Bounds };
-type Desired = Shown | (Shown & { covered: true }) | null;
+type Desired = Shown | (Shown & { covered: true; modal?: true }) | null;
 
 function placeholder(tabId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-native-page="${CSS.escape(tabId)}"]`);
@@ -904,7 +918,8 @@ function desiredView(): Desired {
     },
   };
   const covered = movingWindow() || (!layered && coveredNow(rect));
-  return covered ? { ...shown, covered: true } : shown;
+  if (!covered) return shown;
+  return !layered && behindBackdrop(rect) ? { ...shown, covered: true, modal: true } : { ...shown, covered: true };
 }
 
 function movingWindow(): boolean {
@@ -1132,7 +1147,7 @@ function parkable(tabId: string): boolean {
   return views.has(tabId) && shownBounds !== null && (shownView === tabId || parkedView === tabId);
 }
 
-// A failed capture keeps the page on screen and asks the next sync to try again, a few times.
+// Failed captures retry on later syncs; past this the page parks blank, or a busy one stays over the menu.
 const COVER_TRIES = 3;
 let coverFails = 0;
 let coverRetry = 0;
@@ -1146,16 +1161,18 @@ function retryCover(): void {
   coverRetry += 1;
 }
 
-async function coverView(tabId: string, zoom: number, bounds: Bounds): Promise<void> {
+async function coverView(tabId: string, zoom: number, bounds: Bounds, modal: boolean): Promise<void> {
   if (parkedView !== tabId) {
-    // Parked without a snapshot, the placeholder would show blank.
-    if (!(await paintSnapshot(tabId))) {
+    // Parking before the snapshot shows blank, fine only behind a modal's dimmed backdrop.
+    const painted = !modal && (await paintSnapshot(tabId));
+    if (!modal && !painted && coverFails < COVER_TRIES) {
       retryCover();
       return;
     }
     await call("browser_view_show", { tabId, bounds: shownBounds, parked: true });
     parkedView = tabId;
-    staleSnapshot = null;
+    // A parked page still paints: capture it again below.
+    staleSnapshot = painted ? null : tabId;
     coverFails = 0;
     setShownView(null);
   }
@@ -1333,7 +1350,7 @@ async function applyView(desired: Desired): Promise<void> {
       await applyView({ tabId, url, entry, zoom, bounds });
     }
     if (desired && parkable(desired.tabId)) {
-      await coverView(desired.tabId, desired.zoom, desired.bounds);
+      await coverView(desired.tabId, desired.zoom, desired.bounds, "modal" in desired);
       return;
     }
     parkedView = null;

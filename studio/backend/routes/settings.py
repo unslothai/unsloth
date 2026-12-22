@@ -2816,6 +2816,51 @@ def update_openai_auto_switch(
     )
 
 
+class ConnectionModelAccess(BaseModel):
+    key_id: StrictInt = Field(gt = 0)
+    model: StrictStr = Field(min_length = 1, max_length = 128)
+    enabled: StrictBool
+
+
+@_owner_settings_router.get("/connection-models")
+def get_connection_models(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    return {
+        "keys": storage.connection_api_keys(current_subject),
+        "models": available_models(),
+    }
+
+
+@_owner_settings_router.patch("/connection-models")
+def change_connection_model_access(
+    payload: ConnectionModelAccess,
+    credential: tuple = Depends(get_current_credential),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    # A removed or disabled model must still be revocable.
+    if payload.enabled and payload.model not in available_models():
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Connections.")
+    try:
+        updated = storage.set_connection_model_access(
+            *credential, payload.key_id, payload.model, payload.enabled
+        )
+    except storage.CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    if not updated:
+        raise HTTPException(status_code = 404, detail = "API key unavailable.")
+    return get_connection_models(credential[0], via_api_key)
+
+
 class ModelAliasEntry(BaseModel):
     name: str
     model: str

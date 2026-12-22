@@ -341,6 +341,8 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  forgetNewChatModel,
+  isOnNewChatModel,
   loadOptionalBool,
   localMediaReadyFromStatus,
   noteEffortDisplacedByPin,
@@ -1919,7 +1921,8 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
         const store = () => useChatRuntimeStore.getState();
         // Connected models run at the provider, as in shared Send; exact match, as provider IDs are case-sensitive.
         if (isExternalModelId(sel.id)) {
-          if (store().params.checkpoint !== sel.id) store().setCheckpoint(sel.id, null);
+          if (store().params.checkpoint !== sel.id)
+            store().setCheckpoint(sel.id, null, { pickedInChat: true });
           return;
         }
         // A shared Send has already loaded this pane's model, so it is active here.
@@ -4606,6 +4609,12 @@ export function ChatPage({
     active && view.mode === "single"
       ? (view.threadId ?? newChatThreadId ?? null)
       : null;
+  const chatOwnsModel =
+    active && (view.mode === "compare" || Boolean(noticeOpenKey ?? projectChatShownId));
+  useLayoutEffect(() => {
+    useChatRuntimeStore.setState({ chatOwnsModel });
+    return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
+  }, [chatOwnsModel]);
   const picksAtOpenRef = useRef(0);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
@@ -4680,7 +4689,7 @@ export function ChatPage({
             // The cancelled run may have cleared the checkpoint; put the external pick back.
             const live = useChatRuntimeStore.getState();
             if (live.params.checkpoint !== value) {
-              live.setCheckpoint(value, null);
+              live.setCheckpoint(value, null, { pickedInChat: store.chatOwnsModel });
             }
             // Cancellation can finish after clearCheckpoint; reapply the full external capability state.
             if (externalCapabilityPatch) {
@@ -4899,6 +4908,7 @@ export function ChatPage({
           nativePathToken: meta?.nativePathToken,
           nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
           forceReload: meta?.forceReload ?? (isSameLoadedModel || undefined),
+          pickedInChat: store.chatOwnsModel,
           adoptOnly: meta?.adoptOnly,
           stillWanted: meta?.stillWanted,
         };
@@ -5436,6 +5446,61 @@ export function ChatPage({
     },
     [handleCheckpointChange, loraModels, noticeOpenKey],
   );
+
+  const restoreNewChatModel = useCallback(() => {
+    const store = useChatRuntimeStore.getState();
+    const { modelId, ggufVariant, loadId, nativePathToken, nativePathExpiresAtMs } =
+      store.newChatModel;
+    if (isOnNewChatModel(store)) return;
+    if (selectableModelIds.has(modelId) && isExternalModelId(modelId)) {
+      handleCheckpointChange(modelId, { source: "external", adoptOnly: true });
+      return;
+    }
+    const previous = {
+      checkpoint: store.params.checkpoint,
+      ggufVariant: store.activeGgufVariant,
+    };
+    useChatRuntimeStore.setState({
+      activeLoadId: loadId,
+      activeNativePathToken: nativePathToken,
+      activeNativePathExpiresAtMs: nativePathExpiresAtMs,
+      lastOpenRouterChosenModel: null,
+    });
+    if (modelId && !isExternalModelId(modelId)) {
+      store.setCheckpoint(modelId, ggufVariant);
+    } else {
+      forgetNewChatModel();
+      store.clearCheckpoint({ persist: false, preserveChatRuns: true });
+    }
+    void refresh({ includeLoras: false, preserveIdleUnloaded: true, previous });
+  }, [handleCheckpointChange, refresh, selectableModelIds]);
+  const onNewChatModel = useChatRuntimeStore(isOnNewChatModel);
+  const restoresNewChatModel =
+    active &&
+    !chatOwnsModel &&
+    !modelOperationInProgress &&
+    !onNewChatModel &&
+    (activeThreadId === null || isAssistantLocalThreadId(activeThreadId));
+  useEffect(() => {
+    if (restoresNewChatModel) restoreNewChatModel();
+  }, [restoresNewChatModel, restoreNewChatModel]);
+  const restoreNewChatModelRef = useRef(restoreNewChatModel);
+  useEffect(() => {
+    restoreNewChatModelRef.current = restoreNewChatModel;
+  }, [restoreNewChatModel]);
+  useEffect(() => {
+    if (!noticeOpenKey || modelOperationInProgress) return;
+    let open = true;
+    void getStoredChatThread(noticeOpenKey)
+      .then((thread) => {
+        const picked = userPickCountRef.current !== picksAtOpenRef.current;
+        if (open && thread && !thread.modelId && !picked) restoreNewChatModelRef.current();
+      })
+      .catch(() => undefined);
+    return () => {
+      open = false;
+    };
+  }, [noticeOpenKey, modelOperationInProgress]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {

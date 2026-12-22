@@ -109,6 +109,8 @@ export function useClawPromptQueue(): ClawPromptQueue | null {
       temporary: false,
       dispatched: true,
       paused: false,
+      held: false,
+      editing: false,
     },
     items,
     remove,
