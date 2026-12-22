@@ -7199,32 +7199,34 @@ def race_checkpoint_attention(
 
 
 GFX1151_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1151_RACE"
+GFX1201_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1201_RACE"
+_RDNA_RACE_ENVS = {"gfx1151": GFX1151_RACE_ENV, "gfx1201": GFX1201_RACE_ENV}
 
 
-def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -> bool:
-    if sys.platform != "linux" or os.environ.get(GFX1151_RACE_ENV, "").strip() == "0":
-        return False
+def _rdna_image_race_arch(transformer: Any, dev: Any, dtype: Any, modules: list) -> Optional[str]:
+    """The Radeon arch whose INT8 attention kernel may race on this hosted INT8 DiT, else None (Linux only)."""
+    if sys.platform != "linux":
+        return None
     import torch
     from . import diffusion_int8_attention as i8
     from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
 
     try:
         device = torch.device(dev)
-        return (
-            dtype == torch.bfloat16
-            and device.type == "cuda"
-            and i8._is_rocm()
-            and i8._gfx_arch(i8._device_index(device)) == "gfx1151"
-            and rdna_native_qkv(transformer)
-            and all(
-                m.heads == 56
-                and i8._head_dim(m) == 128
-                and getattr(m.processor, "_unsloth_stock_dispatch", False)
-                for m in modules
-            )
+        if dtype != torch.bfloat16 or device.type != "cuda" or not i8._is_rocm():
+            return None
+        arch = i8._gfx_arch(i8._device_index(device))
+        if arch not in _RDNA_RACE_ENVS or os.environ.get(_RDNA_RACE_ENVS[arch], "").strip() == "0":
+            return None
+        ok = rdna_native_qkv(transformer) and all(
+            m.heads == 56
+            and i8._head_dim(m) == 128
+            and getattr(m.processor, "_unsloth_stock_dispatch", False)
+            for m in modules
         )
+        return arch if ok else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
 
 
 def _race_int8_kernel(
@@ -7252,9 +7254,8 @@ def _race_int8_kernel(
     if not block_modules or setting == "off" or (setting != "force" and forced):
         return 0, None
     rdna = setting != "force" and not KERNEL_AUTO
-    if rdna and (
-        sage is not False or not _gfx1151_image_race(transformer, dev, dtype, block_modules)
-    ):
+    arch = rdna and sage is False and _rdna_image_race_arch(transformer, dev, dtype, block_modules)
+    if rdna and not arch:
         return 0, None
     started = time.perf_counter()
     record: dict = {"mode": setting, "incumbent": "sage" if sage else "native"}
@@ -7291,7 +7292,8 @@ def _race_int8_kernel(
             routed = len(block_modules) if wins else 0
             record.update(blocks = routed, timed = "block", ms = {"4096": race["ms"]})
             log.info(
-                "diffusion.minimax_h3_image: gfx1151 attention %.2f ms vs %.2f ms native, %d blocks",
+                "diffusion.minimax_h3_image: %s attention %.2f ms vs %.2f ms native, %d blocks",
+                arch,
                 race["ms"][1],
                 race["ms"][0],
                 routed,
