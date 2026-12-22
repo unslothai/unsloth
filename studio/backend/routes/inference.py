@@ -11597,9 +11597,10 @@ def _external_takes_mcp_images(
     capabilities = ((info or {}).get("model_capabilities") or {}) if info else {}
     if model and model in capabilities:
         return bool(capabilities[model].get("vision"))
+    # The provider's own per-model modalities also cover custom gateways (OpenRouter-style architecture).
+    if live_inputs is not None:
+        return "image" in live_inputs
     if provider_type in _MIXED_CATALOG_PROVIDER_TYPES:
-        if live_inputs is not None:
-            return "image" in live_inputs
         namespace = _CATALOG_VISION_NAMESPACES.get(provider_type)
         if namespace and model:
             from routes.providers import cached_catalog_model_inputs
@@ -11612,12 +11613,30 @@ def _external_takes_mcp_images(
     return True
 
 
-def _external_reads_caller_images(supports_vision: bool, model, info) -> bool:
-    """The provider flag, unless the registry names this model text-only (deepseek-v4-pro)."""
+def _external_reads_caller_images(
+    supports_vision: bool,
+    model,
+    info,
+    live_inputs: "list[str] | None" = None,
+    provider_type: str | None = None,
+) -> bool:
+    """The provider flag, unless the registry or the provider's own listing names this model text-only
+    (deepseek-v4-pro, or a custom gateway model whose architecture says text only)."""
+    if not supports_vision:
+        return False
     capability = ((info or {}).get("model_capabilities") or {}).get(model) if model else None
-    return supports_vision and not (
-        isinstance(capability, dict) and capability.get("vision") is False
-    )
+    if isinstance(capability, dict) and capability.get("vision") is False:
+        return False
+    if live_inputs is not None:
+        return "image" in live_inputs
+    if provider_type in _MIXED_CATALOG_PROVIDER_TYPES:
+        namespace = _CATALOG_VISION_NAMESPACES.get(provider_type)
+        if namespace and model:
+            from routes.providers import cached_catalog_model_inputs
+            inputs = cached_catalog_model_inputs(namespace, model)
+            if inputs is not None:
+                return "image" in inputs
+    return True
 
 
 def _messages_mention_mcp_images(messages) -> bool:
@@ -33074,6 +33093,20 @@ def _live_tool_call_ids(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _unsupported_media_text(kind: str, name: str | None = None) -> str:
+    """OpenCode-style visible placeholder replacing media a model cannot read."""
+    label = f'"{name.strip()}"' if isinstance(name, str) and name.strip() else kind
+    return f"ERROR: Cannot read {label} (this model does not support {kind} input). Inform the user."
+
+
+def _document_media_kind(part) -> str:
+    values = [part.media_type or "", part.filename or ""]
+    data = part.file_data or ""
+    if isinstance(data, str) and data[:64].lower().startswith("data:"):
+        values.append(data.split(",", 1)[0])
+    return "pdf" if "pdf" in " ".join(values).lower() else "file"
+
+
 def _build_external_messages(
     messages: list,
     supports_vision: bool,
@@ -33302,18 +33335,28 @@ def _build_external_messages(
                     ):
                         # ExternalProviderClient maps image_generation_call after the user prompt, or to previous_response_id.
                         parts.append(_rp)
-                    elif part.type == "input_document" and document_provider:
-                        # input_document becomes Anthropic's document or OpenAI's input_file; other providers would 400.
-                        doc: dict[str, Any] = {"type": "input_document"}
-                        if part.file_data:
-                            doc["file_data"] = part.file_data
-                        if part.file_url:
-                            doc["file_url"] = part.file_url
-                        if part.filename:
-                            doc["filename"] = part.filename
-                        if part.media_type:
-                            doc["media_type"] = part.media_type
-                        parts.append(doc)
+                    elif part.type == "input_document":
+                        if document_provider:
+                            # input_document becomes Anthropic's document or OpenAI's input_file; other providers would 400.
+                            doc: dict[str, Any] = {"type": "input_document"}
+                            if part.file_data:
+                                doc["file_data"] = part.file_data
+                            if part.file_url:
+                                doc["file_url"] = part.file_url
+                            if part.filename:
+                                doc["filename"] = part.filename
+                            if part.media_type:
+                                doc["media_type"] = part.media_type
+                            parts.append(doc)
+                        else:
+                            parts.append(
+                                {
+                                    "type": "text",
+                                    "text": _unsupported_media_text(
+                                        _document_media_kind(part), part.filename
+                                    ),
+                                }
+                            )
                     elif part.type == "compaction" and anthropic:
                         # Anthropic stream helper forwards this as a native
                         # `compaction` block; every other provider would 400 on
@@ -33348,11 +33391,23 @@ def _build_external_messages(
                     entry["extra_content"] = msg.extra_content
                 result.append(entry)
             else:
-                # Non-vision providers drop images and documents; compaction is kept for Anthropic only, as a guard.
+                # Non-vision providers get visible placeholders for media they cannot read
+                # (images, documents); compaction is kept for Anthropic only, as a guard.
                 preserved = []
                 for p in msg.content:
                     if p.type == "text":
                         preserved.append({"type": "text", "text": p.text})
+                    elif p.type == "image_url":
+                        preserved.append({"type": "text", "text": _unsupported_media_text("image")})
+                    elif p.type == "input_document":
+                        preserved.append(
+                            {
+                                "type": "text",
+                                "text": _unsupported_media_text(
+                                    _document_media_kind(p), p.filename
+                                ),
+                            }
+                        )
                     elif (
                         responses_native_parts
                         and msg.role == "assistant"
@@ -33371,8 +33426,14 @@ def _build_external_messages(
                     and not has_message_extra_content
                 ):
                     continue
-                if len(preserved) == 1 and preserved[0]["type"] == "text":
-                    # A lone text part collapses to a plain string for providers that reject content arrays.
+                if preserved and all(p.get("type") == "text" for p in preserved):
+                    # Text-only content collapses to a plain string for providers that reject content arrays.
+                    entry = {
+                        "role": msg.role,
+                        "content": "\n\n".join(p["text"] for p in preserved),
+                        **replay,
+                    }
+                elif len(preserved) == 1 and preserved[0]["type"] == "text":
                     entry = {"role": msg.role, "content": preserved[0]["text"], **replay}
                 else:
                     entry = {"role": msg.role, "content": preserved, **replay}
@@ -35587,11 +35648,17 @@ async def _proxy_to_external_provider(
         await _apply_served_memory(payload, provider_type, client, model)
     _live_inputs = None
     if (
-        provider_type == "openrouter"
-        and _supports_vision
-        and (studio_tool_loop or _messages_mention_mcp_images(payload.messages))
+        _supports_vision
+        and provider_type in ("openrouter", "custom")
+        and (
+            studio_tool_loop
+            or _request_has_attached_image(payload)
+            or _messages_mention_mcp_images(payload.messages)
+        )
     ):
-        _live_inputs = await client.openrouter_model_inputs(model)
+        lookup_inputs = getattr(client, "model_input_modalities", None)
+        if lookup_inputs is not None:
+            _live_inputs = await lookup_inputs(model)
     _takes_tool_images = _external_takes_mcp_images(
         provider_type, _supports_vision, model, _pinfo, live_inputs = _live_inputs
     )
@@ -35606,7 +35673,9 @@ async def _proxy_to_external_provider(
     chat_messages = await _build_external_messages_async(
         payload.messages,
         # Model-level answer gates MCP promotion; caller images drop only for a registry text-only model.
-        _external_reads_caller_images(_supports_vision, model, _pinfo),
+        _external_reads_caller_images(
+            _supports_vision, model, _pinfo, live_inputs = _live_inputs, provider_type = provider_type
+        ),
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,

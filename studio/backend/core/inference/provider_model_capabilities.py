@@ -8,7 +8,7 @@ from typing import Any
 
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter", "custom"})
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:
@@ -31,12 +31,17 @@ def _positive_int(value: Any) -> int | None:
     return int(value) if value > 0 else None
 
 
+def listed_model_input_modalities(raw: dict[str, Any]) -> list[str] | None:
+    """Read the provider's own per-model input modalities (OpenRouter-style architecture)."""
+    architecture = raw.get("architecture")
+    architecture = architecture if isinstance(architecture, dict) else {}
+    return _string_list(architecture.get("input_modalities"))
+
+
 def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
     model_id = raw.get("id")
     if not isinstance(model_id, str) or not model_id.strip():
         return None
-    architecture = raw.get("architecture")
-    architecture = architecture if isinstance(architecture, dict) else {}
     top_provider = raw.get("top_provider")
     top_provider = top_provider if isinstance(top_provider, dict) else {}
 
@@ -62,7 +67,7 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
 
     return {
         "id": model_id.strip(),
-        "input_modalities": _string_list(architecture.get("input_modalities")),
+        "input_modalities": listed_model_input_modalities(raw),
         "reasoning": reasoning,
         "max_output_tokens": _positive_int(top_provider.get("max_completion_tokens")),
         "supported_parameters": _string_list(raw.get("supported_parameters")),
@@ -88,7 +93,7 @@ def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
 def provider_model_capabilities(
     provider_type: str, models: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    if provider_type != "openrouter":
+    if provider_type not in MODEL_CAPABILITY_PROVIDERS:
         return []
     mapped = (openrouter_model_capabilities(m) for m in models if isinstance(m, dict))
     return [entry for entry in mapped if entry is not None]

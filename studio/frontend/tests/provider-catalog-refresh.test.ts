@@ -82,6 +82,60 @@ test("replay reads the selected gateway's catalog without changing the public ca
   }
 });
 
+test("custom connections refresh and read their own capability catalog", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const { providerModelSupportsVision, providerModelTakesMcpImages } = await vite.ssrLoadModule(
+    "/src/features/chat/external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
+  const first = {
+    id: "numes",
+    providerType: "custom",
+    baseUrl: "https://api.numes.ai/api/v1",
+    apiType: "chat_completions",
+  };
+  const second = {
+    id: "other",
+    providerType: "custom",
+    baseUrl: "https://other.example/v1",
+    apiType: "chat_completions",
+  };
+  const asked: unknown[][] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    asked.push([body.provider_type, body.provider_id, body.base_url, body.api_type]);
+    return Response.json([
+      {
+        id: "deepseek/deepseek-v4.1-flash:free",
+        input_modalities: body.provider_id === first.id ? ["text"] : ["text", "image"],
+      },
+    ]);
+  }) as typeof fetch;
+  try {
+    await refreshProviderModelCatalogs([first, second]);
+    assert.deepEqual(asked, [
+      ["custom", "numes", first.baseUrl, "chat_completions"],
+      ["custom", "other", second.baseUrl, "chat_completions"],
+    ]);
+    const model = "deepseek/deepseek-v4.1-flash:free";
+    assert.equal(providerModelSupportsVision("custom", model, first), false);
+    assert.equal(providerModelSupportsVision("custom", model, second), true);
+    assert.equal(providerModelTakesMcpImages("custom", model, first), false);
+    assert.equal(providerModelTakesMcpImages("custom", model, second), true);
+    // One connection's catalog must not answer for another.
+    assert.equal(providerModelSupportsVision("custom", model), null);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const connection of [first, second]) {
+      catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("custom", connection));
+    }
+  }
+});
+
 test("editing a connection refreshes the catalog with the saved base URL, not the one it replaced", async () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
   const saveAt = dialog.indexOf("async function saveProviderEdits()");

@@ -950,6 +950,7 @@ export function SharedComposer({
     externalSupportsVision: providerModelSupportsVision(
       selectedExternalProvider?.providerType,
       externalSelection?.modelId,
+      selectedExternalProvider,
     ),
     externalModelLabel: externalSelection?.modelId ?? null,
     loadedIsMultimodal,

@@ -1439,7 +1439,10 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
         if isinstance(outputs, list) and "text" not in outputs:
             continue
         slim = {k: m[k] for k in _OPENROUTER_MODEL_KEYS if k in m}
-        slim["created"] = m.get("created") or 0
+        created = m.get("created")
+        slim["created"] = (
+            created if isinstance(created, (int, float)) and not isinstance(created, bool) else 0
+        )
         models.append(slim)
     models.sort(key = lambda m: m["created"], reverse = True)
     models.sort(key = lambda m: (not m["id"].startswith("openrouter/"), not m["id"].startswith("~")))
@@ -8181,7 +8184,7 @@ class ExternalProviderClient:
 
     def _openrouter_cache_key(self) -> str:
         key_digest = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
-        return f"{self.base_url}\n{key_digest}"
+        return f"{self.provider_type}\n{self.base_url}\n{key_digest}"
 
     async def _list_openrouter_models(self, timeout: Any = None) -> list[dict[str, Any]]:
         cache_key = self._openrouter_cache_key()
@@ -8194,23 +8197,29 @@ class ExternalProviderClient:
             if cached and time.monotonic() < cached[0]:
                 return cached[1]
             try:
-                response = await _client().get(
-                    _append_provider_path(self.base_url, "/models"),
-                    headers = self._auth_headers(),
-                    timeout = self._timeout if timeout is None else timeout,
-                )
-                response.raise_for_status()
-                models = _slim_openrouter_models(response.json())
+                wait = self._timeout if timeout is None else timeout
+                if self.provider_type == "openrouter":
+                    response = await _client().get(
+                        _append_provider_path(self.base_url, "/models"),
+                        headers = self._auth_headers(),
+                        timeout = wait,
+                    )
+                    response.raise_for_status()
+                    models = _slim_openrouter_models(response.json())
+                else:
+                    # OpenAI-compatible gateways (custom) publish architecture.input_modalities too.
+                    _data, listed = await self._models_payload(wait)
+                    models = _slim_openrouter_models({"data": listed})
             except (httpx.HTTPError, ValueError) as exc:
                 if cached:
-                    logger.warning("OpenRouter catalog refresh failed, serving cache: %s", exc)
+                    logger.warning("%s catalog refresh failed, serving cache: %s", self.provider_type, exc)
                     # Back off, or every waiter queued behind a timed-out refresh retries in turn.
                     _openrouter_catalog[cache_key] = (
                         time.monotonic() + _OPENROUTER_CATALOG_RETRY_S,
                         cached[1],
                     )
                     return cached[1]
-                logger.error("Failed to list models from openrouter: %s", exc)
+                logger.error("Failed to list models from %s: %s", self.provider_type, exc)
                 raise
             if models:
                 _openrouter_catalog[cache_key] = (
@@ -8680,25 +8689,34 @@ class ExternalProviderClient:
             _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
             return stale
 
-    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
-        if self.provider_type != "openrouter" or not model:
-            return None
+    async def model_input_modalities(self, model: str) -> Optional[list[str]]:
+        """Per-model input modalities from the provider's cached /models listing (openrouter, custom gateways)."""
         from core.inference.provider_model_capabilities import (
+            MODEL_CAPABILITY_PROVIDERS,
             catalog_lookup_ids,
             openrouter_model_capabilities,
         )
 
+        if self.provider_type not in MODEL_CAPABILITY_PROVIDERS or not model:
+            return None
         models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
         if models is None:
             return None
         by_id = {
-            str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
+            str(entry["id"]).strip().lower(): entry
+            for entry in models
+            if isinstance(entry, dict) and entry.get("id") is not None
         }
-        for candidate in catalog_lookup_ids("openrouter", model):
+        for candidate in catalog_lookup_ids(self.provider_type, model):
             if candidate in by_id:
                 capabilities = openrouter_model_capabilities(by_id[candidate]) or {}
                 return capabilities.get("input_modalities")
         return None
+
+    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
+        if self.provider_type != "openrouter" or not model:
+            return None
+        return await self.model_input_modalities(model)
 
     async def served_model_reads_images(self, model: str) -> Optional[bool]:
         if self.provider_type not in ("ollama", "llama_cpp"):

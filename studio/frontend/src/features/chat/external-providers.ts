@@ -277,6 +277,7 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: Pick<ExternalProviderConfig, "id" | "baseUrl">,
 ): boolean | null {
 
   hydrateProviderModelCapabilities();
@@ -284,7 +285,7 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  const catalogVision = modelCatalogSupportsVision(providerType, modelId);
+  const catalogVision = modelCatalogSupportsVision(providerType, modelId, connection);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);
 }
@@ -332,6 +333,11 @@ export function providerModelTakesMcpImages(
   if (providerType && modelId) {
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
+  }
+  if (providerType === "custom" || providerType === "sglang") {
+    // A custom gateway's own live catalog can mark a model text-only; unknown models keep the registry default.
+    const catalogVision = modelCatalogSupportsVision(providerType, modelId, connection);
+    return catalogVision ?? true;
   }
   if (providerType && MIXED_CATALOG_PROVIDER_TYPES.has(providerType)) {
     if (!CATALOG_VISION_PROVIDER_TYPES.has(providerType)) return false;

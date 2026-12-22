@@ -117,6 +117,32 @@ export function withImageField(
   );
 }
 
+/** Default encoding for a newly mapped field: data: URLs for servers that document them, raw base64 otherwise. */
+export function preferredImageEncoding(
+  tool: { description?: string | null; inputSchema?: unknown },
+  field: string,
+): McpImageInputMapping["encoding"] {
+  const schema =
+    tool.inputSchema && typeof tool.inputSchema === "object"
+      ? (tool.inputSchema as { properties?: unknown })
+      : undefined;
+  const properties =
+    schema?.properties && typeof schema.properties === "object"
+      ? (schema.properties as Record<string, unknown>)
+      : undefined;
+  const property = properties?.[field];
+  const fieldDescription =
+    property && typeof property === "object"
+      ? (property as { description?: unknown }).description
+      : undefined;
+  const text = `${tool.description ?? ""} ${
+    typeof fieldDescription === "string" ? fieldDescription : ""
+  }`.toLowerCase();
+  return /\bdata:\s*url\b|\bdata[- ]url\b|data:image\//i.test(text)
+    ? "data_url"
+    : "base64";
+}
+
 /** The mappings an edit should send, or undefined when they are unchanged and the update can leave them alone. */
 export function changedImageMappings(
   saved: readonly McpImageInputMapping[],

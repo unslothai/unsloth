@@ -6472,6 +6472,7 @@ export function HubModelPicker({
       if (connectedModality === "imageGen" && imageGenPicker) return true;
       const marks = connectedModelMarks({
         providerType: model.providerType,
+        providerId: model.providerId,
         modelId: parseExternalModelId(model.id)?.modelId ?? model.name,
         baseUrl: externalBaseUrlById.get(model.providerId) ?? null,
         apiType: externalApiTypeById.get(model.providerId),
@@ -7422,6 +7423,7 @@ export function HubModelPicker({
     const baseUrl = externalBaseUrlById.get(model.providerId) ?? null;
     const marks = connectedModelMarks({
       providerType: model.providerType,
+      providerId: model.providerId,
       modelId: providerModelId,
       baseUrl,
       apiType: externalApiTypeById.get(model.providerId),
@@ -9267,6 +9269,7 @@ export function HubModelPicker({
           modelId={infoModel.providerModelId}
           displayName={infoModel.model.name}
           providerName={infoModel.model.providerName}
+          providerId={infoModel.model.providerId}
           providerType={infoModel.model.providerType}
           apiType={infoModel.apiType}
           baseUrl={infoModel.baseUrl}
