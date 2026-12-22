@@ -15,19 +15,20 @@ if not (torch.distributed.is_available() and torch.distributed.is_gloo_available
 MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_gloo_worker_threads.py"
 
 PREAMBLE = """
-import datetime, importlib.util, sys
+import datetime, importlib.util, os, sys
 import torch, torch.distributed as dist
 spec = importlib.util.spec_from_file_location("_gloo_worker_threads", sys.argv[1])
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
+store = dist.FileStore(sys.argv[2], 1)  # Windows torch has no HashStore
 """
 
 GROUPS = """
 needed = guard.limit_gloo_worker_threads()
-assert needed == (guard._affected(torch.__version__) and len(sys.argv) == 2)
+assert needed == (guard._affected(torch.__version__) and "UNSLOTH_GLOO_ONE_WORKER_THREAD" not in os.environ)
 assert guard.limit_gloo_worker_threads() == needed
 dist.init_process_group(
-    "gloo", store = dist.HashStore(), rank = 0, world_size = 1, timeout = datetime.timedelta(seconds = 77)
+    "gloo", store = store, rank = 0, world_size = 1, timeout = datetime.timedelta(seconds = 77)
 )
 def options(group):
     return group._get_backend(torch.device("cpu")).options
@@ -36,7 +37,7 @@ default = options(dist.new_group([0]))
 own = dist.ProcessGroupGloo._Options()
 own._devices = [dist.ProcessGroupGloo.create_default_device()]
 own._timeout = datetime.timedelta(seconds = 55)
-explicit = dist.ProcessGroupGloo(dist.HashStore(), 0, 1, own).options
+explicit = dist.ProcessGroupGloo(dist.PrefixStore("explicit", store), 0, 1, own).options
 assert world._timeout == datetime.timedelta(seconds = 77), world._timeout
 assert explicit._timeout == datetime.timedelta(seconds = 55), explicit._timeout
 assert len(world._devices) == 1
@@ -51,7 +52,7 @@ dist.destroy_process_group()
 
 NESTED_WAIT = """
 guard.limit_gloo_worker_threads()
-dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
+dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
 def again(future):
     return dist.all_reduce(future.value()[0], async_op = True).get_future().wait()[0]
 out = dist.all_reduce(torch.ones(4), async_op = True).get_future().then(again).wait()
@@ -64,7 +65,7 @@ STRESS = """
 import time
 guard.limit_gloo_worker_threads()
 torch.set_num_threads(1)
-dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
+dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
 ops, name, x = torch.ops._c10d_functional, dist.group.WORLD.group_name, torch.ones(4)
 end = time.monotonic() + 5
 while time.monotonic() < end:
@@ -75,9 +76,9 @@ dist.destroy_process_group()
 """
 
 
-def _run(body, *args, **env):
+def _run(body, tmp_path, **env):
     proc = subprocess.run(
-        [sys.executable, "-c", PREAMBLE + body, str(MODULE), *args],
+        [sys.executable, "-c", PREAMBLE + body, str(MODULE), str(tmp_path / "store")],
         env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", **env),
         capture_output = True,
         text = True,
@@ -112,22 +113,22 @@ def test_affected_versions(version, affected):
     assert _module()._affected(version) is affected
 
 
-def test_every_group_gets_one_worker_thread():
-    _run(GROUPS)
+def test_every_group_gets_one_worker_thread(tmp_path):
+    _run(GROUPS, tmp_path)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the loopback interface is called lo on Linux")
-def test_the_socket_interface_variable_is_kept():
-    _run(GROUPS, GLOO_SOCKET_IFNAME = "lo")
+def test_the_socket_interface_variable_is_kept(tmp_path):
+    _run(GROUPS, tmp_path, GLOO_SOCKET_IFNAME = "lo")
 
 
-def test_long_named_collectives_do_not_corrupt_the_heap():
-    _run(STRESS)
+def test_long_named_collectives_do_not_corrupt_the_heap(tmp_path):
+    _run(STRESS, tmp_path)
 
 
-def test_the_opt_out_keeps_two_threads():
-    _run(GROUPS, "opted out", UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
-    _run(NESTED_WAIT, UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
+@pytest.mark.parametrize("body", [GROUPS, NESTED_WAIT], ids = ["groups", "nested_wait"])
+def test_the_opt_out_keeps_two_threads(tmp_path, body):
+    _run(body, tmp_path, UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
 
 
 @pytest.mark.parametrize("error", [ModuleNotFoundError, OSError])
