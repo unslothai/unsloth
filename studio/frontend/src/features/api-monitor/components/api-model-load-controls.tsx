@@ -290,7 +290,7 @@ export function ApiModelLoadControls({
       }
       setPendingDownload(null);
       if (meta?.source === "external" || isExternalModelId(value)) {
-        setActionError("External provider models are not served by the API.");
+        setActionError("Manage API access for external models under Connected models.");
         onSettled();
         return;
       }

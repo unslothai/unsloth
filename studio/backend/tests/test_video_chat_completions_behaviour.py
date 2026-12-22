@@ -885,6 +885,42 @@ def test_recosting_still_charges_a_clip_the_conversation_kept():
     assert kept == len(clip) // 4
 
 
+@pytest.mark.parametrize("body", [_part_body, _field_body])
+@pytest.mark.parametrize(("server_count", "charged"), [(1481, 1481), (None, 10_000)])
+def test_a_clip_reserves_the_tokens_the_server_counts_for_it(
+    monkeypatch, body, server_count, charged
+):
+    from models.inference import ChatCompletionRequest
+
+    clip = "A" * 40_000
+    request = body(f"data:video/mp4;base64,{clip}")
+    backend = _VideoGguf()
+    monkeypatch.setattr(
+        backend, "video_tokens", lambda data: server_count if data == clip else 0, raising = False
+    )
+    assert _client(monkeypatch, backend).post("/v1/chat/completions", json = request).is_success
+
+    sent = backend.dispatched[0]["messages"]
+    reserved = inference_route._openai_llama_admission_media_tokens(
+        ChatCompletionRequest.model_validate(request),
+        message_video_clips = inference_route._conversation_video_clips(sent),
+        fitted_messages = sent,
+    )
+    assert reserved == charged
+
+
+def test_a_clip_is_not_counted_when_admission_goes_by_slots(monkeypatch):
+    backend = _VideoGguf()
+    counted = []
+    monkeypatch.setattr(backend, "video_tokens", counted.append, raising = False)
+    monkeypatch.setattr(
+        inference_route, "_openai_llama_admission_server_parks", lambda _backend: True
+    )
+    request = _part_body("data:video/mp4;base64," + "A" * 40)
+    assert _client(monkeypatch, backend).post("/v1/chat/completions", json = request).is_success
+    assert len(backend.dispatched) == 1 and not counted
+
+
 def test_the_legacy_field_is_not_charged_twice_during_recosting():
     """_inject_video_part splices in the legacy clip; the field too would charge it twice."""
     from models.inference import ChatCompletionRequest

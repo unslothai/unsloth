@@ -446,7 +446,7 @@ test("a tool call cannot be answered from behind a dialog", async () => {
   }
   assert.match(
     source,
-    /const chatUncovered = \(\) => !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
+    /const chatUncovered = \(\) =>\s*claimsShortcut\(\) && !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
   );
 });
 
