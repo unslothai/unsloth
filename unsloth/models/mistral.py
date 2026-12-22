@@ -47,6 +47,7 @@ from .llama import (
     output_head_not_fusable,
     _cache_as_legacy_tuple,
     _cached_prefill_defaults,
+    _decode_default_position_ids,
     _run_backbone,
     _scoring_output_hidden_states,
     logits_to_keep_tensor,
@@ -215,6 +216,13 @@ def MistralForCausalLM_fast_forward(
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if (
+        past_key_values is not None
+        and input_ids is not None
+        and input_ids.shape[1] == 1
+        and position_ids is None
+    ):
+        position_ids = _decode_default_position_ids(past_key_values, input_ids)
     if (
         past_key_values is not None
         and input_ids is not None
