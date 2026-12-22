@@ -153,6 +153,16 @@ def test_a_driver_too_old_for_the_build_falls_back_to_the_previous_order(host):
     assert "newer NVIDIA driver" in reason
 
 
+def test_a_build_replaced_in_the_same_folder_is_tried_again(host):
+    library = host["custom"] / "libggml-cuda.so"
+    env = LlamaCppBackend._llama_server_env_for_binary(host["server"])
+    assert LlamaCppBackend._leave_native_cuda_runtime(host["server"], env, _PTX)
+    replacement = library.with_name("new.so")
+    shutil.copy(library, replacement)
+    os.replace(replacement, library)
+    assert _loads(library, LlamaCppBackend._llama_server_env_for_binary(host["server"]))
+
+
 def test_the_driver_fallback_ignores_a_launch_it_did_not_change(host):
     _cudart(Path(host["wheels"]), new = True)
     env = LlamaCppBackend._llama_server_env_for_binary(host["server"])

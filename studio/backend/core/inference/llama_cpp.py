@@ -29767,7 +29767,8 @@ class LlamaCppBackend:
             if _pip_dirs and not is_tegra():
                 _native_ld = (
                     None
-                    if binary_dir in LlamaCppBackend._native_cuda_crashes
+                    if LlamaCppBackend._cuda_backend_key(binary)
+                    in LlamaCppBackend._native_cuda_crashes
                     else cuda_search_path_without_wheels(
                         binary_dir, env, inherited = existing_ld, system_dirs = _system_dirs
                     )
@@ -36014,19 +36015,29 @@ class LlamaCppBackend:
             LlamaCppBackend._BUNDLED_LIB_PREFIXES
         )
 
-    _native_cuda_crashes: dict[str, str] = {}
+    _native_cuda_crashes: dict[tuple, str] = {}
+
+    @staticmethod
+    def _cuda_backend_key(binary: str) -> tuple:
+        """Stamped, so a build replaced in the same folder starts afresh."""
+        library = _llama_lib_dir(binary) / "libggml-cuda.so"
+        try:
+            stat = library.stat()
+        except OSError:
+            return (str(library),)
+        return (str(library), stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
     @classmethod
     def _leave_native_cuda_runtime(cls, binary: str, env: dict[str, str], output: str) -> bool:
         """Revert to the wheel runtime for a build that needs a newer driver: a CPU run beats a crash."""
         match = re.search(r"CUDA error: ([^\n]*unsupported toolchain[^\n]*)", output or "")
-        binary_dir = str(_llama_lib_dir(binary))
-        if not match or binary_dir in cls._native_cuda_crashes:
+        key = cls._cuda_backend_key(binary)
+        if not match or key in cls._native_cuda_crashes:
             return False
-        cls._native_cuda_crashes[binary_dir] = match.group(1).strip()
+        cls._native_cuda_crashes[key] = match.group(1).strip()
         previous = cls._llama_server_env_for_binary(binary).get("LD_LIBRARY_PATH", "")
         if previous == env.get("LD_LIBRARY_PATH", ""):
-            del cls._native_cuda_crashes[binary_dir]
+            del cls._native_cuda_crashes[key]
             return False
         logger.warning(
             "This llama.cpp build needs a newer NVIDIA driver (%s); running it on the CPU.",
@@ -36045,7 +36056,7 @@ class LlamaCppBackend:
             match = _GPU_INIT_ERROR_RE.search(line)
             if match:
                 return match.group(1).strip()[:300]
-        crash = LlamaCppBackend._native_cuda_crashes.get(str(_llama_lib_dir(binary)))
+        crash = LlamaCppBackend._native_cuda_crashes.get(LlamaCppBackend._cuda_backend_key(binary))
         if crash:
             return f"this llama.cpp build needs a newer NVIDIA driver ({crash})."
         hint = (
