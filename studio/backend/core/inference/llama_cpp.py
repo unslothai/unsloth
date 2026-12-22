@@ -66069,13 +66069,13 @@ class LlamaCppBackend:
                                             client_tool_names,
                                         )
                                     _pending = list(tool_calls or [])[_call_index + 1 :]
-                                    _pending_msgs = [
-                                        {
-                                            "role": "assistant",
-                                            "content": json.dumps(_call, default = str),
-                                        }
-                                        for _call in _pending
-                                    ]
+                                    # One message: llama-server refuses two trailing assistant turns.
+                                    _pending_msgs = []
+                                    if _pending:
+                                        _calls = json.dumps(_pending, default = str)
+                                        _pending_msgs.append(
+                                            {"role": "assistant", "content": _calls}
+                                        )
                                     # reserve the notice before sharing space among retained results.
                                     if _over_cap:
                                         _pending_msgs.append(

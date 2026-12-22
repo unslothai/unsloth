@@ -1456,6 +1456,7 @@ export const ar = {
       custom: "تطبيق مخصّص",
       add: "إضافة",
       manageApps: "إدارة التطبيقات المتصلة",
+      moreAppsOn: "تطبيقات أخرى مفعّلة ({count})",
       connect: "اتصال",
       signIn: "تسجيل الدخول",
       signOut: "تسجيل الخروج",

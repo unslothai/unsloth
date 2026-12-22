@@ -1460,6 +1460,7 @@ export const ru = {
       custom: "Своё приложение",
       add: "Добавить",
       manageApps: "Управление подключёнными приложениями",
+      moreAppsOn: "Ещё включённые приложения ({count})",
       connect: "Подключить",
       signIn: "Войти",
       signOut: "Выйти",

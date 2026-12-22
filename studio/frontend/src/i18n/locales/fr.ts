@@ -1463,6 +1463,7 @@ export const fr = {
       custom: "Application personnalisée",
       add: "Ajouter",
       manageApps: "Gérer les applications connectées",
+      moreAppsOn: "Autres apps activées ({count})",
       connect: "Connecter",
       signIn: "Se connecter",
       signOut: "Se déconnecter",
