@@ -1526,7 +1526,6 @@ def _detail(
     monkeypatch,
     between = lambda: None,
 ) -> dict:
-    """A txt2img render, one detected face, ``between``, then the Detailer's crop inpaint."""
     import numpy as np
     from PIL import Image
 
@@ -1608,7 +1607,6 @@ def test_the_segmenter_is_busy_while_either_engine_renders_or_loads(rig, monkeyp
             got[0].release()
         return got, worker
 
-    # The first inpaint loads diffusers while MLX, still the resident engine, is idle.
     rig.diffusers.hang_load = True
     got, worker = _while(lambda: _img2img(rig.engine), lambda: ("diffusers", "load") in rig.log)
     rig.diffusers.hang_load = False
@@ -1617,7 +1615,6 @@ def test_the_segmenter_is_busy_while_either_engine_renders_or_loads(rig, monkeyp
     worker.join(5)
     assert got == (None, "generating")
 
-    # Both resident: a plain render runs on MLX while diffusers, now the primary engine, is idle.
     rig.mlx.rendering.clear()
     rig.mlx.hold_render = threading.Event()
     got, worker = _while(lambda: _txt2img(rig.engine), rig.mlx.rendering.is_set)
@@ -1636,7 +1633,6 @@ def test_a_load_waits_while_the_detailer_holds_the_slot(rig):
     assert slot.acquire(timeout = 1)
     assert rig.mlx._generate_lock.locked() and rig.diffusers._generate_lock.locked()
     slot.release()
-    # Refused by one engine: nothing stays held.
     with rig.diffusers._generate_lock:
         assert not slot.acquire(blocking = False)
     assert not rig.engine._route_lock.locked() and not rig.mlx._generate_lock.locked()

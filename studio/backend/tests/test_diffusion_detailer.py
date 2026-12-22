@@ -376,7 +376,6 @@ def test_same_build_skips_engine_precision_tags_only_within_one_routed_load():
     assert det.same_build(mlx, crop)
     assert not det.same_build(mlx, {**crop, "routed_load": 4})
     assert not det.same_build(mlx, {**crop, "gguf_filename": "b"})
-    # The same file reloaded on the plain diffusers engine at a picked precision.
     direct = {k: v for k, v in crop.items() if k != "routed_load"}
     assert not det.same_build(mlx, {**direct, "transformer_quant": "int8"})
 

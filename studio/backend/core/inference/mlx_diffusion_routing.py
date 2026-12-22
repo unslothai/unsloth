@@ -385,8 +385,6 @@ class FallbackLoadRefusedError(RuntimeError):
 
 
 class _EveryLock:
-    """Several locks taken as one, all or none; ``timeout`` applies to each."""
-
     def __init__(self, locks: list[Any]) -> None:
         self._locks = locks
 
@@ -470,8 +468,7 @@ class RoutedMlxEngine:
 
     @property
     def _generate_lock(self) -> Any:
-        # What Find, the Detailer and the prompt enhancer hold to keep other GPU work out: renders take the route lock,
-        # each engine's loads its own. Same order as a render.
+        # Same lock order as a render: the route lock, then each engine's.
         engines = (self._mlx(), self._diffusers())
         locks = (getattr(engine, "_generate_lock", None) for engine in engines)
         return _EveryLock([self._route_lock, *(lock for lock in locks if lock is not None)])
