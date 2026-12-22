@@ -1216,6 +1216,7 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
+      chatQueued: "I kö",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",
@@ -7953,6 +7954,10 @@ export const sv = {
       queueStoppedDescription:
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
+      queuePaused: "Kön är pausad",
+      queuePausedDescription: "Nästa prompt kunde inte skickas. Återuppta kön för att försöka igen.",
+      messageNotQueued: "Meddelandet lades inte i kön",
+      messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",
       tryAgain: "Försök igen.",
       followUpQueued: "Din uppföljning står näst på tur i kön",

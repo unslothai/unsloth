@@ -1166,6 +1166,7 @@ export const ru = {
     },
     navigation: {
       newChat: "Новый чат",
+      chatQueued: "В очереди",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
       chatUnread: "Непрочитанное",
@@ -7740,6 +7741,10 @@ export const ru = {
       queueStoppedDescription:
         "Один из шагов сравнения завершился ошибкой; оставшиеся сообщения не отправлены.",
       queueProgress: "Сообщение {current} / {total}",
+      queuePaused: "Очередь приостановлена",
+      queuePausedDescription: "Не удалось отправить следующий промпт. Возобновите очередь, чтобы повторить попытку.",
+      messageNotQueued: "Сообщение не добавлено в очередь",
+      messageNotQueuedDescription: "Чат или настройки изменились. Отправьте его ещё раз.",
       queueStartFailed: "Не удалось запустить очередь сообщений",
       tryAgain: "Повторите попытку.",
       followUpQueued: "Ваше сообщение будет отправлено следующим",

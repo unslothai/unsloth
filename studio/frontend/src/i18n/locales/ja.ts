@@ -1163,6 +1163,7 @@ export const ja = {
     },
     navigation: {
       newChat: "新規チャット",
+      chatQueued: "待機中",
       chatGenerating: "生成中",
       chatAwaitingApproval: "承認待ち",
       chatUnread: "未読",
@@ -7636,6 +7637,10 @@ export const ja = {
       queueStopped: "メッセージキューを停止しました",
       queueStoppedDescription: "比較のステップが失敗したため、残りのプロンプトは送信されませんでした。",
       queueProgress: "プロンプト {current} / {total}",
+      queuePaused: "キューを一時停止しました",
+      queuePausedDescription: "次のプロンプトを送信できませんでした。キューを再開してもう一度お試しください。",
+      messageNotQueued: "メッセージをキューに追加できませんでした",
+      messageNotQueuedDescription: "チャットまたは設定が変更されました。もう一度送信してください。",
       queueStartFailed: "メッセージキューを開始できませんでした",
       tryAgain: "もう一度お試しください。",
       followUpQueued: "追加メッセージを次に送信します",

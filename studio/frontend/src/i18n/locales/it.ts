@@ -948,6 +948,7 @@ export const it = {
     },
     navigation: {
       newChat: "Nuova chat",
+      chatQueued: "In coda",
       chatGenerating: "Generazione in corso",
       chatAwaitingApproval: "In attesa di approvazione",
       chatUnread: "Non letta",
@@ -7781,6 +7782,10 @@ export const it = {
       queueStoppedDescription:
         "Un passaggio del confronto non è riuscito; i messaggi rimanenti non sono stati inviati.",
       queueProgress: "Messaggio {current} / {total}",
+      queuePaused: "Coda in pausa",
+      queuePausedDescription: "Non è stato possibile inviare il prompt successivo. Riprendi la coda per riprovare.",
+      messageNotQueued: "Il messaggio non è stato messo in coda",
+      messageNotQueuedDescription: "La chat o le impostazioni sono cambiate. Invialo di nuovo.",
       queueStartFailed: "Impossibile avviare la coda dei messaggi",
       tryAgain: "Riprova.",
       followUpQueued: "Il tuo messaggio successivo è il prossimo in coda",

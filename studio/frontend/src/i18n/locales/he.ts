@@ -1197,6 +1197,7 @@ export const he = {
     },
     navigation: {
       newChat: "צ'אט חדש",
+      chatQueued: "בתור",
       chatGenerating: "מייצר תשובה",
       chatAwaitingApproval: "ממתין לאישור",
       chatUnread: "לא נקרא",
@@ -7794,6 +7795,10 @@ export const he = {
       queueStopped: "תור ההנחיות נעצר",
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
+      queuePaused: "התור הושהה",
+      queuePausedDescription: "לא ניתן היה לשלוח את הפרומפט הבא. המשיכו את התור כדי לנסות שוב.",
+      messageNotQueued: "ההודעה לא נוספה לתור",
+      messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",
       queueStartFailed: "לא ניתן להפעיל את תור ההנחיות",
       tryAgain: "נסה שוב.",
       followUpQueued: "הודעת ההמשך שלך הבאה בתור",

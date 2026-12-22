@@ -1258,6 +1258,7 @@ export const tr = {
     },
     navigation: {
       newChat: "Yeni sohbet",
+      chatQueued: "Kuyrukta",
       chatGenerating: "Oluşturuluyor",
       chatAwaitingApproval: "Onay bekleniyor",
       chatUnread: "Okunmadı",
@@ -8110,6 +8111,10 @@ export const tr = {
       queueStoppedDescription:
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
+      queuePaused: "Kuyruk duraklatıldı",
+      queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için kuyruğu sürdürün.",
+      messageNotQueued: "Mesaj kuyruğa eklenmedi",
+      messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",
       queueStartFailed: "İstem sırası başlatılamadı",
       tryAgain: "Lütfen yeniden deneyin.",
       followUpQueued: "Devam mesajınız sırada bir sonraki olarak bekliyor",

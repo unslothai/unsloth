@@ -368,6 +368,11 @@ export {
   reorderPromptQueueItems,
 } from "./utils/prompt-queue-reorder";
 export {
+  claimPromptQueue,
+  forgetPromptQueues,
+  savePromptQueues,
+} from "./utils/prompt-queue-storage";
+export {
   PROMPT_QUEUE_DRAG_TYPE,
   hasPendingPromptQueueStart,
   isPromptQueueChord,

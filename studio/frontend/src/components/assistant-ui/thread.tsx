@@ -388,6 +388,9 @@ import {
   CONVERSATION_PDF_LABEL,
   addQueuedChatRunSettingsThreadIds,
   adoptPreStreamRunReservation,
+  claimPromptQueue,
+  forgetPromptQueues,
+  savePromptQueues,
   chatHistoryClearBoundary,
   deleteStoredChatThreads,
   discardQueuedChatRunSettings,
@@ -693,7 +696,10 @@ type PromptQueueItem = QueuedPrompt & {
   target: PromptQueueTarget;
   dispatched: boolean;
   dispatchRetries: number;
-  blockedByModelFailure?: boolean;
+  /** waits for Resume after a Stop, a failure or a model change. */
+  held?: boolean;
+  /** open editor's text; the prompt waits for it. */
+  editDraft?: string;
 };
 
 type PromptQueueRun = {
@@ -706,6 +712,11 @@ type PromptQueueRun = {
   paused: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   deepResearchConsumed: boolean;
+  /** a reloaded queue captures its settings again at Resume. */
+  restored?: {
+    target: PromptQueueTarget;
+    recapture: () => Promise<PromptQueueTarget | null>;
+  };
 };
 
 const PROMPT_QUEUE_INDEXING_RETRY_MS = 500;
@@ -816,12 +827,12 @@ function handleQueuedPromptAppendFailure(
   item.dispatchRetries += 1;
   if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES) {
     console.error("Prompt queue dispatch failed permanently:", error);
-    try {
-      item.target.cancel();
-    } catch (cleanupError) {
-      console.error("Prompt queue cleanup failed:", cleanupError);
-    }
-    deletePromptQueueRun(run);
+    item.dispatchRetries = 0;
+    item.target.complete();
+    holdPromptQueueRun(run);
+    toast.error(translate("chatComposer.toast.queuePaused"), {
+      description: translate("chatComposer.toast.queuePausedDescription"),
+    });
     requestPromptQueuePumpIfReady();
     return;
   }
@@ -947,6 +958,10 @@ function getActivePromptQueueItem(run: PromptQueueRun) {
   return run.items[Math.max(run.index, 0)];
 }
 
+function isPromptQueueItemOnHold(item: PromptQueueItem) {
+  return Boolean(item.held) || item.editDraft !== undefined;
+}
+
 function isActivePromptQueueItem(
   run: PromptQueueRun,
   item: PromptQueueItem,
@@ -955,7 +970,7 @@ function isActivePromptQueueItem(
   if (promptQueueRuns.get(run.id) !== run || generation !== run.generation) {
     return false;
   }
-  return getActivePromptQueueItem(run) === item && !item.blockedByModelFailure;
+  return getActivePromptQueueItem(run) === item && !isPromptQueueItemOnHold(item);
 }
 
 function scheduleQueuedPromptDispatch(
@@ -979,7 +994,7 @@ function isPromptQueueRunReadyToDispatch(run: PromptQueueRun) {
     item &&
       run.index >= 0 &&
       !item.dispatched &&
-      !item.blockedByModelFailure &&
+      !isPromptQueueItemOnHold(item) &&
       !run.waitingForTargetIdle &&
       !run.paused &&
       !run.retryTimer &&
@@ -1146,6 +1161,11 @@ function promptQueueRunUsesLocalModel(run: PromptQueueRun) {
     .some((item) => item.target.usesLocalModel);
 }
 
+function promptQueueRunIsHeld(run: PromptQueueRun) {
+  const active = getActivePromptQueueItem(run);
+  return run.paused || Boolean(active?.held && !active.dispatched);
+}
+
 function promptQueueRunIsTemporary(run: PromptQueueRun) {
   return run.items
     .slice(Math.max(run.index, 0))
@@ -1207,6 +1227,12 @@ function findPromptQueueEntry(
   return null;
 }
 
+/** A held queue sends nothing by itself, so a new message must not line up behind it. */
+function isPromptQueueSending(state: PromptQueueUIState, threadIds: string[]) {
+  const entry = findPromptQueueEntry(state, threadIds);
+  return Boolean(entry && !entry.held);
+}
+
 function canEditPromptQueueItem(item: PromptQueueItem) {
   return !item.dispatched;
 }
@@ -1227,7 +1253,7 @@ function getPromptQueueItemStatus(
   index: number,
   activeItemIndex: number,
 ): PromptQueueUIItemStatus {
-  if (run.items[index]?.blockedByModelFailure) return "paused";
+  if (run.items[index]?.held) return "paused";
   if (run.paused && run.index >= 0 && index === activeItemIndex) {
     return "paused";
   }
@@ -1255,12 +1281,26 @@ function getPromptQueueUIItemsForRun(run: PromptQueueRun) {
       threadIds: getPromptQueueTargetIds(item.target),
       canEdit: canEditPromptQueueItem(item),
       canRemove: canRemovePromptQueueItem(item),
+      editDraft: item.editDraft,
     });
   }
   return items;
 }
 
+function saveUnsentPromptQueues() {
+  const queues = new Map<string, PromptQueueItem[]>();
+  for (const run of promptQueueRuns.values()) {
+    const items = run.items
+      .slice(Math.max(run.index, 0))
+      .filter((item) => !item.dispatched && !item.target.temporary);
+    const threadId = items[0]?.target.getDocumentThreadId();
+    if (threadId) queues.set(threadId, items);
+  }
+  savePromptQueues(queues);
+}
+
 function syncPromptQueueUI() {
+  saveUnsentPromptQueues();
   if (promptQueueRuns.size === 0) {
     usePromptQueueUI.setState({
       byThreadId: {},
@@ -1295,7 +1335,9 @@ function syncPromptQueueUI() {
       local: promptQueueRunUsesLocalModel(run),
       temporary: promptQueueRunIsTemporary(run),
       dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched),
-      paused: run.paused || run.items.some((item) => item.blockedByModelFailure),
+      paused: run.paused || run.items.some((item) => item.held),
+      held: promptQueueRunIsHeld(run),
+      editing: getActivePromptQueueItem(run)?.editDraft !== undefined,
     };
     for (const id of ids) {
       byThreadId[id] = entry;
@@ -1323,6 +1365,17 @@ function editPromptQueueItem(itemId: string, prompt: string) {
   }
   item.prompt = nextPrompt;
   syncPromptQueueUI();
+  return true;
+}
+
+function setPromptQueueItemEditDraft(itemId: string, draft: string | null) {
+  const item = findPromptQueueRunByItemId(itemId)?.item;
+  if (!item || !canEditPromptQueueItem(item)) {
+    return false;
+  }
+  item.editDraft = draft ?? undefined;
+  syncPromptQueueUI();
+  requestPromptQueuePumpIfReady();
   return true;
 }
 
@@ -1570,7 +1623,7 @@ function ensurePromptQueueSubscription() {
   });
 }
 
-function steerPromptQueueTarget(target: PromptQueueTarget) {
+function steerPromptQueueTarget(target: PromptQueueTarget, keepHeld = false) {
   const targetIds = getPromptQueueTargetIds(target);
   const run = findPromptQueueRunByTarget(target);
   const active = run && run.index >= 0 ? getActivePromptQueueItem(run) : null;
@@ -1585,7 +1638,14 @@ function steerPromptQueueTarget(target: PromptQueueTarget) {
       description: translate("chatComposer.toast.followUpQueuedDescription"),
     });
   }
-  resumePromptQueueRun(targetIds);
+  if (!keepHeld) {
+    resumePromptQueueRun(targetIds);
+    return;
+  }
+  for (const steered of getPromptQueueRunsForThreadIds(targetIds)) {
+    unpausePromptQueueRun(steered);
+  }
+  requestPromptQueuePumpIfReady();
 }
 
 function steerPromptQueueItem(itemId: string) {
@@ -1612,6 +1672,21 @@ function steerPromptQueueItem(itemId: string) {
   return true;
 }
 
+/** A Stop holds what was queued before it, not what is sent after: new prompts go ahead of held ones. */
+function promptQueueFollowUpIndex(run: PromptQueueRun) {
+  const activeIndex = Math.max(run.index, 0);
+  if (run.paused) {
+    for (const item of run.items.slice(activeIndex)) {
+      item.held = !item.dispatched;
+    }
+    unpausePromptQueueRun(run);
+  }
+  const heldIndex = run.items.findIndex(
+    (item, index) => index >= activeIndex && item.held,
+  );
+  return heldIndex < 0 ? run.items.length : heldIndex;
+}
+
 function startPromptQueue(
   items: Array<string | QueuedPrompt>,
   target: PromptQueueTarget,
@@ -1634,16 +1709,17 @@ function startPromptQueue(
       target.consumeDeepResearch();
     }
     const newItems = filtered.map((prompt) => createQueuedPrompt(prompt, target));
+    const followUpIndex = promptQueueFollowUpIndex(existingRun);
     if (steering) {
       existingRun.items.splice(
         steeringInsertionIndex(existingRun.items, existingRun.index),
         0,
         ...newItems,
       );
-      steerPromptQueueTarget(target);
+      steerPromptQueueTarget(target, true);
       return;
     }
-    existingRun.items.push(...newItems);
+    existingRun.items.splice(followUpIndex, 0, ...newItems);
     syncPromptQueueUI();
     requestPromptQueuePump();
     return;
@@ -1698,6 +1774,51 @@ function getPromptQueueRunsForThreadIds(threadIds?: string[]) {
   return Array.from(runs);
 }
 
+function restorePromptQueue(
+  prompts: QueuedPrompt[],
+  target: PromptQueueTarget,
+  recapture: () => Promise<PromptQueueTarget | null>,
+) {
+  const items = prompts.map((prompt) => ({
+    ...createQueuedPrompt(prompt, target),
+    held: true,
+  }));
+  const existingRun = findPromptQueueRunByTarget(target);
+  if (existingRun) {
+    existingRun.items.push(...items);
+    existingRun.restored = { target, recapture };
+    syncPromptQueueUI();
+    return;
+  }
+  const run: PromptQueueRun = {
+    id: createPromptQueueRunId(),
+    items,
+    index: 0,
+    generation: 0,
+    prevStoreRunning: false,
+    waitingForTargetIdle: false,
+    paused: true,
+    retryTimer: null,
+    deepResearchConsumed: false,
+    restored: { target, recapture },
+  };
+  promptQueueRuns.set(run.id, run);
+  promptQueueRunOrder.push(run.id);
+  syncPromptQueueUI();
+  ensurePromptQueueSubscription();
+}
+
+function holdPromptQueueRun(run: PromptQueueRun) {
+  run.generation += 1;
+  run.paused = true;
+  run.waitingForTargetIdle = false;
+  run.prevStoreRunning = false;
+  clearPromptQueueRetryTimer(run);
+  promptQueueActiveRunIds.delete(run.id);
+  promptQueueDispatchingRunIds.delete(run.id);
+  syncPromptQueueUI();
+}
+
 function pausePromptQueueRun(threadIds?: string[]) {
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
     const activeItem = getActivePromptQueueItem(run);
@@ -1721,15 +1842,8 @@ function pausePromptQueueRun(threadIds?: string[]) {
       if (nextIndex < 0) {
         deletePromptQueueRun(run);
       } else {
-        run.generation += 1;
         run.index = nextIndex;
-        run.paused = plan.pause;
-        run.waitingForTargetIdle = false;
-        run.prevStoreRunning = false;
-        clearPromptQueueRetryTimer(run);
-        promptQueueActiveRunIds.delete(run.id);
-        promptQueueDispatchingRunIds.delete(run.id);
-        syncPromptQueueUI();
+        holdPromptQueueRun(run);
       }
     }
     if (cancelMode === "none") {
@@ -1748,21 +1862,41 @@ function pausePromptQueueRun(threadIds?: string[]) {
   requestPromptQueuePumpIfReady();
 }
 
+function unpausePromptQueueRun(run: PromptQueueRun) {
+  run.paused = false;
+  // prevStoreRunning outlives the paused early-return; a stale edge skips a prompt.
+  run.waitingForTargetIdle = false;
+  run.prevStoreRunning = false;
+  clearPromptQueueRetryTimer(run);
+  syncPromptQueueUI();
+}
+
 function resumePromptQueueRun(threadIds?: string[]) {
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
-    if (run.items.some((item) => item.blockedByModelFailure)) {
-      for (const item of run.items) item.blockedByModelFailure = false;
-      syncPromptQueueUI();
-    }
-    if (!run.paused) {
+    const { restored } = run;
+    if (restored) {
+      run.restored = undefined;
+      void restored
+        .recapture()
+        .catch(() => null)
+        .then((target) => {
+          if (promptQueueRuns.get(run.id) !== run) return;
+          for (const item of run.items) {
+            if (target && item.target === restored.target && !item.dispatched) {
+              item.target = target;
+            }
+          }
+          resumePromptQueueRun(getPromptQueueRunTargetIds(run));
+        });
       continue;
     }
-    run.paused = false;
-    // prevStoreRunning outlives the paused early-return; a stale edge skips a prompt.
-    run.waitingForTargetIdle = false;
-    run.prevStoreRunning = false;
-    clearPromptQueueRetryTimer(run);
-    syncPromptQueueUI();
+    if (run.items.some((item) => item.held)) {
+      for (const item of run.items) item.held = false;
+      syncPromptQueueUI();
+    }
+    if (run.paused) {
+      unpausePromptQueueRun(run);
+    }
   }
   requestPromptQueuePumpIfReady();
 }
@@ -1823,7 +1957,7 @@ function stopLocalPromptQueueRun(run: PromptQueueRun) {
   run.items = plan.retainedItemIndexes.map((index) => run.items[index]);
   for (const item of heldItems) {
     // Held like a failed load: the row stays editable and Resume sends it to the model loaded then.
-    item.blockedByModelFailure = true;
+    item.held = true;
     item.target.releaseModel();
   }
   if (!getActivePromptQueueItem(run)) {
@@ -1850,7 +1984,7 @@ function stopLocalPromptQueueRun(run: PromptQueueRun) {
     refreshPromptQueueTargetIdleWait(run);
     return;
   }
-  if (getActivePromptQueueItem(run)?.blockedByModelFailure) {
+  if (getActivePromptQueueItem(run)?.held) {
     // Invalidate an attempt already underway for the now-held item.
     run.generation += 1;
     clearPromptQueueRetryTimer(run);
@@ -1890,8 +2024,8 @@ function retainPendingPromptQueueItemsAfterFailure(run: PromptQueueRun) {
     deletePromptQueueRun(run);
     return true;
   }
-  waitForPromptQueueTargetIdle(run);
-  refreshPromptQueueTargetIdleWait(run);
+  // The rest would likely fail the same way.
+  holdPromptQueueRun(run);
   return true;
 }
 
@@ -1947,10 +2081,10 @@ function handlePromptQueueRunFailed(threadId?: string | null, localOnly = false)
     for (const run of promptQueueRuns.values()) {
       for (const item of run.items.slice(Math.max(run.index, 0))) {
         if (item.target.usesLocalModel && !item.dispatched) {
-          item.blockedByModelFailure = true;
+          item.held = true;
         }
       }
-      if (getActivePromptQueueItem(run)?.blockedByModelFailure) {
+      if (getActivePromptQueueItem(run)?.held) {
         run.generation += 1;
         clearPromptQueueRetryTimer(run);
         promptQueueDispatchingRunIds.delete(run.id);
@@ -1986,12 +2120,15 @@ if (typeof window !== "undefined") {
     }
     if (threadIds && threadIds.length > 0) {
       stopPromptQueueRunForThreadIds(threadIds);
+      // Deleted chats this tab never opened can still have a saved queue.
+      if (!temporaryOnly) forgetPromptQueues(threadIds);
       return;
     }
     if (temporaryOnly) {
       return;
     }
     stopAllPromptQueueRuns();
+    forgetPromptQueues();
   });
   window.addEventListener(PROMPT_QUEUE_RUN_FAILED_EVENT, (event) => {
     const { threadId, localOnly } =
@@ -4444,7 +4581,7 @@ const Composer: FC<{
     // preflight finishes, and releasing early hides the send from a model-change gate.
   }, [preStreamThreadIds]);
   const promptQueueActive = usePromptQueueUI((s) =>
-    Boolean(findPromptQueueEntry(s, promptQueueThreadIds)),
+    isPromptQueueSending(s, promptQueueThreadIds),
   );
   const queueBranchReady = useAuiState(({ thread }) =>
     promptQueueActive && !thread.isRunning && thread.messages.length > 0 &&
@@ -5567,7 +5704,11 @@ const Composer: FC<{
           clearStoredDraft();
           armJustSent(queuedPrompt, cleared);
         },
-        undefined,
+        () => {
+          toast.info(translate("chatComposer.toast.messageNotQueued"), {
+            description: translate("chatComposer.toast.messageNotQueuedDescription"),
+          });
+        },
         undefined,
         behavior,
       );
@@ -5830,9 +5971,9 @@ const Composer: FC<{
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
     const answering = awaitsUserAnswer(aui.thread().getState().messages.at(-1));
-    const livePromptQueueActive = !answering && Boolean(
-      findPromptQueueEntry(usePromptQueueUI.getState(), promptQueueThreadIds),
-    );
+    const livePromptQueueActive =
+      !answering &&
+      isPromptQueueSending(usePromptQueueUI.getState(), promptQueueThreadIds);
     const livePreStreamRunActive =
       hasPreStreamRunReservation(preStreamThreadIds);
     const parkedBehindResponse =
@@ -5893,9 +6034,9 @@ const Composer: FC<{
       if (isResearchActive) {
         return;
       }
-      const queueAlreadyActive = !answering && Boolean(
-        findPromptQueueEntry(usePromptQueueUI.getState(), preStreamThreadIds),
-      );
+      const queueAlreadyActive =
+        !answering &&
+        isPromptQueueSending(usePromptQueueUI.getState(), preStreamThreadIds);
       if (waitForCurrentRun || queueAlreadyActive) {
         // queueing here would bind the follow-up to a nonexistent project new-chat thread.
         if (disableQueue) {
@@ -6375,14 +6516,8 @@ const Composer: FC<{
       const liveThreadIsRunning =
         threadIsRunning || aui.thread().getState().isRunning;
       const livePromptQueueActive =
-        promptQueueActive ||
         hasPendingQueueStart() ||
-        Boolean(
-          findPromptQueueEntry(
-            usePromptQueueUI.getState(),
-            promptQueueThreadIds,
-          ),
-        );
+        isPromptQueueSending(usePromptQueueUI.getState(), promptQueueThreadIds);
       const livePreStreamRunActive =
         hasPreStreamRunReservation(preStreamThreadIds);
 
@@ -6544,6 +6679,55 @@ const Composer: FC<{
   const resumeQueue = useCallback(() => {
     resumePromptQueueRun(promptQueueThreadIds);
   }, [promptQueueThreadIds]);
+
+  // assistant-ui's Escape only cancels the reply, which sends the next prompt: pause first, as Stop
+  // does. Window capture runs before its document listener.
+  const escapeCancels = !(declineMounted && declineOwnsEscape);
+  useEffect(() => {
+    if (!escapeCancels) return;
+    const pauseOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        event.target === inputRef.current &&
+        (aui.thread().getState().isRunning ||
+          findPromptQueueEntry(usePromptQueueUI.getState(), promptQueueThreadIds)
+            ?.dispatched)
+      ) {
+        stopQueue();
+      }
+    };
+    window.addEventListener("keydown", pauseOnEscape, true);
+    return () => window.removeEventListener("keydown", pauseOnEscape, true);
+  }, [aui, escapeCancels, promptQueueThreadIds, stopQueue]);
+
+  useEffect(() => {
+    if (
+      !threadListItemRemoteId ||
+      incognito ||
+      disableQueue ||
+      threadScopedSettingsPending
+    ) {
+      return;
+    }
+    let left = false;
+    const openRun = findPromptQueueRunByThreadIds([threadListItemRemoteId]);
+    if (openRun?.restored) openRun.restored.recapture = createPromptQueueTarget;
+    void claimPromptQueue(threadListItemRemoteId).then(async (prompts) => {
+      if (left || prompts.length === 0) return;
+      const target = await createPromptQueueTarget();
+      if (left || !target) return;
+      restorePromptQueue(prompts, target, createPromptQueueTarget);
+    });
+    return () => {
+      left = true;
+    };
+  }, [
+    createPromptQueueTarget,
+    disableQueue,
+    incognito,
+    threadListItemRemoteId,
+    threadScopedSettingsPending,
+  ]);
 
   const startQueue = useCallback(
     (
@@ -6768,7 +6952,7 @@ const Composer: FC<{
                 aria-label={overlay ? t("chatComposer.imageEditInput") : t("chatComposer.messageInput")}
                 dir="auto"
                 {...inputProps}
-                cancelOnEscape={!(declineMounted && declineOwnsEscape)}
+                cancelOnEscape={escapeCancels}
                 onScrollCapture={(event) =>
                   markComposerScrollEdges(event.currentTarget)
                 }
@@ -8172,6 +8356,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
       entry={queueEntry}
       items={visibleItems}
       onEdit={editPromptQueueItem}
+      onEditDraft={setPromptQueueItemEditDraft}
       onRemove={removePromptQueueItem}
       onMove={movePromptQueueItem}
       onSteer={steerPromptQueueItem}
@@ -8421,7 +8606,11 @@ const ComposerRightControls: FC<{
             </Button>
           ) : (
             <TooltipIconButton
-              tooltip={followUpTooltip}
+              tooltip={
+                queueEntry?.held
+                  ? t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
+                  : followUpTooltip
+              }
               side="bottom"
               type="button"
               variant="primary"
@@ -8429,7 +8618,7 @@ const ComposerRightControls: FC<{
               disabled={disabled || queueDisabled}
               onClick={onQueueClick}
               className="aui-composer-send ml-1.5 size-9 rounded-full"
-              aria-label={followUpLabel}
+              aria-label={queueEntry?.held ? t("promptQueue.sendLabel") : followUpLabel}
             >
               <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
             </TooltipIconButton>

@@ -1168,6 +1168,7 @@ export const fr = {
     },
     navigation: {
       newChat: "Nouvelle discussion",
+      chatQueued: "En file d'attente",
       chatGenerating: "Génération en cours",
       chatAwaitingApproval: "En attente d’approbation",
       chatUnread: "Non lu",
@@ -7800,6 +7801,10 @@ export const fr = {
       queueStoppedDescription:
         "Une étape de comparaison a échoué ; les messages restants n'ont pas été envoyés.",
       queueProgress: "Message {current} / {total}",
+      queuePaused: "File d'attente en pause",
+      queuePausedDescription: "Le prompt suivant n'a pas pu être envoyé. Reprenez la file d'attente pour réessayer.",
+      messageNotQueued: "Le message n'a pas été mis en file d'attente",
+      messageNotQueuedDescription: "Le chat ou les paramètres ont changé. Envoyez-le à nouveau.",
       queueStartFailed: "Impossible de démarrer la file d'attente des messages",
       tryAgain: "Veuillez réessayer.",
       followUpQueued: "Votre message de suivi est le prochain dans la file",

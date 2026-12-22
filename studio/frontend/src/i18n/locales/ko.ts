@@ -1161,6 +1161,7 @@ export const ko = {
     },
     navigation: {
       newChat: "새 채팅",
+      chatQueued: "대기 중",
       chatGenerating: "생성 중",
       chatAwaitingApproval: "승인 대기 중",
       chatUnread: "읽지 않음",
@@ -7674,6 +7675,10 @@ export const ko = {
       queueStopped: "메시지 대기열 중지됨",
       queueStoppedDescription: "비교 단계가 실패해 남은 프롬프트는 보내지 않았습니다.",
       queueProgress: "프롬프트 {current} / {total}",
+      queuePaused: "대기열이 일시 중지됨",
+      queuePausedDescription: "다음 프롬프트를 보내지 못했습니다. 대기열을 재개하여 다시 시도하세요.",
+      messageNotQueued: "메시지가 대기열에 추가되지 않았습니다",
+      messageNotQueuedDescription: "채팅 또는 설정이 변경되었습니다. 다시 보내세요.",
       queueStartFailed: "메시지 대기열을 시작하지 못했습니다",
       tryAgain: "다시 시도해 주세요.",
       followUpQueued: "후속 메시지가 다음 순서로 대기 중입니다",

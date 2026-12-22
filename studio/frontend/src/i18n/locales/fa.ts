@@ -1256,6 +1256,7 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
+      chatQueued: "در صف",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
       chatUnread: "خوانده‌نشده",
@@ -8083,6 +8084,10 @@ export const fa = {
       queueStopped: "صف پرامپت متوقف شد",
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
+      queuePaused: "صف متوقف شد",
+      queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را ادامه دهید.",
+      messageNotQueued: "پیام به صف اضافه نشد",
+      messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",
       queueStartFailed: "شروع صف پرامپت ممکن نشد",
       tryAgain: "لطفاً دوباره تلاش کنید.",
       followUpQueued: "پیام پیگیری شما در نوبت بعدی صف است",

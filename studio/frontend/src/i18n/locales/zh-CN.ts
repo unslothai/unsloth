@@ -1159,6 +1159,7 @@ export const zhCN = {
     },
     navigation: {
       newChat: "新聊天",
+      chatQueued: "排队中",
       chatGenerating: "生成中",
       chatAwaitingApproval: "等待批准",
       chatUnread: "未读",
@@ -7583,6 +7584,10 @@ export const zhCN = {
       queueStopped: "消息队列已停止",
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
+      queuePaused: "队列已暂停",
+      queuePausedDescription: "无法发送下一条提示词。请恢复队列以重试。",
+      messageNotQueued: "消息未加入队列",
+      messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",
       queueStartFailed: "无法启动消息队列",
       tryAgain: "请重试。",
       followUpQueued: "你的后续消息已排在下一条",

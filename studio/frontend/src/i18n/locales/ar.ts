@@ -1162,6 +1162,7 @@ export const ar = {
     },
     navigation: {
       newChat: "محادثة جديدة",
+      chatQueued: "في قائمة الانتظار",
       chatGenerating: "جارٍ الإنشاء",
       chatAwaitingApproval: "بانتظار الموافقة",
       chatUnread: "غير مقروءة",
@@ -7706,6 +7707,10 @@ export const ar = {
       queueStopped: "توقّف طابور الرسائل",
       queueStoppedDescription: "فشلت إحدى خطوات المقارنة، فلم تُرسل الرسائل المتبقية.",
       queueProgress: "الرسالة {current} / {total}",
+      queuePaused: "تم إيقاف قائمة الانتظار مؤقتًا",
+      queuePausedDescription: "تعذّر إرسال المطالبة التالية. استأنف قائمة الانتظار للمحاولة مجددًا.",
+      messageNotQueued: "لم تُضف الرسالة إلى قائمة الانتظار",
+      messageNotQueuedDescription: "تغيّرت المحادثة أو الإعدادات. أرسلها مرة أخرى.",
       queueStartFailed: "تعذّر بدء طابور الرسائل",
       tryAgain: "يُرجى إعادة المحاولة.",
       followUpQueued: "رسالة المتابعة هي التالية في الطابور",

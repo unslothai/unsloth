@@ -1166,6 +1166,7 @@ export const hi = {
     },
     navigation: {
       newChat: "नई चैट",
+      chatQueued: "कतार में",
       chatGenerating: "जनरेट हो रहा है",
       chatAwaitingApproval: "अनुमति की प्रतीक्षा में",
       chatUnread: "अपठित",
@@ -7717,6 +7718,10 @@ export const hi = {
       queueStopped: "संदेश कतार रुक गई",
       queueStoppedDescription: "तुलना का एक चरण विफल रहा; बाकी संदेश नहीं भेजे गए।",
       queueProgress: "संदेश {current} / {total}",
+      queuePaused: "कतार रुकी हुई है",
+      queuePausedDescription: "अगला प्रॉम्प्ट नहीं भेजा जा सका। फिर से कोशिश करने के लिए कतार जारी रखें।",
+      messageNotQueued: "संदेश कतार में नहीं जोड़ा गया",
+      messageNotQueuedDescription: "चैट या सेटिंग्स बदल गई हैं। इसे फिर से भेजें।",
       queueStartFailed: "संदेश कतार शुरू नहीं हो सकी",
       tryAgain: "कृपया फिर से कोशिश करें।",
       followUpQueued: "आपका अगला संदेश कतार में सबसे आगे है",

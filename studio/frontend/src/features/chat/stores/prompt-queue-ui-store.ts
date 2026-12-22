@@ -11,6 +11,10 @@ export type PromptQueueUIEntry = {
   temporary: boolean;
   dispatched: boolean;
   paused: boolean;
+  /** the next prompt waits for Resume; `paused` also covers later ones. */
+  held: boolean;
+  /** the next prompt waits for its open editor. */
+  editing: boolean;
 };
 
 export type PromptQueueUIItemStatus =
@@ -31,6 +35,8 @@ export type PromptQueueUIItem = {
   threadIds: string[];
   canEdit: boolean;
   canRemove: boolean;
+  /** open editor's text, kept while the chat is off screen. */
+  editDraft?: string;
 };
 
 export interface PromptQueueUIState {

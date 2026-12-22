@@ -1263,6 +1263,7 @@ export const vi = {
     },
     navigation: {
       newChat: "Cuộc trò chuyện mới",
+      chatQueued: "Đang chờ",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
       chatUnread: "Chưa đọc",
@@ -8110,6 +8111,10 @@ export const vi = {
       queueStopped: "Hàng đợi lời nhắc đã dừng",
       queueStoppedDescription: "Một bước so sánh thất bại; các lời nhắc còn lại chưa được gửi.",
       queueProgress: "Lời nhắc {current} / {total}",
+      queuePaused: "Hàng đợi đã tạm dừng",
+      queuePausedDescription: "Không thể gửi prompt tiếp theo. Tiếp tục hàng đợi để thử lại.",
+      messageNotQueued: "Tin nhắn chưa được đưa vào hàng đợi",
+      messageNotQueuedDescription: "Cuộc trò chuyện hoặc cài đặt đã thay đổi. Hãy gửi lại.",
       queueStartFailed: "Không thể bắt đầu hàng đợi lời nhắc",
       tryAgain: "Vui lòng thử lại.",
       followUpQueued: "Tin nhắn tiếp theo của bạn đã được xếp kế tiếp trong hàng đợi",

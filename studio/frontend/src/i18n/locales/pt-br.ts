@@ -1166,6 +1166,7 @@ export const ptBR = {
     },
     navigation: {
       newChat: "Novo chat",
+      chatQueued: "Na fila",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
       chatUnread: "Não lida",
@@ -7739,6 +7740,10 @@ export const ptBR = {
       queueStoppedDescription:
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
+      queuePaused: "Fila pausada",
+      queuePausedDescription: "Não foi possível enviar o próximo prompt. Retome a fila para tentar novamente.",
+      messageNotQueued: "A mensagem não foi colocada na fila",
+      messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
       tryAgain: "Tente novamente.",
       followUpQueued: "Sua mensagem de acompanhamento é a próxima da fila",

@@ -1207,6 +1207,7 @@ export const zhTW = {
     },
     navigation: {
       newChat: "新聊天",
+      chatQueued: "佇列中",
       chatGenerating: "產生中",
       chatAwaitingApproval: "等候核准",
       chatUnread: "未讀",
@@ -7759,6 +7760,10 @@ export const zhTW = {
       queueStopped: "提示詞佇列已停止",
       queueStoppedDescription: "某個比較步驟失敗，其餘提示詞未傳送。",
       queueProgress: "提示詞 {current} / {total}",
+      queuePaused: "佇列已暫停",
+      queuePausedDescription: "無法傳送下一則提示詞。請繼續佇列以重試。",
+      messageNotQueued: "訊息未加入佇列",
+      messageNotQueuedDescription: "聊天或設定已變更。請重新傳送。",
       queueStartFailed: "無法啟動提示詞佇列",
       tryAgain: "請再試一次。",
       followUpQueued: "您的後續訊息已排在下一個",

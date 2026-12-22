@@ -1270,6 +1270,7 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
+      chatQueued: "У черзі",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
       chatUnread: "Непрочитане",
@@ -8157,6 +8158,10 @@ export const uk = {
       queueStoppedDescription:
         "Один із кроків порівняння завершився помилкою; решту запитів не надіслано.",
       queueProgress: "Запит {current} / {total}",
+      queuePaused: "Чергу призупинено",
+      queuePausedDescription: "Не вдалося надіслати наступний промпт. Відновіть чергу, щоб спробувати ще раз.",
+      messageNotQueued: "Повідомлення не додано до черги",
+      messageNotQueuedDescription: "Чат або налаштування змінилися. Надішліть його ще раз.",
       queueStartFailed: "Не вдалося запустити чергу запитів",
       tryAgain: "Спробуйте ще раз.",
       followUpQueued: "Ваше повідомлення буде надіслано наступним",

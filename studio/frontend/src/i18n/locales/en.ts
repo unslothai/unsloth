@@ -1167,6 +1167,7 @@ export const en = {
     },
     navigation: {
       newChat: "New chat",
+      chatQueued: "Queued",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",
       chatUnread: "Unread",
@@ -7769,6 +7770,10 @@ export const en = {
       queueStopped: "Prompt queue stopped",
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Queue paused",
+      queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
+      messageNotQueued: "Message was not queued",
+      messageNotQueuedDescription: "The chat or settings changed. Send it again.",
       queueStartFailed: "Could not start prompt queue",
       tryAgain: "Please try again.",
       followUpQueued: "Your follow-up is queued next",

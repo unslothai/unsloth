@@ -1270,6 +1270,7 @@ export const es419 = {
     },
     navigation: {
       newChat: "Nuevo chat",
+      chatQueued: "En cola",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -8209,6 +8210,10 @@ export const es419 = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
+      queuePaused: "Cola en pausa",
+      queuePausedDescription: "No se pudo enviar el siguiente prompt. Reanuda la cola para volver a intentarlo.",
+      messageNotQueued: "El mensaje no se agregó a la cola",
+      messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
       tryAgain: "Inténtalo de nuevo.",
       followUpQueued: "Tu mensaje de seguimiento es el siguiente en la cola",

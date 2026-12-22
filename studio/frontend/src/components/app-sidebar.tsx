@@ -5976,7 +5976,7 @@ export function AppSidebar() {
     // A paused queue is not activity: its entry outlives Stop, so the row would spin on.
     const hasQueuedActivity = threadIds.some((threadId) => {
       const entry = queueByThreadId[threadId];
-      return Boolean(entry) && !entry.paused;
+      return Boolean(entry) && !entry.paused && !entry.editing;
     });
     const showQueuedActivity = hasQueuedActivity && !isGenerating;
     const showWorkSpinner = isGenerating || showQueuedActivity;
@@ -6120,7 +6120,7 @@ export function AppSidebar() {
                     label={
                       isGenerating
                         ? translate("shell.navigation.chatGenerating")
-                        : "Queued"
+                        : translate("shell.navigation.chatQueued")
                     }
                     className="size-3.5 shrink-0 text-muted-foreground"
                   />

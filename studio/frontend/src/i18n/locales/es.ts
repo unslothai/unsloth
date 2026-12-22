@@ -1167,6 +1167,7 @@ export const es = {
     },
     navigation: {
       newChat: "Nuevo chat",
+      chatQueued: "En cola",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -7786,6 +7787,10 @@ export const es = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
+      queuePaused: "Cola en pausa",
+      queuePausedDescription: "No se ha podido enviar el siguiente prompt. Reanuda la cola para volver a intentarlo.",
+      messageNotQueued: "El mensaje no se ha añadido a la cola",
+      messageNotQueuedDescription: "El chat o los ajustes han cambiado. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
       tryAgain: "Inténtalo de nuevo.",
       followUpQueued: "Tu mensaje de seguimiento es el siguiente en la cola",

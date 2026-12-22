@@ -1271,6 +1271,7 @@ export const pl = {
     },
     navigation: {
       newChat: "Nowy czat",
+      chatQueued: "W kolejce",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",
       chatUnread: "Nieprzeczytane",
@@ -8168,6 +8169,10 @@ export const pl = {
       queueStoppedDescription:
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Kolejka wstrzymana",
+      queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotQueued: "Wiadomość nie została dodana do kolejki",
+      messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",
       tryAgain: "Spróbuj ponownie.",
       followUpQueued: "Twoja wiadomość zostanie wysłana jako następna",

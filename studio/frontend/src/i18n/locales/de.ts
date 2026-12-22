@@ -1168,6 +1168,7 @@ export const de = {
     },
     navigation: {
       newChat: "Neuer Chat",
+      chatQueued: "In der Warteschlange",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
       chatUnread: "Ungelesen",
@@ -7790,6 +7791,10 @@ export const de = {
       queueStoppedDescription:
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
+      queuePaused: "Warteschlange pausiert",
+      queuePausedDescription: "Der nächste Prompt konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
+      messageNotQueued: "Nachricht wurde nicht eingereiht",
+      messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",
       queueStartFailed: "Warteschlange konnte nicht gestartet werden",
       tryAgain: "Bitte versuche es erneut.",
       followUpQueued: "Deine Folgenachricht ist als Nächstes eingereiht",

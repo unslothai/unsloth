@@ -47,6 +47,8 @@ type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
   onEdit: (id: string, prompt: string) => boolean;
+  /** Holds the prompt while it is edited; null lets it go. */
+  onEditDraft: (id: string, draft: string | null) => boolean;
   onRemove: (id: string) => boolean;
   onMove: (id: string, targetId: string) => boolean;
   onSteer: (id: string) => boolean;
@@ -61,6 +63,7 @@ export function PromptQueueList({
   entry,
   items,
   onEdit,
+  onEditDraft,
   onRemove,
   onMove,
   onSteer,
@@ -70,8 +73,11 @@ export function PromptQueueList({
   const followUpBehavior = useChatPreferencesStore((s) => s.followUpBehavior);
   const setFollowUpBehavior = useChatPreferencesStore((s) => s.setFollowUpBehavior);
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [parkedEdit] = useState(() =>
+    items.find((item) => item.editDraft !== undefined),
+  );
+  const [editingId, setEditingId] = useState(parkedEdit?.id ?? null);
+  const [draft, setDraft] = useState(parkedEdit?.editDraft ?? "");
   const [announcement, setAnnouncement] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -93,6 +99,7 @@ export function PromptQueueList({
     (item) => item.id === editingId && item.canEdit,
   );
   const activeEditingId = editingItem?.id;
+  const firstPausedId = items.find((item) => item.status === "paused")?.id;
   const movableItems = items.filter((item) => item.canEdit && item.canRemove);
   const {
     listRef,
@@ -134,7 +141,22 @@ export function PromptQueueList({
     [],
   );
 
+  const parkEditRef = useRef(() => {});
+  useEffect(() => {
+    parkEditRef.current = () => {
+      if (activeEditingId) onEditDraft(activeEditingId, draft);
+    };
+  }, [activeEditingId, draft, onEditDraft]);
+  useEffect(() => () => parkEditRef.current(), []);
+
   function startEditing(item: PromptQueueUIItem) {
+    if (!onEditDraft(item.id, item.prompt)) {
+      setAnnouncement(t("promptQueue.announceEditFailed"));
+      return;
+    }
+    if (activeEditingId && activeEditingId !== item.id) {
+      onEditDraft(activeEditingId, null);
+    }
     setComposing(false);
     setDraft(item.prompt);
     setEditingId(item.id);
@@ -142,6 +164,7 @@ export function PromptQueueList({
 
   function finishEditing() {
     const id = editingId;
+    if (id) onEditDraft(id, null);
     setEditingId(null);
     setDraft("");
     // restore focus after the editor's row controls return.
@@ -354,7 +377,7 @@ export function PromptQueueList({
                         </span>
                       ) : null}
                     </span>
-                    {index === 0 && entry.paused && (
+                    {item.id === firstPausedId && (
                       <span className="hidden shrink-0 px-1 text-xs text-muted-foreground sm:inline">
                         {t("promptQueue.paused")}
                       </span>

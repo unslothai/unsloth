@@ -1264,6 +1264,7 @@ export const id = {
     },
     navigation: {
       newChat: "Chat baru",
+      chatQueued: "Dalam antrean",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
       chatUnread: "Belum dibaca",
@@ -8115,6 +8116,10 @@ export const id = {
       queueStoppedDescription:
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Antrean dijeda",
+      queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotQueued: "Pesan tidak dimasukkan ke antrean",
+      messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
       tryAgain: "Silakan coba lagi.",
       followUpQueued: "Pesan lanjutan Anda berada di urutan berikutnya dalam antrean",

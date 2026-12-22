@@ -1275,6 +1275,7 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
+      chatQueued: "In wachtrij",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatUnread: "Ongelezen",
@@ -8172,6 +8173,10 @@ export const nl = {
       queueStoppedDescription:
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Wachtrij gepauzeerd",
+      queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotQueued: "Bericht is niet in de wachtrij gezet",
+      messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
       tryAgain: "Probeer het opnieuw.",
       followUpQueued: "Je vervolgbericht staat als volgende in de wachtrij",
