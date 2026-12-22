@@ -127,7 +127,7 @@ def run(browser):
     assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") == "my unsent message"
     page.reload(wait_until = "domcontentloaded")
     expect(composer(page)).to_have_value("edited query", timeout = 20000)
-    page.get_by_role("button", name = "New chat", exact = True).first.click()
+    page.get_by_role("link", name = "New chat", exact = True).first.click()
     expect(composer(page)).to_have_value("my unsent message", timeout = 20000)
     expect(
         page.get_by_role(

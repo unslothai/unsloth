@@ -487,7 +487,7 @@ def approval_and_stop(page, server):
 def chat_switch(page, server):
     run = start(page, server, "Keep the first chat's tool running.")
     show(page, run, "Calling: Weather · get_forecast", "Get forecast")
-    page.get_by_role("button", name = "New chat", exact = True).first.click()
+    page.get_by_role("link", name = "New chat", exact = True).first.click()
     inactive(page)
     second = start(page, server, "Run a different tool in the new chat.")
     show(page, second, "Generating video: sunrise at the lake", "Generating video")
