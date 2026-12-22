@@ -7840,6 +7840,8 @@ export const ptBR = {
       unreadable: "Não foi possível ler {name}.",
       long: "Muito longo: cerca de {tokens} tokens",
       longerThanModel: "Maior que os {limit} tokens que este modelo lê",
+      pasted: "Texto colado",
+      showInTextField: "Mostrar no campo",
     },
     enhanceNeedsModel:
       "Reescreve sua mensagem com o modelo carregado. Carregue um modelo primeiro.",

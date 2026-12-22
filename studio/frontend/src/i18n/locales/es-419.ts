@@ -8309,6 +8309,8 @@ export const es419 = {
       unreadable: "No se pudo leer {name}.",
       long: "Muy largo: unos {tokens} tokens",
       longerThanModel: "Supera los {limit} tokens que lee este modelo",
+      pasted: "Texto pegado",
+      showInTextField: "Mostrar en el campo",
     },
     enhanceNeedsModel: "Reescribe tu mensaje con el modelo cargado. Carga primero un modelo.",
     enhanceNeedsText:

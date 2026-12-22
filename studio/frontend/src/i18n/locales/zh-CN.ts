@@ -7690,6 +7690,8 @@ export const zhCN = {
       unreadable: "无法读取 {name}。",
       long: "非常长:约 {tokens} 个 token",
       longerThanModel: "超过此模型可读取的 {limit} 个 token",
+      pasted: "粘贴的文本",
+      showInTextField: "在输入框中显示",
     },
     enhanceNeedsModel: "用已加载的模型改写你的消息。请先加载模型。",
     enhanceNeedsText: "用已加载的模型改写你的消息：修正拼写和措辞，或改成更清晰的提示词。请先输入消息。",

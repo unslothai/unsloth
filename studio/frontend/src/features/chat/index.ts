@@ -530,7 +530,6 @@ export {
   mcpToolFromProvenance,
 } from "./utils/mcp-tool-name";
 export {
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   attachmentContentText,
   attachmentsPastedText,
   createPastedTextFile,
@@ -540,11 +539,13 @@ export {
   pasteLongTextAsFile,
   plainPasteStillCounts,
   pastedTextContentBytes,
-  pastedTextContentPreview,
+  pastedTextContentBody,
+  pastedTextOpening,
+  pastedTextTitle,
   pastedTextOf,
-  pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
+export { showPasteInBox } from "./utils/show-paste";
 export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
 export { annotationPlace } from "./utils/annotation-place";

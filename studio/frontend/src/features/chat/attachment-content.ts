@@ -57,8 +57,7 @@ const DOCX_ATTACHMENT_RE = /\.docx$/i;
 const HTML_ATTACHMENT_RE = /\.x?html?$/i;
 const OPEN_DOCUMENT_ATTACHMENT_RE = /\.(ods|odt)$/i;
 const LABELLED_ATTACHMENT_TEXT_RE = /^\[(PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n/;
-const ATTACHMENT_TAG_OPEN_RE = /^<attachment name=[^\n]*>\n/;
-const ATTACHMENT_TAG_CLOSE = "\n</attachment>";
+const ATTACHMENT_TAG_OPEN_RE = /^<(attachment|pasted_text) name=[^\n]*>\n/;
 // Both wrappers start on the first line, so only a prefix is matched against.
 const MAX_ATTACHMENT_WRAPPER_LENGTH = 4096;
 const DOCX_MIME =
@@ -2873,11 +2872,12 @@ function attachmentBodyRange(raw: string): {
   }
 
   const tagOpen = head.match(ATTACHMENT_TAG_OPEN_RE);
-  if (tagOpen && raw.endsWith(ATTACHMENT_TAG_CLOSE)) {
+  const close = tagOpen && `\n</${tagOpen[1]}>`;
+  if (close && raw.endsWith(close)) {
     return {
       label: null,
       start: tagOpen[0].length,
-      end: raw.length - ATTACHMENT_TAG_CLOSE.length,
+      end: raw.length - close.length,
     };
   }
 

@@ -7899,6 +7899,8 @@ export const he = {
       unreadable: "לא ניתן לקרוא את {name}.",
       long: "ארוך מאוד: כ-{tokens} טוקנים",
       longerThanModel: "ארוך מ-{limit} הטוקנים שהמודל הזה קורא",
+      pasted: "טקסט שהודבק",
+      showInTextField: "הצגה בתיבת הטקסט",
     },
     enhanceNeedsModel: "מנסח מחדש את ההודעה שלך בעזרת המודל הטעון. טען מודל תחילה.",
     enhanceNeedsText:

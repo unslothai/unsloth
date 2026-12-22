@@ -7931,6 +7931,8 @@ export const th = {
       unreadable: "อ่าน {name} ไม่ได้",
       long: "ยาวมาก: ประมาณ {tokens} โทเค็น",
       longerThanModel: "ยาวกว่า {limit} โทเค็นที่โมเดลนี้อ่านได้",
+      pasted: "ข้อความที่วาง",
+      showInTextField: "แสดงในช่องข้อความ",
     },
     enhanceNeedsModel: "เขียนข้อความของคุณใหม่ด้วยโมเดลที่โหลดอยู่ โปรดโหลดโมเดลก่อน",
     enhanceNeedsText:

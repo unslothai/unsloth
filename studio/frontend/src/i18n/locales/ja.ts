@@ -7743,6 +7743,8 @@ export const ja = {
       unreadable: "{name} を読み取れませんでした。",
       long: "とても長いファイル: 約 {tokens} トークン",
       longerThanModel: "このモデルが読める {limit} トークンより長い",
+      pasted: "貼り付けたテキスト",
+      showInTextField: "入力欄に表示",
     },
     enhanceNeedsModel: "読み込み済みのモデルでメッセージを書き直します。先にモデルを読み込んでください。",
     enhanceNeedsText: "読み込み済みのモデルでメッセージを書き直します。誤字や言い回しを直したり、より明確なプロンプトにしたりできます。先にメッセージを入力してください。",

@@ -8053,6 +8053,8 @@ export const sv = {
       unreadable: "{name} kunde inte läsas.",
       long: "Mycket lång: cirka {tokens} token",
       longerThanModel: "Längre än de {limit} token som modellen läser",
+      pasted: "Inklistrad text",
+      showInTextField: "Visa i textfältet",
     },
     enhanceNeedsModel:
       "Skriver om ditt meddelande med den inlästa modellen. Läs in en modell först.",

@@ -7873,6 +7873,8 @@ export const en = {
       unreadable: "{name} could not be read.",
       long: "Very long: about {tokens} tokens",
       longerThanModel: "Longer than the {limit} tokens this model reads",
+      pasted: "Pasted text",
+      showInTextField: "Show in text field",
     },
     enhanceNeedsModel: "Rewrites your message with the loaded model. Load a model first.",
     enhanceNeedsText:

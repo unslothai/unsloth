@@ -8211,6 +8211,8 @@ export const vi = {
       unreadable: "Không đọc được {name}.",
       long: "Rất dài: khoảng {tokens} token",
       longerThanModel: "Dài hơn {limit} token mà mô hình này đọc",
+      pasted: "Văn bản đã dán",
+      showInTextField: "Hiện trong ô nhập",
     },
     enhanceNeedsModel: "Viết lại tin nhắn của bạn bằng mô hình đã nạp. Hãy nạp một mô hình trước.",
     enhanceNeedsText:

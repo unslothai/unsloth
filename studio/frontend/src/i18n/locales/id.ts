@@ -8215,6 +8215,8 @@ export const id = {
       unreadable: "{name} tidak dapat dibaca.",
       long: "Sangat panjang: sekitar {tokens} token",
       longerThanModel: "Lebih panjang dari {limit} token yang dibaca model ini",
+      pasted: "Teks yang ditempel",
+      showInTextField: "Tampilkan di kolom teks",
     },
     enhanceNeedsModel:
       "Menulis ulang pesan Anda dengan model yang dimuat. Muat model terlebih dahulu.",

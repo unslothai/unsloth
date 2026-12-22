@@ -7810,6 +7810,8 @@ export const ar = {
       unreadable: "تعذّرت قراءة {name}.",
       long: "طويل جدًا: حوالي {tokens} رمز",
       longerThanModel: "أطول من {limit} رمز التي يقرؤها هذا النموذج",
+      pasted: "نص ملصق",
+      showInTextField: "عرض في مربع النص",
     },
     enhanceNeedsModel: "يعيد صياغة رسالتك باستخدام النموذج المحمّل. حمّل نموذجًا أولًا.",
     enhanceNeedsText:

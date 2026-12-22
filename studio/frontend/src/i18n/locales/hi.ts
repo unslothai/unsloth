@@ -7820,6 +7820,8 @@ export const hi = {
       unreadable: "{name} को पढ़ा नहीं जा सका।",
       long: "बहुत लंबा: लगभग {tokens} टोकन",
       longerThanModel: "इस मॉडल के पढ़ने की सीमा {limit} टोकन से लंबा",
+      pasted: "चिपकाया गया टेक्स्ट",
+      showInTextField: "टेक्स्ट बॉक्स में दिखाएँ",
     },
     enhanceNeedsModel: "लोड किए गए मॉडल से आपका संदेश दोबारा लिखता है। पहले कोई मॉडल लोड करें।",
     enhanceNeedsText:

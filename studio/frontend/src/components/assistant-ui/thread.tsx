@@ -604,6 +604,7 @@ import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/compo
 import { useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
+import { draftPasteOf } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
@@ -3357,6 +3358,8 @@ function claimPortaledDrop(event: ReactDragEvent): void {
 // Never a thread id, so entering or leaving a temporary chat counts as a chat switch.
 const INCOGNITO_DRAFT_SCOPE = "\u0000incognito";
 
+const MAX_RICH_PASTE_CHARS = 4 * 1024 * 1024;
+
 const Composer: FC<{
   disabled?: boolean;
   placeholder?: string;
@@ -3514,6 +3517,16 @@ const Composer: FC<{
         if (composer.getState().text !== value) return;
         composer.setText(value.slice(0, selectionStart) + value.slice(selectionEnd));
       };
+      // Converting a huge page would freeze the box, so it stays plain.
+      let converted: string | null | undefined;
+      const asMarkdown = () => {
+        if (converted === undefined) {
+          const wanted = richTextPaste && !plainPaste &&
+            (event.clipboardData?.getData("text/html").length ?? 0) <= MAX_RICH_PASTE_CHARS;
+          converted = wanted ? richPasteMarkdown(event.clipboardData) : null;
+        }
+        return converted;
+      };
       const attachedPastedText =
         !overlay &&
         !plainPaste &&
@@ -3530,6 +3543,7 @@ const Composer: FC<{
             description: translate("chatComposer.toast.pastedTextAttachFailedDescription"),
           }),
         pastedTextMinChars,
+        asMarkdown,
       );
       if (attachedPastedText) return;
       pasteClipboardFiles(
@@ -3545,8 +3559,7 @@ const Composer: FC<{
           }),
       );
       if (event.defaultPrevented) return;
-      const markdown =
-        richTextPaste && !plainPaste ? richPasteMarkdown(event.clipboardData) : null;
+      const markdown = asMarkdown();
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);
@@ -4682,7 +4695,7 @@ const Composer: FC<{
         .attachments.filter(
           (attachment) =>
             leftTemporary ||
-            pastedTextOf((attachment as { file?: File }).file) !== undefined,
+            draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
         // Removing them changes the attachments, which runs this again.
@@ -4702,7 +4715,7 @@ const Composer: FC<{
     const shown = composer
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = pastedTextOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     const missing = latestPasteDraft(pasteDraftKey).filter((text) => {
@@ -4752,7 +4765,7 @@ const Composer: FC<{
       .composer()
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = pastedTextOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);
@@ -6915,7 +6928,7 @@ const Composer: FC<{
                   aria-expanded={isWritingExpanded}
                   aria-controls={inputId}
                   disabled={disabled}
-                  className="unsloth-composer-expand absolute -right-1 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+                  className="unsloth-composer-expand absolute right-1.5 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={toggleWritingExpanded}
                 >

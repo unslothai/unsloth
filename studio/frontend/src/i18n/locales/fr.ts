@@ -7900,6 +7900,8 @@ export const fr = {
       unreadable: "Impossible de lire {name}.",
       long: "Très long : environ {tokens} tokens",
       longerThanModel: "Plus long que les {limit} tokens que ce modèle lit",
+      pasted: "Texte collé",
+      showInTextField: "Voir dans le champ",
     },
     enhanceNeedsModel: "Réécrit votre message avec le modèle chargé. Chargez d'abord un modèle.",
     enhanceNeedsText:
