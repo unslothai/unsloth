@@ -9645,6 +9645,9 @@ export const hi = {
       },
     },
     jobs: {
+      minutesKind: "मिनट",
+      intervalMinutes: "अंतराल (मिनट)",
+      everyMinutes: "हर {minutes} मिनट",
       heartbeat: "हार्टबीट जाँचें",
       heartbeatOff: "बंद। चालू होने पर, {name} अपनी हार्टबीट चेकलिस्ट के बाकी काम जाँचता है और आपको तभी बताता है जब किसी चीज़ के लिए आपकी ज़रूरत हो।",
       heartbeatSummary: "हर {minutes} मिनट · अगला {next}",
@@ -9652,7 +9655,6 @@ export const hi = {
       checkEvery: "जाँच का अंतराल",
       editHeartbeat: "चेकलिस्ट संपादित करें",
       name: "नाम",
-      schedule: "शेड्यूल",
       next: "अगला रन",
       delivers: "नतीजे भेजें",
       deliversHint: "क्या किसी रन का संदेश आपको भेजा जाए, यहाँ और Telegram चालू हो तो वहाँ भी। डिफ़ॉल्ट रूप से, टास्क खुद तय करता है।",

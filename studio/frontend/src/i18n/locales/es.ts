@@ -9717,6 +9717,9 @@ export const es = {
       },
     },
     jobs: {
+      minutesKind: "Minutos",
+      intervalMinutes: "Intervalo (minutos)",
+      everyMinutes: "Cada {minutes} min",
       heartbeat: "Comprobaciones de latido",
       heartbeatOff: "Desactivado. Si está activado, {name} revisa las tareas pendientes de su lista de comprobación de latido y solo te avisa cuando algo te necesita.",
       heartbeatSummary: "Cada {minutes} min · próxima {next}",
@@ -9724,7 +9727,6 @@ export const es = {
       checkEvery: "Comprobar cada",
       editHeartbeat: "Editar la lista de comprobación",
       name: "Nombre",
-      schedule: "Programación",
       next: "Próxima ejecución",
       delivers: "Enviar resultados",
       deliversHint: "Si el mensaje de una ejecución se te envía, aquí y a Telegram si está activado. De forma predeterminada, decide el trabajo.",

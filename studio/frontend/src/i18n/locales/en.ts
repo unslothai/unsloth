@@ -9691,6 +9691,9 @@ export const en = {
       },
     },
     jobs: {
+      minutesKind: "Minutes",
+      intervalMinutes: "Interval (minutes)",
+      everyMinutes: "Every {minutes} min",
       heartbeat: "Heartbeat",
       heartbeatOff: "Off. {name} checks its checklist and pings you only when needed.",
       heartbeatSummary: "Every {minutes} min · next {next}",
@@ -9698,7 +9701,6 @@ export const en = {
       checkEvery: "Check every",
       editHeartbeat: "Edit checklist",
       name: "Name",
-      schedule: "Schedule",
       next: "next",
       delivers: "Send results",
       deliversHint: "When a run's message reaches you, here and on Telegram.",

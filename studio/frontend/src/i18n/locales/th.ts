@@ -9747,6 +9747,9 @@ export const th = {
       },
     },
     jobs: {
+      minutesKind: "นาที",
+      intervalMinutes: "ช่วงเวลา (นาที)",
+      everyMinutes: "ทุก {minutes} นาที",
       heartbeat: "การตรวจสอบฮาร์ตบีต",
       heartbeatOff: "ปิด เมื่อเปิด {name} จะตรวจสอบงานที่ค้างอยู่ในรายการตรวจสอบฮาร์ตบีต และแจ้งคุณเฉพาะเมื่อมีเรื่องที่ต้องให้คุณจัดการ",
       heartbeatSummary: "ทุก {minutes} นาที · ครั้งถัดไป {next}",
@@ -9754,7 +9757,6 @@ export const th = {
       checkEvery: "ตรวจสอบทุก",
       editHeartbeat: "แก้ไขรายการตรวจสอบ",
       name: "ชื่อ",
-      schedule: "กำหนดการ",
       next: "การรันครั้งถัดไป",
       delivers: "ส่งผลลัพธ์",
       deliversHint: "กำหนดว่าจะส่งข้อความของการรันถึงคุณหรือไม่ ทั้งที่นี่และใน Telegram หากเปิดอยู่ โดยค่าเริ่มต้น งานจะเป็นผู้ตัดสินใจ",

@@ -44,7 +44,7 @@ function useClawMeta(): ClawMeta | null {
   return inClaw ? meta : null;
 }
 
-/** An object URL for a claw file, read with the session's credentials (an <img> cannot send them). */
+/** An <img> cannot send the session's credentials. */
 function useClawFileUrl(url: string | null): string | null {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -143,7 +143,6 @@ const ImageTile: FC<{ url: string; name: string; caption?: string; align: "start
   );
 };
 
-/** An audio file as a player, fetched as ImageTile fetches an image, with the name and detail a FileChip shows. */
 const AudioTile: FC<{ url: string; name: string; detail: string; align: "start" | "end" }> = ({
   url,
   name,

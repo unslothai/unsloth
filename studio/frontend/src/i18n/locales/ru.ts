@@ -9671,6 +9671,9 @@ export const ru = {
       },
     },
     jobs: {
+      minutesKind: "Минуты",
+      intervalMinutes: "Интервал (минуты)",
+      everyMinutes: "Каждые {minutes} мин",
       heartbeat: "Проверки heartbeat",
       heartbeatOff: "Выключено. Когда включено, {name} проверяет открытые пункты своего чек-листа heartbeat и пишет вам, только когда нужно ваше участие.",
       heartbeatSummary: "Каждые {minutes} мин · следующая {next}",
@@ -9678,7 +9681,6 @@ export const ru = {
       checkEvery: "Проверять каждые",
       editHeartbeat: "Изменить чек-лист",
       name: "Название",
-      schedule: "Расписание",
       next: "Следующий запуск",
       delivers: "Отправлять результаты",
       deliversHint: "Отправлять ли вам сообщение запуска, здесь и в Telegram, если он включён. По умолчанию решает сама задача.",

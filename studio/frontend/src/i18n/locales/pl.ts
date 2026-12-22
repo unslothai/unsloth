@@ -10100,6 +10100,9 @@ export const pl = {
       },
     },
     jobs: {
+      minutesKind: "Minuty",
+      intervalMinutes: "Odstęp (minuty)",
+      everyMinutes: "Co {minutes} min",
       heartbeat: "Sprawdzenia heartbeat",
       heartbeatOff: "Wyłączone. Po włączeniu {name} sprawdza otwarte zadania z listy kontrolnej heartbeat i powiadamia Cię tylko wtedy, gdy coś wymaga Twojej uwagi.",
       heartbeatSummary: "Co {minutes} min · następne {next}",
@@ -10107,7 +10110,6 @@ export const pl = {
       checkEvery: "Sprawdzaj co",
       editHeartbeat: "Edytuj listę kontrolną",
       name: "Nazwa",
-      schedule: "Harmonogram",
       next: "Następne uruchomienie",
       delivers: "Wysyłaj wyniki",
       deliversHint: "Czy wiadomość z uruchomienia jest wysyłana do Ciebie, tutaj i na Telegram, jeśli jest włączony. Domyślnie decyduje zadanie.",

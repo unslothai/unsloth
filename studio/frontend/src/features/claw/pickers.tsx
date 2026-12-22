@@ -25,7 +25,6 @@ const LazyZonePicker = lazy(() =>
   })),
 );
 
-/** With no model chosen, the chip names the model Studio has loaded, or asks for one. */
 export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): ReactElement {
   const t = useT();
   const loaded = useClawStore((state) => {

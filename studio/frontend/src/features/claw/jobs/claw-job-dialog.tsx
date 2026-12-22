@@ -14,7 +14,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  type TaskSchedule,
+  browserTimeZone,
+  defaultScheduleForm,
+  formFromSchedule,
+  sameSchedule,
+  scheduleFormComplete,
+  scheduleFromForm,
+} from "@/features/scheduled-tasks/schedule";
+import { EndsRow, ScheduleFields } from "@/features/scheduled-tasks/schedule-fields";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { type ReactElement, useEffect, useId, useState } from "react";
 import {
   createClawJob,
@@ -22,22 +33,22 @@ import {
   patchClawJob,
   previewClawSchedule,
 } from "../api";
-import type { ClawJob, ClawSchedulePreview } from "../types";
+import { useClawStore } from "../store";
+import type { ClawJob, ClawSchedule, ClawSchedulePreview } from "../types";
 import { DeliverSelect } from "./deliver-select";
 import { useWhen } from "./run-labels";
 
-// Typed as they are read: the schedule parser takes English, whatever Studio's language.
-const EXAMPLES = [
-  "every 2h",
-  "daily 09:00",
-  "weekdays 08:30",
-  "mon,thu 18:00",
-  "tomorrow 09:00",
-];
 const PREVIEW_DELAY_MS = 300;
 const LABEL = "text-sm font-medium text-foreground";
 
-/** What a typed schedule means, or why it can't be used; null while empty or being read. */
+const plainInterval = (schedule: ClawSchedule) => schedule.kind === "interval";
+
+function sameClawSchedule(a: ClawSchedule, b: ClawSchedule): boolean {
+  return plainInterval(a) || plainInterval(b)
+    ? JSON.stringify(a) === JSON.stringify(b)
+    : sameSchedule(a as TaskSchedule, b as TaskSchedule);
+}
+
 function useSchedulePreview(text: string): ClawSchedulePreview | null {
   const [read, setRead] = useState<{
     text: string;
@@ -75,7 +86,14 @@ export function ClawJobDialog({
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
   const [savedGoal, setSavedGoal] = useState<string | null>(job ? null : "");
-  const [schedule, setSchedule] = useState(job?.schedule ?? "");
+  const zone = useClawStore((state) => state.status?.timezone) || browserTimeZone();
+  const [now] = useState(() => new Date());
+  const [minutes, setMinutes] = useState(job?.spec.kind === "interval" ? job.spec.minutes : null);
+  const [form, setForm] = useState(() =>
+    job && job.spec.kind !== "interval" && (job.spec.kind !== "once" || job.spec.at)
+      ? formFromSchedule(job.spec, now, zone)
+      : defaultScheduleForm(now, zone),
+  );
   const [deliver, setDeliver] = useState<ClawJob["deliver"]>(
     job?.deliver ?? "on_finding",
   );
@@ -99,15 +117,18 @@ export function ClawJobDialog({
       live = false;
     };
   }, [slug]);
-  const typed = schedule.trim();
+  const schedule: ClawSchedule = minutes === null ? scheduleFromForm(form) : { kind: "interval", minutes };
   // A one-time job that already ran keeps its past schedule while the rest is edited.
-  const scheduleChanged = !job || typed !== job.schedule;
-  const preview = useSchedulePreview(scheduleChanged ? typed : "");
+  const scheduleChanged = !job || !sameClawSchedule(schedule, job.spec);
+  const complete =
+    minutes === null ? scheduleFormComplete(form) : Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440;
+  const typed = JSON.stringify(schedule);
+  const preview = useSchedulePreview(scheduleChanged && complete ? typed : "");
   const loading = savedGoal === null;
   const valid =
     !loading &&
     goal.trim() !== "" &&
-    typed !== "" &&
+    complete &&
     (job !== null || name.trim() !== "") &&
     !(scheduleChanged && preview?.error);
   const save = async () => {
@@ -139,7 +160,7 @@ export function ClawJobDialog({
   return (
     <Dialog open={true} onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent
-        className="corner-squircle dialog-soft-surface flex flex-col gap-5 sm:max-w-xl"
+        className="corner-squircle dialog-soft-surface flex max-h-[85vh] flex-col gap-5 sm:max-w-xl"
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -163,7 +184,7 @@ export function ClawJobDialog({
             <Spinner className="mx-auto my-10 size-5" />
           )
         ) : (
-          <>
+          <div className="-mx-6 flex min-h-0 flex-col gap-5 overflow-y-auto px-6 py-1">
             {job ? null : (
               <div className="flex flex-col gap-2">
                 <label htmlFor={`${ids}-name`} className={LABEL}>
@@ -194,52 +215,25 @@ export function ClawJobDialog({
                 className="max-h-64 min-h-28 rounded-2xl px-4 py-3 text-sm"
               />
             </div>
-            <div className="flex flex-col gap-2">
-              <label htmlFor={`${ids}-schedule`} className={LABEL}>
-                {t("claw.jobs.schedule")}
-              </label>
-              <Input
-                id={`${ids}-schedule`}
-                value={schedule}
-                maxLength={200}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={EXAMPLES[1]}
-                disabled={busy}
-                aria-invalid={Boolean(preview?.error)}
-                aria-describedby={`${ids}-schedule-note`}
-                onChange={(event) => setSchedule(event.target.value)}
-              />
-              <output
-                id={`${ids}-schedule-note`}
-                className={
-                  preview?.error
-                    ? "min-h-5 px-1 text-ui-13 text-destructive"
-                    : "min-h-5 px-1 text-ui-13 text-muted-foreground"
-                }
-                data-claw-schedule-note=""
-              >
-                {preview?.error
-                  ? preview.error
-                  : preview?.schedule
-                    ? `${preview.schedule} · ${t("claw.jobs.firstRun", { when: when(preview.next_run_at) })}`
-                    : null}
-              </output>
-              <div className="flex flex-wrap gap-1.5">
-                {EXAMPLES.map((example) => (
-                  <button
-                    key={example}
-                    type="button"
-                    disabled={busy}
-                    aria-pressed={typed === example}
-                    onClick={() => setSchedule(example)}
-                    className="cursor-pointer rounded-full bg-muted px-3 py-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {example}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ScheduleFields
+              form={form}
+              onChange={setForm}
+              timeZone={zone}
+              now={now}
+              disabled={busy}
+              minutes={minutes}
+              onMinutes={setMinutes}
+            >
+              {minutes === null ? (
+                <EndsRow form={form} onChange={setForm} timeZone={zone} now={now} disabled={busy} />
+              ) : null}
+            </ScheduleFields>
+            <output
+              className={cn("-mt-2 block min-h-5 px-1 text-ui-13 first-letter:uppercase", preview?.error ? "text-destructive" : "text-muted-foreground")}
+              data-claw-schedule-note=""
+            >
+              {preview?.error ?? (preview ? t("claw.jobs.firstRun", { when: when(preview.next_run_at) }) : null)}
+            </output>
             <div className="flex items-center justify-between gap-4">
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className={LABEL}>{t("claw.jobs.delivers")}</span>
@@ -249,7 +243,7 @@ export function ClawJobDialog({
               </span>
               <DeliverSelect value={deliver} onChange={setDeliver} />
             </div>
-          </>
+          </div>
         )}
         {error ? (
           <p role="alert" className="px-1 text-ui-13 text-destructive">

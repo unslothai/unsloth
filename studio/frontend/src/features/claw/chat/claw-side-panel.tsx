@@ -32,7 +32,7 @@ import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { deleteClawConversation, getClawJobs, listClawConversations } from "../api";
-import { outcomeLabel, useWhen, verdictDot } from "../jobs/run-labels";
+import { outcomeLabel, useJobSchedule, useWhen, verdictDot } from "../jobs/run-labels";
 import { CLAW_PANEL_KEY, onClawEffect, useClawStore } from "../store";
 import type { ClawConversation, ClawJob, ClawJobs, ClawRun } from "../types";
 import { ApprovalItem } from "./claw-approval-item";
@@ -74,7 +74,6 @@ export function setClawPanelOpen(open: boolean): void {
   }
 }
 
-/** Status dot and approvals count on the sloth, shared by the header and the panel. */
 export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: boolean }): ReactElement {
   const status = useClawStore((state) => state.status);
   const { busy } = useClawLifecycle();
@@ -102,7 +101,6 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
   );
 }
 
-/** Opens the panel on a tab; Jobs, Memory and Settings ride the URL's pane so links to them keep working. */
 export function useOpenPanel(): (tab: PanelTab) => void {
   const { setPane } = useClawView();
   return useCallback(
@@ -119,7 +117,6 @@ export function useOpenPanel(): (tab: PanelTab) => void {
   );
 }
 
-/** Memory and Settings share one Settings tab; their panes stay apart in the URL so old links land. */
 type VisibleTab = "activity" | "chats" | "jobs" | "customize";
 
 const VISIBLE_TABS: readonly VisibleTab[] = ["activity", "chats", "jobs", "customize"];
@@ -178,7 +175,6 @@ function ActivityFilter({ value, onChange }: { value: Filter; onChange: (next: F
   );
 }
 
-/** Opens or closes the panel; closing also leaves Jobs, Memory and Settings for plain chat. */
 export function useTogglePanel(): { shown: boolean; toggle: () => void } {
   const panelOpen = useClawStore((state) => state.panelOpen);
   const { pane, setPane } = useClawView();
@@ -292,7 +288,6 @@ export function ClawSidePanel(): ReactElement {
                 <Tooltip>
                   <TooltipTrigger asChild={true}>
                     <span className="flex size-full items-center justify-center">
-                      {/* A line between two tabs, gone beside the highlighted one. */}
                       {index > 0 ? (
                         <span
                           aria-hidden={true}
@@ -497,6 +492,7 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
   const jobsRunning = useClawStore((state) => state.status?.jobs_running.length ?? 0);
   const { openConversation } = useClawView();
   const when = useWhen();
+  const jobSchedule = useJobSchedule();
   const [jobs, setJobs] = useState<ClawJobs | null>(null);
   const load = useCallback(() => {
     getClawJobs().then(setJobs, () => setJobs((previous) => previous));
@@ -566,7 +562,7 @@ function ActivityList({ filter }: { filter: Filter }): ReactElement {
                   {run.started_at ? ` · ${when(run.started_at)}` : null}
                 </>
               ) : (
-                item.job?.schedule
+                item.job && jobSchedule(item.job.spec)
               )
             }
             body={run?.message ?? item.job?.title ?? undefined}

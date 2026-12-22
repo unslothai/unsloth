@@ -9887,6 +9887,9 @@ export const sv = {
       },
     },
     jobs: {
+      minutesKind: "Minuter",
+      intervalMinutes: "Intervall (minuter)",
+      everyMinutes: "Var {minutes}:e min",
       heartbeat: "Heartbeat-kontroller",
       heartbeatOff: "Av. När det är på går {name} igenom de öppna punkterna i sin heartbeat-checklista och hör av sig bara när något behöver dig.",
       heartbeatSummary: "Var {minutes}:e min · nästa {next}",
@@ -9894,7 +9897,6 @@ export const sv = {
       checkEvery: "Kontrollera var",
       editHeartbeat: "Redigera checklistan",
       name: "Namn",
-      schedule: "Schema",
       next: "Nästa körning",
       delivers: "Skicka resultat",
       deliversHint: "Om meddelandet från en körning skickas till dig, här och på Telegram om det är på. Som standard bestämmer uppgiften.",

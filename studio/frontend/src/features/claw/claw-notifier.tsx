@@ -41,7 +41,6 @@ function clawName(): string {
   return useClawStore.getState().status?.name || "Slothy";
 }
 
-/** Toasts approvals and sends desktop notifications while Studio is in the background. */
 export function ClawNotifier(): null {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -77,7 +76,7 @@ export function ClawNotifier(): null {
         const { source } = effect;
         const title =
           source === "training" || source === "research"
-            ? clawName() // the text opens with what finished
+            ? clawName()
             : effect.job && source !== "heartbeat"
               ? translate("claw.notify.deliveryTitle", { name: clawName(), job: effect.job })
               : translate("claw.notify.heartbeatTitle", { name: clawName() });

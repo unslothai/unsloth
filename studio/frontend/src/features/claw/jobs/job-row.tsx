@@ -37,7 +37,7 @@ import {
   Setting,
   useJobActions,
 } from "./job-item";
-import { failureReason, outcomeLabel, useWhen } from "./run-labels";
+import { failureReason, outcomeLabel, useJobSchedule, useWhen } from "./run-labels";
 import { RunList } from "./run-list";
 
 const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
@@ -54,6 +54,7 @@ export function JobRow({
   const [editing, setEditing] = useState(false);
   const now = useNow(job.running ? 1000 : null);
   const last = job.last_run;
+  const schedule = useJobSchedule()(job.spec);
   const run = () => act(() => clawJobAction(job.slug, "run"));
   const status = job.running ? (
     <span className="inline-flex items-center gap-1.5">
@@ -66,10 +67,10 @@ export function JobRow({
     job.finished ? (
       `${t("scheduledTasks.completed")}${last?.started_at ? ` · ${when(last.started_at)}` : ""}`
     ) : (
-      `${job.schedule} · ${t("claw.jobs.next")} ${when(job.next_run_at) || "-"}`
+      `${schedule} · ${t("claw.jobs.next")} ${when(job.next_run_at) || "-"}`
     )
   ) : (
-    `${t("claw.jobs.paused")} · ${job.schedule}`
+    `${t("claw.jobs.paused")} · ${schedule}`
   );
   const failed = last?.status === "failed" || Boolean(last?.retry_at);
   const problem =

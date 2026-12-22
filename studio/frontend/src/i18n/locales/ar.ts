@@ -9627,6 +9627,9 @@ export const ar = {
       },
     },
     jobs: {
+      minutesKind: "دقائق",
+      intervalMinutes: "الفاصل (بالدقائق)",
+      everyMinutes: "كل {minutes} دقيقة",
       heartbeat: "فحوص النبض",
       heartbeatOff: "متوقفة. عند تشغيلها، يتحقق {name} من البنود المفتوحة في قائمة فحص النبض، ولا يخبرك إلا عندما يحتاج أمر ما إليك.",
       heartbeatSummary: "كل {minutes} دقيقة · التالي {next}",
@@ -9634,7 +9637,6 @@ export const ar = {
       checkEvery: "التحقق كل",
       editHeartbeat: "تعديل قائمة الفحص",
       name: "الاسم",
-      schedule: "الجدول",
       next: "التشغيل التالي",
       delivers: "إرسال النتائج",
       deliversHint: "ما إذا كانت رسالة التشغيل تُرسل إليك، هنا وعلى Telegram إذا كان مفعّلًا. افتراضيًا، تقرر المهمة ذلك.",

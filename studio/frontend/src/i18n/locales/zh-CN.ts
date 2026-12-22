@@ -9476,6 +9476,9 @@ export const zhCN = {
       },
     },
     jobs: {
+      minutesKind: "分钟",
+      intervalMinutes: "间隔（分钟）",
+      everyMinutes: "每 {minutes} 分钟",
       heartbeat: "心跳检查",
       heartbeatOff: "已关闭。开启后，{name} 会检查心跳清单中的未完成事项，只在有事需要你处理时通知你。",
       heartbeatSummary: "每 {minutes} 分钟 · 下次 {next}",
@@ -9483,7 +9486,6 @@ export const zhCN = {
       checkEvery: "检查间隔",
       editHeartbeat: "编辑清单",
       name: "名称",
-      schedule: "计划",
       next: "下次运行",
       delivers: "发送结果",
       deliversHint: "是否把运行的消息发给你：发送到这里，以及已开启的 Telegram。默认由任务自己决定。",

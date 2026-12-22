@@ -52,7 +52,6 @@ type Save = (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
 
 const TABS: ClawLibraryTab[] = ["memory", "skills", "apps", "mcp"];
 const USES = ["chat", "jobs", "trusted"] as const;
-/** A list this long gets a search field. */
 const SEARCH_FROM = 7;
 
 const SOURCE_KEYS: Record<SkillRecord["source"], TranslationKey> = {
@@ -66,7 +65,6 @@ function openApps(serverId?: string): void {
   useSettingsDialogStore.getState().openDialog("connectors");
 }
 
-/** The MCP servers, read again whenever a dialog that edits them closes; the connected apps are split out. */
 function useServers() {
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
@@ -150,7 +148,6 @@ function Note({ children }: { children: ReactNode }): ReactElement {
   return <p className="py-3 text-sm text-muted-foreground">{children}</p>;
 }
 
-/** A server or app: the switch lets the agent use it in chat, the gear holds jobs, approvals and its own settings. */
 function ServerRow({
   server,
   logo,
@@ -296,7 +293,6 @@ function SkillRow({
   );
 }
 
-/** Everything the agent knows and can use, one tab each: memory, skills, connected apps and MCP servers. */
 export function LibrarySection({
   settings,
   save,
@@ -396,7 +392,6 @@ export function LibrarySection({
       <StudioSettingsSection
         title={t("claw.settings.library.label")}
         actionAlign="center"
-        // Kept on the Memory tab too, empty, so the page doesn't move between tabs.
         action={
           <span className="flex h-8 shrink-0 items-center">
             {action ? (

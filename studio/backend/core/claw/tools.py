@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations, studio, start_research), offered only to the claw's own requests."""
-
 from __future__ import annotations
 
 import contextvars
@@ -40,7 +38,6 @@ class ClawContext:
     mcp: tuple[str, ...] = ()
     thread_id: Optional[str] = None
     knowledge: Optional[str] = None
-    # Runs a coroutine on the server's loop from a tool thread: (coroutine, timeout in seconds).
     run_async: Optional[Callable[[Any, float], Any]] = None
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
@@ -106,7 +103,8 @@ JOB = _fn(
             "type": "string",
             "description": "For add/update, e.g. 'daily 09:00', 'every 30m', 'every 2h', "
             "'weekdays 08:30', 'mon,thu 18:00', 'monthly 1 09:00', 'once 2026-12-24 18:00', "
-            "'in 20m'. Times are the owner's local time.",
+            "'in 20m', 'every 2h between 09:00 and 17:00 on weekdays', 'every 2 weeks on mon 09:00', "
+            "'daily 09:00 until 2026-12-31'. Times are the owner's local time.",
         },
         "goal": {
             "type": "string",
@@ -227,7 +225,6 @@ TOOL_NAMES = frozenset(
 
 
 def offered() -> Optional[list[dict]]:
-    """Tools for the claw request being served, or None for any other request."""
     context = current()
     if context is None:
         return None
@@ -289,11 +286,9 @@ def execute(name: str, arguments: dict) -> Optional[str]:
 
 
 def after_edit(arguments: Any, result: str) -> str:
-    """edit_file's result, telling the claw when a file it reads every turn has grown too long."""
     if current() is None or not isinstance(arguments, dict) or not result.startswith("Edited "):
         return result
     from core.claw import workspace
-
     try:
         return result + workspace.edit_note(str(arguments.get("path") or ""))
     except Exception:
@@ -311,7 +306,6 @@ def search_words(query: str) -> str:
 
 
 def after_media(result: str) -> str:
-    """generate_image or generate_video's result; the claw's picture or video goes out with its reply."""
     context = current()
     if context is None or "\n__FILES__:" not in result:
         return result
@@ -381,7 +375,7 @@ def _keep_copy(path: Path, root: Optional[Path]) -> Path:
 
 
 def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
-    """A file the owner sent on one channel, staged as send_file stages a file so another channel can be sent it: always confined to the workspace, which tools could have changed meanwhile."""
+    """Always confined to the workspace, which tools could have changed since the owner sent the file."""
     if not workspace:
         return None
     try:

@@ -23,7 +23,6 @@ export function NumberInput({
   compact?: boolean;
   className?: string;
   title?: string;
-  /** Shown right after the number, clear of the input's up/down arrows. */
   unit?: string;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));

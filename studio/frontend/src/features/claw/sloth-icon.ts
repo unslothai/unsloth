@@ -3,7 +3,6 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-/** The Unsloth sloth in currentColor: the solid mark in light mode, the outlined one in dark mode. */
 export const SlothIcon: IconSvgElement = [
   [
     "path",

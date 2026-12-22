@@ -19,11 +19,10 @@ import { onClawEffect, refreshClawStatus, useClawStore } from "../store";
 import { MemoryDoc, type MemoryParts, joinMemory, splitMemory } from "./memory-doc";
 import { FIELD_FILES, memoryDescriptionKey, memoryTitleKey } from "./memory-files";
 
-// As the backend: past this share of the limit the model is told to shorten the file.
+// Same share as the backend.
 const NEARLY_FULL = 0.8;
 const SAVE_AFTER_MS = 700;
 
-// The starting template's own labels; one the agent or owner added shows as written.
 const FIELD_KEYS: Record<string, TranslationKey> = {
   Name: "claw.memory.fields.name",
   "What to call them": "claw.memory.fields.callYou",
@@ -56,7 +55,6 @@ export function ClawMemoryPane(): ReactElement {
 
 type SaveState = "idle" | "saving" | "saved" | "conflict" | "error";
 
-/** One memory file as a page: its "Label: value" lines as fields, the rest as text, saved as you type. */
 function MemoryEditor({ file }: { file: string }): ReactElement {
   const t = useT();
   const { setPane } = useClawView();
@@ -89,7 +87,6 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
     }
   }, [file, t]);
 
-  /** True once nothing is left to save. */
   const save = useCallback(
     async (force = false): Promise<boolean> => {
       window.clearTimeout(timer.current);
@@ -102,7 +99,6 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
         await open.flush(force);
         refused.current = false;
         setState("saved");
-        // The name in the header comes from this file.
         if (file === "IDENTITY.md") void refreshClawStatus();
         return true;
       } catch (reason) {

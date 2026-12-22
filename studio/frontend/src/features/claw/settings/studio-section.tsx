@@ -30,7 +30,6 @@ const KnowledgeBaseDialog = lazy(() =>
 
 const NONE = "none";
 
-/** What the agent uses from the rest of Unsloth: a knowledge base and news of training runs. */
 export function StudioSection({
   settings,
   save,
@@ -48,7 +47,6 @@ export function StudioSection({
     if (managing) return;
     listKnowledgeBases().then(setBases, () => setBases([]));
   }, [managing]);
-  // A deleted base reads as none, as the agent treats it.
   const current = bases?.find((base) => base.id === settings.knowledge.base);
   const none = t("claw.settings.studio.knowledgeNone");
   return (

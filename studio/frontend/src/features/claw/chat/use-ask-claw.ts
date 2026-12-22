@@ -5,7 +5,6 @@ import { useAui } from "@assistant-ui/react";
 import { useCallback } from "react";
 import { useClawView } from "./use-claw-view";
 
-/** Opens Chat with `text` written in the composer, for the owner to read, change and send. */
 export function useAskClaw(): (text: string) => void {
   const { setPane } = useClawView();
   const aui = useAui();

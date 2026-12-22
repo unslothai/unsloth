@@ -10047,6 +10047,9 @@ export const id = {
       },
     },
     jobs: {
+      minutesKind: "Menit",
+      intervalMinutes: "Interval (menit)",
+      everyMinutes: "Setiap {minutes} mnt",
       heartbeat: "Pemeriksaan heartbeat",
       heartbeatOff: "Nonaktif. Jika aktif, {name} memeriksa item terbuka di daftar periksa heartbeat-nya dan hanya memberi tahu Anda saat ada yang memerlukan Anda.",
       heartbeatSummary: "Setiap {minutes} mnt · berikutnya {next}",
@@ -10054,7 +10057,6 @@ export const id = {
       checkEvery: "Periksa setiap",
       editHeartbeat: "Edit daftar periksa",
       name: "Nama",
-      schedule: "Jadwal",
       next: "Proses berikutnya",
       delivers: "Kirim hasil",
       deliversHint: "Apakah pesan dari sebuah proses dikirim kepada Anda, di sini dan ke Telegram jika aktif. Secara default, tugas yang memutuskan.",

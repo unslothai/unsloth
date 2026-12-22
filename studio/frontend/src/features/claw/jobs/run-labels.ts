@@ -3,17 +3,28 @@
 
 import "@/i18n/en/surfaces";
 import { useCallback } from "react";
-import type { TranslationKey, useT } from "@/i18n";
+import { scheduleText } from "@/features/scheduled-tasks/schedule-text";
+import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
-import type { ClawRun } from "../types";
+import type { ClawRun, ClawSchedule } from "../types";
 
 export function useWhen(): (ms: number | null) => string {
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
   return useCallback((ms: number | null) => clawTime(ms, zone), [zone]);
 }
 
-/** Why a run failed, in plain words for the codes that have them; the raw error stays in the title. */
+export function useJobSchedule(): (schedule: ClawSchedule) => string {
+  const t = useT();
+  const locale = useLocale();
+  return (schedule) => {
+    if (schedule.kind === "interval") return t("claw.jobs.everyMinutes", { minutes: schedule.minutes });
+    // An imported one-time job can lack its date.
+    if (schedule.kind === "once" && !schedule.at) return t("scheduledTasks.form.once");
+    return scheduleText(schedule, locale, t);
+  };
+}
+
 export function failureReason(
   run: ClawRun,
   t: ReturnType<typeof useT>,

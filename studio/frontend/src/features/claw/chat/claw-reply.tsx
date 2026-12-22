@@ -13,13 +13,11 @@ import { useClawStore } from "../store";
 
 const QUOTE_MAX = 600;
 
-// Arrow back, then the tail curving down: the reply mark Gemini and mail apps use.
 const ReplyIcon: IconSvgElement = [
   ["path", { d: "M9 5L4 10L9 15", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round", strokeLinejoin: "round", key: "0" }],
   ["path", { d: "M4 10H14C17.3137 10 20 12.6863 20 16V19", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round", key: "1" }],
 ];
 
-/** The reply as sent: the quoted text as a Markdown block quote above what was typed. */
 export function withReplyQuote(quote: string | null, text: string): string {
   if (!quote) return text;
   const body = quote.length > QUOTE_MAX ? `${quote.slice(0, QUOTE_MAX).trimEnd()}…` : quote;

@@ -39,7 +39,6 @@ const HALF_HOURS = Array.from(
     `${String(index >> 1).padStart(2, "0")}:${index % 2 ? "30" : "00"}`,
 );
 
-/** Listed, not a time field: that follows the browser's 12 or 24 hours, and the times beside it are 24. */
 function TimeSelect({
   value,
   label,

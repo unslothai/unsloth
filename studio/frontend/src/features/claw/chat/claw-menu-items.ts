@@ -24,8 +24,6 @@ import { CLAW_COMMANDS, type ClawCommand } from "../commands";
 
 export { CLAW_COMMANDS, type ClawCommand };
 
-// The app's icon for each feature (Train's tube, Deep Research's telescope, the Model hub's circles).
-// Context has none elsewhere, so its pie is this menu's own.
 export const CLAW_COMMAND_ICONS: Record<string, IconSvgElement> = {
   help: HelpCircleIcon,
   status: InformationCircleIcon,
@@ -51,7 +49,6 @@ export interface ClawMention {
   detail: string;
 }
 
-/** Skills, jobs and memory files the composer can @-mention, fetched each time the menu opens. */
 export function useClawMentions(open: boolean): ClawMention[] {
   const [mentions, setMentions] = useState<ClawMention[]>([]);
   useEffect(() => {

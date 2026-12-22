@@ -20,7 +20,6 @@ import {
   orderedMemoryFiles,
 } from "./memory-files";
 
-/** One line per memory file: what the agent has learned, then what shapes it. Each opens in the editor. */
 export function MemoryList(): ReactElement {
   const t = useT();
   const { setPane } = useClawView();
@@ -46,7 +45,6 @@ export function MemoryList(): ReactElement {
   return (
     <div className={SETTINGS_CARD} data-claw-memory-files="">
       {ordered.map((file) => {
-        // Fields read without their labels here: "Ana · French".
         const lines = FIELD_FILES.includes(file.name)
           ? file.learned.map((line) => line.replace(/^[^:]{1,40}: /, ""))
           : file.learned;

@@ -10060,6 +10060,9 @@ export const cs = {
       },
     },
     jobs: {
+      minutesKind: "Po minutách",
+      intervalMinutes: "Interval (minuty)",
+      everyMinutes: "Každých {minutes} min",
       heartbeat: "Kontroly heartbeat",
       heartbeatOff: "Vypnuto. Když je zapnuto, {name} projde otevřené úkoly ve svém seznamu heartbeat a ozve se jen tehdy, když něco vyžaduje vás.",
       heartbeatSummary: "Každých {minutes} min · další {next}",
@@ -10067,7 +10070,6 @@ export const cs = {
       checkEvery: "Kontrolovat každých",
       editHeartbeat: "Upravit seznam",
       name: "Název",
-      schedule: "Plán",
       next: "Další běh",
       delivers: "Posílat výsledky",
       deliversHint: "Zda se vám zpráva z běhu pošle, sem a na Telegram, pokud je zapnutý. Ve výchozím stavu rozhoduje úloha.",

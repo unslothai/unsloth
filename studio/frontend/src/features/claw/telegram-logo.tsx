@@ -5,7 +5,6 @@ import type { ReactElement } from "react";
 import { publicAssetUrl } from "@/components/mascot-img";
 import { cn } from "@/lib/utils";
 
-/** The Telegram logo Connectors shows. */
 export function TelegramLogo({ className, alt = "" }: { className?: string; alt?: string }): ReactElement {
   return (
     <img

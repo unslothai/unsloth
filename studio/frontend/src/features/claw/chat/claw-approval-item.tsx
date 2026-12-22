@@ -51,7 +51,6 @@ function ActionIcon({ id }: { id: string }): ReactElement {
   }
 }
 
-/** One activity row: icon tile, title, a status line and the action's text, then Allow and Deny. */
 export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactElement {
   const t = useT();
   const { openConversation } = useClawView();

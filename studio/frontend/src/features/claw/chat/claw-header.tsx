@@ -20,7 +20,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,7 +55,7 @@ export function ClawHeader({
     "rounded-full aria-expanded:bg-nav-surface-hover",
   );
   const status = useClawStore((state) => state.status);
-  const { pane, setPane, openConversation } = useClawView();
+  const { openConversation } = useClawView();
   const { busy, start, stop } = useClawLifecycle();
   const openPanel = useOpenPanel();
   const { shown, toggle: togglePanel } = useTogglePanel();

@@ -55,7 +55,6 @@ function NumberField({
   );
 }
 
-/** Floats over the foot of the panel while a change saves, wherever the page is scrolled. A failed save has its own toast. */
 function SaveBadge({ state }: { state: SaveState }): ReactElement {
   const t = useT();
   const saving = state.state === "saving";

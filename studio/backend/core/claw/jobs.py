@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw jobs: create and edit them, build a run's prompt, and decide what reaches the owner."""
-
 from __future__ import annotations
 
 import difflib
@@ -167,12 +165,10 @@ def _when(ms: Optional[int], tz: str) -> str:
 
 
 def is_finished(job: dict) -> bool:
-    """A one-time job whose time has come: it has no next run and keeps its last result."""
     return job["kind"] == "job" and job["schedule"].get("kind") == "once" and not job["nextRunAt"]
 
 
 def describe(job: dict) -> str:
-    """A Markdown list item: name and schedule, then delivery, state and last run in italics."""
     from core.claw.schedule_text import describe_schedule
 
     tz = job["timezone"]
@@ -325,7 +321,6 @@ def manage(
     default_timeout_s: int = 900,
     wake: Optional[Callable[[], None]] = None,
 ) -> str:
-    """The `job` tool and slash commands. Returns text for the model or the owner."""
     if not isinstance(args, dict):
         args = {}
     action = normalize_action(args.get("action"))
@@ -458,14 +453,12 @@ def move_time_zone(tz: str) -> None:
         fields: dict[str, Any] = {"timezone": tz}
         if job["schedule"].get("kind") not in ("interval", "hourly") and job["nextRunAt"]:
             following = _next_run(job["schedule"], tz)
-            # A run already due keeps its time, and so does a one-time job now in the past there.
             if job["nextRunAt"] > now and following is not None:
                 fields["nextRunAt"] = fields["anchorAt"] = following
         store.update_job(job["id"], **fields)
 
 
 def prune_finished() -> int:
-    """Remove one-time jobs that ran without failing more than FINISHED_KEEP_MS ago; their reports stay in the conversation."""
     cutoff = store.now_ms() - FINISHED_KEEP_MS
     removed = 0
     for job in store.list_jobs():
@@ -485,7 +478,6 @@ def prune_finished() -> int:
 
 
 def quiet_until(settings: dict, tz: str, ms: int) -> Optional[int]:
-    """When the heartbeat's quiet hours around `ms` end, or None outside them."""
     from datetime import datetime, timedelta
 
     start, end = settings.get("quiet_start"), settings.get("quiet_end")
@@ -590,6 +582,6 @@ def _words(text: Optional[str]) -> list[str]:
 
 
 def is_repeat(message: str, previous: Optional[str]) -> bool:
-    """A word-for-word repeat of the last message sent, case and punctuation aside: the model decides what is news, and a changed word, number or status symbol may be it."""
+    """A word-for-word repeat only: the model decides what is news."""
     words = _words(message)
     return bool(words) and words == _words(previous)

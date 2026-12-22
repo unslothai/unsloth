@@ -29,7 +29,6 @@ function readPanelOpen(): boolean {
 
 export type ClawConnection = "idle" | "connecting" | "open" | "lost";
 
-/** The tabs of Settings' "Memory and tools". */
 export type ClawLibraryTab = "memory" | "skills" | "apps" | "mcp";
 export type ClawSettingsSection = "claw" | "approvals" | "telegram";
 
@@ -42,7 +41,6 @@ interface ClawStore extends ClawEventState {
   replyQuote: string | null;
   panelTab: "activity" | "chats";
   settingsSection: ClawSettingsSection | null;
-  /** The Skills dialog, opened by /skills and from Settings. */
   skillsOpen: boolean;
   libraryTab: ClawLibraryTab;
   chatThreadId: string | null;

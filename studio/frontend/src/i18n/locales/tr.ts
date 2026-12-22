@@ -10038,6 +10038,9 @@ export const tr = {
       },
     },
     jobs: {
+      minutesKind: "Dakika",
+      intervalMinutes: "Aralık (dakika)",
+      everyMinutes: "Her {minutes} dk",
       heartbeat: "Kalp atışı kontrolleri",
       heartbeatOff: "Kapalı. Açıkken {name}, kalp atışı kontrol listesindeki açık görevleri kontrol eder ve yalnızca sizi gerektiren bir şey olduğunda haber verir.",
       heartbeatSummary: "Her {minutes} dk · sonraki {next}",
@@ -10045,7 +10048,6 @@ export const tr = {
       checkEvery: "Kontrol aralığı",
       editHeartbeat: "Kontrol listesini düzenle",
       name: "Ad",
-      schedule: "Zamanlama",
       next: "Sonraki çalıştırma",
       delivers: "Sonuçları gönder",
       deliversHint: "Bir çalıştırmanın mesajının size gönderilip gönderilmeyeceği; burada ve açıksa Telegram'da. Varsayılan olarak buna iş karar verir.",

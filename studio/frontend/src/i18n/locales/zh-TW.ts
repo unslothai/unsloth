@@ -9652,6 +9652,9 @@ export const zhTW = {
       },
     },
     jobs: {
+      minutesKind: "分鐘",
+      intervalMinutes: "間隔（分鐘）",
+      everyMinutes: "每 {minutes} 分鐘",
       heartbeat: "心跳檢查",
       heartbeatOff: "已關閉。開啟時，{name} 會檢查心跳檢查清單中的待辦任務，只在有事需要您處理時通知您。",
       heartbeatSummary: "每 {minutes} 分鐘 · 下次 {next}",
@@ -9659,7 +9662,6 @@ export const zhTW = {
       checkEvery: "檢查間隔",
       editHeartbeat: "編輯檢查清單",
       name: "名稱",
-      schedule: "排程",
       next: "下次執行",
       delivers: "傳送結果",
       deliversHint: "是否將執行的訊息傳送給您：傳送到這裡，以及已開啟的 Telegram。預設由工作自行決定。",

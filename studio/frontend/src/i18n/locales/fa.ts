@@ -10010,6 +10010,9 @@ export const fa = {
       },
     },
     jobs: {
+      minutesKind: "دقیقه‌ای",
+      intervalMinutes: "بازه (دقیقه)",
+      everyMinutes: "هر {minutes} دقیقه",
       heartbeat: "بررسی‌های ضربان",
       heartbeatOff: "خاموش. وقتی روشن باشد، {name} وظیفه‌های باز فهرست بررسی ضربان خود را بررسی می‌کند و فقط وقتی چیزی به شما نیاز داشته باشد خبرتان می‌کند.",
       heartbeatSummary: "هر {minutes} دقیقه · بعدی {next}",
@@ -10017,7 +10020,6 @@ export const fa = {
       checkEvery: "بررسی هر",
       editHeartbeat: "ویرایش فهرست بررسی",
       name: "نام",
-      schedule: "زمان‌بندی",
       next: "اجرای بعدی",
       delivers: "ارسال نتایج",
       deliversHint: "اینکه پیام یک اجرا برای شما ارسال شود یا نه، اینجا و اگر Telegram روشن باشد در Telegram. به‌طور پیش‌فرض، خود کار تصمیم می‌گیرد.",

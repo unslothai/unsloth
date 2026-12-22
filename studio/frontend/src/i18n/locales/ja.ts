@@ -9540,6 +9540,9 @@ export const ja = {
       },
     },
     jobs: {
+      minutesKind: "分ごと",
+      intervalMinutes: "間隔 (分)",
+      everyMinutes: "{minutes} 分ごと",
       heartbeat: "ハートビートチェック",
       heartbeatOff: "オフ。オンにすると、{name} はハートビートのチェックリストにある未完了の項目を確認し、あなたの対応が必要なときだけ知らせます。",
       heartbeatSummary: "{minutes} 分ごと · 次回 {next}",
@@ -9547,7 +9550,6 @@ export const ja = {
       checkEvery: "チェック間隔",
       editHeartbeat: "チェックリストを編集",
       name: "名前",
-      schedule: "スケジュール",
       next: "次回実行",
       delivers: "結果の送信",
       deliversHint: "実行のメッセージをあなたに送るかどうか（ここと、オンの場合は Telegram）。デフォルトでは、タスク自身が判断します。",

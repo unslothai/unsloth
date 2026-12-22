@@ -4,7 +4,7 @@
 import type { ReactElement } from "react";
 import { publicAssetUrl } from "@/components/mascot-img";
 
-// First match wins: brands Studio ships a logo for, then a few common topics as emoji.
+// First match wins.
 const LOGOS: [RegExp, string][] = [
   [/\btelegram\b/i, "telegram"],
   [/\bslack\b/i, "slack"],
@@ -40,7 +40,6 @@ const EMOJI: [RegExp, string][] = [
   [/\bhello\b|\bhi\b|\bhey\b/i, "👋"],
 ];
 
-/** A logo or emoji that matches what the text is about, else the fallback emoji. */
 export function TopicIcon({ text, fallback }: { text: string; fallback: string }): ReactElement {
   for (const [pattern, logo] of LOGOS) {
     if (pattern.test(text)) {

@@ -10143,6 +10143,9 @@ export const es419 = {
       },
     },
     jobs: {
+      minutesKind: "Minutos",
+      intervalMinutes: "Intervalo (minutos)",
+      everyMinutes: "Cada {minutes} min",
       heartbeat: "Verificaciones de latido",
       heartbeatOff: "Desactivado. Si está activado, {name} revisa las tareas pendientes de su lista de verificación de latido y solo te avisa cuando algo te necesita.",
       heartbeatSummary: "Cada {minutes} min · próxima {next}",
@@ -10150,7 +10153,6 @@ export const es419 = {
       checkEvery: "Revisar cada",
       editHeartbeat: "Editar la lista de verificación",
       name: "Nombre",
-      schedule: "Programación",
       next: "Próxima ejecución",
       delivers: "Enviar resultados",
       deliversHint: "Si el mensaje de una ejecución se te envía, aquí y a Telegram si está activado. De forma predeterminada, decide el trabajo.",

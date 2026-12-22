@@ -47,8 +47,6 @@ function Card({
         tone === "warning" ? WARNING_SURFACE : "menu-soft-surface",
       )}
     >
-      {/* The icon and the dismiss button each sit in a box one text line tall: centered on a
-          single line, and on the first line of a longer card. */}
       <span className="flex h-[1lh] shrink-0 items-center">
         <HugeiconsIcon
           icon={tone === "warning" ? Alert02Icon : InformationCircleIcon}

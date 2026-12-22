@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A slash command, answered locally; a message with files is never a command. */
 export function isClawCommand(text: string, fileCount: number): boolean {
   return fileCount === 0 && /^\/[a-z]/i.test(text.trim());
 }
@@ -38,7 +37,6 @@ export function matchingCommands(text: string): readonly ClawCommand[] {
   return CLAW_COMMANDS.filter((item) => item.command.startsWith(word));
 }
 
-/** Opens the Skills dialog, as /skills does in Chat; Telegram answers it with a list. */
 export function isSkillsCommand(text: string): boolean {
   return /^\/skills\s*$/i.test(text.trim());
 }

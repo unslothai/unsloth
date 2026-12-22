@@ -9736,6 +9736,9 @@ export const de = {
       },
     },
     jobs: {
+      minutesKind: "Minuten",
+      intervalMinutes: "Intervall (Minuten)",
+      everyMinutes: "Alle {minutes} Min.",
       heartbeat: "Heartbeat-Prüfungen",
       heartbeatOff: "Aus. Wenn eingeschaltet, prüft {name} die offenen Punkte seiner Heartbeat-Checkliste und meldet sich nur, wenn etwas dich braucht.",
       heartbeatSummary: "Alle {minutes} Min. · nächste {next}",
@@ -9743,7 +9746,6 @@ export const de = {
       checkEvery: "Prüfen alle",
       editHeartbeat: "Checkliste bearbeiten",
       name: "Name",
-      schedule: "Zeitplan",
       next: "Nächste Ausführung",
       delivers: "Ergebnisse senden",
       deliversHint: "Ob dir die Nachricht eines Durchlaufs gesendet wird, hier und an Telegram, wenn es eingeschaltet ist. Standardmäßig entscheidet der Job.",

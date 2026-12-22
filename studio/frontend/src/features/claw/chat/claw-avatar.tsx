@@ -34,7 +34,6 @@ function read(): ClawAvatarState {
   }
 }
 
-/** The mascot is this browser's choice, like the profile picture: nothing on the server changes. */
 export const useClawAvatar = create<ClawAvatarState & { set: (patch: Partial<ClawAvatarState>) => void }>(
   (setState, get) => ({
     ...read(),
@@ -50,7 +49,6 @@ export const useClawAvatar = create<ClawAvatarState & { set: (patch: Partial<Cla
   }),
 );
 
-/** The chosen mascot in its shape; the default sloth sits on the page with no backing. */
 export function ClawAvatarImage({ className }: { className?: string }): ReactElement {
   const image = useClawAvatar((state) => state.image);
   const shape = useClawAvatar((state) => state.shape);
@@ -74,7 +72,6 @@ export function ClawAvatarImage({ className }: { className?: string }): ReactEle
   );
 }
 
-/** IDENTITY.md holds the name; the first "Name:" line changes, or one is added under the title. */
 export function withIdentityName(text: string, name: string): string {
   const line = `- Name: ${name}`;
   if (NAME_LINE.test(text)) return text.replace(NAME_LINE, line);
@@ -93,7 +90,6 @@ async function saveName(name: string): Promise<void> {
 const TILE =
   "relative flex aspect-square items-center justify-center overflow-hidden rounded-[22%] bg-muted transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** The pencil on the big sloth opens the mascot sheet: preview, name, then a grid of mascots. */
 export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
   const t = useT();
   const image = useClawAvatar((state) => state.image);
@@ -128,7 +124,6 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
         if (!next) setEditingName(false);
       }}
     >
-      {/* The whole mascot opens the sheet too, not only the pencil. */}
       <button
         type="button"
         tabIndex={-1}
@@ -151,8 +146,7 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
       <DialogContent
         className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
         data-claw-avatar-picker=""
-        // Radix takes Escape in the capture phase, before the name field: while
-        // renaming, Escape cancels the edit and keeps the sheet open.
+        // Radix takes Escape in the capture phase: while renaming, cancel the edit and keep the sheet open.
         onEscapeKeyDown={(event) => {
           if (!editingName) return;
           event.preventDefault();
@@ -238,7 +232,6 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
   );
 }
 
-/** The name, editable in place: Enter or leaving the field saves it to IDENTITY.md. */
 export function ClawNameField({
   name,
   onDone,

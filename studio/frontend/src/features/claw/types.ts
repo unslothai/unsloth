@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TaskSchedule } from "@/features/scheduled-tasks/schedule";
+
 export type ClawChannel = "studio" | "telegram";
 
 export interface ClawApproval {
@@ -8,7 +10,6 @@ export interface ClawApproval {
   kind: "tool" | "browser";
   tool: string;
   summary: string;
-  /** The whole call, when the summary leaves something out. */
   detail?: string | null;
   detail_cut?: boolean;
   origin: string;
@@ -154,11 +155,13 @@ export interface ClawRun {
   retry_at: number | null;
 }
 
+export type ClawSchedule = TaskSchedule | { kind: "interval"; minutes: number };
+
 export interface ClawJob {
   slug: string;
   title: string;
   kind: "job" | "heartbeat";
-  schedule: string;
+  spec: ClawSchedule;
   enabled: boolean;
   /** A one-time job whose time has come. */
   finished: boolean;
@@ -177,7 +180,6 @@ export interface ClawJobDetail extends ClawJob {
 }
 
 export interface ClawSchedulePreview {
-  schedule: string | null;
   next_run_at: number | null;
   error: string | null;
 }
@@ -218,7 +220,6 @@ export interface ClawMemoryFile {
   size: number;
   cap: number | null;
   etag: string;
-  /** The first few things written in it beyond the starting template. */
   learned: string[];
 }
 

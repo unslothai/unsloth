@@ -9579,6 +9579,9 @@ export const ko = {
       },
     },
     jobs: {
+      minutesKind: "분 단위",
+      intervalMinutes: "간격(분)",
+      everyMinutes: "{minutes}분마다",
       heartbeat: "하트비트 확인",
       heartbeatOff: "꺼짐. 켜면 {name}이(가) 하트비트 체크리스트의 열린 항목을 확인하고, 사용자가 필요할 때만 알려 줍니다.",
       heartbeatSummary: "{minutes}분마다 · 다음 {next}",
@@ -9586,7 +9589,6 @@ export const ko = {
       checkEvery: "확인 간격",
       editHeartbeat: "체크리스트 편집",
       name: "이름",
-      schedule: "일정",
       next: "다음 실행",
       delivers: "결과 보내기",
       deliversHint: "실행 메시지를 보낼지 여부입니다. 여기와, 켜져 있으면 Telegram으로 보냅니다. 기본값은 작업이 판단하는 것입니다.",

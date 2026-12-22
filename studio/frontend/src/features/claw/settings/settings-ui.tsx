@@ -9,11 +9,6 @@ import { SettingsRow as StudioSettingsRow, SettingsSection as StudioSettingsSect
 import { CompactRowsContext } from "@/features/settings/components/settings-row";
 import { cn } from "@/lib/utils";
 
-/**
- * One row of the agent's settings: text on the left, one control on the right, never wrapped below.
- * Fields share one column width so their edges line up; a second action is an icon beside the label.
- * The setup card's compact rows keep Studio's own layout.
- */
 export function SettingsRow({
   label,
   description,
@@ -27,11 +22,8 @@ export function SettingsRow({
   label: string;
   description?: ReactNode;
   hint?: string;
-  /** A small icon button beside the label. */
   action?: { label: string; onClick: () => void; id?: string; icon: IconSvgElement };
-  /** Makes the label and its note open the control too. */
   onLabelClick?: () => void;
-  /** A picker, input or button that fills the control column; a switch keeps its own width. */
   field?: boolean;
   below?: ReactNode;
   children?: ReactNode;
@@ -93,7 +85,6 @@ export function SettingsRow({
   );
 }
 
-/** A settings box: rows with a line between them. */
 export const SETTINGS_CARD =
   "flex flex-col divide-y divide-border/60 rounded-2xl bg-muted/50 px-4 py-1 @md:px-5 @xl:px-6 dark:bg-muted/40";
 

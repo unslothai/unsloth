@@ -15,7 +15,6 @@ export function approvalAction(
   if (tool === "python") return { id: "python" };
   if (tool === "edit_file") return { id: "editFile" };
   if (tool === "web_search") return { id: "webSearch" };
-  // The studio tool asks for nothing else.
   if (tool === "studio") return { id: "stopTraining" };
   if (tool === "create_skill") return { id: "createSkill" };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);

@@ -43,7 +43,6 @@ export function useJobActions(reload: () => void) {
   };
 }
 
-/** Heartbeat and jobs share this: an icon, a name, one line of status, and settings behind a click. */
 export function JobItem({
   icon,
   title,
@@ -174,7 +173,6 @@ export function MinutesSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
-        {/* A value set from chat or Telegram may not be one of the choices. */}
         {[...new Set([...choices, value])]
           .sort((a, b) => a - b)
           .map((minutes) => (

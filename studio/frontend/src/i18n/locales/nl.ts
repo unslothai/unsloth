@@ -10114,6 +10114,9 @@ export const nl = {
       },
     },
     jobs: {
+      minutesKind: "Minuten",
+      intervalMinutes: "Interval (minuten)",
+      everyMinutes: "Elke {minutes} min",
       heartbeat: "Heartbeat-controles",
       heartbeatOff: "Uit. Als dit aan staat, controleert {name} de openstaande taken in zijn heartbeat-checklist en laat het je alleen iets weten als iets jou nodig heeft.",
       heartbeatSummary: "Elke {minutes} min · volgende {next}",
@@ -10121,7 +10124,6 @@ export const nl = {
       checkEvery: "Controleren elke",
       editHeartbeat: "De checklist bewerken",
       name: "Naam",
-      schedule: "Schema",
       next: "Volgende uitvoering",
       delivers: "Resultaten sturen",
       deliversHint: "Of het bericht van een uitvoering naar je wordt gestuurd, hier en naar Telegram als dat aan staat. Standaard beslist de taak.",

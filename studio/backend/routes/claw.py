@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's API, for the Claw window and `unsloth claw`: lifecycle and status, the event stream, messages and commands from the window, settings, Telegram setup, jobs, memory files, attachments, approvals and the browser host."""
-
 from __future__ import annotations
 
 import asyncio
@@ -322,8 +320,7 @@ async def claw_conversations(
     cursor: Optional[str] = Query(default = None, max_length = 200),
     subject: str = Depends(owner),
 ):
-    """One page of the claw's conversations, latest start first, as Chat's sidebar pages its chats.
-    `next_cursor` asks for the page after; it is null on the last page."""
+    """One page of the claw's conversations."""
     before = None
     if cursor is not None:
         created, _, thread_id = cursor.partition(":")
@@ -386,9 +383,7 @@ async def claw_conversation_opening(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """What the window titles a conversation from, as Chat titles a chat: its stored title, whether
-    that is a real title yet, its first message and the reply to it, and the model the claw answers
-    with (null when none is ready)."""
+    """What the window titles a conversation from, as Chat titles a chat."""
     from core.claw import titles
 
     def read() -> dict:
@@ -410,8 +405,7 @@ async def claw_delete_conversation(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """Delete an earlier conversation as Chat deletes a chat. The current one is refused (every
-    channel writes into it), as is one with a message still waiting or being answered."""
+    """Delete an earlier conversation as Chat deletes a chat."""
     from core.claw import conversation, store
     from routes.chat_history import ChatDeleteRequest, delete_threads
 
@@ -651,6 +645,7 @@ def _jobs_view(service) -> dict:
             "schedule": describe_schedule(job["schedule"])
             if job["schedule"].get("kind") != "once" or isinstance(job["schedule"].get("at"), str)
             else "once",
+            "spec": job["schedule"],
             "enabled": job["enabled"],
             "finished": jobs.is_finished(job),
             "deliver": job["deliver"],
@@ -721,9 +716,7 @@ def _job_or_404(slug: str) -> dict:
 
 
 def _time_zone(service) -> str:
-    """The claw's time zone, also while it is stopped and holds no config."""
     from core.claw import config as claw_config
-
     if service.running:
         return service.timezone
     try:
@@ -801,9 +794,7 @@ async def claw_job_detail(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """One job with what the list leaves out: its goal and the state its last run saved."""
     from core.claw import workspace
-
     def read() -> dict:
         job = _job_or_404(slug)
         if job["kind"] != "job":

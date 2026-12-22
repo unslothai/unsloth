@@ -10042,6 +10042,9 @@ export const vi = {
       },
     },
     jobs: {
+      minutesKind: "Phút",
+      intervalMinutes: "Khoảng cách (phút)",
+      everyMinutes: "Mỗi {minutes} phút",
       heartbeat: "Kiểm tra heartbeat",
       heartbeatOff: "Tắt. Khi bật, {name} kiểm tra các việc còn mở trong danh sách kiểm tra heartbeat và chỉ báo cho bạn khi có việc cần bạn.",
       heartbeatSummary: "Mỗi {minutes} phút · lần tới {next}",
@@ -10049,7 +10052,6 @@ export const vi = {
       checkEvery: "Kiểm tra mỗi",
       editHeartbeat: "Sửa danh sách kiểm tra",
       name: "Tên",
-      schedule: "Lịch",
       next: "Lần chạy tiếp theo",
       delivers: "Gửi kết quả",
       deliversHint: "Có gửi tin nhắn của một lần chạy cho bạn hay không, ở đây và tới Telegram nếu đang bật. Theo mặc định, tác vụ tự quyết định.",

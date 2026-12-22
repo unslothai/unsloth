@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Schedule strings from the owner or the model ("daily 09:00", "every 30m", "in 2 hours", cron)"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,9 @@ ACCEPTED_FORMS = (
     "Accepted schedules: 'every 30m' or 'every 2h' (5 minutes to 24 hours), 'hourly', "
     "'daily 09:00', 'every day at 9am', 'weekdays 08:30', 'weekends 10:00', 'mon,thu 18:00', "
     "'monthly 1 09:00', 'monthly on the 15th at 8:00', 'once 2026-12-24 18:00', "
-    "'tomorrow 09:00', 'in 30m', or 5-field cron such as '0 9 * * *' or '*/30 * * * *'."
+    "'tomorrow 09:00', 'in 30m', or 5-field cron such as '0 9 * * *' or '*/30 * * * *'. Hourly ones "
+    "take 'between 09:00 and 17:00' and 'on mon,tue'; days, weeks and months take a count, as in "
+    "'every 2 weeks on mon 09:00 from 2026-12-21'; repeating ones take 'until 2026-12-31'."
 )
 
 _DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -58,12 +58,22 @@ _TIME = re.compile(
 _DATE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
 _ORDINAL = re.compile(r"^(\d{1,2})(?:st|nd|rd|th)?$")
 _CRON_FIELD = re.compile(r"^[\d*/,-]+$")
+_DAY = r"\d{4}-\d{1,2}-\d{1,2}"
+_UNTIL = re.compile(rf",? (?:until|till|ending(?: on)?) ({_DAY})$")
+_START = re.compile(rf",? (?:from|starting(?: on)?|start(?:s|ing)?) ({_DAY})$")
+_BETWEEN = re.compile(r",? (?:between|from) (.+?) (?:and|to) (.+?)(?= on |$)")
+_COUNTED = re.compile(r"^(?:every|each) (other|second|\d+) (day|week|month)s?\b,?")
+_HOURLY = re.compile(r"^(hourly|(?:every|each) .+?)(?:,? on (.+)|,? (weekdays|weekends))?$")
+_DAY_GROUPS = {
+    "weekdays": "mon-fri",
+    "weekday": "mon-fri",
+    "weekends": "sat,sun",
+    "weekend": "sat,sun",
+}
 _FILLER = {"at", "on", "the", "of", "and", "every", "each", "@"}
 
 
 class ScheduleTextError(ValueError):
-    """A schedule string or JSON that cannot be used; the message lists the accepted forms."""
-
     def __init__(self, reason: str):
         self.reason = reason.rstrip(".")
         super().__init__(f"{self.reason}. {ACCEPTED_FORMS}")
@@ -240,12 +250,72 @@ def _normalize(text: str) -> str:
     return text.strip(" .!;")
 
 
+def _full_date(text: str) -> str:
+    try:
+        return datetime(*(int(part) for part in text.split("-"))).date().isoformat()
+    except ValueError:
+        raise ScheduleTextError(f"{text} is not a valid date") from None
+
+
+def _window_time(text: str) -> str:
+    clock, rest = _extract_time(text if re.search(r"\D", text) else f"at {text}")
+    if clock is None or rest:
+        raise ScheduleTextError(f"'{text}' is not a time of day like 09:00")
+    return clock
+
+
+def _extended(s: str, tz: str, zone, now_ms: int) -> Optional[dict]:
+    """The forms with an end date, a repeat count, or hours kept to a window or days; None for the rest."""
+    until = _UNTIL.search(s)
+    if until:
+        schedule = parse_schedule_text(s[: until.start()], tz, now_ms)
+        if schedule["kind"] in ("once", "interval"):
+            raise ScheduleTextError(
+                "An end date goes with an hourly, daily, weekly or monthly repeat"
+            )
+        return validate_schedule({**schedule, "until": _full_date(until.group(1))})
+    start = _START.search(s)
+    body = s[: start.start()] if start else s
+    counted = _COUNTED.match(body)
+    if counted:
+        word, unit = counted.groups()
+        every = 2 if word in ("other", "second") else int(word)
+        name = {"day": "daily", "week": "weekly", "month": "monthly"}[unit]
+        schedule = parse_schedule_text(f"{name} {body[counted.end() :].strip()}", tz, now_ms)
+        if every == 1:
+            return schedule
+        today = datetime.fromtimestamp(now_ms / 1000, tz = timezone.utc).astimezone(zone).date()
+        first = _full_date(start.group(1)) if start else today.isoformat()
+        return validate_schedule({**schedule, "every": every, "start": first})
+    if start:
+        raise ScheduleTextError("A start date goes with a count, e.g. 'every 2 weeks on mon 09:00'")
+    window = _BETWEEN.search(s)
+    hourly = _HOURLY.match(s[: window.start()] + s[window.end() :] if window else s)
+    if not hourly or not (window or hourly.group(2) or hourly.group(3)):
+        return None
+    cadence, on, group = hourly.groups()
+    minutes = 60 if cadence == "hourly" else _duration_minutes(cadence.split(" ", 1)[1], False)
+    if minutes is None:
+        return None
+    if minutes % 60 or not 1 <= minutes // 60 <= 24:
+        raise ScheduleTextError("A window or days go with whole hours, e.g. 'every 2h on weekdays'")
+    schedule = {"kind": "hourly", "hours": int(minutes // 60)}
+    if window:
+        schedule["between"] = [_window_time(clock) for clock in window.groups()]
+    if on or group:
+        named = _DAY_GROUPS.get(on or group, on)
+        days = _parse_days([t for t in re.split(r"[\s,;/&+]+", named) if t and t not in _FILLER])
+        if not days:
+            raise ScheduleTextError(f"'{on}' is not a list of weekdays")
+        schedule["days"] = days
+    return validate_schedule(schedule)
+
+
 def parse_schedule_text(
     text: str,
     tz: str,
     now_ms: Optional[int] = None,
 ) -> dict:
-    """Schedule JSON for a human or model schedule string, interpreted in tz."""
     zone = _zone(tz)
     now_ms = _now_ms() if now_ms is None else now_ms
     raw = (text or "").strip()
@@ -258,6 +328,9 @@ def parse_schedule_text(
             raise ScheduleTextError("The schedule looks like JSON but does not parse") from None
         return validate_schedule(value)
     s = _normalize(raw)
+    extended = _extended(s, tz, zone, now_ms)
+    if extended is not None:
+        return extended
 
     fields = s.split(" ")
     if (
@@ -352,7 +425,6 @@ def parse_schedule_text(
 
 
 def validate_schedule(schedule: Any) -> dict:
-    """The normalized JSON form of a stored or parsed schedule; raises ScheduleTextError."""
     if not isinstance(schedule, dict):
         raise ScheduleTextError("A schedule must be a JSON object")
     if schedule.get("kind") == "interval":
@@ -378,32 +450,44 @@ def validate_schedule(schedule: Any) -> dict:
         ) from None
 
 
+def _describe_days(days: list[int]) -> str:
+    days = sorted(set(days))
+    if days == [1, 2, 3, 4, 5]:
+        return "weekdays"
+    if days == [6, 7]:
+        return "weekends"
+    return ", ".join(_DAY_NAMES[day - 1] for day in days)
+
+
 def describe_schedule(schedule: dict) -> str:
     """Short text that parse_schedule_text reads back to the same schedule."""
     kind = schedule.get("kind")
+    clock, every = schedule.get("time"), schedule.get("every", 1)
     if kind == "interval":
-        minutes = int(schedule["minutes"])
-        hours, rest = divmod(minutes, 60)
-        if not hours:
-            return f"every {minutes} min"
-        return f"every {hours} h" if not rest else f"every {hours} h {rest} min"
-    if kind == "hourly":
+        hours, rest = divmod(int(schedule["minutes"]), 60)
+        text = "every " + " ".join([f"{hours} h"] * bool(hours) + [f"{rest} min"] * bool(rest))
+    elif kind == "hourly":
         hours = int(schedule["hours"])
-        return "every hour" if hours == 1 else f"every {hours} h"
-    if kind == "daily":
-        return f"daily {schedule['time']}"
-    if kind == "weekly":
-        days = sorted(set(schedule["days"]))
-        if days == [1, 2, 3, 4, 5]:
-            return f"weekdays {schedule['time']}"
-        if days == [6, 7]:
-            return f"weekends {schedule['time']}"
-        return f"{', '.join(_DAY_NAMES[d - 1] for d in days)} {schedule['time']}"
-    if kind == "monthly":
-        return f"monthly on day {schedule['day']} at {schedule['time']}"
-    if kind == "once":
+        text = "every hour" if hours == 1 else f"every {hours} h"
+        if schedule.get("between"):
+            text += " between {} and {}".format(*schedule["between"])
+        if schedule.get("days"):
+            text += f" on {_describe_days(schedule['days'])}"
+    elif kind == "daily":
+        text = f"daily {clock}" if every == 1 else f"every {every} days {clock}"
+    elif kind == "weekly":
+        days = _describe_days(schedule["days"])
+        text = f"{days} {clock}" if every == 1 else f"every {every} weeks on {days} {clock}"
+    elif kind == "monthly":
+        text = "monthly" if every == 1 else f"every {every} months"
+        text += f" on day {schedule['day']} at {clock}"
+    elif kind == "once":
         return f"once on {schedule['at'].replace('T', ' ')}"
-    return json.dumps(schedule, default = str)
+    else:
+        return json.dumps(schedule, default = str)
+    if schedule.get("start"):
+        text += f" from {schedule['start']}"
+    return f"{text} until {schedule['until']}" if schedule.get("until") else text
 
 
 def next_run_ms(

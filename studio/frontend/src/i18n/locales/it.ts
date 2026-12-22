@@ -9721,6 +9721,9 @@ export const it = {
       },
     },
     jobs: {
+      minutesKind: "Minuti",
+      intervalMinutes: "Intervallo (minuti)",
+      everyMinutes: "Ogni {minutes} min",
       heartbeat: "Controlli heartbeat",
       heartbeatOff: "Disattivati. Quando sono attivi, {name} controlla le voci aperte della sua lista di controllo heartbeat e ti avvisa solo quando qualcosa richiede la tua attenzione.",
       heartbeatSummary: "Ogni {minutes} min · prossimo {next}",
@@ -9728,7 +9731,6 @@ export const it = {
       checkEvery: "Controlla ogni",
       editHeartbeat: "Modifica la lista di controllo",
       name: "Nome",
-      schedule: "Pianificazione",
       next: "Prossima esecuzione",
       delivers: "Invia i risultati",
       deliversHint: "Se il messaggio di un'esecuzione ti viene inviato, qui e su Telegram se è attivo. Per impostazione predefinita decide l'attività.",

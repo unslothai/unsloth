@@ -14,15 +14,12 @@ const KEYS: Record<string, string> = {
   "HEARTBEAT.md": "heartbeat",
 };
 
-/** What the agent learns as it goes; the other files set how it behaves. */
 export const LEARNED_FILES = ["USER.md", "MEMORY.md"];
 
-/** Files that open with "Label: value" lines, shown as fields. */
 export const FIELD_FILES = ["USER.md", "IDENTITY.md"];
 
 const ORDER = Object.keys(KEYS);
 
-/** Learned files first, and only the ones this window has words for. */
 export function orderedMemoryFiles<T extends { name: string }>(files: T[]): T[] {
   return files
     .filter((file) => file.name in KEYS)

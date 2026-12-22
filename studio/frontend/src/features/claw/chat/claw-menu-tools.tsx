@@ -24,7 +24,6 @@ import { useClawSettings } from "../settings/use-claw-settings";
 const matches = (query: string, ...words: string[]) =>
   !query || words.some((word) => word.toLowerCase().includes(query.toLowerCase()));
 
-/** Chat's Browser use, knowledge and MCP rows, bound to the agent's own settings instead of the chat's. */
 export function ClawMenuTools({ query }: { query: string }): ReactElement | null {
   const t = useT();
   const { settings, save } = useClawSettings();

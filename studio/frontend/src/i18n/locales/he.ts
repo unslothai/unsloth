@@ -9712,6 +9712,9 @@ export const he = {
       },
     },
     jobs: {
+      minutesKind: "דקות",
+      intervalMinutes: "מרווח (דקות)",
+      everyMinutes: "כל {minutes} דק'",
       heartbeat: "בדיקות דופק",
       heartbeatOff: "כבוי. כשהן פועלות, {name} בודק את הפריטים הפתוחים ברשימת הבדיקה של הדופק, ומודיע לך רק כשמשהו דורש את תשומת לבך.",
       heartbeatSummary: "כל {minutes} דק' · הבאה {next}",
@@ -9719,7 +9722,6 @@ export const he = {
       checkEvery: "בדיקה כל",
       editHeartbeat: "עריכת רשימת הבדיקה",
       name: "שם",
-      schedule: "תזמון",
       next: "ההרצה הבאה",
       delivers: "שליחת תוצאות",
       deliversHint: "האם הודעת ההרצה נשלחת אליך, כאן וב-Telegram אם הוא פועל. כברירת מחדל, המשימה מחליטה.",

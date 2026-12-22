@@ -17,7 +17,6 @@ export interface ClawMessagePlaces {
   answering: PendingSend[];
 }
 
-/** Only a running reply makes a message wait. */
 export function clawMessagePlaces(
   status: ClawStatus | null,
   pendingSends: readonly PendingSend[],

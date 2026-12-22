@@ -9744,6 +9744,9 @@ export const fr = {
       },
     },
     jobs: {
+      minutesKind: "Minutes",
+      intervalMinutes: "Intervalle (minutes)",
+      everyMinutes: "Toutes les {minutes} min",
       heartbeat: "Vérifications de pulsation",
       heartbeatOff: "Désactivées. Une fois activées, {name} vérifie les points ouverts de sa liste de vérification de pulsation et ne vous prévient que si quelque chose requiert votre attention.",
       heartbeatSummary: "Toutes les {minutes} min · prochaine {next}",
@@ -9751,7 +9754,6 @@ export const fr = {
       checkEvery: "Vérifier toutes les",
       editHeartbeat: "Modifier la liste de vérification",
       name: "Nom",
-      schedule: "Planification",
       next: "Prochaine exécution",
       delivers: "Envoyer les résultats",
       deliversHint: "Indique si le message d'une exécution vous est envoyé, ici et sur Telegram s'il est activé. Par défaut, c'est la tâche qui décide.",

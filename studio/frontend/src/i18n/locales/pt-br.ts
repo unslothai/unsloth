@@ -9674,6 +9674,9 @@ export const ptBR = {
       },
     },
     jobs: {
+      minutesKind: "Minutos",
+      intervalMinutes: "Intervalo (minutos)",
+      everyMinutes: "A cada {minutes} min",
       heartbeat: "Verificações de heartbeat",
       heartbeatOff: "Desativado. Quando ativado, {name} confere os itens em aberto da lista de verificação de heartbeat e só avisa você quando algo precisa da sua atenção.",
       heartbeatSummary: "A cada {minutes} min · próxima {next}",
@@ -9681,7 +9684,6 @@ export const ptBR = {
       checkEvery: "Verificar a cada",
       editHeartbeat: "Editar a lista de verificação",
       name: "Nome",
-      schedule: "Agenda",
       next: "Próxima execução",
       delivers: "Enviar resultados",
       deliversHint: "Se a mensagem de uma execução é enviada para você, aqui e no Telegram se estiver ativado. Por padrão, a tarefa decide.",

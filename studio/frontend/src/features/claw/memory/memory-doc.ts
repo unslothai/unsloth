@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A memory file cut into what the editor shows; `joinMemory` puts back the exact text. */
+/** `joinMemory` must put back the exact text. */
 export interface MemoryParts {
-  /** The "# Title" line and the blank lines after it, not shown. */
   head: string;
-  /** The "- Label: value" lines a file opens with. */
   fields: { label: string; value: string }[];
-  /** The line breaks between the fields and the body. */
   gap: string;
   body: string;
 }
@@ -41,7 +38,6 @@ export function joinMemory({ head, fields, gap, body }: MemoryParts): string {
 
 type Save = (name: string, text: string, etag: string | null) => Promise<{ etag: string }>;
 
-/** One open file: the draft, what the server holds, and one save at a time between them. */
 export class MemoryDoc {
   readonly name: string;
   draft: string;
@@ -62,7 +58,6 @@ export class MemoryDoc {
     return this.draft !== this.saved;
   }
 
-  /** Saves until the server has the latest draft; rejects, still dirty, when a save is refused. */
   flush(force = false): Promise<void> {
     this.running ??= this.run(force).finally(() => {
       this.running = null;
