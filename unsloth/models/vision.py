@@ -336,6 +336,8 @@ from .loader_utils import (
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
+    note_all_cpu_bnb_load,
+    refuse_training_all_cpu_load,
     requested_device_map,
     load_may_need_host_tables,
     load_needs_host_tables,
@@ -6410,6 +6412,15 @@ class FastBaseModel:
         finally:
             raise_handler.remove()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
+        note_all_cpu_bnb_load(
+            model,
+            model_name,
+            _offload_layers_requested,
+            device_map = device_map,
+            load_in_8bit = load_in_8bit,
+            quantization_config = _quantization_config_requested,
+            max_memory = kwargs.get("max_memory"),
+        )
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
@@ -7023,6 +7034,7 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
         # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
