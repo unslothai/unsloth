@@ -202,6 +202,8 @@ import {
   withAttachmentOriginal,
   priorPassTiming,
 } from "@/features/chat";
+import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
+import { ThreadScrollToBottom } from "@/components/assistant-ui/thread-scroll-to-bottom";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import {
   BookmarkTurnMenuItem,
@@ -212,7 +214,6 @@ import {
   useAdjustForContentInsertedAbove,
   useDetachThreadFromBottom,
   useIntentAwareAutoScroll,
-  useIsThreadAtBottom,
   useScrollThreadToBottom,
 } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
@@ -599,7 +600,6 @@ import {
 } from "@/features/chat/query-draft";
 import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import {
-  ArrowDownIcon,
   ArrowUpIcon,
   Loader2Icon,
 } from "lucide-react";
@@ -677,7 +677,7 @@ type PromptQueueTarget = {
   getRunningThreadIds: () => string[];
   awaitingAnswer: () => boolean;
   isRunning: () => boolean;
-  append: (prompt: QueuedPrompt) => void | Promise<void>;
+  append: (prompt: QueuedPrompt, automatic: boolean) => void | Promise<void>;
   complete: () => void;
   cancel: () => void;
   cancelActiveRun: () => void;
@@ -701,6 +701,8 @@ type PromptQueueItem = QueuedPrompt & {
   dispatchRetries: number;
   held?: boolean;
   editDraft?: string;
+  /** Sent by the queue itself, not by a click: it must not scroll the reader. */
+  automatic: boolean;
 };
 
 type PromptQueueRun = {
@@ -863,7 +865,7 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
   promptQueueActiveRunIds.add(run.id);
   syncPromptQueueUI();
   try {
-    const result = item.target.append(item);
+    const result = item.target.append(item, item.automatic);
     if (result && typeof result.catch === "function") {
       void result
         .then(() => consumePromptQueueDeepResearch(run, item))
@@ -1157,6 +1159,10 @@ function createQueuedPrompt(prompt: QueuedPrompt, target: PromptQueueTarget) {
     target,
     dispatched: false,
     dispatchRetries: 0,
+    automatic: isPromptQueueTargetRunning(
+      target,
+      useChatRuntimeStore.getState().runningByThreadId,
+    ),
   };
 }
 
@@ -1534,6 +1540,7 @@ function advancePromptQueue(run: PromptQueueRun) {
     return;
   }
   run.index = nextIndex;
+  run.items[nextIndex].automatic = true;
   run.waitingForTargetIdle = false;
   run.prevStoreRunning = false;
   syncPromptQueueUI();
@@ -1699,6 +1706,7 @@ function steerPromptQueueItem(itemId: string, recaptured = false) {
   }
   holdPausedPromptQueueItems(run);
   item.held = false;
+  item.automatic = false;
   // move the item so its captured settings and identity stay intact.
   run.items.splice(itemIndex, 1);
   run.items.splice(steeringInsertionIndex(run.items, run.index), 0, item);
@@ -1749,6 +1757,7 @@ function startPromptQueue(
     const newItems = filtered.map((prompt) => createQueuedPrompt(prompt, target));
     const followUpIndex = promptQueueFollowUpIndex(existingRun);
     if (steering) {
+      for (const item of newItems) item.automatic = false;
       existingRun.items.splice(
         steeringInsertionIndex(existingRun.items, existingRun.index),
         0,
@@ -1783,6 +1792,7 @@ function startPromptQueue(
   syncPromptQueueUI();
   ensurePromptQueueSubscription();
   if (steering) {
+    for (const item of run.items) item.automatic = false;
     steerPromptQueueTarget(target);
     return;
   }
@@ -1931,6 +1941,16 @@ function resumePromptQueueRun(threadIds?: string[]) {
     if (run.items.some((item) => item.held)) {
       for (const item of run.items) item.held = false;
       syncPromptQueueUI();
+    }
+    const next = getActivePromptQueueItem(run);
+    if (
+      next &&
+      !isPromptQueueTargetRunning(
+        next.target,
+        useChatRuntimeStore.getState().runningByThreadId,
+      )
+    ) {
+      next.automatic = false;
     }
     if (run.paused) {
       unpausePromptQueueRun(run);
@@ -3185,30 +3205,6 @@ const ThreadComposerDock: FC<{
         </div>
       </div>
     </div>
-  );
-};
-
-const ThreadScrollToBottom: FC = () => {
-  // Our own scroll provider, not ThreadPrimitive.ScrollToBottom. The button toggles via CSS:
-  // unmounting would trip the hook's MutationObserver as a content change.
-  const t = useT();
-  const isAtBottom = useIsThreadAtBottom();
-  const scrollToBottom = useScrollThreadToBottom();
-  return (
-    <TooltipIconButton
-      tooltip={t("messageActions.scrollToBottom")}
-      variant="outline"
-      onClick={() => scrollToBottom("auto")}
-      className={cn(
-        "aui-thread-scroll-to-bottom pointer-events-auto rounded-full p-0 size-[calc(28px*var(--ui-space-scale,1))] bg-background shadow-[0_0_0_0.5px_rgb(0_0_0/0.15)] hover:bg-accent dark:shadow-[0_0_0_0.5px_rgb(255_255_255/0.2)] dark:bg-muted dark:hover:bg-accent",
-        isAtBottom && "invisible pointer-events-none",
-      )}
-    >
-      <ArrowDownIcon
-        strokeWidth={1.75}
-        className="size-[calc(var(--ui-icon-size)*1.125)]"
-      />
-    </TooltipIconButton>
   );
 };
 
@@ -5250,7 +5246,7 @@ const Composer: FC<{
       isRunning: () =>
         hasPreStreamRunReservation(getQueueThreadIds()) ||
         Boolean(getThreadRuntime()?.getState().isRunning),
-      append: async (prompt) => {
+      append: async (prompt, automatic) => {
         const epoch = appendEpoch;
         const thread = getThreadRuntime();
         if (!thread) {
@@ -5368,6 +5364,7 @@ const Composer: FC<{
           ) {
             return;
           }
+          if (automatic) markAutomaticRunStart(state.id);
           const appendResult = thread.append(
             queuedPromptMessage(readyPrompt),
           ) as unknown;
@@ -9156,6 +9153,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
         holdAutoContinueRun(messageId, runThreadId);
         // Started even if unmounted, and recorded BEFORE the run so an empty round spends its budget.
         recordAutoContinue(parentId);
+        markAutomaticRunStart(aui.threadListItem().getState().id);
         // The run's own promise is what ends the hold if this preflight is stopped.
         watchAutoContinueRun(messageId, runThreadId, startContinuation());
         return;

@@ -98,6 +98,7 @@ type Item = {
   target: Target;
   dispatched: boolean;
   held?: boolean;
+  automatic: boolean;
 };
 type Run = {
   id: string;
@@ -315,6 +316,37 @@ test("steer interrupts the dispatched prompt, preserves later prompts and comple
   run.waitingForTargetIdle = false;
   await w.dispatchQueuedPrompt(run, run.items[1]);
   assert.deepEqual(w.appended, ["urgent"]);
+});
+
+test("only prompts the queue sends by itself count as automatic", () => {
+  const w = world();
+  const target = makeTarget("chat");
+  w.startPromptQueue(["one", "two", "three"], target, true);
+  const run = w.run();
+  const automatic = () => run.items.map((item) => item.automatic);
+  target.running = false;
+  w.handlePromptQueueRunState(run, {});
+  assert.deepEqual([run.index, automatic()], [0, [true, true, true]]);
+
+  w.pausePromptQueueRun(["chat"]);
+  target.running = true;
+  w.resumePromptQueueRun(["chat"]);
+  assert.equal(run.items[0].automatic, true, "it still waits for a reply");
+  w.pausePromptQueueRun(["chat"]);
+  target.running = false;
+  w.resumePromptQueueRun(["chat"]);
+  assert.deepEqual(automatic(), [false, true, true]);
+
+  w.pausePromptQueueRun(["chat"]);
+  assert.equal(w.steerPromptQueueItem(run.items[2].id), true);
+  assert.deepEqual(run.items.map((item) => [item.prompt, item.automatic]), [
+    ["three", false],
+    ["one", false],
+    ["two", true],
+  ]);
+  target.running = true;
+  w.startPromptQueue(["urgent"], target, true, "steer");
+  assert.deepEqual([run.items[0].prompt, run.items[0].automatic], ["urgent", false]);
 });
 
 test("steer starts before every pending item while a queue is waiting or paused", () => {
