@@ -1552,6 +1552,7 @@ export const fa = {
       custom: "برنامه سفارشی",
       add: "افزودن",
       manageApps: "مدیریت برنامه‌های متصل",
+      moreAppsOn: "برنامه‌های روشن دیگر ({count})",
       connect: "اتصال",
       signIn: "ورود",
       signOut: "خروج",
