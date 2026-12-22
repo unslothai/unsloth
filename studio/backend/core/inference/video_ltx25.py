@@ -1037,6 +1037,19 @@ def _release_cached_device_memory(device: Optional[str]) -> None:
         pass
 
 
+def _free_card_for_encode(config: dict) -> None:
+    """Hand this process's cached memory back before the worker encodes: always for a worker that loads its weights
+    per encode, and for one that keeps them only when the card is short (after an untiled decode the cache can hold
+    nearly all of it, and the worker, another process, then dies in a failed launch)."""
+    device = config.get("device")
+    if config.get("resident"):
+        from .video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib
+        room = _encode_room_mib({"device": device})
+        if room is None or room >= ENCODE_MARGIN_MIB:
+            return
+    _release_cached_device_memory(device)
+
+
 def _server_reserved_mib(device: Optional[str]) -> Optional[int]:
     """What this (server) process holds on ``device`` right now, for the worker's budget check."""
     kind = str(device or "").split(":", 1)[0]
@@ -1760,9 +1773,8 @@ class Ltx25TextEncoderClient:
             self.wait_ready(cancel)
             self._seq += 1
             seq = self._seq
-            if not self.config.get("resident"):
-                # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
-                _release_cached_device_memory(self.config.get("device"))
+            # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
+            _free_card_for_encode(self.config)
             self._cmd.put(
                 {
                     "type": "encode",
@@ -1825,8 +1837,7 @@ class Ltx25TextEncoderClient:
             self.wait_ready(cancel)
             self._seq += 1
             seq = self._seq
-            if not self.config.get("resident"):
-                _release_cached_device_memory(self.config.get("device"))
+            _free_card_for_encode(self.config)
             self._cmd.put(
                 {
                     "type": "encode",
