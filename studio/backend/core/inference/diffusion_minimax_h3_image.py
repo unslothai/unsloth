@@ -5751,6 +5751,7 @@ def apply_checkpoint_inv_freq(model: Any, checkpoint: Any) -> str:
 _LORA_PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _LORA_A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
 _LORA_B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
+_LORA_SUFFIXES = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
 
 
 def _lora_metadata(path: str) -> dict:
@@ -5788,8 +5789,7 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
 def _lora_module(key: str) -> str:
     """The module path of one LoRA tensor's key, without the file's prefix and the factor's suffix."""
     name = next((key[len(p) :] for p in _LORA_PREFIXES if key.startswith(p)), key)
-    suffixes = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
-    return next((name[: -len(s)] for s in suffixes if name.endswith(s)), name)
+    return next((name[: -len(s)] for s in _LORA_SUFFIXES if name.endswith(s)), name)
 
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
@@ -5914,47 +5914,54 @@ _HOSTED_LORA_MODULES = (
 _HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
 
 
-def hosted_dit_lora_refusal(loras: Sequence[tuple]) -> Optional[str]:
-    """Why ``loras`` (``[(path, weight), ...]``) need the released DiT, or None when each one only touches Linears the
-    hosted int8 file has. Reads the file headers only."""
-    from core._torchao_stub import torch_is_rocm
-
-    from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
-    from .video_lora import _unbakeable_feature, h3_kohya_module
-
-    if not hosted_int8_loras_enabled():
-        return "switched off"
-    if torch_is_rocm():
-        return "not on ROCm"
+def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
+    """Tensor names of a LoRA file: a path, or ``(repo, filename)`` read from the Hub's header without a download."""
+    if isinstance(source, tuple):
+        from huggingface_hub import HfApi
+        return list(HfApi().parse_safetensors_file_metadata(*source, token = hf_token).tensors)
     from safetensors import safe_open
 
-    for path, _weight in loras:
-        name = Path(str(path)).name
-        why = _unbakeable_feature(str(path))
-        if why is not None:
-            return f"{name} is a {why} adapter"
-        with safe_open(str(path), framework = "pt", device = "cpu") as f:
-            keys = list(f.keys())
-        for key in keys:
-            module = _lora_module(key)
-            module = h3_kohya_module(module) or module
-            if not module.startswith(_HOSTED_LORA_MODULES) or not any(
-                leaf in module for leaf in _HOSTED_LORA_LEAVES
-            ):
-                return f"{name} trains {module}"
+    with safe_open(str(source), framework = "pt", device = "cpu") as f:
+        return list(f.keys())
+
+
+def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
+    """Why a LoRA with these tensor names needs the released DiT, or None when it is plain A / B factors on Linears the
+    hosted int8 file has (DoRA magnitudes, biases and LoKr / LoHa factors are not)."""
+    from .video_lora import h3_kohya_module
+
+    for key in keys:
+        if not key.endswith(_LORA_SUFFIXES):
+            return f"it holds {key}"
+        module = _lora_module(key)
+        module = h3_kohya_module(module) or module
+        if not module.startswith(_HOSTED_LORA_MODULES) or not any(
+            leaf in module for leaf in _HOSTED_LORA_LEAVES
+        ):
+            return f"it trains {module}"
     return None
 
 
-def hosted_dit_takes_loras(loras: Sequence[tuple]) -> bool:
-    if not loras:
+def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = None) -> bool:
+    """Whether the hosted int8 DiT can carry every LoRA in ``sources`` (see ``_lora_file_keys``)."""
+    from core._torchao_stub import torch_is_rocm
+
+    from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
+
+    if not sources:
         return True
-    try:
-        why = hosted_dit_lora_refusal(loras)
-    except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
-        why = f"unreadable header ({exc})"
-    if why is not None:
-        logger.info("diffusion.minimax_h3_image: the LoRAs need the released DiT (%s)", why)
-    return why is None
+    if not hosted_int8_loras_enabled() or torch_is_rocm():
+        return False
+    for source in sources:
+        try:
+            why = hosted_dit_lora_refusal(_lora_file_keys(source, hf_token))
+        except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
+            why = f"unreadable header ({type(exc).__name__})"
+        if why is not None:
+            name = source[1] if isinstance(source, tuple) else Path(str(source)).name
+            logger.info("diffusion.minimax_h3_image: LoRA %s needs the released DiT: %s", name, why)
+            return False
+    return True
 
 
 def merge_lora_deltas_(
@@ -7673,7 +7680,9 @@ def stage_minimax_h3_image_downloads(
     te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
     inflight = stream_inflight() if dev.type == "cuda" else 1
     hosted_reachable = (
-        include_dit and not os.path.isdir(str(repo_id)) and hosted_dit_takes_loras(loras)
+        include_dit
+        and not os.path.isdir(str(repo_id))
+        and hosted_dit_takes_loras([path for path, _weight in loras])
     )
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
@@ -8029,7 +8038,9 @@ def load_minimax_h3_image_pipeline(
     from huggingface_hub.constants import HF_HUB_OFFLINE
 
     hosted_reachable = (
-        transformer is None and not os.path.isdir(str(repo_id)) and hosted_dit_takes_loras(loras)
+        transformer is None
+        and not os.path.isdir(str(repo_id))
+        and hosted_dit_takes_loras([path for path, _weight in loras])
     )
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,

@@ -63,17 +63,19 @@ def _file(path, *parts, **meta):
     return str(path)
 
 
-def _studio(path, **meta):
-    """What Studio's own trainer saves: diffusers names."""
-    block = "transformer.transformer_blocks.0."
-    return _file(
-        path,
-        _factors(block + "attn.to_q", ATTN, HIDDEN, 1),
-        _factors(block + "attn.to_out.0", HIDDEN, ATTN, 2),
-        _factors(block + "ff.net.0.proj", 2 * FFN, HIDDEN, 3),
-        _factors(block + "ff.net.2", HIDDEN, FFN, 4),
-        **meta,
-    )
+def _studio(path):
+    """Written by the save function of Studio's own trainer (random factors)."""
+    from core.training.diffusion_h3_image_trainer import DEFAULT_LORA_FILENAME, _save_lora
+
+    block = "transformer_blocks.0."
+    layers = {
+        **_factors(block + "attn.to_q", ATTN, HIDDEN, 1),
+        **_factors(block + "attn.to_out.0", HIDDEN, ATTN, 2),
+        **_factors(block + "ff.net.0.proj", 2 * FFN, HIDDEN, 3),
+        **_factors(block + "ff.net.2", HIDDEN, FFN, 4),
+    }
+    _save_lora(str(path.parent), layers, {"r": 4, "lora_alpha": 8})
+    return str((path.parent / DEFAULT_LORA_FILENAME).rename(path))
 
 
 def _ai_toolkit(path):
@@ -105,6 +107,16 @@ def _bias(path):
     )
 
 
+def _dora(path):
+    module = "transformer.transformer_blocks.0.attn.to_q"
+    return _file(
+        path,
+        _factors(module, ATTN, HIDDEN, 1),
+        {f"{module}.lora_magnitude_vector": torch.ones(ATTN)},
+        use_dora = True,
+    )
+
+
 def _lokr(path):
     return _file(path, {"diffusion_model.blocks.0.attn.out_proj.lokr_w1": torch.ones(2, 2)})
 
@@ -119,16 +131,16 @@ def _lokr(path):
         (_output_layer, False),
         (_bias, False),
         (_lokr, False),
-        (lambda p: _studio(p, use_dora = True), False),
+        (_dora, False),
     ],
 )
 def test_which_files_the_hosted_dit_takes(tmp_path, monkeypatch, make, hosted):
     path = make(tmp_path / "x.safetensors")
-    assert h3i.hosted_dit_takes_loras([(path, 0.8)]) is hosted
+    assert h3i.hosted_dit_takes_loras([path]) is hosted
     other = _studio(tmp_path / "ok.safetensors")
-    assert h3i.hosted_dit_takes_loras([(other, 1.0), (path, 0.8)]) is hosted
+    assert h3i.hosted_dit_takes_loras([other, path]) is hosted
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
-    assert h3i.hosted_dit_takes_loras([(path, 0.8)]) is False
+    assert h3i.hosted_dit_takes_loras([path]) is False
 
 
 def _hosted_dit():
@@ -228,19 +240,43 @@ def test_a_load_merges_the_lora_into_the_hosted_dit(release, monkeypatch, tmp_pa
         assert (_unrotated(module) - want).norm() / want.norm() < 0.02, name
 
 
-@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None), (None, None)])
-def test_the_download_plan_prices_what_the_load_fetches(tmp_path, monkeypatch, make, planned):
+@pytest.mark.parametrize("downloaded", [True, False])
+@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None)])
+def test_the_download_plan_prices_what_the_load_fetches(
+    tmp_path, monkeypatch, make, planned, downloaded
+):
+    """A LoRA that is not on disk yet is judged by its header on the Hub."""
+    import huggingface_hub
+    from safetensors import safe_open
+
     from core.inference import diffusion_lora
+
+    path = make(tmp_path / "x.safetensors")
 
     def resolve(specs, *, local_files_only, **_k):
         assert local_files_only
-        if make is None:
+        if not downloaded:
             raise FileNotFoundError("not downloaded")
-        path = make(tmp_path / "x.safetensors")
         return [types.SimpleNamespace(path = path, weight = w) for _i, w in specs]
 
+    def header(_self, repo, name, *, token):
+        assert (repo, name, token, downloaded) == ("me/style", "x.safetensors", "tok", False)
+        with safe_open(path, framework = "pt") as f:
+            return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
+
     monkeypatch.setattr(diffusion_lora, "resolve_specs", resolve)
+    monkeypatch.setattr(
+        diffusion_lora, "lora_plan_files", lambda *_a, **_k: {"me/style": ["x.safetensors"]}
+    )
+    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", header)
     plan = DiffusionBackend.__new__(DiffusionBackend)._h3_image_plan_with_loras
     fam = types.SimpleNamespace(name = "minimax-h3-image")
-    assert plan(fam, "int8", [("style", 0.8)]) == planned
-    assert plan(fam, "int8", [("style", 0.0)]) == "int8"
+    assert plan(fam, "int8", [("me/style", 0.8)], "tok") == planned
+    assert plan(fam, "int8", [("me/style", 0.0)], "tok") == "int8"
+
+    def offline(*_a, **_k):
+        raise OSError("offline")
+
+    if not downloaded:
+        monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", offline)
+        assert plan(fam, "int8", [("me/style", 0.8)], "tok") is None

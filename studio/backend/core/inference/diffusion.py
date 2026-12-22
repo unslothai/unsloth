@@ -9610,23 +9610,33 @@ class DiffusionBackend:
                 self._loading.h3_image_te_source = on_te_source
                 self._loading.h3_image_listings = listings
 
-    def _h3_image_plan_with_loras(self, fam: Any, scheme: str, loras: Any) -> Optional[str]:
-        """``scheme`` when the hosted DiT takes ``loras``; None (the released shards) when it does not or when a file is
-        not on disk yet, so the plan never promises less than the load may fetch."""
+    def _h3_image_plan_with_loras(
+        self,
+        fam: Any,
+        scheme: str,
+        loras: Any,
+        hf_token: Optional[str] = None,
+    ) -> Optional[str]:
+        """``scheme`` when the hosted DiT takes ``loras``, else None (the released shards). A LoRA that is not on disk
+        yet is judged by its header on the Hub."""
         if not _has_active_lora(loras):
             return scheme
-        from .diffusion_lora import resolve_specs
+        from .diffusion_lora import lora_plan_files, resolve_specs
         from .diffusion_minimax_h3_image import hosted_dit_takes_loras
 
-        try:
-            files = resolve_specs(
-                [(i, w) for (i, w) in loras if w != 0],
-                family = getattr(fam, "name", None),
-                local_files_only = True,
-            )
-        except Exception:  # noqa: BLE001 - not downloaded yet
-            return None
-        return scheme if hosted_dit_takes_loras([(r.path, r.weight) for r in files]) else None
+        family, sources = getattr(fam, "name", None), []
+        for spec in [(i, w) for (i, w) in loras if w != 0]:
+            try:
+                sources += [
+                    r.path for r in resolve_specs([spec], family = family, local_files_only = True)
+                ]
+            except Exception:  # noqa: BLE001 - not downloaded yet
+                try:
+                    files = lora_plan_files([spec], family = family, hf_token = hf_token)
+                except Exception:  # noqa: BLE001 - the load names what is wrong with it
+                    return None
+                sources += [(repo, name) for repo, names in files.items() for name in names]
+        return scheme if hosted_dit_takes_loras(sources, hf_token) else None
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -10923,7 +10933,7 @@ class DiffusionBackend:
         )
         if h3_image and pipeline_planned is not None:
             pipeline_planned = self._h3_image_plan_with_loras(
-                fam, pipeline_planned, load_kwargs.get("loras")
+                fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
         dit_prequant = (
             self._dit_prequant_plan_source(
