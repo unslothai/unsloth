@@ -1464,6 +1464,7 @@ export const de = {
       custom: "Eigene App",
       add: "Hinzufügen",
       manageApps: "Verbundene Apps verwalten",
+      moreAppsOn: "Weitere aktive Apps ({count})",
       connect: "Verbinden",
       signIn: "Anmelden",
       signOut: "Abmelden",

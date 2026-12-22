@@ -1503,6 +1503,7 @@ export const zhTW = {
       custom: "自訂應用程式",
       add: "新增",
       manageApps: "管理已連結的應用程式",
+      moreAppsOn: "更多已開啟的應用程式 ({count})",
       connect: "連線",
       signIn: "登入",
       signOut: "登出",

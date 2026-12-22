@@ -1244,6 +1244,7 @@ export const it = {
       custom: "App personalizzata",
       add: "Aggiungi",
       manageApps: "Gestisci app collegate",
+      moreAppsOn: "Altre app attive ({count})",
       connect: "Connetti",
       signIn: "Accedi",
       signOut: "Esci",

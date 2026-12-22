@@ -1454,6 +1454,7 @@ export const zhCN = {
       custom: "自定义应用",
       add: "添加",
       manageApps: "管理已连接的应用",
+      moreAppsOn: "更多已开启的应用 ({count})",
       connect: "连接",
       signIn: "登录",
       signOut: "退出登录",

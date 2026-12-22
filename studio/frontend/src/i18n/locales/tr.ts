@@ -1557,6 +1557,7 @@ export const tr = {
       custom: "Özel uygulama",
       add: "Ekle",
       manageApps: "Bağlı uygulamaları yönet",
+      moreAppsOn: "Açık diğer uygulamalar ({count})",
       connect: "Bağlan",
       signIn: "Oturum aç",
       signOut: "Oturumu kapat",

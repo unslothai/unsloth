@@ -1476,3 +1476,29 @@ def test_the_fallback_fit_check_stops_waiting_for_the_arbiter_once_cancelled():
         with pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
             refuse_unless_fits(arb.DIFFUSION, cancel = cancel)
     assert time.monotonic() - started < 5
+
+
+def test_stopped_ticket_cannot_wait_for_or_start_an_mlx_fallback(rig, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    ticket = GenerationTicket()
+    ticket.stop()
+
+    def stopped_request():
+        with generation_ticket(ticket):
+            _img2img(rig.engine)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, rig.engine._route_lock:
+        with pytest.raises(RuntimeError) as exc:
+            workers.submit(stopped_request).result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert rig.engine._route_lock.locked()
+    with pytest.raises(RuntimeError) as exc:
+        stopped_request()
+    assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+    assert not rig.engine._route_lock.locked()
+    assert not rig.log
+    assert _txt2img(rig.engine)["engine"] == "mlx"

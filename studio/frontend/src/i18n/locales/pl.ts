@@ -1571,6 +1571,7 @@ export const pl = {
       custom: "Własna aplikacja",
       add: "Dodaj",
       manageApps: "Zarządzaj połączonymi aplikacjami",
+      moreAppsOn: "Więcej włączonych aplikacji ({count})",
       connect: "Połącz",
       signIn: "Zaloguj się",
       signOut: "Wyloguj się",
