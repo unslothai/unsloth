@@ -6328,10 +6328,7 @@ const Composer: FC<{
         return;
       }
       if (!temporary) {
-        leaveDictation(session, {
-          composerId: composerIdentity,
-          draftKey: draftKeyLeft,
-        });
+        leaveDictation(composerIdentity, draftKeyLeft);
       }
       if (phase !== "recording") return;
       session.pause?.();
