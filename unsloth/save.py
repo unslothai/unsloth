@@ -996,6 +996,16 @@ def _free_cached_model(model):
             delete_strategy.execute()
 
 
+def _merge_dense(W, A, B, s, name):
+    W = W.to(torch.float32).t()
+    if A is not None:
+        W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
+        maximum_element = torch.max(W.min().abs(), W.max())
+        if not torch.isfinite(maximum_element).item():
+            raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
+    return W.t()
+
+
 def _merge_lora(
     layer,
     name,
@@ -1006,6 +1016,13 @@ def _merge_lora(
         # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
         W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
+        if (
+            quant_state is not None
+            and W.device.type == "cpu"
+            and quant_state is getattr(layer, "base_layer", layer).__dict__.get("_unsloth_fp8_lora")
+        ):
+            # An int8 / fp8 base layer whose 16-bit weight waits in host RAM: that weight is merged, not the codes.
+            quant_state = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
             W = fast_dequantize(W, quant_state, dtype = torch.float32)
@@ -1023,14 +1040,12 @@ def _merge_lora(
             W = fast_dequantize(W, quant_state)
         else:
             dtype = W.dtype
-        W = W.to(torch.float32).t()
-
-        if A is not None:
-            W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
-            maximum_element = torch.max(W.min().abs(), W.max())
-            if not torch.isfinite(maximum_element).item():
-                raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
-        W = W.t().to(dtype)
+            if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
+                try:
+                    return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
+                except torch.cuda.OutOfMemoryError:
+                    A, B = A.cpu(), B.cpu()
+        W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
             W = W.cpu()
     else:

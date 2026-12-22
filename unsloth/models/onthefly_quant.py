@@ -1188,7 +1188,7 @@ def _apply_planned_sizes(
                 probe = torch.tensor([[1.0], [1e-30]]).expand(2, cols)
                 packed, scale, _ = fp4_quantize.fp4_quantize_weight(probe.contiguous(), fmt)
                 row_bytes[cols] = (packed.nbytes + scale.nbytes) // 2
-            chunk = min(rows, fp4_quantize._ROW_CHUNK) * cols * 4
+            chunk = min(rows, fp4_quantize.chunk_rows(cols)) * cols * 4
             peak = max(peak, weight.nbytes + _QUANTIZE_CHUNK_COPIES * chunk)
             module._parameters["weight"] = _planned_parameter(rows * row_bytes[cols] + 4)
             continue
