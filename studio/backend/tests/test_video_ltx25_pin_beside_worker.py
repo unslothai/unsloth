@@ -118,7 +118,11 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
             error = exc
         return events, error
 
-    return run
+    yield run
+    # Built on the fixture's stand-in torch by the loads above; a later test needs the class on the real one.
+    from core.inference.video_ltx25_stg_gates import processor_class
+
+    processor_class.cache_clear()
 
 
 def test_the_pins_run_while_the_worker_starts(load):
