@@ -925,6 +925,9 @@ export const es419 = {
       "Arrastra el control de arrastre para reordenar. Con el control enfocado, usa Arriba o Abajo para moverlo una posición, o Inicio o Fin para moverlo al principio o al final.",
     dragTooltip: "Arrastra para reordenar",
     reorderLabel: "Reordenar el mensaje en cola {position} de {total}",
+    count: "{count} en cola",
+    clearAll: "Borrar todo",
+    clearConfirm: "¿Borrar todos los mensajes en cola?",
     paused: "En pausa",
     steer: "Redirigir",
     steerTooltip:

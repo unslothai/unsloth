@@ -928,6 +928,9 @@ export const nl = {
     dragTooltip: "Slepen om volgorde te wijzigen",
     reorderLabel:
       "Volgorde wijzigen van prompt {position} van {total} in wachtrij",
+    count: "{count} in wachtrij",
+    clearAll: "Alles wissen",
+    clearConfirm: "Alle prompts in de wachtrij wissen?",
     paused: "Gepauzeerd",
     steer: "Bijsturen",
     steerTooltip:

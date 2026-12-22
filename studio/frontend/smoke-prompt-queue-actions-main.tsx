@@ -163,6 +163,7 @@ function App() {
             return true;
           }}
           onResume={() => setPaused(false)}
+          onClear={() => setItems([])}
         />
         <textarea
           aria-label="Composer draft"

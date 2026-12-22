@@ -67,6 +67,9 @@ const names = [
   "promptQueueRunIsHeld",
   "isPromptQueueItemOnHold",
   "canEditPromptQueueItem",
+  "canRemovePromptQueueItem",
+  "removePromptQueueItem",
+  "clearPromptQueue",
   "setPromptQueueItemEditDraft",
   "handleQueuedPromptAppendFailure",
 ];
@@ -183,7 +186,7 @@ function world() {
   };
   const engine = new Function(
     ...Object.keys(deps),
-    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, handleQueuedPromptAppendFailure};`,
+    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, handleQueuedPromptAppendFailure, clearPromptQueue};`,
   )(...Object.values(deps)) as {
     handlePromptQueueRunFailed: (
       threadId?: string,
@@ -197,6 +200,7 @@ function world() {
       recapture: () => Promise<Target | null>,
     ) => void;
     promptQueueRunIsHeld: (run: Run) => boolean;
+    clearPromptQueue: (runId: string) => void;
     setPromptQueueItemEditDraft: (id: string, draft: string | null) => boolean;
     handleQueuedPromptAppendFailure: (
       run: Run,
@@ -1440,4 +1444,22 @@ test("a restored queue joins one already started, behind it and held", async () 
   w.resumePromptQueueRun(["chat"]);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(await drain(w, run), ["restored"]);
+});
+
+test("Clear all drops every waiting prompt and leaves the one being answered", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  w.startPromptQueue(["answering", "second", "third"], target);
+  const run = w.run();
+  await w.dispatchQueuedPrompt(run, run.items[0]);
+  w.clearPromptQueue(run.id);
+  assert.deepEqual(run.items.map((item) => item.prompt), ["answering"]);
+  assert.equal(target.cancels + target.permanentCancels, 0);
+  assert.equal(w.runs.size, 1);
+
+  const waiting = world();
+  waiting.startPromptQueue(["first", "second"], makeTarget("chat"), true);
+  waiting.clearPromptQueue(waiting.run().id);
+  assert.equal(waiting.runs.size, 0);
+  assert.equal(waiting.dispatchRetries(), 0, "nothing is scheduled while clearing");
 });

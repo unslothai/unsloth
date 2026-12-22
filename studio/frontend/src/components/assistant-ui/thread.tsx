@@ -1419,6 +1419,14 @@ function removePromptQueueItem(itemId: string) {
   return true;
 }
 
+function clearPromptQueue(runId: string) {
+  const run = promptQueueRuns.get(runId);
+  // Last first, so no removal makes a later prompt the next to send.
+  for (const item of [...(run?.items ?? [])].reverse()) {
+    removePromptQueueItem(item.id);
+  }
+}
+
 /** Both must still be pending; the insert index is read off the pre-splice array. */
 function movePromptQueueItem(itemId: string, targetItemId: string) {
   if (itemId === targetItemId) {
@@ -8361,6 +8369,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
       onMove={movePromptQueueItem}
       onSteer={steerPromptQueueItem}
       onResume={() => resumePromptQueueRun(queueThreadIds)}
+      onClear={() => clearPromptQueue(queueEntry.runId)}
     />
   );
 };
