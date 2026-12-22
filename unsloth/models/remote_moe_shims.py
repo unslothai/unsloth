@@ -399,8 +399,8 @@ def _plain_expert(expert, dtype):
     return all(
         type(getattr(expert, name, None)) is torch.nn.Linear
         and getattr(expert, name).bias is None
-        and getattr(expert, name)._parameters.get("weight")
-        is not None  # unset in DataParallel replicas
+        # DataParallel replicas hold the weight as a plain attribute.
+        and "weight" in getattr(expert, name)._parameters
         and getattr(expert, name).weight.dtype == dtype
         for name in names
     ) and hasattr(expert, "act_fn")

@@ -153,6 +153,7 @@ def test_data_parallel_replicas_keep_the_loop(monkeypatch):
         for name, linear in expert.named_children():
             child = linear._replicate_for_data_parallel()
             if isinstance(linear, nn.Linear):
+                child._parameters["bias"] = None
                 child.weight = linear.weight.detach().clone()
             copied._modules[name] = child
         replica.experts._modules[str(index)] = copied
