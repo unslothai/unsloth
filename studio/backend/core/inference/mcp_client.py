@@ -543,9 +543,9 @@ def _session_log_id(url: str) -> str:
     return f"{exe}#{digest}"
 
 
-# httpx prints a redirect's Location as sent, so it can be relative.
+# httpx prints a redirect's Location as sent, so it can be relative. An apostrophe inside a word is part of the URL.
 _URL_IN_TEXT = re.compile(
-    r"(?:(https?://)(?:[^/\s?#@'\"]*@)?([^/\s?#'\"]+)|(?<=Redirect location: '))[^\s'\"]*",
+    r"(?:(https?://)(?:[^/\s?#@'\"]*@)?([^/\s?#'\"]+)|(?<=Redirect location: '))(?:[^\s'\"]|'(?=\w))*",
     re.IGNORECASE,
 )
 

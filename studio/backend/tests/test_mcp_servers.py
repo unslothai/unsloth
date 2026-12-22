@@ -1482,6 +1482,7 @@ def test_hiding_the_address_keeps_other_links():
         "Redirect location: 'short/?k=1'",
         "Redirect to https://other.test/short?token=new not followed",
         "https://me:short@app.test/mcp refused",
+        "Redirect to https://app.test/mcp?key=AbC'short not followed",
         "HTTPS://App.test/s/short?k=QUERYKEY refused",
         "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
         "http://app.te...ay?key=QUERYKEY refused",
