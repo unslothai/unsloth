@@ -9379,6 +9379,8 @@ export const sv = {
       modified: "Ändrad av den här chatten",
       edit: "Ändring {number}",
       everywhere: "varje träff",
+      unmodifiedOne: "1 oförändrad rad",
+      unmodified: "{count} oförändrade rader",
       more: "{count} rader till. Öppna filen för att se hela diffen.",
       openFile: "Öppna fil",
       allEdits: "Alla ändringar",

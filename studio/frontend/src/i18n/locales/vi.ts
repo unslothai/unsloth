@@ -9534,6 +9534,8 @@ export const vi = {
       modified: "Do cuộc trò chuyện này thay đổi",
       edit: "Lần chỉnh sửa {number}",
       everywhere: "mọi kết quả khớp",
+      unmodifiedOne: "1 dòng không thay đổi",
+      unmodified: "{count} dòng không thay đổi",
       more: "Còn {count} dòng nữa. Mở tệp để xem toàn bộ diff.",
       openFile: "Mở tệp",
       allEdits: "Tất cả chỉnh sửa",

@@ -8968,6 +8968,8 @@ export const zhCN = {
       modified: "由此对话更改",
       edit: "编辑 {number}",
       everywhere: "所有匹配项",
+      unmodifiedOne: "1 行未修改",
+      unmodified: "{count} 行未修改",
       more: "还有 {count} 行。打开文件以查看完整差异。",
       openFile: "打开文件",
       allEdits: "所有编辑",

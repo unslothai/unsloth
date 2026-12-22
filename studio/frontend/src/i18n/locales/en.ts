@@ -8788,6 +8788,8 @@ export const en = {
       modified: "Changed by this chat",
       edit: "Edit {number}",
       everywhere: "every match",
+      unmodifiedOne: "1 unmodified line",
+      unmodified: "{count} unmodified lines",
       more: "{count} more lines. Open the file to see the whole diff.",
       openFile: "Open file",
       allEdits: "All edits",

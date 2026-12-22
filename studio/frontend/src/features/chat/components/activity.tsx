@@ -239,7 +239,7 @@ function Detail({ item }: { item: Item }) {
       ) : null}
       {receipt ? (
         <div className="max-h-80 overflow-auto rounded-sm bg-muted/50">
-          <DiffView diff={output} name={item.subject} className="py-0" />
+          <DiffView diff={output} name={item.subject} wrap={true} className="py-0" />
         </div>
       ) : output ? (
         <pre className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground/80 select-text">

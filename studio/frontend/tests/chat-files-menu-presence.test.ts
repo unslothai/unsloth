@@ -299,7 +299,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     text: "b",
     diff: "@@ -1 +1 @@\n-a\n+b",
   });
-  assert.deepEqual(views, [["tab", { mode: "changes" }]]);
+  assert.deepEqual(views, [["tab", { mode: "changes", wrap: true }]]);
 
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");

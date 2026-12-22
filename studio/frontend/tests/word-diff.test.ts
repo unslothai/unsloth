@@ -26,6 +26,9 @@ test("removed lines pair in order with the added lines right after them", () => 
   const ranges = wordRanges(diffRows("@@ -1,3 +1,4 @@\n-x = one(1)\n-y = two(2)\n+x = one(9)\n+y = two(8)\n+z = 3\n same\n+x = one(1)"));
   assert.deepEqual([...ranges.keys()].sort(), [1, 2, 3, 4]);
   assert.deepEqual(ranges.get(3), [[8, 9]]);
+  // A new line above the changed one is skipped.
+  const inserted = wordRanges(diffRows("@@ -1 +1,2 @@\n-x = one(1)\n+# a note\n+x = one(9)"));
+  assert.deepEqual([...inserted.keys()].sort(), [1, 3]);
 });
 
 test("a mark inside a token splits it and loses no text", () => {

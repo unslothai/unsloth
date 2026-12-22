@@ -9236,6 +9236,8 @@ export const fr = {
       modified: "Modifié par cette discussion",
       edit: "Modification {number}",
       everywhere: "chaque occurrence",
+      unmodifiedOne: "1 ligne non modifiée",
+      unmodified: "{count} lignes non modifiées",
       more: "{count} lignes de plus. Ouvrez le fichier pour voir tout le diff.",
       openFile: "Ouvrir le fichier",
       allEdits: "Toutes les modifications",

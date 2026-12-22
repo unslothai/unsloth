@@ -9213,6 +9213,8 @@ export const it = {
       modified: "Modificato da questa chat",
       edit: "Modifica {number}",
       everywhere: "ogni corrispondenza",
+      unmodifiedOne: "1 riga non modificata",
+      unmodified: "{count} righe non modificate",
       more: "Altre {count} righe. Apri il file per vedere tutto il diff.",
       openFile: "Apri file",
       allEdits: "Tutte le modifiche",

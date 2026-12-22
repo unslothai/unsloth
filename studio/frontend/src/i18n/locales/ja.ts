@@ -9032,6 +9032,8 @@ export const ja = {
       modified: "このチャットで変更",
       edit: "編集 {number}",
       everywhere: "すべての一致箇所",
+      unmodifiedOne: "変更なし 1 行",
+      unmodified: "変更なし {count} 行",
       more: "ほかに {count} 行あります。差分全体を見るにはファイルを開いてください。",
       openFile: "ファイルを開く",
       allEdits: "すべての編集",

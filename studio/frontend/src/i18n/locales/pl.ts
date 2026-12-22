@@ -9592,6 +9592,8 @@ export const pl = {
       modified: "Zmieniony przez ten czat",
       edit: "Edycja {number}",
       everywhere: "każde dopasowanie",
+      unmodifiedOne: "1 niezmieniony wiersz",
+      unmodified: "Niezmienione wiersze: {count}",
       more: "Pozostałe wiersze: {count}. Otwórz plik, aby zobaczyć cały diff.",
       openFile: "Otwórz plik",
       allEdits: "Wszystkie edycje",

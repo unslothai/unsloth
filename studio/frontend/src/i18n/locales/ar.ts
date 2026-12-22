@@ -9119,6 +9119,8 @@ export const ar = {
       modified: "غيّرته هذه المحادثة",
       edit: "التعديل {number}",
       everywhere: "كل تطابق",
+      unmodifiedOne: "سطر واحد دون تغيير",
+      unmodified: "أسطر دون تغيير: {count}",
       more: "{count} أسطر أخرى. افتح الملف لرؤية الفرق كاملًا.",
       openFile: "فتح الملف",
       allEdits: "كل التعديلات",

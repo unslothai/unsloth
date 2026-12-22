@@ -7,13 +7,21 @@ import { requestFullHighlight } from "@/components/assistant-ui/use-reasoning-hi
 import { CodeSourceView } from "@/components/code-source-view";
 import { attachmentTextLanguage } from "@/features/chat/attachment-content";
 import { useT } from "@/i18n";
-import { type DiffRow, diffRows } from "@/lib/diff-rows";
+import {
+  ChevronDownStandardIcon,
+  ChevronUpStandardIcon,
+} from "@/lib/chevron-icons";
+import { type DiffRow, diffRows, sourceLines } from "@/lib/diff-rows";
 import { cn } from "@/lib/utils";
 import { type WordRange, markedPieces, wordRanges } from "@/lib/word-diff";
+import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import type { HighlightResult } from "@streamdown/code";
 import { useEffect, useMemo, useState } from "react";
 
 const MAX_ROWS = 5_000;
+const MAX_REVEALED = 2_000;
+const MAX_INDENT = 24;
 
 type Tokens = HighlightResult["tokens"];
 
@@ -75,9 +83,9 @@ function LineText({
             key={index}
             data-changed-words={piece.marked ? "" : undefined}
             className={cn(
-              piece.marked && "rounded-[3px]",
+              piece.marked && "rounded-[4px] box-decoration-clone",
               piece.marked &&
-                (kind === "add" ? "bg-emerald-500/25" : "bg-red-500/25"),
+                (kind === "add" ? "diff-words-add" : "diff-words-remove"),
             )}
           >
             {words}
@@ -88,15 +96,67 @@ function LineText({
   );
 }
 
+/** Wrapped lines hang at their own indent. */
+function hanging(text: string) {
+  const spaces = /^[ \t]*/.exec(text)?.[0].replace(/\t/g, "    ").length ?? 0;
+  const indent = `${Math.min(spaces, MAX_INDENT)}ch`;
+  return { paddingInlineStart: indent, textIndent: `-${indent}` };
+}
+
+function Gap({
+  icon,
+  count,
+  context,
+  onOpen,
+}: {
+  icon: IconSvgElement;
+  count: number;
+  context?: string;
+  onOpen?: () => void;
+}) {
+  const t = useT();
+  const Row = onOpen ? "button" : "div";
+  return (
+    <div className="flex h-10 select-none items-center text-muted-foreground">
+      <Row
+        {...(onOpen ? { type: "button", onClick: onOpen } : {})}
+        data-diff-gap={count}
+        className={cn(
+          "sticky start-0 flex h-7 min-w-0 max-w-full items-center gap-2 ps-3 pe-3",
+          onOpen &&
+            "cursor-pointer rounded-full transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+        )}
+      >
+        {onOpen ? (
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className="size-4 shrink-0"
+          />
+        ) : null}
+        <span className="shrink-0 font-sans">
+          {count === 1
+            ? t("chatExtras.edits.unmodifiedOne")
+            : t("chatExtras.edits.unmodified", { count })}
+        </span>
+        {context ? <span className="ms-1 truncate">{context}</span> : null}
+      </Row>
+    </div>
+  );
+}
+
 export function DiffView({
   diff,
   name,
+  source,
   wrap = false,
   maxRows,
   className,
 }: {
   diff: string;
   name: string;
+  /** The changed file, so the lines a diff leaves out can be opened. */
+  source?: string;
   wrap?: boolean;
   maxRows?: number;
   className?: string;
@@ -109,19 +169,30 @@ export function DiffView({
   );
   const huge = rows.length > MAX_ROWS;
   const language = huge ? null : attachmentTextLanguage(name, null);
+  const lines = useMemo(() => sourceLines(all, source), [all, source]);
+  // The whole file colours the lines a gap opens as well.
+  const whole = lines && lines.length <= MAX_ROWS ? lines : null;
   const before = useMemo(() => side(rows, "remove"), [rows]);
-  const after = useMemo(() => side(rows, "add"), [rows]);
+  const after = useMemo(
+    () => (whole ? whole.join("\n") : side(rows, "add")),
+    [rows, whole],
+  );
   const oldTokens = useLineTokens(before, language);
   const newTokens = useLineTokens(after, language);
   const words = useMemo(() => wordRanges(rows), [rows]);
+  const [opened, setOpened] = useState<{ diff: string; at: number[] }>({
+    diff,
+    at: [],
+  });
+  const open = opened.diff === diff ? opened.at : [];
   const digits = useMemo(() => {
     let most = 0;
     for (const row of rows) {
       if (row.kind === "hunk" || row.kind === "note") continue;
       most = Math.max(most, row.before ?? 0, row.after ?? 0);
     }
-    return most ? String(most).length : 0;
-  }, [rows]);
+    return most ? String(Math.max(most, lines?.length ?? 0)).length : 0;
+  }, [rows, lines]);
   if (huge || rows.length === 0)
     return (
       <CodeSourceView
@@ -131,82 +202,140 @@ export function DiffView({
       />
     );
   const gutter = { width: `${digits + 2}ch` };
+
+  const line = (
+    key: string,
+    row: Exclude<DiffRow, { kind: "hunk" | "note" }>,
+    tokens: Tokens[number] | undefined,
+    ranges?: readonly WordRange[],
+  ) => (
+    <div key={key} data-diff-row={row.kind} className="flex">
+      <span
+        aria-hidden={true}
+        className="diff-edge w-[calc(5px*var(--ui-space-scale,1))] shrink-0 select-none"
+      />
+      {digits
+        ? [row.before, row.after].map((number, column) => (
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: the old and new columns
+              key={column}
+              aria-hidden={true}
+              className="shrink-0 select-none text-end tabular-nums text-muted-foreground"
+              style={gutter}
+            >
+              {number}
+            </span>
+          ))
+        : null}
+      <code
+        style={wrap ? hanging(row.text) : undefined}
+        className={cn(
+          "ms-[2ch] me-3 min-w-0 flex-1",
+          wrap
+            ? "whitespace-pre-wrap [overflow-wrap:anywhere]"
+            : "whitespace-pre",
+        )}
+      >
+        <LineText
+          text={row.text}
+          tokens={tokens}
+          ranges={ranges}
+          kind={row.kind}
+        />
+      </code>
+    </div>
+  );
+  const gap = (
+    at: number,
+    count: number,
+    icon: IconSvgElement,
+    context: string | undefined,
+    firstBefore: number,
+    firstAfter: number,
+  ) => {
+    if (lines && open.includes(at))
+      return lines.slice(firstAfter - 1, firstAfter - 1 + count).map((text, step) =>
+        line(
+          `${at}:${step}`,
+          { kind: "same", text, before: firstBefore + step, after: firstAfter + step },
+          whole ? newTokens?.[firstAfter - 1 + step] : undefined,
+        ),
+      );
+    return (
+      <Gap
+        key={at}
+        icon={icon}
+        count={count}
+        context={context}
+        onOpen={
+          lines && count <= MAX_REVEALED
+            ? () => setOpened({ diff, at: [...open, at] })
+            : undefined
+        }
+      />
+    );
+  };
+  // Where each side stands after the last row.
+  let [nextBefore, nextAfter] = [1, 1];
+  for (const row of rows) {
+    if (row.kind === "note") continue;
+    const step = row.kind === "hunk" ? 0 : 1;
+    if (row.before !== null) nextBefore = row.before + step;
+    if (row.after !== null) nextAfter = row.after + step;
+  }
+  const tail = lines && rows === all ? lines.length - nextAfter + 1 : 0;
   return (
     <div
       dir="ltr"
       data-diff-view=""
       className={cn(
-        "py-1.5 font-mono text-xs leading-5 select-text",
+        "py-1.5 font-mono text-xs leading-[1.55] select-text [tab-size:4]",
         !wrap && "min-w-max",
         className,
       )}
     >
       {rows.map((row, index) => {
-        if (row.kind === "hunk" || row.kind === "note") {
-          const every = row.kind === "hunk" && EVERY_MATCH.test(row.text);
-          if (row.kind === "hunk" && index === 0 && !every) return null;
-          let label = row.kind === "note" ? row.text : "⋯";
-          if (every) label = t("chatExtras.edits.everywhere");
+        if (row.kind === "hunk") {
+          if (EVERY_MATCH.test(row.text) || (row.skipped === null && index > 0))
+            return (
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
+                key={index}
+                className="select-none px-3 py-1.5 font-sans text-muted-foreground"
+              >
+                {EVERY_MATCH.test(row.text)
+                  ? t("chatExtras.edits.everywhere")
+                  : "⋯"}
+              </div>
+            );
+          if (!row.skipped) return null;
+          return gap(
+            index,
+            row.skipped,
+            index === 0 ? ChevronUpStandardIcon : UnfoldMoreIcon,
+            row.context,
+            (row.before ?? 1) - row.skipped,
+            (row.after ?? 1) - row.skipped,
+          );
+        }
+        if (row.kind === "note")
           return (
             <div
               // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
               key={index}
-              className="select-none px-3 text-ui-11 leading-5 text-foreground/70"
+              className="select-none px-3 py-1 font-sans text-muted-foreground"
             >
-              {label}
+              {row.text}
             </div>
           );
-        }
-        const tokens = (row.kind === "remove" ? oldTokens : newTokens)?.[index];
-        return (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: a diff's rows never reorder
-            key={index}
-            data-diff-row={row.kind}
-            className={cn(
-              "flex",
-              row.kind === "add" && "bg-emerald-500/10",
-              row.kind === "remove" && "bg-red-500/10",
-            )}
-          >
-            {digits ? (
-              <span
-                aria-hidden={true}
-                className="shrink-0 select-none ps-1 text-end tabular-nums text-foreground/70"
-                style={gutter}
-              >
-                {row.after ?? row.before}
-              </span>
-            ) : null}
-            <span
-              className={cn(
-                "w-5 shrink-0 select-none text-center",
-                row.kind === "add"
-                  ? "text-emerald-700 dark:text-emerald-400"
-                  : "text-red-700 dark:text-red-400",
-                !digits && "ms-1.5",
-              )}
-            >
-              {row.kind === "add" ? "+" : row.kind === "remove" ? "−" : ""}
-            </span>
-            <code
-              className={cn(
-                "min-w-0 flex-1 pe-3",
-                wrap
-                  ? "whitespace-pre-wrap [overflow-wrap:anywhere]"
-                  : "whitespace-pre",
-              )}
-            >
-              <LineText
-                text={row.text}
-                tokens={tokens}
-                ranges={words.get(index)}
-                kind={row.kind}
-              />
-            </code>
-          </div>
-        );
+        let tokens = (row.kind === "remove" ? oldTokens : newTokens)?.[index];
+        if (whole && row.kind !== "remove")
+          tokens = newTokens?.[(row.after ?? 1) - 1];
+        return line(`${index}`, row, tokens, words.get(index));
       })}
+      {tail > 0
+        ? gap(-1, tail, ChevronDownStandardIcon, undefined, nextBefore, nextAfter)
+        : null}
     </div>
   );
 }

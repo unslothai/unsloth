@@ -9166,6 +9166,8 @@ export const ptBR = {
       modified: "Alterado por este chat",
       edit: "Edição {number}",
       everywhere: "cada ocorrência",
+      unmodifiedOne: "1 linha sem alterações",
+      unmodified: "{count} linhas sem alterações",
       more: "Mais {count} linhas. Abra o arquivo para ver o diff completo.",
       openFile: "Abrir arquivo",
       allEdits: "Todas as edições",

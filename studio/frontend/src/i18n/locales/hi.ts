@@ -9137,6 +9137,8 @@ export const hi = {
       modified: "इस चैट ने बदली",
       edit: "संपादन {number}",
       everywhere: "हर मिलान",
+      unmodifiedOne: "1 अपरिवर्तित पंक्ति",
+      unmodified: "{count} अपरिवर्तित पंक्तियाँ",
       more: "{count} और पंक्तियाँ। पूरा अंतर देखने के लिए फ़ाइल खोलें।",
       openFile: "फ़ाइल खोलें",
       allEdits: "सभी संपादन",

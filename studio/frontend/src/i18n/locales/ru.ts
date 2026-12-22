@@ -9163,6 +9163,8 @@ export const ru = {
       modified: "Изменён этим чатом",
       edit: "Правка {number}",
       everywhere: "все совпадения",
+      unmodifiedOne: "1 строка без изменений",
+      unmodified: "Строк без изменений: {count}",
       more: "Ещё строк: {count}. Откройте файл, чтобы увидеть весь diff.",
       openFile: "Открыть файл",
       allEdits: "Все правки",

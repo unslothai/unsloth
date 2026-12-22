@@ -9606,6 +9606,8 @@ export const nl = {
       modified: "Gewijzigd door deze chat",
       edit: "Bewerking {number}",
       everywhere: "elke overeenkomst",
+      unmodifiedOne: "1 ongewijzigde regel",
+      unmodified: "{count} ongewijzigde regels",
       more: "Nog {count} regels. Open het bestand om de hele diff te zien.",
       openFile: "Bestand openen",
       allEdits: "Alle bewerkingen",

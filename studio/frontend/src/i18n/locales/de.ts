@@ -9228,6 +9228,8 @@ export const de = {
       modified: "Von diesem Chat geändert",
       edit: "Änderung {number}",
       everywhere: "jeder Treffer",
+      unmodifiedOne: "1 unveränderte Zeile",
+      unmodified: "{count} unveränderte Zeilen",
       more: "{count} weitere Zeilen. Öffne die Datei, um den ganzen Diff zu sehen.",
       openFile: "Datei öffnen",
       allEdits: "Alle Änderungen",

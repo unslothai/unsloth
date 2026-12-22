@@ -70,6 +70,8 @@ export function changedWords(
   return { before: rangesOf(a, keptBefore), after: rangesOf(b, keptAfter) };
 }
 
+const MAX_LOOKAHEAD = 8;
+
 export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
   const found = new Map<number, WordRange[]>();
   let at = 0;
@@ -78,15 +80,21 @@ export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
     while (rows[at]?.kind === "remove") at++;
     const added = at;
     while (rows[at]?.kind === "add") at++;
-    const pairs = Math.min(added - start, at - added);
-    for (let n = 0; n < pairs; n++) {
-      const words = changedWords(
-        rows[start + n]?.text ?? "",
-        rows[added + n]?.text ?? "",
-      );
-      if (!words) continue;
-      found.set(start + n, words.before);
-      found.set(added + n, words.after);
+    // Each removed line pairs with the next added one like it: a line may be new above it.
+    let next = added;
+    for (let old = start; old < added; old++) {
+      const last = Math.min(at, next + MAX_LOOKAHEAD);
+      for (let candidate = next; candidate < last; candidate++) {
+        const words = changedWords(
+          rows[old]?.text ?? "",
+          rows[candidate]?.text ?? "",
+        );
+        if (!words) continue;
+        found.set(old, words.before);
+        found.set(candidate, words.after);
+        next = candidate + 1;
+        break;
+      }
     }
     if (at === start) at++;
   }

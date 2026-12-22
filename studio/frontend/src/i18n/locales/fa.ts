@@ -9502,6 +9502,8 @@ export const fa = {
       modified: "تغییریافته توسط این گفتگو",
       edit: "ویرایش {number}",
       everywhere: "همهٔ موارد منطبق",
+      unmodifiedOne: "۱ خط بدون تغییر",
+      unmodified: "{count} خط بدون تغییر",
       more: "{count} خط دیگر. برای دیدن کل تفاوت، فایل را باز کنید.",
       openFile: "باز کردن فایل",
       allEdits: "همهٔ ویرایش‌ها",

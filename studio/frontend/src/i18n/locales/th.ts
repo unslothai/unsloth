@@ -9239,6 +9239,8 @@ export const th = {
       modified: "เปลี่ยนโดยแชตนี้",
       edit: "การแก้ไขที่ {number}",
       everywhere: "ทุกตำแหน่งที่ตรงกัน",
+      unmodifiedOne: "1 บรรทัดที่ไม่เปลี่ยนแปลง",
+      unmodified: "{count} บรรทัดที่ไม่เปลี่ยนแปลง",
       more: "อีก {count} บรรทัด เปิดไฟล์เพื่อดูความแตกต่างทั้งหมด",
       openFile: "เปิดไฟล์",
       allEdits: "การแก้ไขทั้งหมด",

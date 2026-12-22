@@ -9539,6 +9539,8 @@ export const id = {
       modified: "Diubah oleh chat ini",
       edit: "Edit {number}",
       everywhere: "setiap kecocokan",
+      unmodifiedOne: "1 baris tidak berubah",
+      unmodified: "{count} baris tidak berubah",
       more: "{count} baris lagi. Buka file untuk melihat seluruh diff.",
       openFile: "Buka file",
       allEdits: "Semua editan",

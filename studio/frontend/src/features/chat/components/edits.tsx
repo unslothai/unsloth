@@ -149,6 +149,7 @@ function InlineDiff({
           diff={diff}
           name={file.name}
           maxRows={MAX_INLINE_LINES}
+          wrap={true}
           className="py-0"
         />
       </div>

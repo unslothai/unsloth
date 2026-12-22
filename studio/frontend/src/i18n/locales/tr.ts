@@ -9530,6 +9530,8 @@ export const tr = {
       modified: "Bu sohbet değiştirdi",
       edit: "Düzenleme {number}",
       everywhere: "her eşleşme",
+      unmodifiedOne: "1 değişmemiş satır",
+      unmodified: "{count} değişmemiş satır",
       more: "{count} satır daha. Tüm farkı görmek için dosyayı açın.",
       openFile: "Dosyayı aç",
       allEdits: "Tüm düzenlemeler",

@@ -9552,6 +9552,8 @@ export const cs = {
       modified: "Změněno tímto chatem",
       edit: "Úprava {number}",
       everywhere: "každá shoda",
+      unmodifiedOne: "1 nezměněný řádek",
+      unmodified: "Nezměněné řádky: {count}",
       more: "Další řádky: {count}. Celý rozdíl uvidíte po otevření souboru.",
       openFile: "Otevřít soubor",
       allEdits: "Všechny úpravy",

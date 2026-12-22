@@ -134,7 +134,7 @@ function TextFile({
   }, [text, name, kind]);
   if (text === null) return <Spinner className="m-auto size-6" />;
   const changes = Boolean(diff) && view.mode === "changes";
-  const diffView = changes ? <DiffPane diff={diff ?? ""} name={name} scale={scale} wrap={view.wrap} /> : null;
+  const diffView = changes ? <DiffPane diff={diff ?? ""} source={text} name={name} scale={scale} wrap={view.wrap} /> : null;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
   const sourceView = language ? (
@@ -217,10 +217,10 @@ function TextFile({
   return sourceView;
 }
 
-function DiffPane({ diff, name, scale, wrap }: { diff: string; name: string; scale: number; wrap: boolean }) {
+function DiffPane({ diff, source, name, scale, wrap }: { diff: string; source?: string; name: string; scale: number; wrap: boolean }) {
   return (
     <div className={cn("size-full overflow-auto", wrap && WRAP_CLASS)} style={{ zoom: scale }}>
-      <DiffView diff={diff} name={name} wrap={wrap} />
+      <DiffView diff={diff} source={source} name={name} wrap={wrap} />
     </div>
   );
 }

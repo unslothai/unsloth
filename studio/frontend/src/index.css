@@ -7251,6 +7251,34 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	}
 }
 
+/* Code diffs (diff-view.tsx): solid edge for added lines, hatched for removed, so colour isn't the only sign. */
+[data-diff-view] {
+	--diff-add: #2f9e44;
+	--diff-remove: #d6454c;
+}
+.dark [data-diff-view] {
+	--diff-add: #5baa50;
+	--diff-remove: #ee797e;
+}
+[data-diff-row="add"] {
+	background: color-mix(in srgb, var(--diff-add) 16%, transparent);
+}
+[data-diff-row="remove"] {
+	background: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+}
+[data-diff-row="add"] > .diff-edge {
+	background: var(--diff-add);
+}
+[data-diff-row="remove"] > .diff-edge {
+	background: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
+}
+.diff-words-add {
+	background: color-mix(in srgb, var(--diff-add) 24%, transparent);
+}
+.diff-words-remove {
+	background: color-mix(in srgb, var(--diff-remove) 24%, transparent);
+}
+
 /* Placed by floating-preview.ts. No transition: a drag's transform must drop without easing back. */
 .chat-artifact-pop-surface.chat-browser-floating {
 	/* In front of everything in the chat, its header (z-40) included. */

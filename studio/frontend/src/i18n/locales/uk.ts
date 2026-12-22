@@ -9579,6 +9579,8 @@ export const uk = {
       modified: "Змінено цим чатом",
       edit: "Правка {number}",
       everywhere: "усі збіги",
+      unmodifiedOne: "1 рядок без змін",
+      unmodified: "Рядків без змін: {count}",
       more: "Ще рядків: {count}. Відкрийте файл, щоб побачити весь diff.",
       openFile: "Відкрити файл",
       allEdits: "Усі правки",

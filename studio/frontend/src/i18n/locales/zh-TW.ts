@@ -9144,6 +9144,8 @@ export const zhTW = {
       modified: "由此對話變更",
       edit: "編輯 {number}",
       everywhere: "所有相符項目",
+      unmodifiedOne: "1 行未修改",
+      unmodified: "{count} 行未修改",
       more: "還有 {count} 行。開啟檔案以查看完整差異。",
       openFile: "開啟檔案",
       allEdits: "所有編輯",

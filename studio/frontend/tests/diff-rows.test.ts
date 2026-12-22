@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { diffRows } from "../src/lib/diff-rows.ts";
+import { diffRows, sourceLines } from "../src/lib/diff-rows.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -33,4 +33,21 @@ test("a hunk that names no lines has none, and the next one may", () => {
     "hunk:edit 2",
     "9/9 same c",
   ]);
+});
+
+const gaps = (diff: string) => diffRows(diff).flatMap((row) => (row.kind === "hunk" ? [[row.skipped, row.context]] : []));
+
+test("each hunk counts the unmodified lines above it, until an edit goes back up the file", () => {
+  assert.deepEqual(gaps("@@ -4,2 +4,3 @@ def a():\n x\n+y\n z\n@@ -10 +11 @@ edit 2\n-q\n+r"), [[3, "def a():"], [4, ""]]);
+  assert.deepEqual(gaps("@@ -0,0 +1 @@\n+a"), [[0, ""]]);
+  assert.deepEqual(gaps("@@ -1,2 +0,0 @@\n-a\n-b"), [[0, ""]]);
+  assert.deepEqual(gaps("@@ -9 +9 @@ edit 1\n-a\n+b\n@@ -2 +2 @@ edit 2\n-c\n+d\n@@ -20 +20 @@ edit 3\n-e\n+f"), [[8, ""], [null, ""], [null, ""]]);
+  assert.deepEqual(gaps("@@ edit 1 @@\n-a\n+b"), [[null, ""]]);
+});
+
+test("left-out lines open only from a file the diff still fits", () => {
+  const rows = diffRows("@@ -2,2 +2,2 @@\n-b\n+B\n c");
+  assert.deepEqual(sourceLines(rows, "a\r\nB\r\nc\r\nd\r\n"), ["a", "B", "c", "d"]);
+  for (const changed of ["a\nb\nc\nd", "B\nc", undefined]) assert.equal(sourceLines(rows, changed), null);
+  assert.equal(sourceLines(diffRows("@@ edit 1 @@\n+B"), "B"), null);
 });

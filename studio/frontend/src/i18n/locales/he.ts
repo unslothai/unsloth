@@ -9204,6 +9204,8 @@ export const he = {
       modified: "שונה על ידי הצ'אט הזה",
       edit: "עריכה {number}",
       everywhere: "כל התאמה",
+      unmodifiedOne: "שורה אחת ללא שינוי",
+      unmodified: "{count} שורות ללא שינוי",
       more: "עוד {count} שורות. פתחו את הקובץ כדי לראות את כל ההבדלים.",
       openFile: "פתיחת הקובץ",
       allEdits: "כל העריכות",

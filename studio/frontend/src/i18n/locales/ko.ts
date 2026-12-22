@@ -9071,6 +9071,8 @@ export const ko = {
       modified: "이 채팅에서 변경함",
       edit: "편집 {number}",
       everywhere: "모든 일치 항목",
+      unmodifiedOne: "변경되지 않은 1줄",
+      unmodified: "변경되지 않은 {count}줄",
       more: "{count}줄 더 있습니다. 전체 diff를 보려면 파일을 여세요.",
       openFile: "파일 열기",
       allEdits: "모든 편집",

@@ -9209,6 +9209,8 @@ export const es = {
       modified: "Modificado por este chat",
       edit: "Edición {number}",
       everywhere: "cada coincidencia",
+      unmodifiedOne: "1 línea sin cambios",
+      unmodified: "{count} líneas sin cambios",
       more: "{count} líneas más. Abre el archivo para ver el diff completo.",
       openFile: "Abrir archivo",
       allEdits: "Todas las ediciones",
