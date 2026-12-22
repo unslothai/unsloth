@@ -167,7 +167,7 @@ _POWER_OF_TEN = _re.compile(
 _INSIDE_EXPRESSION = _re.compile(
     r"(?:[\d)}]\s*[-+*xX]|[/^×·⋅÷]|\\(?:times|cdot|div|[cdt]?frac)|\}\s*\{|\{,\}"
     r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
-    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*$"
+    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
 )
 
 
