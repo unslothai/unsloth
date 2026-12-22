@@ -3514,8 +3514,7 @@ def unsloth_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
-        `lora_server`: the same adapter with the LoRA on MoE experts laid out for stock vLLM
-        and SGLang servers. Load the normal `lora` save in Unsloth, PEFT and for GGUF.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM (`fp8`, `mxfp4`, `nvfp4`, `mxfp8`): keeps the
         16bit merge at `save_directory` and writes the quantized checkpoint to
         `save_directory + "-<fmt>"`. A missing llm-compressor is installed on first use; pass
@@ -3665,8 +3664,7 @@ def unsloth_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
-        `lora_server`: the same adapter with the LoRA on MoE experts laid out for stock vLLM
-        and SGLang servers. Load the normal `lora` save in Unsloth, PEFT and for GGUF.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
@@ -9245,8 +9243,7 @@ def unsloth_generic_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
-        `lora_server`: the same adapter with the LoRA on MoE experts laid out for stock vLLM
-        and SGLang servers. Load the normal `lora` save in Unsloth, PEFT and for GGUF.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM via llm-compressor:
         `fp8` (dynamic W8A8), `mxfp4`, `nvfp4` (W4A4), `mxfp8`. The LoRA is merged to 16bit at
         `save_directory`, then a quantized checkpoint is written to `save_directory + "-<fmt>"`.
@@ -9423,8 +9420,7 @@ def unsloth_generic_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
-        `lora_server`: the same adapter with the LoRA on MoE experts laid out for stock vLLM
-        and SGLang servers. Load the normal `lora` save in Unsloth, PEFT and for GGUF.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 

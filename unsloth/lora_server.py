@@ -14,12 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""`save_method = "lora_server"`: a LoRA adapter with trained MoE experts, laid out for stock vLLM and SGLang.
-
-transformers 5 stacks the experts of a layer into one gate_up_proj and one down_proj tensor, and PEFT saves the LoRA on
-them as `experts.base_layer.lora_*` / `experts.lora_*`. vLLM reads that for some families only and SGLang for none: it
-skips the tensors, so the experts answer without the LoRA. Both read one LoRA per expert, `experts.<i>.gate_proj`.
-"""
+"""MoE expert LoRA as one LoRA per expert (experts.<i>.gate_proj): the layout stock vLLM and SGLang read."""
 
 import json
 import os
@@ -34,7 +29,6 @@ __all__ = ["is_lora_server", "save_lora_server", "warn_expert_lora_servers"]
 SGLANG_FILE = "adapter_experts_sglang.safetensors"  # SGLang reads every *.safetensors; vLLM and PEFT only adapter_model
 _PREFIX = "base_model.model."
 _GATE_UP_DOWN = ("gate_proj", "up_proj", "down_proj")
-# The names of one expert's projections in the original checkpoints.
 _PER_EXPERT = {
     "qwen3_moe": _GATE_UP_DOWN,
     "qwen3_next": _GATE_UP_DOWN,
@@ -71,7 +65,6 @@ def _adapter_name(model):
 
 
 def _lora_modules(model, adapter):
-    """{module name: module} of everything this adapter has LoRA on."""
     return {
         name: module
         for name, module in model.get_base_model().named_modules()
@@ -89,7 +82,6 @@ def _is_expert_stack(module):
 
 
 def warn_expert_lora_servers(model):
-    """Say once, at the first adapter save, that a server needs another layout for the trained experts."""
     global _warned
     if _warned or os.environ.get("RANK", "0") != "0":
         return
@@ -148,7 +140,7 @@ def _expert_factors(wrapper, adapter, A, B, family):
 
 def _split_projections(parameter, A, B, family):
     gate, up, down = _PER_EXPERT[family]
-    if parameter == "gate_up_proj":  # one lora_A for both halves; gpt-oss interleaves gate and up
+    if parameter == "gate_up_proj":
         half = B.shape[1] // 2
         gate_B, up_B = (
             (B[:, ::2], B[:, 1::2]) if family == "gpt_oss" else (B[:, :half], B[:, half:])
@@ -162,7 +154,6 @@ def _split_projections(parameter, A, B, family):
 
 
 def _convert(model, adapter, tensors, config):
-    """(main file, SGLang's extra file, adapter_config.json) from what save_pretrained wrote."""
     family = _family(model)
     modules = _lora_modules(model, adapter)
     stacks = {name: module for name, module in modules.items() if _is_expert_stack(module)}
@@ -171,8 +162,7 @@ def _convert(model, adapter, tensors, config):
             f"Unsloth: save_method = 'lora_server' was not checked for LoRA on the experts of {family}. Use "
             "save_method = 'merged_16bit' and serve the merged model."
         )
-    # SGLang reads one r and one lora_alpha for the whole adapter, no patterns and no rsLoRA. Where they differ, pad to
-    # the largest rank and move the scaling into lora_B.
+    # SGLang takes one r and lora_alpha, no patterns or rsLoRA: pad to the largest rank, fold scaling into lora_B.
     ranks = {(module.r[adapter], float(module.scaling[adapter])) for module in modules.values()}
     same = ranks == {(config["r"], config["lora_alpha"] / config["r"])}
     rank = max(r for r, _ in ranks)
@@ -204,12 +194,12 @@ def _convert(model, adapter, tensors, config):
         if family in _VLLM_STACKED:
             main[keys[0]] = A.reshape(-1, A.shape[-1])
             main[keys[1]] = B.permute(1, 2, 0).reshape(B.shape[1], -1)
-            # SGLang reads the last part of each name; PEFT maps neither to a further module, so this copy still loads.
+            # SGLang reads only the last part of each name; PEFT still loads these extra names.
             leaves.add(
                 "gate_up_proj" if module.parameter_name == "gate_up_proj" else "experts.down_proj"
             )
         if family == "gemma4":
-            continue  # SGLang 1.0 does not start with any Gemma 4 LoRA on gate_proj / up_proj / down_proj
+            continue  # SGLang 1.0 does not start with any Gemma 4 LoRA on gate/up/down_proj
         per_expert = extra if family in _VLLM_STACKED else main
         stem = re.sub(r"(\.base_layer)+$", "", name)
         for projection, (a, b) in _split_projections(module.parameter_name, A, B, family).items():
@@ -218,7 +208,7 @@ def _convert(model, adapter, tensors, config):
             for i in range(len(a)):
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_A.weight"] = a[i]
                 per_expert[f"{_PREFIX}{stem}.{i}.{projection}.lora_B.weight"] = b[i]
-    main.update(tensors)  # modules_to_save and the like
+    main.update(tensors)
     if (
         "w1" in leaves
     ):  # SGLang renames w1 / w3 / w2 first and refuses them in target_modules; vLLM does not read it
@@ -228,7 +218,7 @@ def _convert(model, adapter, tensors, config):
     if not same:
         config.update(r = rank, lora_alpha = rank, use_rslora = False, rank_pattern = {}, alpha_pattern = {})
     config.update(target_modules = sorted(leaves), layers_to_transform = None, layers_pattern = None)
-    if stacks and family not in _VLLM_STACKED:  # no stacked tensors left to describe
+    if stacks and family not in _VLLM_STACKED:
         config["target_parameters"] = None
         for key in ("lora_B_layout", "unsloth_fused_expert_lora"):
             config.pop(key, None)

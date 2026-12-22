@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""save_method = "lora_server": every expert's LoRA, read the way vLLM and SGLang read it, is the trained one."""
-
 import json
 import re
 
@@ -94,7 +92,6 @@ def _model(family, **setup):
 
 
 def _trained(model, family):
-    """{module, or module.<expert>.<gate|up|down>: the trained delta}"""
     out = {}
     for name, module in model.get_base_model().named_modules():
         if "default" not in (getattr(module, "lora_A", None) or ()):
@@ -121,7 +118,6 @@ def _trained(model, family):
 
 
 def _served(tensors, config):
-    """What a server that knows one r and lora_alpha computes from the file."""
     names = {
         "gate_proj": "gate",
         "w1": "gate",
@@ -194,7 +190,7 @@ def test_every_expert_gets_its_own_lora(family, setup, tmp_path, capsys):
     for name, delta in trained.items():
         torch.testing.assert_close(served[name], delta, msg = name)
 
-    # SGLang needs a list and reads the last part of each name; gate_proj and up_proj are one layer there
+    # SGLang: a list, read by each name's last part; gate_proj and up_proj are one layer there
     listed = {name.rsplit(".", 1)[-1] for name in config["target_modules"]}
     assert (
         isinstance(config["target_modules"], list) and {"q_proj", "v_proj", "down_proj"} <= listed
@@ -228,9 +224,7 @@ def test_no_message_without_expert_lora(tmp_path, capsys, monkeypatch):
     patch_saving_functions(model)
     model.save_pretrained(str(tmp_path / "a"))
     assert "expert" not in capsys.readouterr().out
-    model.save_pretrained_merged(
-        str(tmp_path / "b"), None, save_method = "lora_server"
-    )  # also fine without experts
+    model.save_pretrained_merged(str(tmp_path / "b"), None, save_method = "lora_server")
     a, b = (load_file(tmp_path / x / "adapter_model.safetensors") for x in "ab")
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
 
