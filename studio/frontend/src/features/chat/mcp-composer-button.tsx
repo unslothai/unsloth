@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { listChatMcpServers, setMcpEnabledForChat } from "./mcp-chat-selection";
 import { mcpServerScope } from "./api/chat-adapter";
 import "@/i18n/en/surfaces";
+import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -17,13 +18,16 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -62,6 +66,8 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
+  connectorNeedsSignIn,
+  hiddenActiveConnectors,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
@@ -78,6 +84,8 @@ import {
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
+import { EditorLogo } from "./editor-preview/editor-logo";
+import { StudioMcpToolsDialog } from "@/features/settings/components/studio-mcp-tools-dialog";
 import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
@@ -105,7 +113,7 @@ type McpPreset = {
 
 // Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PINNED_PRESET = "unsloth-studio";
-const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "context7", "huggingface", "blender", "unreal"];
+const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "huggingface", "blender", "unreal"];
 const MCP_RECENT_EXAMPLES = 3;
 const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
 const MCP_SUGGEST_UNTIL = 1;
@@ -115,6 +123,7 @@ const MCP_PRESETS: readonly McpPreset[] = [
     id: "unsloth-studio",
     displayName: "Unsloth",
     url: UNSLOTH_STUDIO_TOOLS_MCP_URL,
+    label: "Unsloth (this app)",
   },
   {
     id: "unsloth-docs",
@@ -134,6 +143,15 @@ const MCP_PRESETS: readonly McpPreset[] = [
   },
 ] as const;
 
+const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";
+
+const PRESET_LOGOS: Partial<Record<string, string>> = {
+  "unsloth-studio": "rounded.png",
+  "unsloth-docs": "sticker.png",
+  context7: "connector-logos/context7.svg",
+  huggingface: "hub/profile/logo/hf.svg",
+};
+
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
 let connectorCatalog: Promise<ConnectorEntry[]> | null = null;
@@ -148,6 +166,55 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
     >
       {children}
     </DropdownMenuSubContent>
+  );
+}
+
+/** Taken when a list expands, so a pick moves no row until the menu closes. */
+type HeldApps = Partial<Record<"menu" | "submenu", { recent: readonly string[]; revealed: readonly string[] }>>;
+
+function MoreAppsOn({
+  count,
+  list,
+  open,
+  onExpand,
+  setHeldApps,
+}: {
+  count: number;
+  list: keyof HeldApps;
+  open: boolean;
+  onExpand: () => void;
+  setHeldApps: Dispatch<SetStateAction<HeldApps>>;
+}) {
+  const t = useT();
+  const handoff = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (open) handoff.current?.();
+  }, [open]);
+  useEffect(() => () => setHeldApps((now) => (now[list] ? { ...now, [list]: undefined } : now)), [list, setHeldApps]);
+  if (open) return null;
+  return (
+    <DropdownMenuItem
+      aria-expanded={false}
+      onSelect={(event) => {
+        event.preventDefault();
+        const item = event.currentTarget as HTMLElement;
+        const before = item.previousElementSibling;
+        const keyboard = item.hasAttribute("data-plus-active");
+        const focused = item === document.activeElement;
+        handoff.current = () => {
+          const row = before?.nextElementSibling;
+          if (!(row instanceof HTMLElement)) return;
+          if (keyboard) row.setAttribute("data-plus-active", "");
+          if (focused) row.focus();
+        };
+        onExpand();
+      }}
+      className="text-muted-foreground"
+    >
+      <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} />
+      {/* Wraps: truncating a long translation would cut off the count. */}
+      <span className="min-w-0">{t("settings.connectors.moreAppsOn", { count })}</span>
+    </DropdownMenuItem>
   );
 }
 
@@ -176,6 +243,8 @@ export function useMcpMenu({
   const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
   const settingsOpen = useSettingsDialogStore((s) => s.open);
   const [blenderOpen, setBlenderOpen] = useState(false);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
+  const isOwner = useIsAccountOwner();
   const [blenderBusy, setBlenderBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
   // Labels keep the last editor while the dialog fades out after editorOpen is cleared.
@@ -188,9 +257,11 @@ export function useMcpMenu({
   const pendingUrlsRef = useRef(new Set<string>());
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const [heldApps, setHeldApps] = useState<HeldApps>({});
   const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
@@ -232,11 +303,13 @@ export function useMcpMenu({
           return [];
         });
         void connectorCatalog.then(setCatalog);
-        if (rows.some((row) => row.use_oauth)) {
-          void listConnectorAuthState().then((states) => {
-            if (listRefreshGenerationRef.current === generation) setAuthState(states);
-          }, () => {
-            if (listRefreshGenerationRef.current === generation) setAuthState({});
+        const needsAuth = rows.some((row) => row.use_oauth);
+        setCheckingAuth(needsAuth);
+        if (needsAuth) {
+          void listConnectorAuthState().catch(() => ({})).then((states) => {
+            if (listRefreshGenerationRef.current !== generation) return;
+            setAuthState(states);
+            setCheckingAuth(false);
           });
         }
         return rows;
@@ -246,6 +319,7 @@ export function useMcpMenu({
           hasLoadedServerSnapshotRef.current
         ) {
           setProjectIds([]);
+          setCheckingAuth(false);
           setServersLoaded(true);
         }
       }
@@ -387,16 +461,25 @@ export function useMcpMenu({
   const blenderEnabled = servers.some(
     (server) => server.builtin_id === "blender" && checked(server),
   );
-  const enabledCount = servers.filter(
+  const enabledServers = servers.filter(
     (s) =>
       checked(s) &&
+      !s.all_chat_tools_off &&
+      !connectorNeedsSignIn(s, authState[s.id]) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
-  ).length;
+  );
+  const enabledCount = enabledServers.length;
+  const enabledNames = enabledServers.map((s) => s.display_name || s.url).join("\u0000");
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
 
   useEffect(() => {
-    if (serversLoaded) useEnabledMcpServersStore.setState({ count: enabledCount });
-  }, [serversLoaded, enabledCount]);
+    if (serversLoaded) {
+      useEnabledMcpServersStore.setState({
+        count: enabledCount,
+        names: enabledNames ? enabledNames.split("\u0000") : [],
+      });
+    }
+  }, [serversLoaded, enabledCount, enabledNames]);
 
   function renderEditorRow(id: EditorMcpId) {
     const enabled = editorEnabled(id);
@@ -412,6 +495,7 @@ export function useMcpMenu({
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
+        <EditorLogo editor={id} />
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
           <HugeiconsIcon
@@ -488,31 +572,29 @@ export function useMcpMenu({
     disablesWebSearch?: boolean;
     icon?: ReactNode;
     description?: string;
+    trailing?: ReactNode;
   }) => {
     const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
     const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
-    const signIn =
-      opts.existing?.use_oauth &&
-      (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
+    const waiting = unknown && checkingAuth;
+    const toolsOff = opts.existing?.all_chat_tools_off;
+    const signIn = opts.existing && connectorNeedsSignIn(opts.existing, authState[opts.existing.id]);
     return (
     <DropdownMenuItem
       key={opts.key}
-      disabled={excluded || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
+      disabled={excluded || waiting || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
         if (opts.existing) noteConnectorUse(opts.existing.id);
-        if (opts.existing && (unknown || !opts.existing.is_enabled)) {
+        const needsSetup = !opts.enabled && (signIn || toolsOff);
+        if (opts.existing && (unknown || !opts.existing.is_enabled || needsSetup)) {
           if (isRemoteServer(opts.existing)) {
-            openConnectors(opts.existing.id);
+            openConnectors(opts.existing.id, Boolean(opts.existing.is_enabled && signIn));
           } else {
             closeRef.current();
             openDialog(() => setDialogOpen(true));
           }
-          return;
-        }
-        if (signIn && opts.existing) {
-          openConnectors(opts.existing.id, true);
           return;
         }
         void toggleServer({
@@ -530,7 +612,7 @@ export function useMcpMenu({
           : undefined
       }
       className={
-        opts.enabled ? "relative text-primary font-medium" : "relative"
+        opts.enabled && !toolsOff ? "relative text-primary font-medium" : "relative"
       }
     >
       {opts.icon}
@@ -541,10 +623,17 @@ export function useMcpMenu({
       )}
       {excluded || unknown || (opts.existing && !opts.existing.is_enabled) ? (
         <span className="ml-auto text-xs text-muted-foreground">
-          {excluded ? "Outside this chat" : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
+          {excluded ? "Outside this chat" : waiting ? t("common.loading") : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
         </span>
       ) : signIn ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {opts.enabled ? t("settings.connectors.signedOut") : t("settings.connectors.signIn")}
+          {opts.enabled && <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} />}
+        </span>
+      ) : toolsOff ? (
+        <span className="ml-auto text-xs text-muted-foreground">
+          {t("settings.mcp.tools.title")} · {t("settings.mcp.status.off")}
+        </span>
       ) : opts.enabled ? (
         <HugeiconsIcon
           icon={MenuTickIcon}
@@ -552,6 +641,7 @@ export function useMcpMenu({
           className="ml-auto"
         />
       ) : null}
+      {opts.trailing}
       {opts.hint ? (
         <Tooltip
           open={hintKey === opts.key}
@@ -614,10 +704,11 @@ export function useMcpMenu({
     const added = newlyEnabledExamples(before, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
     if (added.length > 0) noteMcpExamples(added);
   }, [examplesOnKey, serversLoaded]);
-  const renderPresetRow = (preset: McpPreset) => {
+  const renderPresetRow = (preset: McpPreset, inApps?: { key: string; description: string }) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({
-      key: preset.id,
+      key: inApps?.key ?? preset.id,
+      description: inApps?.description,
       label: preset.label ?? preset.displayName,
       url: preset.url,
       displayName: preset.displayName,
@@ -625,6 +716,48 @@ export function useMcpMenu({
       existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
       hint: preset.hint,
       disablesWebSearch: preset.disablesWebSearch,
+      trailing:
+        preset.id === MCP_PINNED_PRESET && isOwner ? (
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label={t("settings.mcp.tools.title")}
+                data-plain-action=""
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRef.current();
+                  openDialog(() => setStudioToolsOpen(true));
+                }}
+                // Translucent, so it reads over the row highlight and glass.
+                className={cn(
+                  "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]",
+                  !presetOn(preset) && "ml-auto",
+                )}
+              >
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="tooltip-compact">
+              {t("settings.mcp.tools.title")}
+            </TooltipContent>
+          </Tooltip>
+        ) : undefined,
+      icon: PRESET_LOGOS[preset.id] ? (
+        <img
+          src={`${import.meta.env.BASE_URL}${PRESET_LOGOS[preset.id]}`}
+          alt=""
+          className={cn(
+            inApps ? "size-[calc(16px*var(--ui-space-scale,1))]" : "size-(--icon-size)",
+            "shrink-0",
+            preset.id === MCP_PINNED_PRESET && "rounded-[35%]",
+          )}
+        />
+      ) : undefined,
     });
   };
   const renderBlenderRow = () => (
@@ -636,6 +769,7 @@ export function useMcpMenu({
       }}
       className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
     >
+      <EditorLogo editor="blender" />
       <span className="truncate">Blender</span>
       {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
@@ -711,7 +845,17 @@ export function useMcpMenu({
   };
   /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
-    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
+    const all = menuConnectors(servers, catalog, query);
+    const list = compact ? "submenu" : "menu";
+    const held = heldApps[list];
+    const shown = rankMenuConnectors(all, held?.recent ?? recentConnectorIds, query);
+    const hidden = hiddenActiveConnectors(
+      all,
+      shown,
+      (server) => checked(server) && !server.all_chat_tools_off,
+      held?.revealed,
+    );
+    const renderApp = ({ server, entry, description }: (typeof all)[number]) =>
       renderRow({
         key: server.id,
         label: server.display_name,
@@ -724,20 +868,50 @@ export function useMcpMenu({
           <ConnectorLogo
             connectorId={entry?.id}
             name={server.display_name}
+            serverId={server.id}
             className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
         description: compact ? undefined : description,
-      }),
-    );
+      });
+    const rows = (held ? [...shown, ...hidden] : shown).map(renderApp);
+    if (query || (hidden.length === 0 && !held)) return rows;
+    return [
+      ...rows,
+      <MoreAppsOn
+        key="apps-more-on"
+        count={hidden.length}
+        list={list}
+        open={!!held}
+        onExpand={() =>
+          setHeldApps((now) => ({
+            ...now,
+            [list]: { recent: recentConnectorIds, revealed: hidden.map(({ server }) => server.id) },
+          }))
+        }
+        setHeldApps={setHeldApps}
+      />,
+    ];
   }
 
   const renderConnectors = (query: string, onClose: () => void) => {
     closeRef.current = onClose;
     const addLabel = t("chatComposer.addConnectors");
     const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const unsloth = presets.find((preset) => preset.id === MCP_PINNED_PRESET);
+    // Listed with the apps too: few people know chat can drive Unsloth itself.
+    const unslothRow =
+      unsloth && matchesPlusQuery("unslothApp", query, `${unsloth.label ?? unsloth.displayName} ${UNSLOTH_APP_DESCRIPTION}`)
+        ? renderPresetRow(unsloth, { key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION })
+        : null;
+    const appIds = rankMenuConnectors(
+      menuConnectors(servers, catalog, query),
+      heldApps.menu?.recent ?? recentConnectorIds,
+      query,
+    ).map(({ entry }) => entry?.id);
+    const suggestedEntries = menuSuggestedConnectors(servers, catalog, query);
     const rows = renderAppRows(query);
-    const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
+    const suggested = suggestedEntries.map((entry) => (
       <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
         <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />
         <PlusItemText label={entry.name} description={entry.description.split(". ")[0].replace(/\.$/, "")} />
@@ -746,12 +920,17 @@ export function useMcpMenu({
         </span>
       </DropdownMenuItem>
     ));
-    if (rows.length === 0 && suggested.length === 0 && !add) return null;
+    const items = [...rows, ...suggested];
+    if (unslothRow) {
+      // Right under Gmail, connected or suggested; first when Gmail is not listed.
+      const gmail = [...appIds, ...suggestedEntries.map((entry) => entry.id)].indexOf("gmail");
+      items.splice(gmail + 1, 0, unslothRow);
+    }
+    if (items.length === 0 && !add) return null;
     return (
       <>
         {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
-        {rows}
-        {suggested}
+        {items}
         {add ? (
           <DropdownMenuItem onSelect={() => openConnectors()}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
@@ -780,6 +959,9 @@ export function useMcpMenu({
 
   const dialogs = (
     <>
+      {isOwner ? (
+        <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} />
+      ) : null}
       <Dialog
         open={blenderOpen}
         onOpenChange={(open) => {
@@ -792,7 +974,10 @@ export function useMcpMenu({
           showCloseButton={!blenderBusy}
         >
           <DialogHeader>
-            <DialogTitle>Blender MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor="blender" className="size-5" />
+              Blender MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control Blender through MCP.
             </DialogDescription>
@@ -820,7 +1005,10 @@ export function useMcpMenu({
           showCloseButton={!editorBusy}
         >
           <DialogHeader>
-            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor={editorShown} className="size-5" />
+              {EDITOR_MCP[editorShown].name} MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control {EDITOR_MCP[editorShown].name} through MCP.
             </DialogDescription>

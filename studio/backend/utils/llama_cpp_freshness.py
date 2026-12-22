@@ -23,7 +23,7 @@ STALENESS_THRESHOLD_DAYS = 3
 
 _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 
-_marker_cache: dict[str, Optional[dict]] = {}
+_marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
 _OWNER = "llama.cpp"
@@ -187,7 +187,7 @@ def check_prebuilt_freshness(
 
 def format_stale_warning(info: dict) -> str:
     """Human-readable one-liner for stale prebuilt info."""
-    return _flow.format_stale_warning(info, component = "llama.cpp")
+    return _flow.format_stale_warning(info, component = "Unsloth optimized llama.cpp")
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:

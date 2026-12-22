@@ -951,6 +951,10 @@ def _normalize_browse_request_path(path: Optional[str]) -> str:
         return os.path.normpath(str(Path.home()))
 
     expanded = os.path.expanduser(path.strip())
+    drive, tail = os.path.splitdrive(expanded)
+    if drive.endswith(":") and not tail:
+        # Windows reads a bare "C:" as the folder the server last used on that drive.
+        expanded = drive + os.sep
     if not os.path.isabs(expanded):
         expanded = os.path.join(str(Path.cwd()), expanded)
     return os.path.normpath(expanded)
@@ -3882,6 +3886,7 @@ async def get_kv_cache_estimate(
                         _binary_lacks_mtp
                         or _auto_drops_mla
                         or _not_an_mtp_model
+                        or (_mode == "auto" and be._auto_mtp_crashes_prebuilt())
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),

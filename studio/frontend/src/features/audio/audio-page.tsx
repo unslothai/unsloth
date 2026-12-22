@@ -20,7 +20,7 @@ import {
   type InferenceStatusResponse,
   buildExternalModelId,
   getInferenceStatus,
-  isDecisionConnection,
+  servesMediaRequests,
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
@@ -316,6 +316,7 @@ export function AudioPage({
     controller.abort();
   }, [updateGenerationPhase]);
   const ttsStatusRefreshGeneration = useRef(0);
+  const selectedSpeaker = useRef<string | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const modeRef = useRef(mode);
@@ -341,8 +342,10 @@ export function AudioPage({
       const next = await getInferenceStatus();
       if (generation !== ttsStatusRefreshGeneration.current) return;
       syncKeepModelsLoaded(next.multi_model_mode);
-      const view = await describeAudioSlot(next, (model) =>
-        getInferenceStatus(undefined, model),
+      const view = await describeAudioSlot(
+        next,
+        (model) => getInferenceStatus(undefined, model),
+        selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(view.slotModel, view.slotLabel);
@@ -532,6 +535,7 @@ export function AudioPage({
     invalidatePendingTtsSelection,
     trainedTtsModels,
   } = useAudioModelSlot({
+    selectedSpeaker,
     active,
     activeRef,
     busy,
@@ -1451,7 +1455,7 @@ export function AudioPage({
     () =>
       connectionsEnabled
         ? connections
-            .filter((c) => !isDecisionConnection(c))
+            .filter((c) => servesMediaRequests(c))
             .flatMap((c) =>
               connectionTranscribeModels(
                 c,

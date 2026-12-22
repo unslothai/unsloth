@@ -201,6 +201,8 @@ def test_int4_repacked_fast_args_invalidates_on_scale_update_and_non_contig_out(
     pytest.importorskip("triton")
     import unsloth.kernels.int4_packed as ip
 
+    if torch.version.hip is not None:
+        pytest.skip("ROCm never repacks (int4_repack_ keeps the plain layout there)")
     if torch.cuda.get_device_capability()[0] < 8 or not hasattr(
         torch, "_convert_weight_to_int4pack"
     ):

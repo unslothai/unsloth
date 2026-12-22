@@ -1,0 +1,339 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Measured pin opt-ins reach the env of the llama-server child that load_model really spawns."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import _launch_plan_harness as H  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("pin_opt_ins_launch")
+
+CELLS = {
+    "g12": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib",
+    "g12_ot": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_ot",
+    "g12_off": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_off",
+    "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
+    "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
+    "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
+    "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_rocm16_nomark": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
+    "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
+    "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
+    "ink_cpu": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|pin_oi_lib",
+    "ink_cpu_off": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|pin_oi_lib_fp4_off",
+    "ink_cpu_stock": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|auto",
+    "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
+    "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
+    "ink12": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib",
+    "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
+    "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
+}
+FP4 = "GGML_CPU_FP4_ROWS4"
+NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
+ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
+TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+KV_LEND = "LLAMA_KV_LEND"
+KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
+EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
+SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+FA_TILES = "GGML_CPU_FA_QUERY_TILES"
+FA_PACK8 = "GGML_CPU_FA_PACK_K8"
+PINS = (
+    "LLAMA_GRAMMAR_INDEX",
+    "LLAMA_GRAMMAR_TILES",
+    "GGML_CUDA_FA_SERIAL_KV",
+    "GGML_CPU_MMID_LOCAL_WIDE",
+)
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    root = tmp_path_factory.mktemp("pin_oi")
+    out = root / "plan.json"
+    pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
+    r = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "_launch_plan_harness.py"),
+            "--out",
+            str(out),
+            "-j",
+            "4",
+            "--root",
+            str(root / "work"),
+        ],
+        capture_output = True,
+        text = True,
+        timeout = 900,
+        env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    with open(out) as f:
+        res = json.load(f)["results"]
+    assert set(res) == set(CELLS.values())
+    return {k: res[cid] for k, cid in CELLS.items()}
+
+
+def _pins(row):
+    assert row.get("argv"), row.get("error")
+    env = row.get("env_added") or {}
+    return {k for k in PINS if env.get(k) == "1"}
+
+
+def test_gemma_moe_cache_launch_gets_its_rows(plans):
+    assert _pins(plans["g12"]) == {
+        "LLAMA_GRAMMAR_INDEX",
+        "LLAMA_GRAMMAR_TILES",
+        "GGML_CUDA_FA_SERIAL_KV",
+    }
+    assert "--moe-cache-mib" in plans["g12"]["argv"]
+
+
+def test_cpu_experts_launch_gets_mmid_wide_not_serial_kv(plans):
+    assert _pins(plans["g12_ot"]) == {
+        "LLAMA_GRAMMAR_INDEX",
+        "LLAMA_GRAMMAR_TILES",
+        "GGML_CPU_MMID_LOCAL_WIDE",
+    }
+
+
+def test_resident_gemma_skips_the_cache_row(plans):
+    assert _pins(plans["g24"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
+
+
+def test_rocm_gets_only_the_host_side_rows(plans):
+    assert _pins(plans["g16_rocm"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
+
+
+def test_qwen4_gets_the_grammar_rows(plans):
+    assert _pins(plans["q4"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
+
+
+def test_inkling_dspark_is_left_alone(plans):
+    assert plans["ink"].get("argv") and _pins(plans["ink"]) == set()
+
+
+def test_kill_switches(plans):
+    # TILES is stacked on INDEX, so switching INDEX off drops both.
+    assert _pins(plans["g12_off"]) == set()
+
+
+def test_build_without_the_switches_is_left_alone(plans):
+    assert _pins(plans["g12_stock"]) == set()
+    stock = dict(plans["g12_stock"]["env_added"] or {})
+    on = {
+        k: v
+        for k, v in (plans["g12"]["env_added"] or {}).items()
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
+    }
+    assert on == stock
+    # Same plan (context, batch, fit, cache, spec): the rows only add env.
+    plain = {**plans["g12"], "env_added": {}}
+    assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
+
+
+def _fp4(row):
+    assert row.get("argv"), row.get("error")
+    return (row.get("env_added") or {}).get(FP4)
+
+
+def test_cpu_only_nvfp4_launch_gets_fp4_rows4(plans):
+    assert _fp4(plans["ink_cpu"]) == "2"
+    assert _fp4(plans["ink_cpu_off"]) is None
+    assert _fp4(plans["ink_cpu_stock"]) is None
+    plain = {**plans["ink_cpu"], "env_added": {}}
+    assert H.summary(plain) == H.summary({**plans["ink_cpu_stock"], "env_added": {}})
+
+
+def test_spilled_nvfp4_experts_get_fp4_rows4(plans):
+    assert _fp4(plans["ink12_ot"]) == "2"
+    assert (plans["ink12_ot"].get("env_added") or {}).get("GGML_CPU_MMID_LOCAL_WIDE") == "1"
+
+
+def test_fp4_rows4_needs_nvfp4_weights_on_the_cpu(plans):
+    assert _fp4(plans["g_cpu"]) is None
+    assert _fp4(plans["ink24"]) is None
+    for key in ("g12", "g12_ot", "g24", "g16_rocm", "ink", "q4"):
+        assert _fp4(plans[key]) is None, key
+
+
+def _env(row, name):
+    assert row.get("argv"), row.get("error")
+    return (row.get("env_added") or {}).get(name)
+
+
+def test_nucleus_reaches_single_gpu_cuda_launches_only(plans):
+    for key in ("g12", "g12_ot", "g24", "q4", "ink", "ink12_ot", "ink24"):
+        assert _env(plans[key], NUCLEUS) == "1", key
+    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], NUCLEUS) is None, key
+
+
+def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
+    for key in ("g_cpu", "g12_ot"):
+        assert _env(plans[key], ROUTE4) == "1", key
+    for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
+        assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
+    env = plans["nc16"].get("env_added") or {}
+    assert plans["nc16"].get("argv") and "--moe-cache-mib" in plans["nc16"]["argv"]
+    assert env.get("GGML_ALLOC_NEMO_PAIR") == "1" and env.get("LLAMA_NEMOCHONK_LM_MIX") == "1"
+    for key in ("g12", "g24", "q4", "ink", "g_cpu"):
+        row = plans[key].get("env_added") or {}
+        assert "GGML_ALLOC_NEMO_PAIR" not in row and "LLAMA_NEMOCHONK_LM_MIX" not in row, key
+        assert "LLAMA_Q35_ORDER" not in row, key
+
+
+def test_tail_merge_reaches_measured_single_gpu_cuda_and_rocm_qwen4_launches_only(plans):
+    for key in ("nc16", "g12", "q4", "ink", "q4_rocm16", "q4_rocm16_nomark"):
+        assert _env(plans[key], TAIL) == "1", key
+    for key in ("g16_rocm", "g16_rocm_hip", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], TAIL) is None, key
+
+
+def test_hip_prompt_down_dma_reaches_spilled_rocm_qwen4_launches_only(plans):
+    for key in ("q4_rocm16", "q4_rocm16_nomark"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], HIP_DOWN_DMA) == "1", key
+    for key in (
+        "g16_rocm",
+        "g16_rocm_hip",
+        "q4_16",
+        "q4",
+        "g12",
+        "ink12",
+        "nc16",
+        "g_cpu",
+        "ink_cpu",
+        "g12_stock",
+    ):
+        assert _env(plans[key], HIP_DOWN_DMA) is None, key
+
+
+def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
+    for key in ("g12", "g16"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], EARLY_RES) == "1", key
+    for key in (
+        "g12_ot",
+        "g24",
+        "g16_rocm",
+        "g16_rocm_hip",
+        "q4_16",
+        "q4",
+        "ink12",
+        "ink",
+        "nc16",
+        "g_cpu",
+        "g12_stock",
+    ):
+        assert _env(plans[key], EARLY_RES) is None, key
+
+
+def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
+    assert _env(plans["g_cpu"], FA_TILES) == "1"
+    assert _env(plans["g_cpu"], FA_PACK8) == "1"
+    for key in (
+        "g12",
+        "g12_ot",
+        "g24",
+        "g16_rocm",
+        "q4",
+        "ink_cpu",
+        "ink_cpu_stock",
+        "g12_stock",
+    ):
+        assert _env(plans[key], FA_TILES) is None, key
+        assert _env(plans[key], FA_PACK8) is None, key
+
+
+def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans):
+    for key in ("g12", "ink12"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], KV_LEND) == "20480", key
+    # Kill switch, experts on the CPU (no cache), a 24 GB card, CPU, Qwen4 on a 24 GB CUDA card, NemoChonk,
+    # Qwen4 on a ROCm build that cannot lend its indexer cache, stock build.
+    for key in (
+        "g12_off",
+        "g12_ot",
+        "ink12_ot",
+        "g24",
+        "ink24",
+        "q4_rocm16_nomark",
+        "q4_16_nomark",
+        "g_cpu",
+        "ink_cpu",
+        "q4",
+        "nc16",
+    ):
+        assert _env(plans[key], KV_LEND) is None, key
+    assert _env(plans["g12_stock"], KV_LEND) is None
+
+
+def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_launches(plans):
+    for key in ("g16_rocm", "g16_rocm_hip", "q4_rocm16", "g16", "q4_16"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        argv = plans[key]["argv"]
+        assert int(argv[len(argv) - 1 - argv[::-1].index("-c") + 1]) >= 2 * 20480, key
+        assert _env(plans[key], KV_LEND) == "20480", key
+    assert _env(plans["q4_rocm16_nomark"], KV_LEND) is None
+    assert _env(plans["q4_16_nomark"], KV_LEND) is None
+
+
+def test_kv_lend_carry_reaches_the_rocm_16gb_gemma_lend_launch_only(plans):
+    for key in ("g16_rocm", "g16_rocm_hip"):
+        assert _env(plans[key], KV_LEND) == "20480", key
+        assert _env(plans[key], KV_LEND_CARRY) == "1", key
+    # Qwen4 on ROCm (measured slower), Gemma 4 on CUDA 16 GB (unmeasured), 12 / 24 GB, CPU, stock builds.
+    for key in (
+        "q4_rocm16",
+        "q4_rocm16_nomark",
+        "g16",
+        "q4_16",
+        "g12",
+        "g12_off",
+        "g12_ot",
+        "g24",
+        "ink12",
+        "g_cpu",
+        "g12_stock",
+        "g16_rocm_hip_stock",
+    ):
+        assert _env(plans[key], KV_LEND_CARRY) is None, key
+
+
+def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
+    share = "LLAMA_SHARE_COMPUTE_BUFFERS"
+    # Without the opt-in build the Auto launch still shares; with it, lending replaces the sharing.
+    assert _env(plans["g16_rocm_hip_stock"], share) == "1"
+    assert _env(plans["g16_rocm_hip_stock"], KV_LEND) is None
+    assert _env(plans["g16_rocm_hip"], share) == "0"
+    stock = {k: v for k, v in plans["g16_rocm_hip_stock"]["env_added"].items() if k != share}
+    lend = {
+        k: v
+        for k, v in plans["g16_rocm_hip"]["env_added"].items()
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, share)
+    }
+    assert lend == stock
+    plain = {**plans["g16_rocm_hip"], "env_added": {}}
+    assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})

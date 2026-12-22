@@ -171,7 +171,13 @@ function ViewerBody() {
   const index = useImageViewerStore((state) => state.index);
   const { close, step } = useImageViewerStore.getState();
   const image = images[index];
-  const loaded = useImageBlob(image);
+  const fetched = useImageBlob(image);
+  // A file that arrived but doesn't decode, e.g. a damaged image or text saved in an imported chat.
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const loaded: Loaded | null =
+    fetched && "url" in fetched && fetched.url === brokenUrl
+      ? { key: fetched.key, failed: true }
+      : fetched;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [natural, setNatural] = useState<{
     key: string;
@@ -281,6 +287,7 @@ function ViewerBody() {
                 height: event.currentTarget.naturalHeight || 1,
               })
             }
+            onError={() => setBrokenUrl(loaded.url)}
             onClick={() => closesOnClick && close()}
             className={cn(
               "m-auto max-w-none rounded-lg shadow-2xl",

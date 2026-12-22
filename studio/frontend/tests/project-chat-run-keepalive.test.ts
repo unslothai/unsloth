@@ -80,10 +80,11 @@ test("compare hides the shared provider instead of unmounting it", () => {
 
   assert.match(page, /backgrounded=\{baseBackgrounded\}/);
   for (const gated of [
-    /<ActiveThreadSync\s+enabled=\{[\s\S]*?!backgrounded\s*\}/,
-    /<ThreadScopedSettingsSync\s+enabled=\{[^}]*!backgrounded\s*\}/,
-    /<ActiveBranchRegistrar\s+enabled=\{[^}]*!backgrounded\s*\}/,
-    /<ThreadContextUsageRecount\s+enabled=\{[^}]*!backgrounded\s*\}/,
+    /const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;/,
+    /<ActiveThreadSync\s+enabled=\{ownsActiveChat[\s\S]*?\}/,
+    /<ThreadScopedSettingsSync\s+enabled=\{ownsActiveChat\}/,
+    /<ActiveBranchRegistrar\s+enabled=\{ownsActiveChat\}/,
+    /<ThreadContextUsageRecount\s+enabled=\{ownsActiveChat\}/,
     /<ThreadNewChatSwitch[\s\S]*?nonce=\{newThreadNonce\}[\s\S]*?paused=\{backgrounded\}[\s\S]*?\/>/,
     // requestTemporaryPromptQueueStop() targets every queue on the page, so a hidden pane must pause.
     /<ThreadAutoSwitch[\s\S]*?paused=\{backgrounded\}[\s\S]*?\/>/,
@@ -241,7 +242,7 @@ test("every active-thread publication stands down while backgrounded", () => {
   // Refs avoid memo deps: a new hook identity would rebuild the runtime.
   assert.match(
     provider,
-    /createRuntimeHook\(\s*modelType,\s*pairId,\s*initialThreadId,\s*onInitialHistoryReady,\s*backgroundedRef,\s*newThreadSwitchStateRef,\s*\),\s*\[initialThreadId, modelType, onInitialHistoryReady, pairId\],/,
+    /createRuntimeHook\(\s*modelType,\s*pairId,\s*initialThreadId,\s*onInitialHistoryReady,\s*backgroundedRef,\s*newThreadSwitchStateRef,\s*detached,\s*side,\s*\),\s*\[\s*initialThreadId,\s*modelType,\s*onInitialHistoryReady,\s*pairId,\s*detached,\s*side,?\s*\],/,
   );
 });
 
@@ -297,9 +298,10 @@ test("no restore path puts a deleted chat back on screen", () => {
 test("a delayed first send keeps the creation inputs it was sent under", () => {
   // initialize() reads the latest projectId after attachment extraction, so the send must be stamped.
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(
-    thread,
-    /claimThreadCreation\([\s\S]*?\);\s*aui\.composer\(\)\.send\(\);/,
+  const claim = thread.indexOf("claimThreadCreation(preStreamThreadIds,");
+  const send = thread.indexOf("aui.composer().send();");
+  assert.ok(
+    claim >= 0 && claim < send,
     "the stamp has to be taken before send() starts awaiting, not after",
   );
   // The prompt queue never passes the composer, so it stamps from its start-time capture.
@@ -312,7 +314,7 @@ test("a delayed first send keeps the creation inputs it was sent under", () => {
   // Every field: ChatPage clears `incognito` on entering a project.
   assert.match(provider, /const claim = readThreadCreationClaim\(threadId\);/);
   for (const field of [
-    /const incognitoAtInit = claim \? claim\.incognito : runtimeStateAtInit\.incognito;/,
+    /const incognitoAtInit =\s*detached \|\| \(claim \? claim\.incognito : runtimeStateAtInit\.incognito\);/,
     /const modelIdAtInit = claim\s*\? claim\.modelId/,
     /const createdAtInit = claim \? claim\.createdAt : Date\.now\(\);/,
     /const projectIdAtInit = claim \? claim\.projectId : projectId;/,

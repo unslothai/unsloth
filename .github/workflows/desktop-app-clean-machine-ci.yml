@@ -630,7 +630,7 @@ jobs:
              second_override: bundled, second_remove: '', second_expect_mode: bundled}
           # trixie-security carries 2.54; trixie itself is still 2.52.
           - {label: debian-13-host-webkit, image: 'debian:13', display_backend: x11, install_gles: true, host_webkit: true, webkit_min: '2.54', expect_mode: host,
-             second_override: '', second_remove: libayatana-appindicator3-1, second_expect_mode: bundled}
+             second_override: '', second_remove: libayatana-appindicator3-1, second_expect_mode: host}
           - {label: ubuntu-24.04-host-webkit-old, image: 'ubuntu:24.04', display_backend: x11, install_gles: true, host_webkit: true, webkit_min: '2.52', expect_mode: bundled,
              second_override: host, second_remove: '', second_expect_mode: host}
 
@@ -821,7 +821,7 @@ jobs:
             mv "$hidden/$index/libgstautodetect.so" "${plugins[$index]}"
           done
 
-      - name: Relaunch with the other WebKitGTK runtime
+      - name: Relaunch with a runtime override or without AppIndicator
         if: github.event_name == 'pull_request' && matrix.host_webkit
         env:
           APPIMAGE_PATH: ${{ github.workspace }}/dl/Unsloth.AppImage
@@ -834,7 +834,6 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$SECOND_REMOVE" ]]; then
-            # Without AppIndicator the probe exits 3, so auto must fall back to bundled.
             DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "$SECOND_REMOVE"
             if ldconfig -p | grep -Eq 'lib(ayatana-)?appindicator3\.so\.1'; then
               echo "::error::an AppIndicator library is still installed after removing $SECOND_REMOVE"

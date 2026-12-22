@@ -264,6 +264,37 @@ def test_args_optional():
     assert entries[0].headers is None
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_one_string_command_is_split_like_cursor(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    cfg = {"mcpServers": {"playwright": {"command": "npx @playwright/mcp@latest"}}}
+    entries, errors = parse_mcp_config(cfg)
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["npx", "@playwright/mcp@latest"]
+
+
+def test_one_string_command_keeps_an_existing_path_with_spaces(tmp_path):
+    server = tmp_path / "my tools" / "server"
+    server.parent.mkdir()
+    server.write_text("")
+    entries, errors = parse_mcp_config({"mcpServers": {"s": {"command": str(server)}}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [str(server)]
+
+
+def test_one_string_command_keeps_a_spaced_program_on_the_servers_path(tmp_path, monkeypatch):
+    name = "my mcp.exe" if sys.platform == "win32" else "my mcp"
+    (tmp_path / name).write_text("")
+    (tmp_path / name).chmod(0o755)
+    server = {"command": name, "env": {"PATH": str(tmp_path)}}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    entries, _ = parse_mcp_config({"mcpServers": {"s": {"command": name}}})
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
+
+
 def test_bad_entry_does_not_sink_batch():
     cfg = {
         "mcpServers": {
@@ -493,3 +524,53 @@ def test_import_route_gates_stdio_when_disabled(tmp_path, monkeypatch):
     assert {c.display_name for c in res.created} == {"remote"}
     assert any("fs" in err for err in res.errors)
     assert len(mcp_servers_db.list_servers()) == 1
+
+
+@pytest.mark.parametrize(
+    "resource", ["relative", "#empty", "https://host/#frag", "https://u@host", 1]
+)
+def test_invalid_oauth_resource_is_reported_per_entry(resource):
+    entries, errors = parse_mcp_config(
+        {
+            "mcpServers": {
+                "bad": {"url": "https://service.test", "oauth": {"oauth_resource": resource}},
+                "good": {"url": "https://other.test"},
+            }
+        }
+    )
+    assert [entry.display_name for entry in entries] == ["good"]
+    assert errors == ["bad: invalid OAuth resource."]
+
+
+def test_codex_token_headers_take_precedence_over_oauth_settings():
+    from core.inference import mcp_local_configs
+
+    config = """
+    [mcp_servers.first]
+    url = "https://first.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { " Authorization " = "Bearer example" }
+
+    [mcp_servers.second]
+    url = "https://second.example/mcp"
+    oauth_resource = "https://ledger.example"
+    env_http_headers = { "X-API-Key " = "LEDGER_TOKEN" }
+
+    [mcp_servers.good]
+    url = "https://good.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { "X-Team" = "north" }
+    """
+    warnings = []
+    entries = {
+        info["name"]: entry
+        for info, entry in mcp_local_configs.discover(
+            {"LEDGER_TOKEN": "example"}, warnings, {"codex": config}
+        )
+    }
+    assert warnings == [] and set(entries) == {"first", "second", "good"}
+    for name in ("first", "second"):
+        assert not entries[name].use_oauth
+        assert entries[name].scopes is None and entries[name].oauth_resource is None
+    assert entries["good"].use_oauth and entries["good"].scopes == ["ledger.read"]
+    assert entries["good"].headers == {"X-Team": "north"}

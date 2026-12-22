@@ -2828,7 +2828,13 @@ def _wrap_grpo_ddp_gradient_sync(trainer_cls):
 
     def training_step(self, model, *args, **kwargs):
         ddp = _unsloth_find_ddp(model)
-        if ddp is not None:
+        if ddp is None:
+            device_map = getattr(model, "hf_device_map", None)
+            if isinstance(device_map, dict) and len(_accelerator_indices(device_map)) > 1:
+                # Concurrent multi-GPU replays race the compiler's trace state and shared activation buffers.
+                with torch.autograd.grad_mode.set_multithreading_enabled(False):
+                    return original_training_step(self, model, *args, **kwargs)
+        else:
             if not getattr(ddp, "_unsloth_ddp_forward_hooked", False):
                 ddp.register_forward_pre_hook(_unsloth_note_ddp_forward)
                 ddp._unsloth_ddp_forward_hooked = True
@@ -5102,8 +5108,8 @@ def _is_rl_ref_adapter_multiline_header(lines, close, indent):
 
 
 def _skip_rl_ref_adapter(init):
-    """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
-    The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
+    """Drop the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights); disable_adapter() is the reference."""
+    # The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning.
     lines = init.split("\n")
     for i, line in enumerate(lines):
         if line.lstrip().startswith("#") or not re.search(r"\.add_adapter\(\s*[\"']ref[\"']", line):
@@ -5352,7 +5358,7 @@ def patch_functions(
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
 
-    # Skip add_adapter("ref"): the BASE model is the wanted reference, and PEFT forbids multiple adapters under target_parameters (MoE). Without "ref", GRPO/RLOO falls back to disable_adapter(), which is exactly the base model logits.
+    # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (
         r"([ \t]*)"  # Capture leading indentation
         r"if\s+is_peft_available\(\)\s+and\s+is_peft_model\(model\)\s+and\s+args\.beta\s*!=\s*0\.0\s*:"

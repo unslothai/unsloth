@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_color import tagged_rgb_kwargs
 from .video_frames import default_video_track
 
 logger = get_logger(__name__)
@@ -157,7 +158,8 @@ def frames_from_video(
                 nonlocal fitted
                 if fitted is None:
                     theta = display_rotation_degrees(prev, stream)
-                    fitted = fit_frame(apply_display_rotation(prev.to_image(), theta, Image))
+                    image = prev.to_image(**tagged_rgb_kwargs(prev))
+                    fitted = fit_frame(apply_display_rotation(image, theta, Image))
                 return fitted
 
             for index, frame in enumerate(container.decode(stream)):
@@ -343,20 +345,11 @@ def preview(frames: list[Any], source_seconds: Optional[float] = None) -> dict[s
 _COSMOS3_MARKER = b"cosmos3: latent frame"
 # The embedded Metal kernel of builds whose ggml-metal runs IM2COL_3D, the Wan2.2 VAE's conv3d path.
 _METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
-_MARKER_CACHE: dict[tuple[str, int, int, bytes], bool] = {}
 
 
 def _file_has_marker(path: Path, marker: bytes) -> bool:
-    import mmap
-    try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size, marker)
-        if key not in _MARKER_CACHE:
-            with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                _MARKER_CACHE[key] = m.find(marker) >= 0
-        return _MARKER_CACHE[key]
-    except (OSError, ValueError):
-        return False
+    from utils import binary_scan
+    return binary_scan.contains(path, marker)
 
 
 def _binary_has_marker(binary: str, marker: bytes) -> bool:

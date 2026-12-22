@@ -19,6 +19,7 @@ import {
   parseSlackCredentials,
   connectorClientReady,
   connectorEdits,
+  connectorNeedsSignIn,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
@@ -338,6 +339,30 @@ test("the + menu shows the 5 most recently used apps, and drops the suggestions 
   assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog, "slack").length, 1);
 });
 
+test("the + menu keeps 5 app rows with every app on, and a More apps on row reveals the rest", async () => {
+  const { hiddenActiveConnectors, rankMenuConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const rows = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ server: { id } as McpServerConfig }));
+  const ids = (picked: { server: { id: string } }[]) => picked.map((r) => r.server.id);
+  const shown = rankMenuConnectors(rows, ["c"]);
+  assert.deepEqual(ids(shown), ["c", "a", "b", "d", "e"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, () => true)), ["f", "g"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g" || s.id === "a")), ["g"]);
+  assert.deepEqual(hiddenActiveConnectors(rows, shown, () => false), []);
+  assert.deepEqual(hiddenActiveConnectors(rows, rankMenuConnectors(rows, [], "x"), () => true), []);
+  // Unticking a revealed app keeps its row, or the next app would slide under the pointer.
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g", ["f"])), ["f", "g"]);
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /\(server\) => checked\(server\) && !server\.all_chat_tools_off,\n\s*held\?\.revealed,/);
+  assert.equal(src.match(/\?\.recent \?\? recentConnectorIds/g)?.length, 2);
+  assert.match(src, /\(held \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
+  // The open expander renders nothing, so it must not count as a search result.
+  assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !held\)\) return rows;/);
+  assert.match(src, /<span className="min-w-0">\{t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
+  // The first revealed app takes over the focus or keyboard highlight of the row it replaces.
+  assert.match(src, /if \(open\) handoff\.current\?\.\(\);/);
+  assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
+});
+
 test("a tool call or a menu pick marks a connected app as used", async () => {
   const { mcpToolServerId } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
   assert.equal(mcpToolServerId("mcp__abc123__search"), "abc123");
@@ -363,7 +388,7 @@ test("the MCP submenu always heads its servers apart from Connected apps, and bo
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "huggingface", "blender", "unreal"\];/);
   assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
   assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
   assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);
@@ -405,7 +430,7 @@ test("only an example turned on counts as a use: not the whole enabled set, not 
 
 test("every app page's header tile has the same 10px corners, Google Workspace included", () => {
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
-    assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
+    assert.match(readSrc(file), /flex size-(?:12 shrink-0|full) items-center justify-center rounded-\[10px\] border/, file);
   }
 });
 
@@ -429,4 +454,32 @@ test("a failed OAuth registration only requires an ID in OAuth mode", () => {
   const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
   assert.equal(connectorClientReady(client, true, confidential, saved), true);
   assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
+});
+
+test("a current refusal supersedes a previous successful connector probe", () => {
+  const probe = { ok: true, toolCount: 3, error: null, checkedAt: Date.now() };
+  const row = server({ use_oauth: false, probe_error: "Token refused" });
+  const status = connectorStatus(t, row, { probe });
+  assert.equal(status.tone, "error");
+  assert.equal(status.full, "Token refused");
+  assert.equal(status.action, "check");
+  assert.equal(connectorStatus(t, { ...row, probe_error: null }, { probe }).tone, "ok");
+});
+
+test("a signed-out or expired OAuth app cannot count as active for chat", () => {
+  assert.equal(connectorNeedsSignIn(server(), "signed_out"), true);
+  assert.equal(connectorNeedsSignIn(server(), "expired"), true);
+  assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
+  assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
+});
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
+  }
 });

@@ -39,6 +39,7 @@ export interface McpServerConfig {
   oauth_flow?: "web" | null;
   slack_permissions?: SlackPermission[] | null;
   disabled_tools?: string[];
+  all_chat_tools_off?: boolean;
   probe_error?: string | null;
   created_at: string;
   updated_at: string;
@@ -462,6 +463,7 @@ export interface McpUiToolCallResult {
   structured_content: unknown;
   is_error: boolean;
   meta: Record<string, unknown> | null;
+  connection: string;
 }
 
 export function readMcpUiResource(
@@ -486,6 +488,7 @@ export function callMcpUiTool(
     session_id: string | null;
     permission_mode: string;
     approved: boolean;
+    connection?: string | null;
   },
 ): Promise<McpUiToolCallResult> {
   return mcpRequest(`/${serverId}/ui-tool-call`, { method: "POST", body });

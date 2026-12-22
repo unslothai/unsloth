@@ -127,6 +127,10 @@ export function matchesConnector(
   return hasTerms(haystack, query);
 }
 
+export function connectorNeedsSignIn(server: McpServerConfig, state?: ConnectorAuthState): boolean {
+  return server.use_oauth && (state === "signed_out" || state === "expired");
+}
+
 export function menuConnectors(
   servers: readonly McpServerConfig[],
   catalog: readonly ConnectorEntry[],
@@ -157,6 +161,15 @@ export function rankMenuConnectors<T extends { server: McpServerConfig }>(
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .slice(0, MENU_CONNECTOR_ROWS)
     .map(({ row }) => row);
+}
+
+export function hiddenActiveConnectors<T extends { server: McpServerConfig }>(
+  rows: readonly T[],
+  shown: readonly T[],
+  isActive: (server: McpServerConfig) => boolean,
+  revealed: readonly string[] = [],
+): T[] {
+  return rows.filter((row) => !shown.includes(row) && (revealed.includes(row.server.id) || isActive(row.server)));
 }
 
 const MENU_DEFAULT_IDS = ["gmail", "google-drive", "telegram", "google-calendar", "google-docs", "slack", "discord"];
@@ -237,16 +250,22 @@ export function connectorStatus(
   if (options.signingIn) return { tone: "muted", label: t("settings.connectors.signingIn") };
   if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
   const probe = options.probe;
+  const refusal = server.probe_error
+    ? { detail: server.probe_error, full: server.probe_error }
+    : {};
   if (server.use_oauth) {
-    if (!options.authState && server.is_enabled) {
-      return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
-    }
     if (options.authState === "expired") {
-      return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect" };
+      return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect", ...refusal };
     }
     if (options.authState === "signed_out" || (probe && probeRequiresSignIn(probe))) {
-      return { tone: "warn", label: t("settings.connectors.signedOut"), action: "sign-in" };
+      return { tone: "warn", label: t("settings.connectors.signedOut"), action: "sign-in", ...refusal };
     }
+  }
+  if (server.probe_error) {
+    return { tone: "error", label: t("settings.connectors.failed"), action: "check", ...refusal };
+  }
+  if (server.use_oauth && !options.authState && server.is_enabled) {
+    return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
   }
   if (!server.is_enabled && !probe) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {

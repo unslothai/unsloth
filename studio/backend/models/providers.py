@@ -221,6 +221,9 @@ class ProviderRegistryEntry(BaseModel):
         "remote",
         description = "remote = fetch /models; curated = huge catalogs — UI uses defaults + manual IDs only",
     )
+    available_but_off: bool = Field(
+        False, description = "Listed for the owner to turn on; it cannot be connected or used yet"
+    )
 
 
 class ExtraHeadersMixin(BaseModel):
@@ -314,6 +317,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
     )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
 
 
 class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
@@ -377,6 +384,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     request_usage: Optional[bool] = Field(
         None,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: Optional[bool] = Field(
+        None,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
     )
 
 
@@ -450,6 +461,10 @@ class ProviderResponse(BaseModel):
     request_usage: bool = Field(
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
     )
     shared_by_owner: bool = Field(
         False,

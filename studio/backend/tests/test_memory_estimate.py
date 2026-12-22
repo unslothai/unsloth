@@ -2757,7 +2757,13 @@ class TestSpeculativeModeTerms:
         return _write_gguf(
             tmp_path,
             "deepseek2",
-            {**_GQA_FIELDS, "attention.kv_lora_rank": 512},
+            # Both MLA head lengths, as a real MLA GGUF carries: since #24377 a rank alone is plain K/V.
+            {
+                **_GQA_FIELDS,
+                "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
+            },
             name = "mla.gguf",
         )
 

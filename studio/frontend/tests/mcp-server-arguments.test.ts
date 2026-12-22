@@ -431,11 +431,11 @@ test("composer applies new presets and keeps existing app choices local to the c
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setProjectIds\(\[\]\);\s*setServersLoaded\(true\);/,
+    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setProjectIds\(\[\]\);\s*setCheckingAuth\(false\);\s*setServersLoaded\(true\);/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /disabled=\{excluded \|\| !serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
+    /disabled=\{excluded \|\| waiting \|\| !serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
   );
 });
 
@@ -932,7 +932,7 @@ test("the Decisions row stays hidden while the Decision API is off", () => {
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /const enabledCount = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"/,
+    /const enabledServers = servers\.filter\([\s\S]*decisionsUrl !== null \|\| normalizeMcpUrl\(s\.url\) !== "studio:decisions"[\s\S]*const enabledCount = enabledServers\.length;/,
   );
 });
 

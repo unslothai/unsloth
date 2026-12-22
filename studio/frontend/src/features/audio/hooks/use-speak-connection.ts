@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   buildExternalModelId,
+  servesMediaRequests,
   type ExternalProviderConfig,
   isDecisionConnection,
   useExternalProvidersStore,
@@ -81,7 +82,7 @@ export function useSpeakConnection(active: boolean) {
     () =>
       connectionsEnabled
         ? connections
-            .filter((c) => !isDecisionConnection(c))
+            .filter((c) => servesMediaRequests(c))
             .flatMap((c) =>
               connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),

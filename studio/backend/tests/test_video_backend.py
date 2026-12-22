@@ -570,6 +570,9 @@ class _FakeH3Scheduler:
             self.on_step(self.calls)
         return object()
 
+    def set_timesteps(self, steps):
+        pass
+
 
 class _FakeComponentsManager:
     def __init__(self) -> None:
@@ -582,6 +585,10 @@ class _FakeComponentsManager:
 class _FakeModularPipe:
     def __init__(self) -> None:
         self.scheduler = _FakeH3Scheduler()
+        self.after_encode = None
+        self.on_decode = None
+        self.forwards = 0
+        self.decodes = 0
         self.load_kwargs = None
         self.last_kwargs = None
 
@@ -609,9 +616,16 @@ class _FakeModularPipe:
             "output": output,
             **kwargs,
         }
+        if self.after_encode is not None:
+            self.after_encode()
+        self.scheduler.set_timesteps(num_inference_steps)
         # As diffusers' MiniMaxH3Scheduler: grid points include the terminal 0.
         for _ in range(int(num_inference_steps or 2) - 1):
+            self.forwards += 1
             self.scheduler.step(object(), 0, object())
+        self.decodes += 1
+        if self.on_decode is not None:
+            self.on_decode()
         return {"videos": [[object() for _ in range(int(num_frames or 1))]], "audio": None}
 
 
@@ -624,6 +638,22 @@ class _FakeModularPipeline:
         _FakeModularPipeline.last = {"path": path, **kwargs}
         _FakeModularPipeline.instance = _FakeModularPipe()
         return _FakeModularPipeline.instance
+
+
+class _FakeHookedEncoder:
+    def __init__(self, calls, tag):
+        self.calls, self.tag, self.hooks = calls, tag, {}
+
+    def register_forward_pre_hook(self, hook):
+        key, hooks = object(), self.hooks
+        hooks[key] = hook
+        return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+    def __call__(self, x):
+        for hook in list(self.hooks.values()):
+            hook(self, (x,))
+        self.calls.append((self.tag, x))
+        return x
 
 
 def _load_h3_modular(backend, *, hf_token = None):
@@ -686,6 +716,10 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
+    # Manual-cast classes cached from the real torch by an earlier test would walk the fake pipes.
+    from core.inference import diffusion_manual_cast
+
+    monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
     # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
     monkeypatch.setattr(
         "core.inference.video_ltx25.start_text_encoder", lambda **_kw: _FakeLtx25Encoder()
@@ -1807,6 +1841,45 @@ def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
     monkeypatch.setattr(VideoBackend, "_encode_mp4", staticmethod(_encode_and_cancel))
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_stop_mid_denoise_skips_the_diffusers_decode(fake_runtime, monkeypatch, enabled):
+    # As in diffusers' Wan / LTX-2 pipelines: an interrupt only skips the remaining steps, then the decode still runs.
+    if enabled:
+        monkeypatch.delenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", "0")
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    pipe = backend._state.pipe
+    stop_at = {"step": 1}
+    accepted = []
+
+    def _finish(self, num_inference_steps, num_frames, callback_on_step_end):
+        for step in range(int(num_inference_steps or 1)):
+            if self._interrupt:
+                continue
+            if step == stop_at["step"]:
+                accepted.append(backend.cancel_generate())
+            callback_on_step_end(self, step, 0, {})
+        self.vae.decode(object())
+        return types.SimpleNamespace(
+            frames = [[object() for _ in range(int(num_frames or 1))]], audio = None
+        )
+
+    monkeypatch.setattr(_FakeWanPipeBase, "_finish", _finish)
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert accepted == [True]
+    assert pipe.vae.decodes == (0 if enabled else 1)
+    assert "decode" not in vars(pipe.vae)
+
+    # The next render decodes as before.
+    stop_at["step"] = None
+    before = pipe.vae.decodes
+    backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.vae.decodes == before + 1
 
 
 def test_singleton():
@@ -5991,13 +6064,224 @@ def test_h3_modular_generation_ticks_and_cancels_through_the_scheduler(fake_runt
 
     backend = VideoBackend()
     pipe = _load_h3_modular(backend)
-    # The cancel lands during the FIRST step; the next wrapped call must unwind the modular denoise
-    # instead of leaving Cancel to take effect only after the whole multi-minute run returns.
     pipe.scheduler.on_step = lambda n: backend.cancel_generate() if n == 1 else None
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
     assert pipe.scheduler.calls == 1
     assert pipe.scheduler.step.__func__ is _FakeH3Scheduler.step
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("where", ["encode", "wait", "last"])
+def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, where):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    accepted = []
+
+    def stop():
+        accepted.append(backend.cancel_generate())
+
+    if where == "encode":
+        pipe.after_encode = stop
+    elif where == "wait":
+        _patch_events(monkeypatch, run_ahead = False)
+        caught_up = video_module._CompletedStepTicker.caught_up
+
+        def observe(ticker, lead):
+            ready = caught_up(ticker, lead)
+            if not ready:
+                stop()
+                assert accepted == [True]
+            return ready
+
+        monkeypatch.setattr(video_module._CompletedStepTicker, "caught_up", observe)
+    else:
+        pipe.scheduler.on_step = lambda n: stop() if n == 4 else None
+
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert accepted == [True]
+    assert (
+        pipe.forwards == {"encode": int(not enabled), "wait": 2 if enabled else 3, "last": 4}[where]
+    )
+    assert pipe.decodes == int(where == "last" and not enabled)
+    assert "set_timesteps" not in vars(pipe.scheduler)
+    assert pipe.scheduler.step.__func__ is _FakeH3Scheduler.step
+
+    pipe.after_encode = pipe.scheduler.on_step = None
+    _patch_events(monkeypatch, done = True)
+    before = pipe.forwards
+    backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.forwards == before + 4
+    assert "set_timesteps" not in vars(pipe.scheduler)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_reference_encode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+    pipe.vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "video"))
+    pipe.audio_vae = types.SimpleNamespace(encoder = _FakeHookedEncoder(calls, "audio"))
+    stop_after = [at]
+
+    def encode_references():
+        for tile in (1, 2, 3):
+            pipe.vae.encoder(tile)
+            if len(calls) == stop_after[0]:
+                assert backend.cancel_generate()
+        pipe.audio_vae.encoder(0)
+
+    pipe.after_encode = encode_references
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [("video", 1), ("video", 2), ("video", 3), ("audio", 0)]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.forwards == int(not enabled)
+    assert pipe.decodes == 0
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
+
+    calls.clear()
+    stop_after[0] = None
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls == complete
+    assert pipe.vae.encoder.hooks == {} and pipe.audio_vae.encoder.hooks == {}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_vae_decode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+
+    def clip(index):
+        calls.append(index)
+        if len(calls) == at:
+            assert backend.cancel_generate()
+        return index
+
+    def decode():
+        for i in (1, 2, 3):
+            assert pipe.vae._decode_clip(i) == i
+        calls.append("audio")
+
+    pipe.vae = types.SimpleNamespace(_decode_clip = clip)
+    pipe.on_decode = decode
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [1, 2, 3, "audio"]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.vae._decode_clip is clip
+
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls[-4:] == complete
+    assert pipe.vae._decode_clip is clip
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("where", ["vision", "layer", "last_layer"])
+def test_h3_modular_stop_during_conditioner(fake_runtime, monkeypatch, enabled, where):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+    stop_at = [where]
+
+    class _HookedStage:
+        def __init__(
+            self,
+            tag,
+            fn = None,
+        ):
+            self.tag = tag
+            self.fn = fn
+            self.pre_hooks = {}
+            self.post_hooks = {}
+
+        def register_forward_pre_hook(self, hook):
+            key, hooks = object(), self.pre_hooks
+            hooks[key] = hook
+            return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+        def register_forward_hook(self, hook):
+            key, hooks = object(), self.post_hooks
+            hooks[key] = hook
+            return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
+
+        def __call__(self, x = None):
+            for hook in list(self.pre_hooks.values()):
+                hook(self, (x,))
+            out = self.fn(x) if self.fn is not None else x
+            for hook in list(self.post_hooks.values()):
+                hook(self, (x,), out)
+            return out
+
+    def _make_step(kind, idx, trigger):
+        def _run(x):
+            calls.append((kind, idx))
+            if stop_at[0] == trigger:
+                assert backend.cancel_generate()
+            return x
+
+        return _HookedStage((kind, idx), _run)
+
+    v0 = _make_step("vision", 0, "vision")
+    v1 = _make_step("vision", 1, "never")
+    l0 = _make_step("layer", 0, "layer")
+    l1 = _make_step("layer", 1, "never")
+    l2 = _make_step("layer", 2, "last_layer")
+    leaf_stages = [v0, v1, l0, l1, l2]
+
+    def _run_model(_x):
+        for stage in leaf_stages:
+            stage()
+        return "embeds"
+
+    model = _HookedStage(("model", 0), _run_model)
+    model.visual = types.SimpleNamespace(blocks = [v0, v1])
+    model.language_model = types.SimpleNamespace(layers = [l0, l1, l2])
+    te = _HookedStage(("te", 0), lambda x: model(x))
+    te.model = model
+    all_stages = [*leaf_stages, model, te]
+    pipe.text_encoder = te
+
+    def _encode():
+        pipe.text_encoder()
+        calls.append(("post_te", 0))
+
+    pipe.after_encode = _encode
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+
+    complete = [
+        ("vision", 0),
+        ("vision", 1),
+        ("layer", 0),
+        ("layer", 1),
+        ("layer", 2),
+        ("post_te", 0),
+    ]
+    expected = {
+        "vision": complete[:1],
+        "layer": complete[:3],
+        "last_layer": complete,
+    }[where]
+    assert calls == (expected if enabled else complete)
+    assert pipe.forwards == int(not enabled)
+    assert pipe.decodes == 0
+    assert all(not s.pre_hooks and not s.post_hooks for s in all_stages)
+
+    calls.clear()
+    stop_at[0] = None
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls == complete
+    assert pipe.forwards == 4 + int(not enabled)
+    assert all(not s.pre_hooks and not s.post_hooks for s in all_stages)
 
 
 @pytest.mark.parametrize("steps", [1, 2, 8, 20])

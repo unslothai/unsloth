@@ -214,7 +214,13 @@ def check_connector_sign_in(page, token: str) -> None:
         # Remote servers are listed under Connected apps in the + menu, not the MCP menu.
         page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
         item = page.locator(f'[data-mcp-row="{server_id}"]')
+        # A selected signed-out app first deselects (chat-local); only then does a click sign in.
+        expect(item).to_contain_text("Signed out", timeout = 15_000)
+        item.click()
         expect(item).to_contain_text("Sign in", timeout = 15_000)
+        expect(item).not_to_contain_text("Signed out")
+        servers = api("/api/mcp/servers/", token = token, method = "GET")
+        assert next(row for row in servers if row["id"] == server_id)["is_enabled"]
         item.click()
         detail = page.locator(f'[data-connector-detail="{server_id}"]')
         expect(detail.locator("[data-connector-sign-in-button]")).to_be_visible(timeout = 15_000)

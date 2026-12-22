@@ -432,6 +432,13 @@ def test_valid_avatar_and_shape():
     assert p.profile.avatarShape == "rounded"
 
 
+def test_uncropped_avatar_shape():
+    p = PersonalizationPayload.model_validate({"profile": {"avatarShape": "none"}})
+    assert p.profile.avatarShape == "none"
+    with pytest.raises(ValidationError):
+        PersonalizationPayload.model_validate({"profile": {"avatarShape": "square"}})
+
+
 def test_bundled_avatar_url_allowed():
     p = PersonalizationPayload.model_validate(
         {"profile": {"avatarDataUrl": "/Sloth%20emojis/large%20sloth%20yay.png"}}

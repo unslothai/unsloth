@@ -8,6 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiProviderLogo } from "@/features/chat";
+import {
+  CUSTOM_ICON_SHAPE_CLASS,
+  appIconKey,
+  useProviderIcon,
+  useProviderIconShape,
+} from "@/features/chat/stores/provider-icons-store";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -218,7 +224,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
-  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
+  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides", "context7",
 ]);
 
 // Google publishes the gradient G only as a PNG.
@@ -228,6 +234,19 @@ const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 // Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
 const DARK_VARIANT = new Set(["posthog"]);
 
+export const UNSLOTH_APP_ID = "unsloth-studio";
+
+// MCP menu presets carry no connector id; their address names the logo.
+const PRESET_LOGO_BY_URL: Record<string, string> = {
+  "https://huggingface.co/mcp": "huggingface",
+  "https://unsloth.ai/docs/~gitbook/mcp": "unsloth-docs",
+  "https://mcp.context7.com/mcp": "context7",
+};
+
+export function serverLogoId(url: string, connectorId?: string | null): string | null {
+  return connectorId ?? PRESET_LOGO_BY_URL[url.trim().replace(/\/+$/, "")] ?? null;
+}
+
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
 const LOGO_VERSION = 5;
 
@@ -235,11 +254,21 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
   if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
+  if (connectorId === UNSLOTH_APP_ID) return `${base}rounded.png`;
+  if (connectorId === "unsloth-docs") return `${base}sticker.png`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
 
-export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
+export function AppIcon({ connectorId, name, serverId }: {
+  connectorId?: string | null;
+  name: string;
+  serverId?: string | null;
+}) {
+  const custom = useCustomAppIcon(serverId);
+  if (custom) {
+    return <img src={custom.src} alt="" title={name} draggable={false} className={cn("size-10 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
+  }
   return (
     <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
       <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
@@ -247,12 +276,32 @@ export function AppIcon({ connectorId, name }: { connectorId?: string | null; na
   );
 }
 
-export function ConnectorLogo({ connectorId, name, className }: {
+function useCustomAppIcon(serverId: string | null | undefined) {
+  const key = serverId ? appIconKey(serverId) : null;
+  const src = useProviderIcon(key);
+  const shape = useProviderIconShape(key);
+  return src ? { src, shape } : null;
+}
+
+export function ConnectorLogo({ connectorId, name, className, serverId }: {
   connectorId?: string | null;
   name: string;
   className?: string;
+  serverId?: string | null;
 }) {
+  const custom = useCustomAppIcon(serverId);
   const src = connectorLogoSrc(connectorId);
+  if (custom) {
+    return (
+      <img
+        src={custom.src}
+        alt=""
+        title={name}
+        draggable={false}
+        className={cn("size-5 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape], className)}
+      />
+    );
+  }
   if (!src) {
     return (
       <ApiProviderLogo
@@ -267,6 +316,7 @@ export function ConnectorLogo({ connectorId, name, className }: {
     "size-5 shrink-0 object-contain",
     connectorId === "dropbox" && "scale-[1.4]",
     connectorId === "huggingface" && "scale-[1.25]",
+    connectorId === UNSLOTH_APP_ID && "rounded-[35%]",
     connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
     className,
   );

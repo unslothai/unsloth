@@ -27,6 +27,7 @@ import {
   MODEL_LOAD_TOAST_CLASSNAMES,
   ModelLoadDescription,
 } from "./components/model-load-status";
+import { looksLikeLocalPath } from "@/lib/local-path";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { toast } from "@/lib/toast";
 import {
@@ -61,6 +62,7 @@ function loadRequest(pick: CreateImagePick) {
   return {
     model_path: pick.repoId,
     model_kind: pick.kind,
+    ...(pick.displayRepoId ? { display_repo_id: pick.displayRepoId } : {}),
     ...(pick.filename ? { gguf_filename: pick.filename } : {}),
   } as const;
 }
@@ -256,6 +258,7 @@ export function CreateImageDownloads() {
     pending && plan.status === "ready"
       ? diffusionStagingEntries(plan.plan.entries, pending.repoId, {
           filename: pending.filename,
+          displayRepoId: pending.displayRepoId,
         })
       : [];
   const refusal =
@@ -320,11 +323,14 @@ export function CreateImageDownloads() {
         });
         return {
           plan: next,
-          entries: diffusionStagingEntries(next.entries, pending.repoId, { filename: pending.filename }),
+          entries: diffusionStagingEntries(next.entries, pending.repoId, {
+            filename: pending.filename,
+            displayRepoId: pending.displayRepoId,
+          }),
         };
       }}
       onResolve={confirm}
-      details={
+      details={looksLikeLocalPath(pending.repoId) ? undefined : (
         <Button
           type="button"
           variant="muted"
@@ -351,7 +357,7 @@ export function CreateImageDownloads() {
           />
           View model details
         </Button>
-      }
+      )}
     />
   );
 }
