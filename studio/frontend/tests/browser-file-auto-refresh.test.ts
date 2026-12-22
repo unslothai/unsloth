@@ -891,3 +891,67 @@ test("a later read of identical bytes still supersedes a delayed re-click", asyn
   await flush();
   assert.equal(await shownText(tab), "v2");
 });
+
+for (const first of ["open first", "refresh first", "back to back", "unchanged refresh", "closed source"]) {
+  test(`a delayed HTML preview uses the edit (${first})`, async () => {
+    const { createSandboxHtmlOpener } = await import("../src/components/assistant-ui/sandbox-html-open.ts");
+    const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
+    const sessionId = `preview-${first.replaceAll(" ", "-")}`;
+    const file = "page.html";
+    const key = `sandbox:${sessionId}:${file}`;
+    const source = openChatFile(key, first === "unchanged refresh" ? "v2" : "v1");
+    const initial = fileEntry(source).fileId;
+    const held: ((text: string) => void)[] = [];
+    globals.__authFetch = () =>
+      new Promise<Response>((resolve) => held.push((text) => resolve(new Response(text))));
+    const opener = createSandboxHtmlOpener({
+      load: loadSandboxFile,
+      openPage: ({ key, code, name, readId, sandbox }) => {
+        const blob = new Blob([code], { type: "text/html" });
+        sandboxHtmlOrigins.set(blob, sandbox);
+        useBrowserStore.getState().openFile({ blob, key: `html:${key}`, name, readId });
+      },
+    });
+    const open = opener.open({ sessionId, file, view: "preview" });
+    refreshSandboxFileTabs(sessionId, file);
+    assert.equal(held.length, 2);
+    if (first === "open first") {
+      held[0]("v1");
+      await open;
+      held[1]("v2");
+    } else {
+      held[1]("v2");
+      if (first !== "back to back") await flush();
+      if (first === "closed source") useBrowserStore.getState().closeTab(source);
+      held[0]("v1");
+      await open;
+    }
+    await flush();
+    const preview = tabFor(`file:html:${key}`);
+    assert.ok(preview);
+    if (first !== "closed source") assert.equal(await shownText(source), "v2");
+    assert.equal(await shownText(preview.id), "v2");
+    assert.equal(useBrowserStore.getState().activeTabId, preview.id);
+    const blob = browserFile(fileEntry(preview.id).fileId);
+    assert.ok(blob);
+    assert.deepEqual(sandboxHtmlOrigins.get(blob), { sessionId, file });
+    if (first === "unchanged refresh") assert.equal(fileEntry(source).fileId, initial);
+  });
+}
+
+test("overlapping reads stay within one sandbox and failed or settled reads do not replace new data", async () => {
+  const held: ((response: Response) => void)[] = [];
+  globals.__authFetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const first = loadSandboxFile("a", "index.html");
+  const other = loadSandboxFile("b", "index.html");
+  const failed = loadSandboxFile("a", "index.html");
+  held[1](new Response("other"));
+  assert.equal(await (await other).text(), "other");
+  held[2](new Response(null, { status: 404 }));
+  await assert.rejects(failed, /404/);
+  held[0](new Response("original"));
+  assert.equal(await (await first).text(), "original");
+  const next = loadSandboxFile("a", "index.html");
+  held[3](new Response("new"));
+  assert.equal(await (await next).text(), "new");
+});

@@ -14,7 +14,8 @@ function asBlob(response: Response): Promise<Blob> {
 
 /** Fetches a chat-folder file with the session's credentials. */
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
-  return readFileBlob(() => authFetch(sandboxFilePath(sessionId, file)).then(asBlob));
+  const path = sandboxFilePath(sessionId, file);
+  return readFileBlob(() => authFetch(path).then(asBlob), path);
 }
 
 /** Fetches a backend-served file with the session's credentials. */

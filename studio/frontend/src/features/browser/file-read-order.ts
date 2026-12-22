@@ -10,11 +10,27 @@ export function nextFileReadId(): number {
   return ++sequence;
 }
 
-export async function readFileBlob(fetchBlob: () => Promise<Blob>): Promise<Blob> {
+// An earlier open can create a tab after the refresh has already landed and
+// its original tab has closed. Keep the latest successful response only while
+// requests for this sandbox path overlap. A later open always reads afresh.
+type PendingReads = { count: number; latest?: { id: number; blob: Blob } };
+const pending = new Map<string, PendingReads>();
+
+export async function readFileBlob(fetchBlob: () => Promise<Blob>, path?: string): Promise<Blob> {
   const id = nextFileReadId();
-  const blob = await fetchBlob();
-  reads.set(blob, id);
-  return blob;
+  const group: PendingReads = (path && pending.get(path)) || { count: 0 };
+  if (path) pending.set(path, group);
+  group.count++;
+  try {
+    const blob = await fetchBlob();
+    if (group.latest && group.latest.id > id) return group.latest.blob;
+    reads.set(blob, id);
+    group.latest = { id, blob };
+    return blob;
+  } finally {
+    group.count--;
+    if (path && group.count === 0) pending.delete(path);
+  }
 }
 
 export function fileReadId(blob: Blob): number | undefined {

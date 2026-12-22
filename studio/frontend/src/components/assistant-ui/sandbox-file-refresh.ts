@@ -29,8 +29,9 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
     const keys = [
       `file:sandbox:${sessionId}:${file}`,
       `file:html:sandbox:${sessionId}:${file}`,
-    ].filter(isOpen);
-    if (keys.length === 0) return;
+    ];
+    // Check both views again when the read lands. An earlier open may still be in flight.
+    if (!keys.some(isOpen)) return;
 
     // Same scope a manual Reload derives from the tab's openKey, so the two order together.
     const scope = `sandbox:${sessionId}:${file}`;
