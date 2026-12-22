@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from core.inference.llama_cpp import (
@@ -19,6 +22,12 @@ from core.inference.llama_server_args import (
     ctx_checkpoints_within_host_budget,
     effective_ctx_checkpoints,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import _fit_calls  # noqa: E402
 
 GIB = 1024**3
 MIB = 1024**2
@@ -447,14 +456,27 @@ class TestCheckpointsNeverReachAVramFigure:
 
         source = inspect.getsource(LlamaCppBackend.load_model)
         assert "0 if self._rollback_state_bytes(1) > 0 else _requested_ctx_checkpoints" in source
-        # Host-memory budgets only: Metal unified memory and the CPU-only host RAM fit.
-        assert source.count("ctx_checkpoints = _fit_ctx_checkpoints,") == 2
-        # +1: the drafter probe's one-slot fit (#8872)
-        # Per subset (incl. the drafter's slot search): a discrete-tier subset pays none.
-        # The context ceiling (best_cap) prices per subset too.
+        # Host-memory budgets charge the host count; every other fit prices its own subset, and a
+        # discrete-tier subset pays none.
+        calls = _fit_calls.load_model_calls()
+        assert _fit_calls.HOST_FITS < {fit.owner for fit in calls.fits}
+        assert _fit_calls.mispriced_checkpoints(calls) == []
         assert source.count("ctx_checkpoints = _placement_ctx_checkpoints,") == 2
-        assert source.count("ctx_checkpoints = _subset_ckpts(") == 4
         assert source.count("_kv_bytes(effective_ctx, _effective_ctx_checkpoints)") == 1
+
+    @pytest.mark.parametrize(
+        "count, caller, bad",
+        [
+            ("ctx_checkpoints = _subset_ckpts(s)", "", False),
+            ("ctx_checkpoints = ckpts", "probe(_subset_ckpts(s))", False),
+            ("ctx_checkpoints = ckpts", "probe(_fit_ctx_checkpoints)", True),
+            ("ctx_checkpoints = _fit_ctx_checkpoints", "", True),
+            ("n_parallel = 1", "", True),
+        ],
+    )
+    def test_the_fit_check_sees_a_wrong_count(self, count, caller, bad):
+        source = f"def probe(ckpts):\n    self._fit_context_to_vram(1, {count})\n{caller}\n"
+        assert bool(_fit_calls.mispriced_checkpoints(_fit_calls.scan(source))) is bad
 
     def test_the_fit_is_unmoved_by_the_new_term(self):
         b = _backend()

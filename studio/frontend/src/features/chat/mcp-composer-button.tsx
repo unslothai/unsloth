@@ -22,9 +22,12 @@ import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } 
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -64,6 +67,7 @@ import {
   type ConnectorEntry,
   ConnectorLogo,
   connectorNeedsSignIn,
+  hiddenActiveConnectors,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
@@ -165,6 +169,55 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
   );
 }
 
+/** Taken when a list expands, so a pick moves no row until the menu closes. */
+type HeldApps = Partial<Record<"menu" | "submenu", { recent: readonly string[]; revealed: readonly string[] }>>;
+
+function MoreAppsOn({
+  count,
+  list,
+  open,
+  onExpand,
+  setHeldApps,
+}: {
+  count: number;
+  list: keyof HeldApps;
+  open: boolean;
+  onExpand: () => void;
+  setHeldApps: Dispatch<SetStateAction<HeldApps>>;
+}) {
+  const t = useT();
+  const handoff = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (open) handoff.current?.();
+  }, [open]);
+  useEffect(() => () => setHeldApps((now) => (now[list] ? { ...now, [list]: undefined } : now)), [list, setHeldApps]);
+  if (open) return null;
+  return (
+    <DropdownMenuItem
+      aria-expanded={false}
+      onSelect={(event) => {
+        event.preventDefault();
+        const item = event.currentTarget as HTMLElement;
+        const before = item.previousElementSibling;
+        const keyboard = item.hasAttribute("data-plus-active");
+        const focused = item === document.activeElement;
+        handoff.current = () => {
+          const row = before?.nextElementSibling;
+          if (!(row instanceof HTMLElement)) return;
+          if (keyboard) row.setAttribute("data-plus-active", "");
+          if (focused) row.focus();
+        };
+        onExpand();
+      }}
+      className="text-muted-foreground"
+    >
+      <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} />
+      {/* Wraps: truncating a long translation would cut off the count. */}
+      <span className="min-w-0">{t("settings.connectors.moreAppsOn", { count })}</span>
+    </DropdownMenuItem>
+  );
+}
+
 export function useMcpMenu({
   watch = true,
   openDialog = (open) => open(),
@@ -208,6 +261,7 @@ export function useMcpMenu({
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const [heldApps, setHeldApps] = useState<HeldApps>({});
   const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
@@ -784,7 +838,17 @@ export function useMcpMenu({
   };
   /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
-    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
+    const all = menuConnectors(servers, catalog, query);
+    const list = compact ? "submenu" : "menu";
+    const held = heldApps[list];
+    const shown = rankMenuConnectors(all, held?.recent ?? recentConnectorIds, query);
+    const hidden = hiddenActiveConnectors(
+      all,
+      shown,
+      (server) => checked(server) && !server.all_chat_tools_off,
+      held?.revealed,
+    );
+    const renderApp = ({ server, entry, description }: (typeof all)[number]) =>
       renderRow({
         key: server.id,
         label: server.display_name,
@@ -802,8 +866,25 @@ export function useMcpMenu({
           />
         ),
         description: compact ? undefined : description,
-      }),
-    );
+      });
+    const rows = (held ? [...shown, ...hidden] : shown).map(renderApp);
+    if (query || (hidden.length === 0 && !held)) return rows;
+    return [
+      ...rows,
+      <MoreAppsOn
+        key="apps-more-on"
+        count={hidden.length}
+        list={list}
+        open={!!held}
+        onExpand={() =>
+          setHeldApps((now) => ({
+            ...now,
+            [list]: { recent: recentConnectorIds, revealed: hidden.map(({ server }) => server.id) },
+          }))
+        }
+        setHeldApps={setHeldApps}
+      />,
+    ];
   }
 
   const renderConnectors = (query: string, onClose: () => void) => {
@@ -816,9 +897,11 @@ export function useMcpMenu({
       unsloth && matchesPlusQuery("unslothApp", query, `${unsloth.label ?? unsloth.displayName} ${UNSLOTH_APP_DESCRIPTION}`)
         ? renderPresetRow(unsloth, { key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION })
         : null;
-    const appIds = rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(
-      ({ entry }) => entry?.id,
-    );
+    const appIds = rankMenuConnectors(
+      menuConnectors(servers, catalog, query),
+      heldApps.menu?.recent ?? recentConnectorIds,
+      query,
+    ).map(({ entry }) => entry?.id);
     const suggestedEntries = menuSuggestedConnectors(servers, catalog, query);
     const rows = renderAppRows(query);
     const suggested = suggestedEntries.map((entry) => (

@@ -80,7 +80,7 @@ export function ToolConfirmationControls({
     (s) =>
       !disclosure &&
       !computer &&
-      (s.alwaysAllowToolsBySession.get(autoAllowKey)?.has(toolName) ?? false),
+      s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
   );
   const t = useT();
 
@@ -131,7 +131,7 @@ export function ToolConfirmationControls({
             });
           }
           // Record the session grant only after the backend accepted, or a failed press auto-approves.
-          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName);
+          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
           // The call is allowed for this chat either way; a failed save only means it asks again.
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           // Hide only once the backend confirms, or the generation stays blocked with no retry.
