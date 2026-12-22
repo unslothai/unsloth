@@ -30,6 +30,7 @@ CLASS_NAME = "Krea2Transformer2DModel"
 STARTS_ATTR = "_unsloth_krea2_kv_starts"
 _INSTALLED_ATTR = "_unsloth_krea2_prefix_kv"
 _SWIGLU_SHARED_ATTR = "_unsloth_krea2_shared_rotq"
+_SWIGLU_INT8_ATTR = "_unsloth_krea2_shared_int8"
 _SWIGLU_MARK = "__unsloth_krea2_shared_rotq__"
 _OP_NAME = "unsloth_studio::krea2_prefix_attention"
 MAX_ROWS = 64
@@ -358,6 +359,7 @@ def processor_cls() -> Any:
         apply_rotary_emb,
     )
     from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
     from .diffusion_zimage_fused import _lora_base
 
     _gemm.resolve_peft_forward()
@@ -387,6 +389,10 @@ def processor_cls() -> Any:
                 _lora_base(attn.to_q), _gemm
             ):
                 qkvg = _gemm.shared_rotq_linears(
+                    hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
+                )
+            if qkvg is None:
+                qkvg = _small_host.shared_int8_linears(
                     hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
                 )
             if qkvg is not None:
@@ -428,11 +434,16 @@ def _make_swiglu_forward(stock: Any) -> Any:
     import torch.nn.functional as F
 
     from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
     from .diffusion_zimage_fused import _lora_base
 
     _gemm.resolve_peft_forward()
 
     def forward(self, hidden_states):
+        if self.__dict__.get(_SWIGLU_INT8_ATTR, False) and not torch.is_grad_enabled():
+            pair = _small_host.shared_int8_linears(hidden_states, (self.gate, self.up))
+            if pair is not None:
+                return self.down(F.silu(pair[0]) * pair[1])
         if (
             self.__dict__.get(_SWIGLU_SHARED_ATTR, False)
             and not torch.is_grad_enabled()
@@ -470,6 +481,17 @@ def _patch_swiglu(logger: Any = None) -> bool:
     return True
 
 
+def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
+    """``gate`` and ``up`` of every block read the same rows, so a rotated small-host int8 build prepares them once;
+    returns how many blocks. The attention processor does the same for its four projections."""
+    if type(transformer).__name__ != CLASS_NAME or not _patch_swiglu(logger):
+        return 0
+    blocks = [b.ff for b in transformer.transformer_blocks if getattr(b, "ff", None) is not None]
+    for ff in blocks:
+        ff.__dict__[_SWIGLU_INT8_ATTR] = True
+    return len(blocks)
+
+
 def uninstall_swiglu_shared(transformer: Any = None) -> None:
     """Restore stock ``Krea2SwiGLU.forward`` and clear per-block shared-rotq marks."""
     stock = _STATE.get("swiglu_stock")
@@ -488,6 +510,7 @@ def uninstall_swiglu_shared(transformer: Any = None) -> None:
             ff = getattr(blk, "ff", None)
             if ff is not None:
                 ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
+                ff.__dict__.pop(_SWIGLU_INT8_ATTR, None)
 
 
 def installed(transformer: Any) -> bool:

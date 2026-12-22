@@ -233,3 +233,77 @@ def test_a_qwen_image_load_is_unchanged(monkeypatch):
     block.to_q(_outlier_rows())
     block.odd(torch.randn(20, 200))
     assert len(gemms) == 2
+
+
+# ----------------------------------------------------------------------- layers that read the same rows
+
+
+@pytest.mark.parametrize("two_cards", [False, True])
+def test_layers_with_the_same_input_prepare_it_once(monkeypatch, two_cards):
+    diffusers = pytest.importorskip("diffusers")
+    if not hasattr(diffusers, "Krea2Transformer2DModel"):
+        pytest.skip("diffusers without Krea 2")
+    from core.inference import diffusion_krea2_prefix_kv as pkv
+
+    torch.manual_seed(0)
+    dit = diffusers.Krea2Transformer2DModel(
+        in_channels = 8,
+        num_layers = 2,
+        attention_head_dim = 16,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        intermediate_size = 128,
+        timestep_embed_dim = 16,
+        text_hidden_dim = 32,
+        num_text_layers = 3,
+        text_num_attention_heads = 2,
+        text_num_key_value_heads = 2,
+        text_intermediate_size = 32,
+        num_layerwise_text_blocks = 1,
+        num_refiner_text_blocks = 1,
+        axes_dims_rope = (4, 6, 6),
+    ).eval()
+    with torch.no_grad():
+        for param in dit.parameters():
+            param.normal_(0, 0.05)
+    assert pkv.install(dit) == 2
+    sh.quantize_int8_weight_(
+        dit, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
+    )
+    cls, prepared = sh.int8_linear_class(), []
+    monkeypatch.setattr(cls, "_int8_act_ok", lambda self, x: bool(self.act_int8))
+    rows = cls._int8_rows
+    monkeypatch.setattr(cls, "_int8_rows", lambda self, x: prepared.append(1) or rows(self, x))
+    hh, ww = torch.meshgrid(torch.arange(4), torch.arange(4), indexing = "ij")
+    grid = torch.stack([torch.zeros_like(hh), hh, ww], dim = -1).reshape(-1, 3)
+
+    def run():
+        g = torch.Generator().manual_seed(1)
+        prepared.clear()
+        sh._INT8_ACT_COUNTS["int8_act"] = 0
+        with torch.no_grad():
+            out = dit(
+                hidden_states = torch.randn(1, 16, 8, generator = g),
+                encoder_hidden_states = torch.randn(1, 12, 3, 32, generator = g),
+                timestep = torch.full((1,), 0.5),
+                position_ids = torch.cat([torch.zeros(12, 3, dtype = grid.dtype), grid]),
+                encoder_attention_mask = torch.ones(1, 12, dtype = torch.bool),
+                return_dict = False,
+            )[0]
+        return out, len(prepared), sh._INT8_ACT_COUNTS["int8_act"]
+
+    # in the order of a load: convert, share, split
+    assert pkv.share_small_host_int8(dit) == 2
+    if two_cards:
+        tp2.install(dit, [torch.device("cpu")] * 2)
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(sh, "shared_int8_linears", lambda *a: None)
+            want, each, calls = run()
+        got, once, calls_shared = run()
+    finally:
+        pkv.uninstall_swiglu_shared()
+    assert torch.equal(got, want)
+    # per block and card: four projections and gate / up
+    assert each - once == 2 * (1 + two_cards) * (3 + 1)
+    assert calls_shared == calls
