@@ -6603,6 +6603,7 @@ export const ptBR = {
       editTitle: "Editar tarefa agendada",
       name: "Nome",
       namePlaceholder: "Nome (opcional)",
+      nameVariables: "Use {variables} para incluir a data no título de cada chat.",
       instructions: "Instruções",
       instructionsHint: "Enviadas ao modelo sempre que a tarefa for executada.",
       instructionsPlaceholder: "Instruções…",

@@ -6913,6 +6913,7 @@ export const id = {
       editTitle: "Edit tugas terjadwal",
       name: "Nama",
       namePlaceholder: "Nama (opsional)",
+      nameVariables: "Gunakan {variables} untuk menambahkan tanggal ke judul setiap obrolan.",
       instructions: "Instruksi",
       instructionsHint: "Dikirim ke model setiap kali tugas dijalankan.",
       instructionsPlaceholder: "Instruksi…",

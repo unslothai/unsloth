@@ -6570,6 +6570,7 @@ export const ar = {
       editTitle: "تعديل المهمة المجدولة",
       name: "الاسم",
       namePlaceholder: "الاسم (اختياري)",
+      nameVariables: "استخدم {variables} لإضافة التاريخ إلى عنوان كل محادثة.",
       instructions: "التعليمات",
       instructionsHint: "تُرسل إلى النموذج في كل مرة تعمل فيها المهمة.",
       instructionsPlaceholder: "التعليمات…",

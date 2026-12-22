@@ -6960,6 +6960,7 @@ export const nl = {
       editTitle: "Geplande taak bewerken",
       name: "Naam",
       namePlaceholder: "Naam (optioneel)",
+      nameVariables: "Gebruik {variables} om de datum in de titel van elke chat te zetten.",
       instructions: "Instructies",
       instructionsHint:
         "Wordt naar het model gestuurd telkens wanneer de taak wordt uitgevoerd.",

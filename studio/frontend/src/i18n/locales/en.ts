@@ -6608,6 +6608,8 @@ export const en = {
       name: "Name",
       // Left blank, the name is taken from the first line of the instructions.
       namePlaceholder: "Name (optional)",
+      // {variables} is the literal list "{{date}}, {{time}}, {{datetime}}".
+      nameVariables: "Use {variables} to date each chat's title.",
       instructions: "Instructions",
       instructionsHint: "Sent to the model each time the task runs.",
       instructionsPlaceholder: "Instructions…",

@@ -6663,6 +6663,7 @@ export const fr = {
       editTitle: "Modifier la tâche planifiée",
       name: "Nom",
       namePlaceholder: "Nom (facultatif)",
+      nameVariables: "Utilisez {variables} pour dater le titre de chaque discussion.",
       instructions: "Instructions",
       instructionsHint: "Envoyées au modèle à chaque exécution de la tâche.",
       instructionsPlaceholder: "Instructions…",

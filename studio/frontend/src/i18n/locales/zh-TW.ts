@@ -6620,6 +6620,7 @@ export const zhTW = {
       editTitle: "編輯排程任務",
       name: "名稱",
       namePlaceholder: "名稱（選填）",
+      nameVariables: "使用 {variables} 在每個聊天標題中加入日期。",
       instructions: "指示",
       instructionsHint: "每次任務執行時傳送給模型。",
       instructionsPlaceholder: "指示…",

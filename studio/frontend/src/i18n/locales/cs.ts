@@ -6933,6 +6933,7 @@ export const cs = {
       editTitle: "Upravit naplánovanou úlohu",
       name: "Název",
       namePlaceholder: "Název (volitelné)",
+      nameVariables: "Pomocí {variables} přidáte datum do názvu každého chatu.",
       instructions: "Pokyny",
       instructionsHint: "Odesílají se modelu při každém spuštění úlohy.",
       instructionsPlaceholder: "Pokyny…",

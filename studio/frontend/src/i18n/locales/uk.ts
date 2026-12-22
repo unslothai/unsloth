@@ -6951,6 +6951,7 @@ export const uk = {
       editTitle: "Редагувати заплановане завдання",
       name: "Назва",
       namePlaceholder: "Назва (необов’язково)",
+      nameVariables: "Використовуйте {variables}, щоб додати дату до назви кожного чату.",
       instructions: "Інструкції",
       instructionsHint: "Надсилаються моделі під час кожного запуску завдання.",
       instructionsPlaceholder: "Інструкції…",

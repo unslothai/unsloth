@@ -6600,6 +6600,7 @@ export const ru = {
       editTitle: "Изменить запланированную задачу",
       name: "Название",
       namePlaceholder: "Название (необязательно)",
+      nameVariables: "Используйте {variables}, чтобы добавить дату в название каждого чата.",
       instructions: "Инструкции",
       instructionsHint: "Отправляются модели при каждом запуске задачи.",
       instructionsPlaceholder: "Инструкции…",

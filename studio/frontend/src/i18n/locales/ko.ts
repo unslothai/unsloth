@@ -6541,6 +6541,7 @@ export const ko = {
       editTitle: "예약 작업 편집",
       name: "이름",
       namePlaceholder: "이름 (선택 사항)",
+      nameVariables: "{variables}을(를) 사용하면 각 채팅 제목에 날짜를 넣을 수 있습니다.",
       instructions: "지침",
       instructionsHint: "작업이 실행될 때마다 모델에 전송됩니다.",
       instructionsPlaceholder: "지침…",

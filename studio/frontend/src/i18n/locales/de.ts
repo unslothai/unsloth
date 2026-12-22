@@ -6652,6 +6652,7 @@ export const de = {
       editTitle: "Geplante Aufgabe bearbeiten",
       name: "Name",
       namePlaceholder: "Name (optional)",
+      nameVariables: "Mit {variables} erhält jeder Chat ein Datum im Titel.",
       instructions: "Anweisungen",
       instructionsHint: "Wird bei jeder Ausführung an das Modell gesendet.",
       instructionsPlaceholder: "Anweisungen…",

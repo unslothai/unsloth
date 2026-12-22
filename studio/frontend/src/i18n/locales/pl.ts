@@ -6963,6 +6963,7 @@ export const pl = {
       editTitle: "Edytuj zaplanowane zadanie",
       name: "Nazwa",
       namePlaceholder: "Nazwa (opcjonalnie)",
+      nameVariables: "Użyj {variables}, aby dodać datę do tytułu każdego czatu.",
       instructions: "Instrukcje",
       instructionsHint: "Wysyłane do modelu przy każdym uruchomieniu zadania.",
       instructionsPlaceholder: "Instrukcje…",
