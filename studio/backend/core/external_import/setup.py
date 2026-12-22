@@ -43,7 +43,7 @@ class McpServer:
     allowed_tools: Optional[list[str]] = None
     disabled_tools: list[str] = field(default_factory = list)
     problem: Optional[str] = None
-    legacy: Optional[str] = None
+    written: Optional[McpServer] = None
 
     @property
     def local(self) -> bool:
@@ -101,6 +101,8 @@ def _tool_names(spec: dict, key: str, alias: str) -> Optional[list[str]]:
         not isinstance(names, list) or not all(isinstance(n, str) and n for n in names)
     ):
         raise ValueError("invalid tool filter.")
+    if any(set("*?[") & set(n) for n in names or []):
+        raise ValueError("tool name patterns cannot be imported.")
     return names
 
 
@@ -124,8 +126,7 @@ def _server(name: str, spec: dict, reference: Optional[re.Pattern]) -> Optional[
         return server
     if server := _address(name, resolved):
         server.allowed_tools, server.disabled_tools = allowed, disabled
-        if raw := _address(name, spec):
-            server.legacy = _identity(raw.address, raw.headers)
+        server.written = _address(name, spec)
     return server
 
 
@@ -183,8 +184,14 @@ def _codex_servers() -> list[McpServer]:
     found = _from_map({k: v for k, v in servers.items() if not v.get("disabled")}, None)
     for server in found:
         table = config["mcp_servers"][server.name]
-        if raw := _address(server.name, {**table, "headers": table.get("http_headers")}):
-            server.legacy = _identity(raw.address, raw.headers)
+        server.written = _address(server.name, {**table, "headers": table.get("http_headers")})
+        variables = table.get("env_vars")
+        for variable in variables if server.local and isinstance(variables, list) else []:
+            if isinstance(variable, dict):
+                variable = variable.get("name") if variable.get("source") != "remote" else None
+            # Codex forwards the ones that are set, and its own env table wins.
+            if isinstance(variable, str) and variable in os.environ:
+                server.headers.setdefault(variable, os.environ[variable])
     return found
 
 
@@ -227,9 +234,16 @@ def _hermes_tools(spec: dict) -> dict:
     tools = spec.get("tools")
     if not isinstance(tools, dict):
         return spec
+    include, exclude = (
+        [names] if isinstance(names, str) else names
+        for names in (tools.get("include"), tools.get("exclude"))
+    )
     # Hermes ignores exclude when include is set.
-    exclude = None if tools.get("include") is not None else tools.get("exclude")
-    return {**spec, "includeTools": tools.get("include"), "excludeTools": exclude}
+    return {
+        **spec,
+        "includeTools": include,
+        "excludeTools": exclude if include is None else None,
+    }
 
 
 def _hermes_servers() -> list[McpServer]:
@@ -297,7 +311,9 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
 
 
 def _added(server: McpServer, known: set[str]) -> bool:
-    return _identity(server.address, server.headers) in known or server.legacy in known
+    return any(
+        s is not None and _identity(s.address, s.headers) in known for s in (server, server.written)
+    )
 
 
 def _identity(address: str, headers) -> str:
@@ -342,11 +358,13 @@ def preview(key: str) -> dict:
         "mcpServers": [
             {
                 "name": s.name,
-                "address": s.address if not s.local else s.address.split(" ", 1)[0],
+                # As the app wrote it, so a token filled into the URL stays off the screen.
+                "address": shown if not s.local else shown.split(" ", 1)[0],
                 "local": s.local,
                 "added": _added(s, known),
             }
             for s in servers
+            for shown in [(s.written or s).address]
         ],
     }
 

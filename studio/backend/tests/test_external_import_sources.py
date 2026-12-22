@@ -796,6 +796,33 @@ def test_setup_skips_an_argument_only_cursor_can_fill(cursor_home, client, monke
     assert body["mcp_servers_added"] == 0 and len(body["warnings"]) == 1
 
 
+def test_setup_forwards_the_variables_codex_names(codex_home, monkeypatch, client):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    monkeypatch.setenv("REGION", "studio")
+    monkeypatch.setenv("FAR", "away")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        "[mcp_servers.gh]\ncommand = 'gh-mcp'\nenv = { REGION = 'eu' }\n"
+        "env_vars = ['GITHUB_PAT', 'REGION', 'MISSING_PAT', { name = 'FAR', source = 'remote' }]\n"
+    )
+    body = client.post("/api/import/codex", json = {"chats": False, "mcpServers": ["gh"]}).json()
+    assert (body["mcp_servers_added"], body["warnings"]) == (1, [])
+    saved = json.loads(_saved_servers()["gh"]["headers_json"])
+    assert saved == {"GITHUB_PAT": "ghp_real", "REGION": "eu"}
+
+
+def test_setup_preview_does_not_show_a_filled_token(cursor_home, monkeypatch, client):
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    url = "https://x.example.com/mcp?key=${env:GITHUB_PAT}"
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"x": {"url": url}}}])
+    [server] = client.get("/api/import/cursor/setup").json()["mcpServers"]
+    assert server["address"] == url
+    client.post("/api/import/cursor", json = {"chats": False, "mcpServers": ["x"]})
+    assert _saved_servers()["x"]["url"] == "https://x.example.com/mcp?key=ghp_real"
+
+
 def test_setup_keeps_the_tool_limits_set_in_the_source_app(
     codex_home, tmp_path, monkeypatch, client
 ):
