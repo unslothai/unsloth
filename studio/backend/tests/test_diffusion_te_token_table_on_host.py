@@ -78,3 +78,44 @@ def test_tied_table_and_kill_switch_keep_streaming(monkeypatch):
 
 def test_encoder_without_a_token_table_is_left_alone():
     assert mem._keep_token_table_on_host(torch.nn.Linear(2, 2)) is False
+
+
+def test_plain_host_table_without_a_file_mapping(monkeypatch):
+    """Windows (and any table read into RAM): no mapping to check, the rows still come from the host table."""
+    import sys
+
+    from core.inference.diffusion_te_embed_host import file_mapped
+
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    ref, m = _streamed(), _streamed()
+    assert file_mapped(m.embed_tokens.weight.data) is False
+    assert mem._keep_token_table_on_host(m) is True
+    ids = torch.tensor([[7, 7, 1]])
+    with torch.no_grad():
+        assert torch.equal(ref(ids), m(ids))
+
+
+def test_encoder_resident_on_the_card_is_unchanged(monkeypatch):
+    """A card with room for the whole encoder installs no offload groups: its table stays with the other weights."""
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    m = _TinyLM()
+    assert mem._keep_token_table_on_host(m) is False
+    assert "forward" not in m.embed_tokens.__dict__
+
+
+def test_a_forward_that_stops_halfway_leaves_the_next_one_right(monkeypatch):
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    ref, m = _streamed(), _streamed()
+    assert mem._keep_token_table_on_host(m) is True
+    ids = torch.tensor([[2, 9]])
+
+    def stop(*_a):
+        raise RuntimeError("stopped")
+
+    handle = m.proj.register_forward_pre_hook(stop)
+    with torch.no_grad(), pytest.raises(RuntimeError, match = "stopped"):
+        m(ids)
+    handle.remove()
+    with torch.no_grad():
+        assert torch.equal(ref(ids), m(ids))
