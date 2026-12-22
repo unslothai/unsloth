@@ -11,6 +11,7 @@ const {
   cachePage,
   cachedPage,
   currentEntry,
+  reopenedFrom,
   saveScroll,
   savedScroll,
   sentPosts,
@@ -509,6 +510,15 @@ test("the bookmark key on a file doesn't wait for the next page", () => {
   state().openFile({ blob: new Blob(["x"]), name: "app.py" });
   state().bookmarkPage();
   assert.equal(state().bookmarkSequence, before + 1);
+});
+
+test("a reopened tab names the closed one it stands for", () => {
+  const store = useBrowserStore.getState();
+  const id = store.openTabIn(store.chat, "https://example.com/again")!;
+  store.closeTab(id);
+  const copy = useBrowserStore.getState().reopenTab()!;
+  assert.equal(reopenedFrom.get(copy.id), id);
+  store.closeTab(copy.id);
 });
 
 test("a reopened tab stays muted", () => {

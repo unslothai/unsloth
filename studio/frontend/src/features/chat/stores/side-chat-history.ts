@@ -160,6 +160,25 @@ export function bindSideChatTab(tabId: string, sessionId: string | null): void {
   });
 }
 
+const lastShown = new Map<string, string>();
+
+/** Its tab is going: the side chat is free to reopen elsewhere, or here if the tab comes back. */
+export function releaseSideChatTab(tabId: string): void {
+  const sessionId = useSideChatHistory.getState().open[tabId];
+  if (sessionId) lastShown.set(tabId, sessionId);
+  else lastShown.delete(tabId);
+  bindSideChatTab(tabId, null);
+}
+
+/** A reopened tab takes back the side chat it was closed on, unless another tab shows it by now. */
+export function restoreSideChatTab(tabId: string, from: string | undefined): void {
+  const sessionId = from && lastShown.get(from);
+  const { open } = useSideChatHistory.getState();
+  if (!sessionId || open[tabId] || Object.values(open).includes(sessionId))
+    return;
+  bindSideChatTab(tabId, sessionId);
+}
+
 export function closedSideChats(state: State, chat: string): SideChatSession[] {
   const shown = new Set(Object.values(state.open));
   return state.sessions.filter(

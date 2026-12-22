@@ -4,7 +4,7 @@
 import { Thread } from "@/components/assistant-ui/thread";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
-import { chatKeyOfThread, currentEntry, onChatAdopted } from "@/features/browser/store";
+import { chatKeyOfThread, currentEntry, onChatAdopted, reopenedFrom } from "@/features/browser/store";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +46,8 @@ import {
   closedSideChats,
   forgetSideChats,
   newSideChatId,
+  releaseSideChatTab,
+  restoreSideChatTab,
   saveSideChat,
   sideChatTitle,
   tabSideChatTemporary,
@@ -59,6 +61,8 @@ let mainThreadMessages: () => readonly MessageLike[] = () => [];
 export function MainThreadBridge() {
   const aui = useAui();
   const shown = useChatActive();
+  // Here, not in the side chat: a chat deleted with none open must still take its own along.
+  useEffect(followMainChats, []);
   useEffect(() => {
     if (!shown) return;
     mainThreadMessages = () =>
@@ -124,18 +128,31 @@ function followMainChats(): void {
   });
 }
 
+const MAX_RESTORES = 5;
+
 function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   const aui = useAui();
   const chatRef = useRef(chat);
   chatRef.current = chat;
   useEffect(() => {
-    followMainChats();
+    restoreSideChatTab(tabId, reopenedFrom.get(tabId));
     // Asked from a temporary chat: kept for this page only, never written to storage.
     const shown = () => useBrowserStore.getState().chat === chatRef.current;
     let temporary = useChatRuntimeStore.getState().incognito && shown();
-    const { open, sessions } = useSideChatHistory.getState();
-    const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
-    if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+    const bound = () => {
+      const { open, sessions } = useSideChatHistory.getState();
+      return sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
+    };
+    let restores = 0;
+    // Again if it empties: the thread's own blank history can land after the first import and clear it.
+    const restore = () => {
+      const thread = aui.thread().getState();
+      const saved = thread.messages.length === 0 && !thread.isLoading && restores < MAX_RESTORES ? bound() : undefined;
+      if (!saved) return;
+      restores++;
+      aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+    };
+    if (bound()) restore();
     else bindSideChatTab(tabId, null);
     let named: string | null = null;
     const name = () => {
@@ -168,6 +185,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       });
     };
     const stop = aui.subscribe(() => {
+      restore();
       name();
       save();
     });
@@ -186,7 +204,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
         save();
       } catch {
       }
-      bindSideChatTab(tabId, null);
+      releaseSideChatTab(tabId);
     };
   }, [aui, tabId]);
   return null;

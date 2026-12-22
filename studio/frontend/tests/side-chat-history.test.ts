@@ -10,6 +10,8 @@ import {
   closedSideChats,
   forgetSideChats,
   mergeSideChats,
+  releaseSideChatTab,
+  restoreSideChatTab,
   saveSideChat,
   sideChatTitle,
   storedSideChats,
@@ -35,6 +37,22 @@ test("side chats are offered only in their own chat, newest first, up to ten, an
   assert.deepEqual(closed("single:a"), newest.slice(1));
   bindSideChatTab("tab1", null);
   assert.deepEqual(closed("single:a"), newest);
+});
+
+test("a reopened tab takes back its side chat, unless another tab shows it or it was left empty", () => {
+  const bound = () => useSideChatHistory.getState().open;
+  save("s1", "single:a");
+  bindSideChatTab("tab1", "s1");
+  releaseSideChatTab("tab1");
+  restoreSideChatTab("tab2", "tab1");
+  assert.deepEqual(bound(), { tab2: "s1" });
+  restoreSideChatTab("tab3", "tab1");
+  assert.deepEqual(bound(), { tab2: "s1" });
+  // New side chat, then closed before a word was said.
+  bindSideChatTab("tab2", null);
+  releaseSideChatTab("tab2");
+  restoreSideChatTab("tab4", "tab2");
+  assert.deepEqual(bound(), {});
 });
 
 test("side chats follow a new chat to its saved id and go when it is deleted", () => {

@@ -65,3 +65,8 @@ test("Side chat, To-dos and Activity read nothing from the single chat hidden be
 test("a desktop file dropped on a side chat attaches to the side chat", () => {
   assert.match(PANEL, /useNativeFileDrop\(\{\s*onFiles: async \(files\) => \{\s*await Promise\.all\(files\.map\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\)\);/);
 });
+
+test("deleting a chat takes its side chats along even when none is open", () => {
+  const source = readSrc("features/chat/components/side-chat.tsx");
+  assert.match(source.slice(source.indexOf("export function MainThreadBridge")), /^[^}]*useEffect\(followMainChats, \[\]\);/);
+});
