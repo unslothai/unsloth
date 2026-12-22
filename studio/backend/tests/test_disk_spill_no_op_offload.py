@@ -97,4 +97,10 @@ def test_the_helper_skips_the_expert_cache():
     on = dict(pages_from_disk = True, moe = True, discrete_gpu = True, env = {})
     assert lc._disk_spill_op_offload_flags(["--fit", "on"], caps, **on) == ["--no-op-offload"]
     assert lc._disk_spill_op_offload_flags(["--moe-cache-mib", "auto"], caps, **on) == []
+    env_cache = {**on, "env": {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}}
+    assert lc._disk_spill_op_offload_flags(["--fit", "on"], caps, **env_cache) == []
+    # A cache set to 0 is off, so the experts still page through op offload.
+    assert lc._disk_spill_op_offload_flags(["--moe-cache-mib", "0"], caps, **on) == [
+        "--no-op-offload"
+    ]
     assert lc._disk_spill_op_offload_flags(["--op-offload=1"], caps, **on) == []

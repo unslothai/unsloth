@@ -6446,7 +6446,7 @@ def _disk_spill_op_offload_flags(
         return []
     if not (pages_from_disk and moe and discrete_gpu):
         return []
-    if _extra_args_set_any_flag(argv, _OP_OFFLOAD_FLAGS | {"--moe-cache-mib"}):
+    if _extra_args_set_any_flag(argv, _OP_OFFLOAD_FLAGS) or _moe_cache_on(argv, env):
         return []
     if _NO_OP_OFFLOAD_FLAG not in (caps.get("flags") or {}):
         return []
