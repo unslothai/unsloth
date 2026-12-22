@@ -152,3 +152,13 @@ def test_a_missing_or_broken_torch_is_left_to_the_later_checks(monkeypatch, erro
 
     monkeypatch.setattr(builtins, "__import__", no_torch)
     assert module.limit_gloo_worker_threads() is False
+
+
+@pytest.mark.parametrize("attributes", [{}, {"__version__": "2.10.0"}], ids = ["bare", "no_C"])
+def test_a_leftover_torch_folder_is_left_to_the_later_checks(monkeypatch, attributes):
+    import types
+
+    hollow = types.ModuleType("torch")
+    hollow.__dict__.update(attributes)
+    monkeypatch.setitem(sys.modules, "torch", hollow)
+    assert _module().limit_gloo_worker_threads() is False

@@ -40,12 +40,12 @@ def limit_gloo_worker_threads():
         return False
     try:
         import torch
-    except Exception:  # MLX has no torch; a broken torch is reported later
+        if not _affected(torch.__version__):
+            return False
+        cls = getattr(getattr(torch._C, "_distributed_c10d", None), "ProcessGroupGloo", None)
+    except Exception:  # MLX has no torch; a broken or leftover torch is reported later
         return False
 
-    if not _affected(torch.__version__):
-        return False
-    cls = getattr(getattr(torch._C, "_distributed_c10d", None), "ProcessGroupGloo", None)
     if cls is None:
         return False
     init = cls.__init__
