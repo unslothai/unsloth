@@ -846,6 +846,9 @@ const GEMINI_RESTRICTED_GENERATION_MODEL =
 const GEMINI_NO_PRESENCE_PENALTY_MODEL =
   /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
 
+// Mirrors _OPENROUTER_MISTRAL_5 in external_provider.py.
+const OPENROUTER_MISTRAL_5 = /^~?mistralai\/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)/;
+
 export function getProviderCapabilities(
   providerType: string | null | undefined,
   apiType?: "chat_completions" | "responses",
@@ -881,6 +884,12 @@ export function getProviderCapabilities(
     GEMINI_NO_PRESENCE_PENALTY_MODEL.test(modelId?.trim().toLowerCase() ?? "")
   ) {
     return { ...PROVIDER_CAPABILITIES.gemini, presencePenalty: false };
+  }
+  if (
+    providerType === "openrouter" &&
+    OPENROUTER_MISTRAL_5.test(modelId?.trim().toLowerCase() ?? "")
+  ) {
+    return { ...OPENAI_COMPAT_BASE, temperature: false };
   }
   // kimi-k3 fixes presence_penalty too and the docs ask for it to be omitted.
   if (providerType === "kimi" && isKimiK3(modelId)) {
@@ -1443,6 +1452,17 @@ export function getExternalReasoningCapabilities(
   if (normalizedProvider === "openrouter" && !normalizedModel.startsWith("openrouter/")) {
     const catalog = catalogCapabilities(normalizedProvider, normalizedModel);
     if (catalog) return catalog;
+    // The live catalog is keyed by the short id, so a saved dated slug can miss it.
+    if (OPENROUTER_MISTRAL_5.test(normalizedModel)) {
+      return {
+        supportsReasoning: true,
+        reasoningStyle: "reasoning_effort",
+        reasoningAlwaysOn: true,
+        supportsReasoningOff: false,
+        reasoningEffortLevels: ["low", "high", "max"],
+        defaultEffort: "high",
+      };
+    }
   }
 
   if (isOpenRouterMandatoryReasoningModel(normalizedModel)) {
