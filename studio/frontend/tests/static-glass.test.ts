@@ -392,11 +392,6 @@ test("the live blur stays wherever the copy cannot match it", () => {
       desktopFrame(w);
       w.container.computed["--studio-chat-settings-docked-width"] = "320px";
     }],
-    ["a liquid lens drawing the Desktop frame", (w) => {
-      desktopFrame(w);
-      w.container.attrs.set("data-glass-lens-host", "");
-    }],
-    ["a liquid lens drawing the sidebar", (w) => w.host.attrs.set("data-glass-lens-host", "")],
   ];
   for (const [name, setup] of cases) {
     const w = world();
@@ -407,6 +402,37 @@ test("the live blur stays wherever the copy cannot match it", () => {
     assert.deepEqual(w.container.children, [w.host], name);
     stop();
   }
+});
+
+for (const frame of [false, true]) {
+  test(`a liquid lens on the ${frame ? "Desktop frame" : "sidebar"} keeps its glass while the still copy stands in for the blur`, () => {
+    const w = world();
+    if (frame) desktopFrame(w);
+    const el = frame ? w.container : w.host;
+    const glassOf = () => glass.glassLayer(el as unknown as HTMLElement);
+    el.attrs.set("data-glass-lens-host", "");
+    const style = frame ? el.pseudo["::before"] : el.computed;
+    style.backgroundColor = "rgb(1, 2, 3)";
+    const live = glassOf();
+    assert.equal(live?.filter, "blur(14px) saturate(1.9)");
+    const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+    advance(1000);
+    assert.ok(el.hasAttribute(glass.STATIC_GLASS_ATTR), "a spinner over a live blur blurs the whole sidebar again on every step");
+    // What index.css does under the copy: the lens still reads the same blur and the same fill.
+    style.backdropFilter = "none";
+    assert.deepEqual([glassOf()?.filter, glassOf()?.style.backgroundColor], [live?.filter, "rgb(1, 2, 3)"]);
+    advance(5000);
+    assert.ok(el.hasAttribute(glass.STATIC_GLASS_ATTR), "and nothing about the lens drops the copy again");
+    stop();
+    assert.equal(glassOf(), null, "a surface without glass has none");
+  });
+}
+
+test("the lens takes its surface's glass through the still copy and follows it on and off", () => {
+  const lens = readSrc("features/chat-background/lens.tsx");
+  assert.match(lens, /const glass = glassLayer\(source\);/);
+  assert.match(lens, /const blur = glass \? glass\.filter : "";/);
+  assert.match(lens, /motion\.observe\(host, \{[^}]*attributeFilter: \[[^\]]*STATIC_GLASS_ATTR/);
 });
 
 test("a wallpaper pseudo-element the page turns off stays off in every copy, and turning it back on rebuilds them", () => {

@@ -126,6 +126,19 @@ const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el
 
 const layers = (fills: string[]) => fills.map((c) => `linear-gradient(${c}, ${c})`).reverse().join(", ");
 
+/** The style drawing a surface's glass, its own or its ::before's (the Desktop sidebar frame, layered panels), and its
+ * filter; null without one. Under a still copy the filter is off in that style, so it is read from the attribute. */
+export function glassLayer(el: HTMLElement): { style: CSSStyleDeclaration; filter: string } | null {
+  const still = el.getAttribute(STATIC_GLASS_ATTR);
+  if (still) return { style: getComputedStyle(el, el.matches(FRAME) ? "::before" : null), filter: still };
+  for (const pseudo of [null, "::before"]) {
+    const style = getComputedStyle(el, pseudo);
+    const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");
+    if (filter && filter !== "none") return { style, filter };
+  }
+  return null;
+}
+
 /** The element whose glass the copy replaces: the frame (glass on its ::before) or the sidebar itself. */
 interface Target {
   host: HTMLElement;
@@ -167,7 +180,6 @@ function blocked(t: Target, wallpaper: HTMLElement): boolean {
         parseFloat(getComputedStyle(host).getPropertyValue("--studio-chat-settings-docked-width")) > 0
       : host.closest('[data-windows-glass-frame]') !== null) ||
     host.closest('[data-mobile="true"]') !== null ||
-    host.hasAttribute("data-glass-lens-host") ||
     host.closest('[data-slot="sidebar"]')?.getAttribute("data-variant") !== "sidebar" ||
     document.querySelector('[data-slot="page-wallpaper-blur"]') !== null ||
     wallpaper.querySelector("video, canvas, iframe, [data-entering], [data-departing]") !== null
@@ -309,7 +321,8 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     const layer = build(t, filter, fills);
     const container = t.frame ? host : host.parentElement;
     container.insertBefore(layer, container.firstChild);
-    host.setAttribute(STATIC_GLASS_ATTR, "");
+    // The filter it stands in for: a lens on the sidebar blurs its wallpaper by the same amount.
+    host.setAttribute(STATIC_GLASS_ATTR, filter);
     engaged = { host, layer, key, filter };
   };
 
