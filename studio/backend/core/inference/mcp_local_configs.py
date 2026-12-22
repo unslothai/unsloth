@@ -248,6 +248,11 @@ def connector(entry: ParsedMcpEntry):
     )
 
 
+def is_token_app(url: str) -> bool:
+    from core.inference.mcp_connectors import CONNECTORS
+    return any(item.auth == "token" and same_endpoint(url, item.url) for item in CONNECTORS)
+
+
 def revision(source: str, entry: ParsedMcpEntry) -> str:
     # Keyed HMAC so the digest cannot be used to guess secrets.
     data = json.dumps([source, vars(entry)], sort_keys = True).encode()

@@ -1187,6 +1187,9 @@ async def _asks_for_sign_in(entry) -> bool:
     # A "url" that is really a command must never run here.
     if is_stdio(url) or is_studio_tools(url) or mcp_local_configs.url_has_credential(url):
         return False
+    # GitHub answers 401 but has no client registration, so its sign-in cannot succeed.
+    if mcp_local_configs.is_token_app(url):
+        return False
     # Google lists its tools without a login, so a probe cannot tell.
     if mcp_local_configs.connector(entry):
         return True

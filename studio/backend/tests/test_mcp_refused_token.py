@@ -347,6 +347,21 @@ def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
     )
 
 
+def test_an_imported_app_that_only_takes_a_token_is_not_sent_to_sign_in(monkeypatch):
+    async def refuse(**_):
+        raise mcp_client.McpAccessRefused(401)
+
+    monkeypatch.setattr(routes_mcp, "list_tools_async", refuse)
+    github = mcp_connectors.get_connector("github").url
+    rows = _import({"GitHub": {"url": github}, "No slash": {"url": github.rstrip("/")}})
+    rows |= _import({"Other": {"url": "https://mcp.example.com/mcp"}})
+    assert {name: row.use_oauth for name, row in rows.items()} == {
+        "GitHub": False,
+        "No slash": False,
+        "Other": True,
+    }
+
+
 def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):
     vault.accept("good-token", otherwise = 403)
     row = _import({"Vault": {"url": vault.url}})["Vault"]
