@@ -73,8 +73,11 @@ import {
   resolveInitialConfig,
 } from "@/features/model-picker/model-config/per-model-config";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
-import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
-import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
+import { fetchLoadExtraArgs, resolvePickConfig } from "@/features/model-picker/api/model-overrides";
+import {
+  dropShadowedExtraArgs,
+  sanitizeStoredExtraArgs,
+} from "@/features/model-picker/model-config/llama-extra-args";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
@@ -4136,10 +4139,15 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const currentStore = useChatRuntimeStore.getState();
     const modelPath = candidate.loadId ?? candidate.id;
     const failureLabel = failureLabelFor(candidate);
-    const { config } = resolveInitialConfig(
-      candidate.id,
-      candidate.ggufVariant,
-    );
+    const readLocal = () =>
+      resolveInitialConfig(candidate.id, candidate.ggufVariant).config;
+    const config =
+      (await resolvePickConfig(
+        modelPath,
+        candidate.id,
+        candidate.ggufVariant,
+        readLocal,
+      )) ?? readLocal();
     const platform = usePlatformStore.getState();
     const effectiveMaxSeqLength = resolveLoadMaxSeqLength({
       modelId: candidate.id,
@@ -4212,7 +4220,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.ggufVariant ?? null,
           );
           if (stored.tokens.length > 0) {
-            const cleaned = clean(stored.tokens);
+            const cleaned = dropShadowedExtraArgs(clean(stored.tokens), config);
             if (cleaned.length > 0) {
               resolvedExtraArgs = cleaned;
             }

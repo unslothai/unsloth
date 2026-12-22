@@ -24,6 +24,7 @@ import {
   type ModelOption,
   type ModelSelectorChangeMeta,
   currentRuntimePerModelConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
   useActiveModelConfig,
 } from "@/features/model-picker";
@@ -35,6 +36,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { monitorSelection } from "../use-resident-run-target";
@@ -81,16 +83,27 @@ type SelectModelInput = Parameters<
   ReturnType<typeof useChatModelRuntime>["selectModel"]
 >[0];
 
-function localSelection(
+async function localSelection(
   value: string,
   meta: ModelSelectorChangeMeta | undefined,
-): SelectModelInput {
-  const remembered = resolveResidentInitialConfig(
-    value,
-    meta?.ggufVariant ?? null,
-  );
-  const config =
-    meta?.config ?? (remembered.remembered ? remembered.config : undefined);
+): Promise<SelectModelInput> {
+  const readLocal = () => {
+    const resolved = resolveResidentInitialConfig(
+      value,
+      meta?.ggufVariant ?? null,
+    );
+    return resolved.remembered ? resolved.config : null;
+  };
+  const saved = () =>
+    meta?.nativePathToken
+      ? readLocal()
+      : resolvePickConfig(
+          meta?.loadId ?? value,
+          value,
+          meta?.ggufVariant,
+          readLocal,
+        );
+  const config = meta?.config ?? (await saved()) ?? undefined;
   return {
     id: value,
     loadId: meta?.loadId,
@@ -271,11 +284,13 @@ export function ApiModelLoadControls({
     ];
   }, [lorasFromStore, localModelInventory.localModels.rows]);
 
+  const pickRef = useRef(0);
   const handlePick = useCallback(
     async (value: string, meta?: ModelSelectorChangeMeta) => {
       if (!value || unloading) {
         return;
       }
+      const pick = ++pickRef.current;
       setActionError(null);
       setSelectorOpen(false);
       if (meta && wantsDownloadManagerStaging({ id: value, ...meta })) {
@@ -304,7 +319,9 @@ export function ApiModelLoadControls({
         return;
       }
       try {
-        await selectModel(localSelection(value, meta));
+        const selection = await localSelection(value, meta);
+        if (pickRef.current !== pick) return;
+        await selectModel(selection);
         onLastLoadChanged?.();
         onSettled();
       } catch (err: unknown) {
