@@ -11373,8 +11373,18 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
     return True
 
 
+def _keep_quant_states_onloaded(group: Any) -> None:
+    """A group without a stream offloads with ``module.to("cpu")``, which moves a bitsandbytes 4-bit weight's scales
+    too, while its onload re-points ``.data`` only: the 4-bit kernel then read a host pointer and broke the CUDA context."""
+    params = [p for m in getattr(group, "modules", None) or () for p in m.parameters()]
+    for param in (*params, *(getattr(group, "parameters", None) or ())):
+        state = getattr(param, "quant_state", None)
+        if state is not None and callable(getattr(state, "to", None)):
+            state.to(group.onload_device)
+
+
 def install_group_offload_buffer_restore() -> bool:
-    """Fix buffer restoration and torchao host-copy aliasing in diffusers stream group offload."""
+    """Fix buffer restoration, torchao host-copy aliasing and bitsandbytes 4-bit scales in diffusers group offload."""
     try:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 - no group offload in this diffusers
@@ -11390,6 +11400,7 @@ def install_group_offload_buffer_restore() -> bool:
     @functools.wraps(original)
     def _offload_to_memory(self, *args: Any, **kwargs: Any) -> Any:
         out = original(self, *args, **kwargs)
+        _keep_quant_states_onloaded(self)
         cpu_copies = getattr(self, "cpu_param_dict", None)
         if getattr(self, "stream", None) is None or not cpu_copies:
             return out
