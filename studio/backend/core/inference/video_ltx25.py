@@ -11,6 +11,7 @@ import queue as _queue
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -2107,6 +2108,51 @@ def close_encoder(pipe: Any) -> None:
             client.close()
         except Exception as exc:  # noqa: BLE001 -- teardown is best-effort
             logger.warning("video.ltx25_te: could not stop the encoder worker: %s", exc)
+
+
+# "0": the streamed host weights start pinning only after the load has committed, as before.
+PIN_BESIDE_WORKER_ENV = "UNSLOTH_LTX25_PIN_BESIDE_WORKER"
+# RAM the starting worker may still take (1.5 GiB when ready): without room for it the pins wait, as before.
+_WORKER_START_MIB = 2048
+
+
+def wait_encoder_while_pinning(
+    client: Any,
+    pipe: Any,
+    cancel: Optional[threading.Event] = None,
+) -> dict:
+    """``client.wait_ready``, with the pins the load deferred running meanwhile instead of after it: the first render
+    waits for both. A streamed encoder's worker only imports and maps its file here; one that moves its weights to the
+    card reads and copies them too, so its load pins afterwards. A load that ends before its commit stops the pins:
+    a failed wait here, anything later through ``stop_early_pins``."""
+    from .diffusion_memory import background_pins_fit, start_background_pins
+
+    off = str(os.environ.get(PIN_BESIDE_WORKER_ENV) or "").strip().lower()
+    streamed = not (getattr(client, "config", None) or {}).get("resident", True)
+    if (
+        off in ("0", "off", "false", "no")
+        or not streamed
+        or (cancel is not None and cancel.is_set())
+        or not background_pins_fit(pipe, _WORKER_START_MIB)
+    ):
+        return client.wait_ready(cancel)
+    client.early_pins = weakref.ref(pipe)
+    start_background_pins(pipe)
+    logger.info("video.ltx25_te: pinning the host weights while the encoder worker starts")
+    try:
+        return client.wait_ready(cancel)
+    except BaseException:
+        stop_early_pins(client)
+        raise
+
+
+def stop_early_pins(client: Any) -> None:
+    """Stop the pins started beside this worker by a load that never committed; harmless when there are none."""
+    ref, client.early_pins = getattr(client, "early_pins", None), None
+    pipe = ref() if ref is not None else None
+    if pipe is not None:
+        from .diffusion_memory import stop_background_pins
+        stop_background_pins(pipe)
 
 
 def start_text_encoder(
