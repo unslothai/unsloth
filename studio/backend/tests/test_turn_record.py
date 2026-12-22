@@ -649,11 +649,20 @@ _MET = dict(
 )
 
 
+_SIGNS = (
+    ("lamp by the gate", ("red", "green", "blue", "white")),
+    ("door of the hut", ("oak", "iron", "glass", "reed")),
+    ("flag on the tower", ("torn", "plain", "striped", "yellow")),
+    ("bird on the roof", ("crow", "heron", "wren", "owl")),
+)
+
+
 def walk(length, says = "At the well sits {0}, who greets you."):
     """A page after page walk: every page sends the reader on in nearly the same words."""
     out = []
     for index in range(length):
         who = _MET.get(index)
+        sign, states = _SIGNS[index * index % 7 % 4]
         body = (
             f"# The trail, page {index + 1}\n"
             + (
@@ -661,10 +670,10 @@ def walk(length, says = "At the well sits {0}, who greets you."):
                 if who
                 else f"The path goes past field {index * 7}."
             )
-            + "\nThe lamp by the gate is red."
+            + f"\nThe {sign} is {states[index % 4]}."
             + "".join(
-                f"\nIf the lamp by the gate is {colour}, go on to https://example.org/{index}-{colour}"
-                for colour in ("red", "green", "blue", "white")
+                f"\nIf the {sign} is {state}, go on to https://example.org/{index}-{state}"
+                for state in states
             )
         )
         out.append(call(index, body = body, url = f"https://example.org/trail/page-{index}"))

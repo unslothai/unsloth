@@ -82,7 +82,7 @@ _COMMON_SHARE = 0.25
 # Passages stand out from at least this many results, which mostly have to read alike.
 _ALIKE_RESULTS = 6
 _ALIKE_MOST = 0.35
-_STANDS_OUT = 0.5
+_STANDS_OUT = 0.4
 # A page this short is read again as a whole, so the place of a quote in it says nothing.
 _SHORT_PAGE_CHARS = 4000
 
@@ -625,14 +625,12 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
     for unit in units:
         for word in words[id(unit)]:
             used_in.setdefault(word, set()).add(unit.source)
-    unusual = {}
-    for unit in units:
-        # The rarer half: the words around a name are the same on every page.
-        used = sorted(len(used_in[word]) for word in words[id(unit)])
-        half = used[: (len(used) + 1) // 2]
-        if half and not unit.own:
-            rare = sum(math.log(results / count) for count in half)
-            unusual[id(unit)] = rare / (len(half) * math.log(results))
+    unusual = {
+        id(unit): sum(math.log(results / len(used_in[word])) for word in words[id(unit)])
+        / (math.log(results) * len(words[id(unit)]))
+        for unit in units
+        if words[id(unit)] and not unit.own
+    }
     if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
         return []
     found = [unit for unit in units if unusual.get(id(unit), 0) >= _STANDS_OUT]
