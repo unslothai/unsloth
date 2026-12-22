@@ -522,6 +522,7 @@ def test_thumbnail_scales_large_frames_to_gallery_width():
         ((0, 1, -1, 0), (96, 160), "top right"),
         ((-1, 0, 0, -1), (160, 96), "bottom right"),
         ((0, -1, 1, 0), (96, 160), "bottom left"),
+        ((-1, 0, 0, 1), (160, 96), "top left"),  # mirrored, not turned
     ],
 )
 def test_thumbnail_of_a_turned_phone_clip_is_upright(matrix, size, corner):

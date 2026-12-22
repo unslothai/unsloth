@@ -299,6 +299,9 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     except Exception:  # noqa: BLE001 -- a degenerate matrix means "no rotation", not a failure
         return 0
     theta = int(-round(degrees)) % 360
+    # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
+    if theta == 180 and matrix[4] > 0:
+        return 0
     # Only the four square turns; anything else cannot be applied without resampling, and no camera writes one.
     return theta if theta in (90, 180, 270) else 0
 
