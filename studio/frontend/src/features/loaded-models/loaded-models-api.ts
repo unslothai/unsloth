@@ -10,7 +10,7 @@ import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { trackNewChatModelEject, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { generatorRepo, useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import {
   disposableTimeoutSignal,
@@ -189,6 +189,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     entry.label ?? entry.name,
   );
   if (!decision.proceed) return { status: "declined" };
+  const noteEjected = trackNewChatModelEject();
   const { unloadedAliases, stillResident, replacedBy } = await ejectChatModel(
     entry.name,
     {
@@ -220,6 +221,7 @@ async function ejectChatRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   if (replacedBy) return { status: "replaced", resident: replacedBy };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
   // Only when the model is really gone: a reload during the run leaves it usable.
+  noteEjected(unloadedAliases);
   clearChatSelectionFor(unloadedAliases);
   return { status: "ejected" };
 }
@@ -232,6 +234,7 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     checkpoint,
   );
   if (!decision.proceed) return { status: "declined" };
+  const noteEjected = trackNewChatModelEject();
   // Unloading a twin drops the quant from the survivor's name, so list both forms.
   const servedCheckpoints = async () => {
     const status = await bounded(getInferenceStatus);
@@ -256,6 +259,7 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
   });
   if (stillResident) return { status: "stillResident", model: stillResident };
   if (unloadedAliases.length === 0) return { status: "alreadyFree" };
+  noteEjected([checkpoint, entry.name]);
   clearChatSelectionFor([checkpoint, entry.name]);
   return { status: "ejected" };
 }

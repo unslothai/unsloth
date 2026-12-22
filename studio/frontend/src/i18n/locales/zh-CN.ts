@@ -7866,6 +7866,8 @@ export const zhCN = {
     previous: "上一个",
     next: "下一个",
     scrollToBottom: "滚动到底部",
+    newRepliesOne: "1 条新回复",
+    newRepliesMany: "{count} 条新回复",
     cancelled: "已取消。",
     continuingAutomatically: "正在自动继续。",
     forkedFrom: "分叉自 {title}",
