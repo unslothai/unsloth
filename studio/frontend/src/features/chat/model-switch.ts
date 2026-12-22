@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { buildExternalModelId, isExternalModelId } from "./external-providers.ts";
+
 export type ModelStamp = {
   modelId: string;
   ggufVariant?: string;
@@ -26,6 +28,14 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function detailsModelId(details: Record<string, unknown> | undefined): string | undefined {
+  const modelId = text(details?.modelId);
+  const providerId = text(details?.providerId);
+  return modelId && providerId && !isExternalModelId(modelId)
+    ? buildExternalModelId(providerId, modelId)
+    : modelId;
+}
+
 /** Older replies fall back to their response details or context usage. */
 export function messageModelStamp(message: MessageLike): ModelStamp | null {
   const custom = record(record(message.metadata)?.custom);
@@ -34,7 +44,7 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   const details = record(custom.responseDetails);
   const modelId =
     text(stamp?.modelId) ??
-    text(details?.modelId) ??
+    detailsModelId(details) ??
     text(record(custom.contextUsage)?.modelId);
   if (!modelId) return null;
   const ggufVariant = text(stamp?.ggufVariant);

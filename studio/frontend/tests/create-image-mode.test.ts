@@ -10,6 +10,7 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
@@ -18,6 +19,7 @@ const {
   deferImageLoadToTurn,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
+  deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
   splitDownloaded,
@@ -345,6 +347,90 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
   );
 });
 
+test("the picker shows the server's on-device models, less the repos its catalog rows cover", () => {
+  const file = (path: string, filename: string | null, extra = {}) => ({
+    name: (filename ?? path).replace(/\.\w+$/, ""),
+    repo_id: null,
+    model_path: path,
+    model_kind: "single_file" as const,
+    gguf_filename: filename,
+    quant: null,
+    loaded: false,
+    ...extra,
+  });
+  const gguf = { model_kind: "gguf" as const, name: "someone/Merge-GGUF", repo_id: "someone/Merge-GGUF" };
+  const catalog = [
+    { artifacts: [{ repoId: "unsloth/Z-Image-Turbo-GGUF" }] },
+  ] as unknown as Parameters<typeof deviceModelChoices>[1];
+  const rows = deviceModelChoices(
+    [
+      file("D:\\ComfyUI\\checkpoints", "a.safetensors"),
+      file("D:\\ComfyUI\\checkpoints", "b.safetensors", { loaded: true }),
+      file("someone/Merge-GGUF", "m-Q4_K_M.gguf", { ...gguf, quant: "Q4_K_M" }),
+      file("someone/Merge-GGUF", "m-Q8_0.gguf", { ...gguf, quant: "Q8_0" }),
+      file("/cache/snapshots/abc", null, { model_kind: "pipeline", name: "org/Pipe", repo_id: "org/Pipe" }),
+      file("unsloth/Z-Image-Turbo-GGUF", "z-Q4_0.gguf", { ...gguf, repo_id: "unsloth/z-image-turbo-gguf" }),
+    ],
+    catalog,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.tags.join(), r.repoId, r.kind, r.filename, r.displayRepoId, r.localLoaded]),
+    [
+      ["a", "", "D:\\ComfyUI\\checkpoints", "single_file", "a.safetensors", undefined, false],
+      ["b", "", "D:\\ComfyUI\\checkpoints", "single_file", "b.safetensors", undefined, true],
+      ["Merge-GGUF", "Q4_K_M", "someone/Merge-GGUF", "gguf", "m-Q4_K_M.gguf", "someone/Merge-GGUF", false],
+      ["Merge-GGUF", "Q8_0", "someone/Merge-GGUF", "gguf", "m-Q8_0.gguf", "someone/Merge-GGUF", false],
+      ["Pipe", "", "/cache/snapshots/abc", "pipeline", undefined, "org/Pipe", false],
+    ],
+  );
+  assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
+});
+
+test("a turn with no saved pick uses the model the server would swap in", async () => {
+  const store = {
+    enabled: true,
+    generator: null as string | null,
+    setGenerator: (generator: string | null) => {
+      store.generator = generator;
+    },
+  };
+  let reads: boolean[] = [];
+  let swapModel: string | null = "/comfy:a.safetensors";
+  let onSwapRead = () => {};
+  const { createImageGeneratorForTurn } = loadWithStubs<{
+    createImageGeneratorForTurn: () => Promise<string | null>;
+  }>(new URL("../src/features/chat/create-image-ready.ts", import.meta.url), {
+    "@/features/images/api": {
+      getDiffusionStatus: async (_signal: unknown, options?: { explicitImage?: boolean }) => {
+        const explicit = options?.explicitImage === true;
+        reads.push(explicit);
+        if (explicit) onSwapRead();
+        return { loaded: false, chat_swap_model: explicit ? swapModel : null };
+      },
+    },
+    "@/lib/model-lifecycle-events": {},
+    "@/lib/toast": {},
+    "@/features/auth/login-client": {},
+    "@/features/auth/account-session": {},
+    "./stores/chat-runtime-store": {},
+    "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
+  });
+  assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
+  assert.equal(store.generator, null);
+  swapModel = null;
+  assert.equal(await createImageGeneratorForTurn(), null);
+  store.generator = "org/flux";
+  reads = [];
+  assert.equal(await createImageGeneratorForTurn(), "org/flux");
+  assert.deepEqual(reads, [false]);
+  store.generator = null;
+  swapModel = "org/flux";
+  onSwapRead = () => {
+    store.enabled = false;
+  };
+  assert.equal(await createImageGeneratorForTurn(), null);
+});
+
 test("without an image model, Create image swaps the panel for the model picker", () => {
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
   assert.match(
@@ -377,6 +463,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Pick a model to create images\n/);
+  assert.match(picker, /useLayoutEffect\(\(\) => \{[^}]*viewport\.scrollTop = 0;\n  \}, \[\]\);/);
   assert.match(
     picker,
     /\{loadedChoice \? <PickerSection icon=\{CheckmarkCircle02Icon\}>Loaded<\/PickerSection> : null\}/,

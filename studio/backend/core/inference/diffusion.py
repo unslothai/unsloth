@@ -5210,7 +5210,7 @@ def _rocm_hosted_int8_route_reason(
             return None
         if auto:
             # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, for measured
-            # rdna_auto_w8a8 families on gfx1151 (rocm_image_hosted_int8_reason enforces ROCM_IMAGE_HOSTED_INT8_ARCHS
+            # rdna_auto_w8a8 families (rocm_image_hosted_int8_reason enforces rocm_hosted_int8_archs_for
             # and hosted ConvRot availability; UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0 keeps arch-free rows at-load).
             if (
                 getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
