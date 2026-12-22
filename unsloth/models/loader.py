@@ -4722,9 +4722,31 @@ class FastModel(FastBaseModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+            _report_unplaced = contextlib.nullcontext()
+            try:
+                from unsloth_zoo.peft_utils import (
+                    adapter_layout_kwargs,
+                    report_unplaced_adapter_tensors,
+                )
+            except ImportError:
+                pass  # older unsloth_zoo
+            else:
+                # The full vision model given a LoRA of its text decoder alone (a CPU run, text_only = True), or back.
+                peft_load_kwargs.update(
+                    adapter_layout_kwargs(
+                        model,
+                        old_model_name,
+                        token = token,
+                        revision = revision,
+                        local_files_only = local_files_only,
+                        **peft_load_kwargs,
+                    )
+                )
+                _report_unplaced = report_unplaced_adapter_tensors()
             try:
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
+                    _report_unplaced,
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,
