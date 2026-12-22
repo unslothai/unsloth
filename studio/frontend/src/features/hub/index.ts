@@ -31,6 +31,7 @@ export {
   type HfSortKey,
   useHubModelSearch,
 } from "./hooks/use-hub-model-search";
+export { useCachedLoraAdapters } from "./hooks/use-cached-lora-adapters";
 export { useHubInfiniteScroll } from "./hooks/use-hub-infinite-scroll";
 export type { Capability, CapabilityKey } from "./lib/model-capabilities";
 export { detectCapabilities as detectHubCapabilities } from "./lib/model-capabilities";

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
+import { usePanelPrefs } from "@/features/browser/panel-prefs";
 import { followResearchRun, type ResearchRunUpdate } from "../api/research-api";
 import type {
   ResearchAction,
@@ -925,7 +926,9 @@ export function beginExternalResearchFollow(
   stop: () => void,
 ): () => void {
   ingestResearchUpdate(run);
-  useResearchRunStore.getState().openPanel(run.id);
+  if (usePanelPrefs.getState().openResearchOnStart) {
+    useResearchRunStore.getState().openPanel(run.id);
+  }
   useResearchRunStore.getState().setConnectionError(run.id, null);
   const stops = externalFollowerStops.get(run.id) ?? new Set();
   stops.add(stop);

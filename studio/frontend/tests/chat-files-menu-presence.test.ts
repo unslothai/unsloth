@@ -41,6 +41,7 @@ test("new inventories only build file groups and rows while the popover content 
   let present = false;
   const children = (props: { children: React.ReactNode }) => props.children;
   const group = t.mock.fn(groupChatFiles);
+  const outputs = t.mock.fn((list: ChatFile[]) => list);
   const { ChatFilesMenu } = loadWithStubs<{ ChatFilesMenu: React.FC }>(
     new URL("chat-files-menu.tsx", components),
     {
@@ -73,6 +74,24 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/chat-snippet-target": {},
       "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
+      "../lib/chat-summary": {
+        summaryOutputs: outputs,
+        isAttachmentCopy: () => false,
+      },
+      "./chat-summary": {
+        ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
+        SummaryRow: (props: { data?: string }) =>
+          React.createElement("button", { "data-chat-file": props.data }),
+        SummaryViewAll: () => null,
+        SUMMARY_ICON: "",
+        SUMMARY_PREVIEW_ROWS: 5,
+        useChatHasMessages: () => true,
+      },
+      "@/components/segmented-control": { SegmentedControl: () => null },
+      "../lib/chat-edits": {},
+      "../api/chat-api": {},
+      "../stores/chat-edits-store": { useChatEdits: () => [] },
+      "../hooks/use-chat-projects": {},
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
@@ -122,23 +141,25 @@ test("new inventories only build file groups and rows while the popover content 
         ChatFileIcon: () => null,
         chatFileExtension: () => "txt",
       },
-      "@/features/browser": {},
+      "@/features/browser": { browserPanelAvailable: () => false },
       "@/components/assistant-ui/link-context-menu": {},
       "./chat-header-menu": {},
+      "./folder-chooser": {},
     },
   );
   const render = () => renderToStaticMarkup(React.createElement(ChatFilesMenu));
   for (const size of [1000, 2000]) {
     files = Array.from({ length: size }, (_, i) => file(i));
-    assert.match(render(), /aria-label="chatFiles.title"/);
+    assert.match(render(), /aria-label="chatFiles.summary.title"/);
     assert.equal(group.mock.callCount(), 0);
+    assert.equal(outputs.mock.callCount(), 0);
   }
 
   // During the exit animation open is false, but Radix still renders its children.
   files = [file(0), file(1)];
   present = true;
   assert.match(render(), /data-chat-file="1"/);
-  assert.ok(group.mock.callCount() > 0);
+  assert.ok(outputs.mock.callCount() > 0);
 });
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
@@ -167,7 +188,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             views.push([tab, patch]),
         }),
       },
-      filesOpenInBrowser: () => panel,
+      filesOpenInPanel: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
       openFileInBrowser: (input: {
         blob: Blob;
@@ -214,6 +235,13 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/assistant-ui/chat-snippet-target": {},
     "@/components/assistant-ui/chat-output-target": {},
     "@/components/ui/touch-click": {},
+    "../lib/chat-summary": {},
+    "./chat-summary": {},
+    "@/components/segmented-control": {},
+    "../lib/chat-edits": {},
+    "../api/chat-api": {},
+    "../stores/chat-edits-store": {},
+    "../hooks/use-chat-projects": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},
@@ -222,6 +250,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../utils/rewind": {},
     "./chat-file-icon": {},
     "./chat-header-menu": {},
+    "./folder-chooser": {},
   });
 
   const page = file(1);
@@ -274,7 +303,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     text: "b",
     diff: "@@ -1 +1 @@\n-a\n+b",
   });
-  assert.deepEqual(views, [["tab", { mode: "changes" }]]);
+  assert.deepEqual(views, [["tab", { mode: "changes", wrap: true }]]);
 
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");
