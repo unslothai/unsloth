@@ -172,7 +172,8 @@ _POWER_OF_TEN = _re.compile(
 )
 # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number, not to arithmetic.
 _INSIDE_EXPRESSION = _re.compile(
-    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<!\s)(?<!(?<!\w)\([A-Z]\))\})[^\S\n]*(?:\*\*|[-+*xX])"
+    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\})"
+    r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
     r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
     r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
     rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
