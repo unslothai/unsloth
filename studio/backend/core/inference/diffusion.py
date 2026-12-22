@@ -8712,8 +8712,8 @@ class DiffusionBackend:
                 )
             )
             kwargs["_hosted_vae_planned"] = bool(vae_hosted_files)
-            # A float16 card's automatic encoder pick is settled once here, before the dense shards would be skipped, and
-            # carried into load_pipeline (never re-read from a later host reading).
+            # The automatic encoder pick of a card without bf16 is settled once here, before the dense shards would be
+            # skipped, and carried into load_pipeline (never re-read from a later host reading).
             te_fp16_pick, te_fp16_supplied = self._te_fp16_pick(
                 fam, base, kind, kwargs, te_quant_planned, replaced, bool(vae_hosted_files)
             )
@@ -9649,8 +9649,8 @@ class DiffusionBackend:
         replaced: tuple,
         hosted_vae: bool,
     ) -> tuple[Optional[bool], tuple[str, ...]]:
-        """(pick, supplied) for a float16 card's automatic encoder: None when the host-RAM rule does not apply. The
-        supplied set is what the loader will take from elsewhere (and so exclude from its small-host pricing): user
+        """(pick, supplied) for the automatic encoder of a card without bf16: None when the host-RAM rule does not apply.
+        The supplied set is what the loader will take from elsewhere (and so exclude from its small-host pricing): user
         components, a GGUF / single-file denoiser or its extra components, a pre-quantized denoiser seed, a hosted
         VAE."""
         try:
@@ -11899,7 +11899,7 @@ class DiffusionBackend:
             from .diffusion_te_prequant import (
                 TE_PREQUANT_BUDGET_SCALE,
                 TE_PREQUANT_COMPONENTS,
-                int8_convrot_te_runs_on,
+                _int8_convrot_only,
                 te_candidate_filenames,
                 te_candidate_is_readable,
                 te_int8_convrot_budget_scale,
@@ -11996,12 +11996,13 @@ class DiffusionBackend:
                 # its dense size): out of both the share and the hosted bytes.
                 te4_in_table = "text_encoder_4" in sources
                 share = table_priced / max(1, len(sources) - (1 if te4_in_table else 0))
-                # MPS and an automatic int8 pick only take the int8 ConvRot file, smaller than the fp8 one.
+                # MPS, a card without bf16 and an automatic int8 pick only take the int8 ConvRot file, smaller than the
+                # fp8 one.
                 from .diffusion_te_prequant import auto_int8_takes_file_only
 
                 scale = (
                     te_int8_convrot_budget_scale(fam)
-                    if int8_convrot_te_runs_on(target)
+                    if _int8_convrot_only(text_encoder_quant, target)
                     or auto_int8_takes_file_only(text_encoder_quant, sources)
                     else TE_PREQUANT_BUDGET_SCALE
                 )
