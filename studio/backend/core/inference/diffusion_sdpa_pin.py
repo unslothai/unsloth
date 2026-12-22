@@ -59,6 +59,7 @@ def _known(kind: str) -> bool:
     import torch
 
     if kind not in _KNOWN and not torch.compiler.is_dynamo_compiling():
+        torch.compiler.assume_constant_result(_ampere_or_newer)
         name, arguments = _OPERATORS[kind]
         ok = enabled() and not _is_rocm() and hasattr(torch, name)
         if ok:
@@ -101,11 +102,21 @@ def _direct_shapes(kind: str, q: Any, k: Any, v: Any, mask: Any, dropout_p: floa
     return kind != FLASH or (q.shape[-1] % 8 == 0 and v.shape[-1] % 8 == 0)
 
 
+def _ampere_or_newer(index: Optional[int]) -> bool:
+    import torch
+    return torch.cuda.get_device_capability(index) >= (8, 0)
+
+
 def _traceable(kind: str, q: Any, k: Any, v: Any) -> bool:
-    if kind != CUDNN:
-        return True
+    """The part of torch's own check a trace can ask; an operator the card cannot run may crash the process."""
     import torch
 
+    if kind == MATH or (kind == EFFICIENT and q.dtype != torch.bfloat16):
+        return True
+    if not _ampere_or_newer(q.device.index):
+        return False
+    if kind != CUDNN:
+        return True
     if torch.are_deterministic_algorithms_enabled():
         return False
     d_q, d_v = q.shape[-1], v.shape[-1]

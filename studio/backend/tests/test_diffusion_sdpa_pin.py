@@ -153,6 +153,30 @@ def test_every_operator_can_be_compiled(kind, dynamic):
     assert fn(q).shape == q.shape
 
 
+@pytest.mark.parametrize("capability", [(7, 5), (8, 9)])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_a_trace_asks_what_the_card_can_run(monkeypatch, capability, dtype):
+    """An RTX 20 or T4 has no flash or cuDNN attention, and no bf16 in the memory efficient one."""
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: capability)
+    assert pin._known(pin.MATH)
+    q = torch.zeros(1, 4, 64, 16, device = "meta", dtype = dtype)
+    new = capability >= (8, 0)
+    want = {
+        pin.CUDNN: new,
+        pin.FLASH: new,
+        pin.EFFICIENT: new or dtype == torch.float16,
+        pin.MATH: True,
+    }
+    for kind, expected in want.items():
+        torch._dynamo.reset()
+        fn = torch.compile(
+            lambda x, kind = kind: x + 1 if pin._traceable(kind, x, x, x) else x[0],
+            backend = "eager",
+            fullgraph = True,
+        )
+        assert (fn(q).dim() == 4) == expected, kind
+
+
 def test_switch_kept_when_turned_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     monkeypatch.setattr(pin, "_KNOWN", {})
