@@ -4945,6 +4945,14 @@ def _normalize_mlx_seed(seed):
     return int(seed) % (2**64)
 
 
+@contextmanager
+def _seeded_mlx_rng(seed):
+    import mlx.core as mx
+    with mlx_rng_preserved():
+        mx.random.seed(_normalize_mlx_seed(seed))
+        yield
+
+
 def _make_seeded_mlx_sampler(
     seed,
     *,
@@ -11276,6 +11284,7 @@ class MLXInferenceBackend:
         cancel_event = None,
         language = None,
         audio_options = None,
+        seed = None,
         **kwargs,
     ):
         from core.inference.audio_errors import (
@@ -11299,7 +11308,7 @@ class MLXInferenceBackend:
             for part in split_for_speech(text)
         ]
         result, wav = self._generate_speech(
-            prompts, None, max_new_tokens, use_adapter, cancel_event
+            prompts, None, max_new_tokens, use_adapter, cancel_event, seed
         )
         if result is None:
             raise AudioGenerationCancelledError("Audio generation cancelled")
@@ -11308,9 +11317,18 @@ class MLXInferenceBackend:
         self.last_generation_stats["truncated"] = (
             self.last_generation_stats["finish_reason"] == "length"
         )
+        self.last_generation_stats["seed"] = seed
         return wav, result.sample_rate
 
-    def _generate_speech(self, prompts, audio, max_new_tokens, use_adapter, cancel_event):
+    def _generate_speech(
+        self,
+        prompts,
+        audio,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        seed = None,
+    ):
         import numpy as np
         from mlx_vlm.generate import generate_audio
 
@@ -11329,6 +11347,8 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             generation_scope.enter_context(_slots_until_cancelled(self._model, cancel_event))
+            if seed is not None:
+                generation_scope.enter_context(_seeded_mlx_rng(seed))
             for prompt, limit in zip(prompts, limits):
                 if results:
                     limit = min(limit, max_new_tokens - sum(r.generation_tokens for r in results))

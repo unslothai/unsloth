@@ -134,3 +134,33 @@ def test_stopping_mlx_speech_ends_the_parts_left(monkeypatch):
     with pytest.raises(AudioGenerationCancelledError):
         backend.generate_audio_response(_LONG_TEXT, cancel_event = cancel)
     assert len(read) == 2
+
+
+def test_mlx_speech_honours_a_seed_for_its_own_request(monkeypatch):
+    class _Random:
+        words = [0, 7]
+        state = property(lambda self: [SimpleNamespace(tolist = lambda: list(self.words))])
+
+        def seed(self, value):
+            self.words = [value >> 32, value % 2**32]
+
+        def draw(self):
+            self.words = [self.words[0], self.words[1] + 1]
+            return float(self.words[1])
+
+    rng = _Random()
+    core = SimpleNamespace(random = rng)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core = core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    backend = _reading_backend(monkeypatch, lambda *_: ([rng.draw()], 1, "stop"))
+
+    def speak(**kwargs):
+        clip = backend.generate_audio_response(_LONG_TEXT, **kwargs)[0]
+        return clip, backend.last_generation_stats.get("seed")
+
+    first, before = speak(seed = 11), list(rng.words)
+    assert first == speak(seed = 11) and first[1] == 11
+    assert speak(seed = 12)[0] != first[0]
+    assert rng.words == before == [0, 7]
+    plain = speak()
+    assert plain[1] is None and plain[0] != speak()[0]
