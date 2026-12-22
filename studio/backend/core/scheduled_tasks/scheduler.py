@@ -1414,12 +1414,14 @@ async def generate_answer(
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
-                    # History is budgeted in characters, so a small window must drop turns, not fail.
+                    # History is budgeted in characters, so a small window must drop turns, not fail; a
+                    # long run on a local model makes room for its next tool result the same way.
                     **(
-                        {"context_overflow": "truncate_oldest", "context_policy": "rolling"}
-                        if history
+                        {"context_overflow": "truncate_oldest"}
+                        if history or provider is None
                         else {}
                     ),
+                    **({"context_policy": "rolling"} if history else {}),
                     **tool_fields,
                     **model_fields,
                     **(_chat_sampling(chat_settings) if provider is None else {}),

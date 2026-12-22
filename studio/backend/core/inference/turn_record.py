@@ -870,8 +870,88 @@ class _Draft:
         return candidate, cost
 
 
+def fit_without_reset(
+    messages: list[dict],
+    record: TurnRecord,
+    *,
+    context_length: int,
+    max_tokens: Optional[int],
+    count_tokens: Callable[[list[dict]], int],
+    estimate_message: Callable[[dict], int],
+    source: Optional[list[dict]] = None,
+    protected_message_ids: Optional[set[int]] = None,
+    sticky_dropped: int = 0,
+    headroom_ratio: Optional[float] = None,
+    searchable: bool = False,
+    force: bool = False,
+    on_evict: Optional[Callable[[], None]] = None,
+) -> Optional[tuple[list[dict], Optional[dict]]]:
+    """The rolling fit for a request whose own tool results fill the window, as in a chat that is not
+    saved and so may not reset: only as many of the oldest messages go as must, and the record takes
+    the place of the results among them. None when it has no such results or cannot fit them."""
+    from core.inference import context_window
+
+    prompt_target = context_window.prompt_budget(context_length, max_tokens)
+    before = count_tokens(list(messages))
+    if before <= prompt_target and not force:
+        return messages, None
+    draft = record.open(messages, source)
+    if draft is None:
+        return None
+    ratio = context_window.clamp_compaction_headroom_ratio(headroom_ratio)
+    if ratio is None:
+        ratio = context_window._COMPACTION_HEADROOM_RATIO
+    hold_target = prompt_target - int(prompt_target * ratio)
+    base = record.originals(messages)
+
+    def cut(least: int) -> tuple[list[dict], int, bool]:
+        kept, _ = context_window.truncate_oldest_messages(
+            base,
+            1.0,
+            protected_message_ids = protected_message_ids,
+            min_dropped = least,
+            estimate_message = estimate_message,
+        )
+        tokens = count_tokens(kept)
+        return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
+
+    # The fewest messages that make the room; when none do, all that may go.
+    low, high = max(1, sticky_dropped), len(base)
+    kept, tokens, roomy = cut(high)
+    while roomy and low < high:
+        middle = (low + high) // 2
+        trial = cut(middle)
+        if trial[2]:
+            kept, tokens, high = trial[0], trial[1], middle
+        else:
+            low = middle + 1
+    if tokens > prompt_target or len(kept) == len(messages):
+        return None
+    if on_evict is not None:
+        on_evict()
+    projected, tokens = draft.attach(
+        kept,
+        list(kept),
+        tokens,
+        room = room_for(
+            prompt_target,
+            left = prompt_target - prompt_target // 16 - tokens,
+            free = hold_target - tokens,
+        ),
+        count_tokens = count_tokens,
+        searchable = searchable,
+    )
+    return projected, {
+        "dropped_messages": len(messages) - len(kept),
+        "prompt_tokens_before": before,
+        "prompt_tokens_after": tokens,
+        "context_length": context_length,
+        "fits": True,
+    }
+
+
 def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]:
     return {id(m) for m in messages if record.owns(m)} if record is not None else set()
 
 
-__all__ = ["TurnRecord", "room_for", "stand_in_ids", "token_budget"]
+__all__ = ["TurnRecord", "fit_without_reset", "room_for", "stand_in_ids", "token_budget"]

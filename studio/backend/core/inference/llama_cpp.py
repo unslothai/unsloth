@@ -429,7 +429,35 @@ def _fit_context(messages, **kwargs):
                 return fitted, truncation
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
         logger.warning("Checkpoint fit failed; falling back to the rolling window", exc_info = True)
+    if turn_record is not None:
+        fitted = _fit_without_reset(
+            messages,
+            turn_record,
+            source = checkpoint_source,
+            searchable = can_reset and recall_offered and not _archive_write_failed(),
+            **kwargs,
+        )
+        if fitted is not None:
+            return fitted
     return _fit_rolling_remembered(messages, kwargs)
+
+
+def _fit_without_reset(
+    messages, turn_record, *, context_length, max_tokens, count_tokens, **kwargs
+):
+    from core.inference.turn_record import fit_without_reset
+    known = ("protected_message_ids", "sticky_dropped", "headroom_ratio", "on_evict", "force")
+    return fit_without_reset(
+        messages,
+        turn_record,
+        context_length = context_length,
+        max_tokens = max_tokens,
+        count_tokens = count_tokens,
+        estimate_message = kwargs["estimate_message"],
+        source = kwargs.get("source"),
+        searchable = bool(kwargs.get("searchable")),
+        **{name: kwargs[name] for name in known if kwargs.get(name) is not None},
+    )
 
 
 def _fit_rolling_remembered(messages, kwargs):
@@ -65762,7 +65790,6 @@ class LlamaCppBackend:
                     def _after_reset(probe, room = None):
                         if not (
                             _preflight_succeeded
-                            and _request_uses_checkpoint(context_policy)
                             and not forced_name
                             and not batch_mcp_images
                             and not deferred_noop_msgs
@@ -65781,32 +65808,36 @@ class LlamaCppBackend:
                             return None
                         if not _reset_price:
                             from core.inference.checkpoint import fit_checkpoint_context
-                            from core.inference.context_window import truncate_oldest_messages
                             try:
                                 pending = [*conversation, probe]
                                 if _compact_after_execution:
                                     pending = compact_executed_call_arguments(
                                         pending, decision.tool_call_id
                                     )
-                                if not _iteration_can_reset or _archive_is_degraded():
-                                    if (
-                                        not thread_id
-                                        or room is None
-                                        or (
-                                            decision.tool_name != "search_conversation"
-                                            and room >= _MIN_USEFUL_RESULT_TOKENS
-                                        )
-                                    ):
-                                        return None
-                                    kept, dropped = truncate_oldest_messages(
+                                if (
+                                    not _iteration_can_reset
+                                    or not _request_uses_checkpoint(context_policy)
+                                    or _archive_is_degraded()
+                                ):
+                                    # Nothing here may reset, so the next fit drops the oldest results
+                                    # instead of this one being cut to the room they leave.
+                                    fitted = _fit_without_reset(
                                         pending,
-                                        0.0,
+                                        _turn_record.preview(),
+                                        source = _request_branch,
+                                        context_length = self._effective_context_length,
+                                        max_tokens = _iteration_max_tokens,
+                                        count_tokens = lambda fitted: _fit_count_tokens(
+                                            fitted, safe_tools, _reasoning_kw
+                                        ),
                                         protected_message_ids = _rolling_anchor_ids,
                                         estimate_message = self._estimate_countable_message,
+                                        headroom_ratio = compaction_headroom_ratio,
+                                        force = True,
                                     )
                                     _reset_price.append(
-                                        _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                        if dropped
+                                        fitted[1]["prompt_tokens_after"]
+                                        if fitted is not None and fitted[1]
                                         else None
                                     )
                                     return _reset_price[0]

@@ -638,3 +638,66 @@ def test_a_row_of_a_long_table_of_numbers_is_still_found():
     text = shown(record, prompts[-1])[0]
     assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
     assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
+
+
+def without_reset(
+    messages,
+    record,
+    context_length = 4096,
+    **kwargs,
+):
+    return turn_record.fit_without_reset(
+        messages,
+        record,
+        context_length = context_length,
+        max_tokens = 1024,
+        count_tokens = count,
+        estimate_message = lambda message: count([message]),
+        **kwargs,
+    )
+
+
+def test_without_a_reset_only_as_much_as_needed_is_dropped():
+    """A chat that is not saved cannot be searched later, so earlier turns stay while they fit."""
+    chat = [
+        {"role": role, "content": f"{role} {index} " + "y" * 800}
+        for index in range(8)
+        for role in ("user", "assistant")
+    ]
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    fee = call(0, body = "Harbour fee: 412 euros\n\n" + FILLER * 20, query = "fees")
+    messages = [{"role": "system", "content": "Be helpful."}, *chat, question, *fee]
+    record = TurnRecord(lambda: messages)
+
+    fitted, report = without_reset(messages, record)
+
+    assert report["fits"] and "checkpoint" not in report
+    kept = [message for message in fitted if message in chat]
+    assert 0 < len(kept) < len(chat) and kept == chat[-len(kept) :]
+    # The only result is still there, so there is nothing to record.
+    assert fee[1] in fitted and not record.shown_in(fitted)
+
+
+def test_without_a_reset_the_record_replaces_the_results_that_went():
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    messages = [{"role": "system", "content": "Be helpful."}, question]
+    branch = list(messages)
+    record = TurnRecord(lambda: branch)
+    bodies = ["Harbour fee: 412 euros\n\n" + FILLER * 30, *[FILLER * 40] * 8]
+    for index, body in enumerate(bodies):
+        exchange = call(index, body = body, query = f"page {index}")
+        branch += exchange
+        messages, report = without_reset([*messages, *exchange], record)
+        assert report is None or report["fits"]
+        assert count(messages) <= 3072
+
+    assert sum(record.owns(message) for message in messages) == 2
+    assert "Harbour fee: 412 euros" in shown(record, messages)[0]
+    assert messages[-1] is branch[-1]
+
+
+def test_without_a_reset_a_prompt_that_fits_is_left_alone():
+    messages = [{"role": "user", "content": "Hi"}, *call(0, body = "ok", query = "x")]
+    assert without_reset(messages, TurnRecord(lambda: messages)) == (messages, None)
+    chat = [{"role": "user", "content": "x" * 20_000}, {"role": "user", "content": "y"}]
+    assert without_reset(chat, TurnRecord(lambda: chat)) is None
