@@ -1373,6 +1373,55 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
 
+    def _root_encoder_need_on(self, target):
+        from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
+
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        fam.te_quant_auto = "int8"
+        hosted = {
+            "text_encoder": SimpleNamespace(
+                filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                fallback_filenames = (),
+            )
+        }
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_engine_router.predict_engine", return_value = "diffusers"
+            ),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = target,
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = hosted,
+            ),
+        ):
+            need = self._need()
+        from core.inference.diffusion_families import detect_family
+
+        real = detect_family("unsloth/flux-3-image-klein-FP8")
+        picked = te_prequant_sources_for_base(
+            real, real.base_repo, te_quant_mode = "int8", target = target
+        )
+        self.assertIn("INT8-ConvRot", picked["text_encoder"].filename)
+        return need
+
+    def test_an_fp32_mac_leaves_a_pre_cast_encoder_unpriced(self):
+        import torch
+        from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+
+        fp32 = diffusion_device_target_from_torch_device("mps", torch.float32)
+        self.assertIsNone(self._root_encoder_need_on(fp32))
+
+    def test_a_bf16_mac_still_prices_the_pre_cast_encoder(self):
+        import torch
+        from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+
+        bf16 = diffusion_device_target_from_torch_device("mps", torch.bfloat16)
+        self.assertEqual(self._root_encoder_need_on(bf16).weights_mib, 6000 + 100 + 4000)
+
     def test_the_memory_kind_is_read_on_the_selected_card(self):
         import contextlib
 

@@ -514,6 +514,23 @@ def _bf16_component_bytes(fam: Any, repo: str, index: int) -> Optional[int]:
     return int(sizes[index] * 1e9) if sizes else None
 
 
+def _mac_computes_in_fp32(gpu_ordinal: Optional[int]) -> bool:
+    """Whether the load runs on a Mac without bf16, where a pre-cast file's dense tensors double."""
+    try:
+        import torch
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+    except Exception:  # noqa: BLE001 - unresolved: the engine choice already priced or refused it
+        return False
+    return (
+        getattr(target, "device", None) == "mps" and getattr(target, "dtype", None) is torch.float32
+    )
+
+
 def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool:
     """Whether an automatic denoiser precision reads the int8 seed here, by the loader's own plan; else it fetches
     bf16 (Speed off, ROCm families without an int8 row). An explicit scheme is True."""
@@ -634,6 +651,9 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
         )
+        if (prequant or (root_te_files and te_root)) and _mac_computes_in_fp32(gpu_ordinal):
+            logger.info("gpu_residency: %s widens a pre-cast file to fp32 here; unpriced", repo)
+            return None
         if root_te_files:
             if te_root:
                 # At loaded width, like the rest of the base: Lumina's files are fp32.
