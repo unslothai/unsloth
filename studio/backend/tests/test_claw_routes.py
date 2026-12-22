@@ -325,7 +325,12 @@ def test_the_claw_project_stays_out_of_the_users_chats(api, client):
 
 def test_activity_has_one_row_per_job_and_day(api, monkeypatch):
     api("PATCH", "settings", {"timezone": "America/Los_Angeles"})
-    api("POST", "jobs", {"name": "News", "schedule": "every day at 9am", "goal": "News."}, status = 201)
+    api(
+        "POST",
+        "jobs",
+        {"name": "News", "schedule": "every day at 9am", "goal": "News."},
+        status = 201,
+    )
     assert api("GET", "activity") == {"days": []}
     job_id = store.get_job("news")["id"]
     noon = int(datetime(2026, 12, 21, 20, tzinfo = timezone.utc).timestamp() * 1000)
