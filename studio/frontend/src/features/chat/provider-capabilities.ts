@@ -1560,24 +1560,20 @@ export type RuntimeReasoningFields = Pick<
 };
 
 export function reasoningFieldsAfterCatalogRefresh(
-  current: {
-    reasoningEffort: ReasoningEffortLevel;
-    reasoningEnabled: boolean;
-    supportsReasoning?: boolean;
-  },
+  current: { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean },
   caps: ExternalReasoningCapabilities,
+  chosen = true,
 ): RuntimeReasoningFields {
   const levels = caps.reasoningEffortLevels;
-  // No level was sent while the model had no control, so its own default changes nothing.
-  const discovered = current.supportsReasoning === false ? caps.fallbackEffort : null;
+  const unpicked = chosen ? null : caps.fallbackEffort;
   return {
     supportsReasoning: caps.supportsReasoning,
     reasoningAlwaysOn: caps.reasoningAlwaysOn,
     reasoningStyle: caps.reasoningStyle,
     supportsReasoningOff: caps.supportsReasoningOff,
     reasoningEffortLevels: levels,
-    reasoningEffort: discovered
-      ? discovered
+    reasoningEffort: unpicked
+      ? unpicked
       : levels.length > 0 && !levels.includes(current.reasoningEffort)
         ? clampReasoningEffortToLevels(current.reasoningEffort, levels, caps.fallbackEffort)
         : current.reasoningEffort,

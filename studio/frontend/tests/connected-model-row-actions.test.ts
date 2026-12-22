@@ -313,7 +313,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     chatPage,
-    /reasoningFieldsAfterCatalogRefresh\(useChatRuntimeStore\.getState\(\), caps\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
+    /reasoningFieldsAfterCatalogRefresh\(\s*useChatRuntimeStore\.getState\(\),\s*caps,\s*reasoningEffortSaved\(\),\s*\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
   );
   assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), /if \(!pinned && !pinHoldsLiveEffort\(\)\) return;/);
   assert.match(

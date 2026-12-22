@@ -3801,7 +3801,11 @@ export function ChatPage({
       },
     );
     useChatRuntimeStore.setState(
-      reasoningFieldsAfterCatalogRefresh(useChatRuntimeStore.getState(), caps),
+      reasoningFieldsAfterCatalogRefresh(
+        useChatRuntimeStore.getState(),
+        caps,
+        reasoningEffortSaved(),
+      ),
     );
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({

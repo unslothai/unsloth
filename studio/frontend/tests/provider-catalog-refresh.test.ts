@@ -152,13 +152,11 @@ test("a llama.cpp model the catalog cannot name takes the thinking controls its 
     ];
     assert.deepEqual(stored("medium"), ["high", "high"], "a level it lacks keeps the server's own");
     assert.deepEqual(stored("low"), ["low", "low"], "a level it offers is kept");
-    const refreshedFrom = (supportsReasoning: boolean) =>
-      reasoningFieldsAfterCatalogRefresh(
-        { reasoningEffort: "low", reasoningEnabled: true, supportsReasoning },
-        caps(model),
-      ).reasoningEffort;
-    assert.equal(refreshedFrom(false), "high", "a control that just appeared starts at the default");
-    assert.equal(refreshedFrom(true), "low", "a later refresh keeps the chosen level");
+    const refreshed = (chosen: boolean) =>
+      reasoningFieldsAfterCatalogRefresh({ reasoningEffort: "low", reasoningEnabled: true }, caps(model), chosen)
+        .reasoningEffort;
+    assert.equal(refreshed(false), "high", "until a level is picked, the server's own applies");
+    assert.equal(refreshed(true), "low", "a picked or restored level is kept");
     assert.deepEqual(caps("Qwen3-0.6B-Q4_K_M.gguf"), named);
     assert.equal(caps(model, "http://127.0.0.1:9090/v1").supportsReasoning, false);
 
