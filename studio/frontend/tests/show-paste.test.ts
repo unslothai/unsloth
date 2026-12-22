@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type ShownPaste, recordShownPaste, stepShownPaste } from "../src/features/chat/utils/show-paste.ts";
+import { type ShownPaste, dropRedo, recordShownPaste, stepShownPaste } from "../src/features/chat/utils/show-paste.ts";
 
 test("undo turns a shown paste back into its card, and redo shows it again", () => {
   let attached = false;
@@ -25,7 +25,7 @@ test("undo turns a shown paste back into its card, and redo shows it again", () 
   assert.equal(step("redo", "a"), null);
 });
 
-test("redo shows the paste undone last, not one undone before it", () => {
+test("redo shows only the paste undone last, and nothing once the user types", () => {
   const paste = (after: string): ShownPaste => ({
     before: "",
     after,
@@ -38,4 +38,8 @@ test("redo shows the paste undone last, not one undone before it", () => {
     assert.equal(stepShownPaste(pastes, "undo", text), "");
   }
   assert.equal(stepShownPaste(pastes, "redo", ""), "B");
+
+  stepShownPaste(pastes, "undo", "B");
+  dropRedo(pastes);
+  assert.equal(stepShownPaste(pastes, "redo", ""), null);
 });

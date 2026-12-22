@@ -29,10 +29,14 @@ export function stepShownPaste(
   return paste.undone ? paste.before : paste.after;
 }
 
-/** A new paste ends any redo, as typing does. */
+export function dropRedo(pastes: ShownPaste[]): void {
+  pastes.splice(0, pastes.length, ...pastes.filter(({ undone }) => !undone));
+}
+
 export function recordShownPaste(pastes: ShownPaste[], paste: ShownPaste): void {
-  const shown = pastes.filter(({ undone }) => !undone);
-  pastes.splice(0, pastes.length, ...shown.slice(1 - MAX_UNDONE_PASTES), paste);
+  dropRedo(pastes);
+  pastes.push(paste);
+  if (pastes.length > MAX_UNDONE_PASTES) pastes.shift();
 }
 
 export function showPasteInBox(
@@ -64,6 +68,8 @@ export function showPasteInBox(
   }
   const pastes: ShownPaste[] = [paste];
   watched.set(input, pastes);
+  // Not fired by our own writes, only by the user's edits.
+  input.addEventListener("input", () => dropRedo(pastes));
   // Not execCommand's undo: WebKit joins it to the typing before, and long text takes Chromium seconds.
   input.addEventListener("keydown", (event) => {
     const { key, code, altKey, shiftKey } = event;
