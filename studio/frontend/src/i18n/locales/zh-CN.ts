@@ -1159,8 +1159,6 @@ export const zhCN = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 个聊天",
       chatGenerating: "生成中",
       chatAwaitingApproval: "等待批准",
       chatUnread: "未读",
@@ -1455,6 +1453,7 @@ export const zhCN = {
       custom: "自定义应用",
       add: "添加",
       manageApps: "管理已连接的应用",
+      moreAppsOn: "更多已开启的应用 ({count})",
       connect: "连接",
       signIn: "登录",
       signOut: "退出登录",
@@ -2715,6 +2714,13 @@ export const zhCN = {
         menuBarIconDescription:
           "在 macOS 菜单栏中显示 Unsloth 图标。隐藏后，Unsloth 会保留在程序坞（Dock）中，包括在登录时启动的情况。",
         menuBarIconSaveError: "无法更新菜单栏图标设置。",
+        hideFromDock: "在程序坞中隐藏",
+        hideFromDockDescription:
+          "Unsloth 窗口关闭时，移除程序坞（Dock）图标和 Cmd-Tab 中的条目，让 Unsloth 从菜单栏运行。窗口打开时会重新出现。",
+        hideFromDockNeedsMenuBar:
+          "请先开启“在菜单栏中显示”：没有菜单栏图标时，程序坞图标是返回 Unsloth 的唯一途径。",
+        hideFromDockSaveError:
+          "无法更新在程序坞中隐藏设置。",
         loadError: "无法加载登录时启动设置。",
         saveError: "无法更新登录时启动设置。",
       },
@@ -4336,6 +4342,11 @@ export const zhCN = {
       requestUsage: {
         label: "报告 token 用量",
         description: "向端点请求精确的 token 数，让上下文栏显示真实用量。如果端点拒绝请求，请关闭此项。",
+      },
+      remoteToolsOnly: {
+        label: "绝不在此电脑上运行工具",
+        description:
+          "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",

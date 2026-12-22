@@ -83,9 +83,12 @@ PROFILES = {
         "env": {
             "UNSLOTH_GRAMMAR_INDEX": "off",
             "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+            "UNSLOTH_KV_LEND": "off",
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
+    # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
+    "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -179,6 +182,21 @@ PROFILES = {
     "hip_auto_lib": {"hip_auto_lib": True},
     "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
+    # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
+    "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
+    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
+    "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
+    "hip_cpu_miss_lib_nofix": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": "nofix",
+        "rocm_torch": "gfx1201",
+    },
+    "hip_cpu_miss_lib_off": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": True,
+        "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+    },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -368,6 +386,14 @@ PROFILES["gfx1151_hip"] = {
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
+# Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
+PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+# 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
+_POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
+PROFILES["r9700x_hip"] = dict(_POD_9700X)
+PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -456,6 +482,13 @@ def cells(full = None):
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for group in ("rocm-linux", "cuda-linux"):
+        for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+            add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
@@ -560,6 +593,7 @@ def cells(full = None):
             add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_off")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_txt")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
     ink_ds = "inkling2_mini_q4kxl_dspark"
@@ -645,8 +679,10 @@ def cells(full = None):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
     for group in ("rocm-linux", "rocm-win"):
-        for profile in ("r9700_hip", "r9700_hip_torch"):
+        for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
+    for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -740,6 +776,9 @@ if "--list-devices" in a:
     if g and "{kind}":
         n, t, f = g.split("|")[:3]
         print("  {kind}0: %s (%s MiB, %s MiB free)" % (n, t, f))
+        g2 = os.environ.get("FAKE_GPU2", "")
+        if g2:
+            print("  {kind}1: %s (%s MiB, %s MiB free)" % tuple(g2.split("|")[:3]))
     sys.exit(0)
 sys.stderr.write("fake llama-server: plan-only, refusing to run\n"); sys.exit(1)
 """
@@ -770,17 +809,29 @@ V = {{"index": "0", "name": name, "memory.total": total, "memory.free": free, "m
 UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "memory.reserved": " MiB",
         "utilization.gpu": " %", "utilization.memory": " %", "clocks.max.sm": " MHz", "clocks.sm": " MHz",
         "power.draw": " W", "power.limit": " W"}}
+# FAKE_GPU2 = name|total|free: a second CUDA card, otherwise like the first.
+ROWS2 = []
+if os.environ.get("FAKE_GPU2"):
+    n2, t2, f2 = os.environ["FAKE_GPU2"].split("|")[:3]
+    V["count"] = 2
+    ROWS2.append({{**V, "index": "1", "name": n2, "gpu_name": n2, "memory.total": int(t2), "memory.free": int(f2),
+                  "memory.used": int(t2) - int(f2), "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
+                  "pci.bus_id": "00000000:02:00.0"}})
 q = next((x for x in args if x.startswith("--query-gpu=")), None)
 if q:
     fields = q.split("=", 1)[1].split(",")
     if not noheader:
         print(", ".join(fields))
     print(", ".join(str(V.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
+    for i, row in enumerate(ROWS2, 1):
+        print(", ".join(str(row.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
 elif any(x.startswith(("--query-compute-apps", "--query-accounted-apps")) for x in args):
     if not noheader:
         print(next(x for x in args if x.startswith("--query-")).split("=", 1)[1])
 elif "-L" in args or "--list-gpus" in args:
     print("GPU 0: %s (UUID: %s)" % (name, V["uuid"]))
+    for row in ROWS2:
+        print("GPU 1: %s (UUID: %s)" % (row["name"], row["uuid"]))
 elif args and args[0] not in ("-q", "--query"):
     sys.exit(0)
 else:
@@ -1189,6 +1240,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ["FAKE_GPU"] = spec
     else:
         os.environ.pop("FAKE_GPU", None)
+    if PROFILES[cell["profile"]].get("second_gpu"):
+        os.environ["FAKE_GPU2"] = PROFILES[cell["profile"]]["second_gpu"]
+    else:
+        os.environ.pop("FAKE_GPU2", None)
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
@@ -1439,6 +1494,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
+        if hasattr(L, "_lib_has_bytes"):
+            _oi_has = L._lib_has_bytes
+            _oi_marks = (
+                frozenset()
+                if prof.get("pin_oi_no_markers")
+                else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
+            )
+            L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
@@ -1506,6 +1569,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hip_cpu_miss_lib") and hasattr(L, "_ROCM_CPU_MISS_LLAMA_STRINGS"):
+        _cm_reads = L._lib_reads_env
+        _cm_names = frozenset(L._ROCM_CPU_MISS_LLAMA_STRINGS) | frozenset(
+            L._ROCM_CPU_MISS_HIP_STRINGS
+        )
+        if prof["hip_cpu_miss_lib"] == "nofix":
+            _cm_names -= {"LLAMA_MOE_CPU_MISS_DEV_SHARE"}
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
+            d, g, name, *a, **k
+        )
+        L._amd_host_link_gbps = lambda *a, **k: 15.76
+        L._moe_cpu_miss_physical_cores = lambda: 6
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = (

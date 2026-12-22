@@ -489,7 +489,12 @@ export function createSettingsSearchIndex({
       "settings.general.startup.sectionTitle",
       "settings.general.startup.launchAtLogin",
       ...(closeToTray ? (["settings.general.startup.closeToTray"] as const) : []),
-      ...(menuBarIcon ? (["settings.general.startup.menuBarIcon"] as const) : []),
+      ...(menuBarIcon
+        ? ([
+            "settings.general.startup.menuBarIcon",
+            "settings.general.startup.hideFromDock",
+          ] as const)
+        : []),
       "settings.general.power.sectionTitle",
       "settings.general.power.keepAwake",
       "settings.general.desktopApp.serverPort",

@@ -222,8 +222,16 @@ const ContextCard: FC<{
     };
   }, [aui, branch, cached, remoteId, panel]);
 
-  if (count.state === "measured" && renderUsage) {
-    return <ContextSummary>{renderUsage()}{autoCompact}</ContextSummary>;
+  if (renderUsage && (count.state === "measured" || count.state === "loading")) {
+    return (
+      <ContextSummary>
+        {renderUsage()}
+        {count.state === "loading" && (
+          <p role="status" className="text-xs text-muted-foreground">{t("context.loading")}</p>
+        )}
+        {autoCompact}
+      </ContextSummary>
+    );
   }
   const view = count.state === "done" ? count.view : null;
   const shownCompactAt = liveCompactAt ?? view?.compactAt?.tokens;

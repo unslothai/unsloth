@@ -1168,8 +1168,6 @@ export const fr = {
     },
     navigation: {
       newChat: "Nouvelle discussion",
-      returnToChat: "Retour à la discussion",
-      returnToChats: "Retour à {count} discussions",
       chatGenerating: "Génération en cours",
       chatAwaitingApproval: "En attente d’approbation",
       chatUnread: "Non lu",
@@ -1465,6 +1463,7 @@ export const fr = {
       custom: "Application personnalisée",
       add: "Ajouter",
       manageApps: "Gérer les applications connectées",
+      moreAppsOn: "Autres apps activées ({count})",
       connect: "Connecter",
       signIn: "Se connecter",
       signOut: "Se déconnecter",
@@ -2775,6 +2774,13 @@ export const fr = {
           "Afficher l'icône Unsloth dans la barre de menus de macOS. Une fois masquée, Unsloth reste dans le Dock, y compris lors d'un démarrage à la connexion.",
         menuBarIconSaveError:
           "Impossible de mettre à jour le réglage de l'icône dans la barre de menus.",
+        hideFromDock: "Masquer du Dock",
+        hideFromDockDescription:
+          "Retire l'icône du Dock et l'entrée Cmd-Tab tant que la fenêtre d'Unsloth est fermée, pour qu'Unsloth fonctionne depuis la barre de menus. Elles reviennent quand la fenêtre est ouverte.",
+        hideFromDockNeedsMenuBar:
+          "Activez d'abord Afficher dans la barre de menus : sans l'icône de la barre de menus, l'icône du Dock est le seul moyen de revenir à Unsloth.",
+        hideFromDockSaveError:
+          "Impossible de mettre à jour le réglage Masquer du Dock.",
         loadError:
           "Impossible de charger le réglage de lancement à la connexion.",
         saveError:
@@ -4461,6 +4467,11 @@ export const fr = {
       requestUsage: {
         label: "Signaler l’utilisation des jetons",
         description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
+      },
+      remoteToolsOnly: {
+        label: "Ne jamais exécuter d’outils sur cet ordinateur",
+        description:
+          "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
       },
       firstTokenWait: {
         useSettings: "Limite des paramètres",

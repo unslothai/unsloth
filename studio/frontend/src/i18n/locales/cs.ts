@@ -1265,8 +1265,6 @@ export const cs = {
     },
     navigation: {
       newChat: "Nový chat",
-      returnToChat: "Zpět do chatu",
-      returnToChats: "Zpět k chatům ({count})",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",
       chatUnread: "Nepřečteno",
@@ -1564,6 +1562,7 @@ export const cs = {
       custom: "Vlastní aplikace",
       add: "Přidat",
       manageApps: "Spravovat propojené aplikace",
+      moreAppsOn: "Další zapnuté aplikace ({count})",
       connect: "Připojit",
       signIn: "Přihlásit se",
       signOut: "Odhlásit se",
@@ -2957,6 +2956,13 @@ export const cs = {
           "Zobrazovat ikonu Unsloth na řádku nabídek macOS. Když je skrytá, zůstává Unsloth místo toho v Docku, i když se spouští po přihlášení.",
         menuBarIconSaveError:
           "Nastavení ikony na řádku nabídek se nepodařilo aktualizovat.",
+        hideFromDock: "Skrýt z Docku",
+        hideFromDockDescription:
+          "Odebere ikonu z Docku a položku z Cmd-Tab, když je okno Unsloth zavřené, takže Unsloth běží z řádku nabídek. Při otevřeném okně se vrátí.",
+        hideFromDockNeedsMenuBar:
+          "Nejprve zapněte Zobrazovat na řádku nabídek: bez ikony na řádku nabídek je ikona v Docku jedinou cestou zpět do Unsloth.",
+        hideFromDockSaveError:
+          "Nastavení skrytí z Docku se nepodařilo aktualizovat.",
         loadError: "Nastavení spouštění po přihlášení se nepodařilo načíst.",
         saveError:
           "Nastavení spouštění po přihlášení se nepodařilo aktualizovat.",
@@ -4615,6 +4621,11 @@ export const cs = {
       requestUsage: {
         label: "Hlásit využití tokenů",
         description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
+      remoteToolsOnly: {
+        label: "Nikdy nespouštět nástroje na tomto počítači",
+        description:
+          "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
       },
       firstTokenWait: {
         useSettings: "Limit z nastavení",

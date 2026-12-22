@@ -268,6 +268,7 @@ export interface LoadModelResponse {
   has_audio_input?: boolean;
   has_video_input?: boolean;
   speaks?: boolean;
+  chat_audio?: boolean;
   inference?: {
     temperature?: number;
     top_p?: number;
@@ -427,6 +428,7 @@ export interface InferenceStatusResponse {
   has_video_input?: boolean;
   /** Answers a spoken question in its own voice when asked for modalities ["text", "audio"]. */
   speaks?: boolean;
+  chat_audio?: boolean;
   loading: string[];
   loaded: string[];
   serving?: string[];

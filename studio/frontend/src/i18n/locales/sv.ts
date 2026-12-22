@@ -1216,8 +1216,6 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
-      returnToChat: "Tillbaka till chatten",
-      returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",
@@ -1514,6 +1512,7 @@ export const sv = {
       custom: "Egen app",
       add: "Lägg till",
       manageApps: "Hantera anslutna appar",
+      moreAppsOn: "Fler aktiverade appar ({count})",
       connect: "Anslut",
       signIn: "Logga in",
       signOut: "Logga ut",
@@ -2881,6 +2880,13 @@ export const sv = {
           "Visa Unsloth-ikonen i menyraden i macOS. När den är dold ligger Unsloth kvar i Dock i stället, även när programmet startar vid inloggning.",
         menuBarIconSaveError:
           "Det gick inte att uppdatera inställningen för menyradsikonen.",
+        hideFromDock: "Dölj från Dock",
+        hideFromDockDescription:
+          "Tar bort Dock-symbolen och Cmd-Tab-posten när Unsloth-fönstret är stängt, så att Unsloth körs från menyraden. De kommer tillbaka när fönstret är öppet.",
+        hideFromDockNeedsMenuBar:
+          "Slå först på Visa i menyraden: utan menyradsikonen är Dock-symbolen det enda sättet att komma tillbaka till Unsloth.",
+        hideFromDockSaveError:
+          "Det gick inte att uppdatera inställningen för att dölja från Dock.",
         loadError:
           "Det gick inte att läsa in inställningen för start vid inloggning.",
         saveError:
@@ -4588,6 +4594,11 @@ export const sv = {
       requestUsage: {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
+      remoteToolsOnly: {
+        label: "Kör aldrig verktyg på den här datorn",
+        description:
+          "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",

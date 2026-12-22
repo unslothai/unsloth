@@ -1270,8 +1270,6 @@ export const es419 = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -1570,6 +1568,7 @@ export const es419 = {
       custom: "App personalizada",
       add: "Agregar",
       manageApps: "Administrar apps conectadas",
+      moreAppsOn: "Más apps activadas ({count})",
       connect: "Conectar",
       signIn: "Iniciar sesión",
       signOut: "Cerrar sesión",
@@ -2975,6 +2974,13 @@ export const es419 = {
           "Muestra el ícono de Unsloth en la barra de menús de macOS. Cuando está oculto, Unsloth permanece en el Dock, incluso cuando se abre al iniciar sesión.",
         menuBarIconSaveError:
           "No se pudo actualizar la opción del ícono de la barra de menús.",
+        hideFromDock: "Ocultar del Dock",
+        hideFromDockDescription:
+          "Quita el ícono del Dock y la entrada de Cmd-Tab mientras la ventana de Unsloth está cerrada, para que Unsloth funcione desde la barra de menús. Vuelven mientras la ventana está abierta.",
+        hideFromDockNeedsMenuBar:
+          "Primero activa Mostrar en la barra de menús: sin el ícono de la barra de menús, el ícono del Dock es la única forma de volver a Unsloth.",
+        hideFromDockSaveError:
+          "No se pudo actualizar la opción de ocultar del Dock.",
         loadError: "No se pudo cargar la opción de ejecutar al iniciar sesión.",
         saveError:
           "No se pudo actualizar la opción de ejecutar al iniciar sesión.",
@@ -4657,6 +4663,11 @@ export const es419 = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
+      remoteToolsOnly: {
+        label: "Nunca ejecutar herramientas en esta computadora",
+        description:
+          "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",

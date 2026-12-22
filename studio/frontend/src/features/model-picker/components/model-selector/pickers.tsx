@@ -75,7 +75,7 @@ import {
 } from "@/features/hub";
 import {
   type HfModelResult,
-  modelSearchQuery,
+  modelSearchTerms,
   modelSearchTermsFor,
   useHubModelSearch,
 } from "@/features/hub";
@@ -4058,6 +4058,7 @@ export function HubModelPicker({
     const haystack = (m: (typeof loadedModels)[number]) =>
       compactSearchHaystack(m.id);
     const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
+    if (!terms.length) return loadedModels;
     return loadedModels.filter((m) =>
       compactHaystackHasTerms(haystack(m), terms),
     );
@@ -5449,7 +5450,7 @@ export function HubModelPicker({
     [debouncedQuery, lmStudioModels, localDirModels, customFolderModels],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    compactHaystackHasTerms(localModelHaystack(m), localTerms);
+    !localTerms.length || compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5728,8 +5729,7 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) => compactHaystackHasTerms(haystack(m), terms))
-      .slice()
+      .filter((m) => !terms.length || compactHaystackHasTerms(haystack(m), terms))
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
         const bTime = b.updatedAt ?? -1;
@@ -5751,7 +5751,7 @@ export function HubModelPicker({
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        compactHaystackHasTerms(repoIdHaystack(c), terms),
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5769,7 +5769,9 @@ export function HubModelPicker({
       repoIdHaystack,
     );
     return sortedCachedModels.filter(
-      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
+      (c) =>
+        matches(c) &&
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
@@ -5789,15 +5791,16 @@ export function HubModelPicker({
     );
     const matchesQuery = (
       model: (typeof additionalOnDeviceModels)[number],
-      query: string,
+      query: readonly string[],
     ) =>
+      !query.length ||
       pickerSearchMatches(
         model.id,
         [model.id],
         `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       additionalOnDeviceModels.some((model) => matchesQuery(model, typed)),
     );
     const seen = new Set<string>();
@@ -6114,7 +6117,7 @@ export function HubModelPicker({
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        compactHaystackHasTerms(haystack(entry), terms),
+        (!terms.length || compactHaystackHasTerms(haystack(entry), terms)),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6290,7 +6293,8 @@ export function HubModelPicker({
       ...moreRows.map((r) => r.id),
     ]);
     // What the row shows, plus the vendor id a mirror row answers to.
-    const matchesQuery = (id: string, query: string) =>
+    const matchesQuery = (id: string, query: readonly string[]) =>
+      !query.length ||
       pickerSearchMatches(
         id,
         aliasesOf(id),
@@ -6298,7 +6302,7 @@ export function HubModelPicker({
           (catalog ? curatedRow(id).name : null),
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       ids.some((id) => matchesQuery(id, typed)),
     );
     return (
@@ -6460,7 +6464,7 @@ export function HubModelPicker({
       compactSearchHaystack(model.name, model.providerName, model.id);
     const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
     return externalModels.filter((model) => {
-      if (!compactHaystackHasTerms(haystack(model), terms)) {
+      if (terms.length && !compactHaystackHasTerms(haystack(model), terms)) {
         return false;
       }
       if (connectedModality === "all") return true;

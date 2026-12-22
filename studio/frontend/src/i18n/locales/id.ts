@@ -1264,8 +1264,6 @@ export const id = {
     },
     navigation: {
       newChat: "Chat baru",
-      returnToChat: "Kembali ke Chat",
-      returnToChats: "Kembali ke {count} Chat",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
       chatUnread: "Belum dibaca",
@@ -1563,6 +1561,7 @@ export const id = {
       custom: "Aplikasi khusus",
       add: "Tambah",
       manageApps: "Kelola aplikasi terhubung",
+      moreAppsOn: "Aplikasi aktif lainnya ({count})",
       connect: "Hubungkan",
       signIn: "Masuk",
       signOut: "Keluar",
@@ -2941,6 +2940,13 @@ export const id = {
         menuBarIconDescription:
           "Tampilkan ikon Unsloth di bilah menu macOS. Jika disembunyikan, Unsloth tetap berada di Dock, termasuk saat dimulai ketika masuk.",
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
+        hideFromDock: "Sembunyikan dari Dock",
+        hideFromDockDescription:
+          "Hapus ikon Dock dan entri Cmd-Tab saat jendela Unsloth ditutup, sehingga Unsloth berjalan dari bilah menu. Keduanya kembali saat jendela terbuka.",
+        hideFromDockNeedsMenuBar:
+          "Aktifkan Tampilkan di bilah menu terlebih dahulu: tanpa ikon bilah menu, ikon Dock adalah satu-satunya jalan kembali ke Unsloth.",
+        hideFromDockSaveError:
+          "Gagal memperbarui pengaturan sembunyikan dari Dock.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
       },
@@ -4597,6 +4603,11 @@ export const id = {
       requestUsage: {
         label: "Laporkan penggunaan token",
         description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
+      remoteToolsOnly: {
+        label: "Jangan pernah jalankan alat di komputer ini",
+        description:
+          "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",

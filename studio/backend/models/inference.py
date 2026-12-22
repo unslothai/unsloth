@@ -1882,6 +1882,7 @@ class _InferenceRuntimeFields(BaseModel):
     speaks: bool = Field(
         False, description = "Whether model can answer a spoken question in its own voice"
     )
+    chat_audio: bool = Field(False, description = "Whether an MLX model hears clips in its chat")
     audio_family: Optional[str] = Field(
         None, description = "Loader family of an audio GGUF model (e.g. kokoro_tts, minimax_music3)."
     )
@@ -3006,7 +3007,8 @@ class InputAudioContentPart(BaseModel):
     type: Literal["input_audio"]
     input_audio: InputAudio
     studio_replay: Optional[Literal[True]] = Field(
-        None, description = "[x-unsloth] Replay audio on its original user turn for GGUF chat."
+        None,
+        description = "[x-unsloth] Replay audio on its original user turn (GGUF, or MLX on Apple Silicon).",
     )
 
 
