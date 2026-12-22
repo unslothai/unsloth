@@ -1555,9 +1555,9 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
     mcp_client._hide_address(error, "https://app.test/mcp?id=SECRET&key=SECRET%2B1%3D")
     assert str(error) == "Invalid API key: ..., sent as ..."
 
-    error = RuntimeError("Redirect to https://app.test/s/Ab 1/SECRET/mcp not followed")
-    mcp_client._hide_address(error, "https://app.test/s/Ab%201%2FSECRET/mcp")
-    assert str(error) == "Redirect to https://app.test/s/.../mcp not followed"
+    error = RuntimeError("Redirect to https://app.test/mcp?key=Ab 1SECRET not followed")
+    mcp_client._hide_address(error, "https://app.test/mcp?key=Ab%201SECRET")
+    assert str(error) == "Redirect to https://app.test/... not followed"
 
 
 @pytest.mark.parametrize(
@@ -1566,6 +1566,7 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
         ("--apiKey -SECRET1", "-SECRET1"),
         ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
         ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
+        ("--header X-Key:SECRET1", "SECRET1"),
         ("""--headers '{"Authorization":"Bearer SECRET1"}'""", "SECRET1"),
         ("--key=SEC:RET1,SECRET1", "SEC:RET1,SECRET1"),
         ("https://api2.app.test/s/SECRET1/mcp", "SECRET1"),
@@ -1575,7 +1576,7 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
 def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, key):
     from core.inference import mcp_client
 
-    others = "@scope/some-server@1.2.3 org/server@1.2.3 /home/Me/docs --apiKey"
+    others = "@scope/some-server@1.2.3 org/server@1.2.3 /home/Me/docs --apiKey https://api2.app.test/docs"
     error = RuntimeError(f"Invalid API key: {key} ({others})")
     mcp_client._hide_address(error, f"npx -y {others} {arguments}")
     assert str(error) == f"Invalid API key: ... ({others})"
