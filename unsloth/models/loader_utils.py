@@ -1515,15 +1515,13 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
             return None
 
     try:
-        # bitsandbytes loads in transformers keep 10% of the free memory for buffers: above it they refuse.
-        spare = int(0.1 * max(max_memory.values()))
-        whole = plan(reserve_bytes = spare)
-        if whole is not None and not whole.layers and not whole.offload_embedding:
+        # No reserve: like transformers, the planner itself leaves 10% of the free memory to a bitsandbytes load.
+        weights = plan(reserve_bytes = 0)
+        if weights is not None and not weights.layers and not weights.offload_embedding:
             return False
         full = plan()
         if full is not None and not full.layers:
             return True
-        weights = plan(reserve_bytes = 0)
     except Exception:
         return False
     fits = weights is not None and not weights.layers

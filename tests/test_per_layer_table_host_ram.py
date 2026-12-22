@@ -83,7 +83,8 @@ def test_a_planner_that_cannot_size_the_model_says_nothing(capsys):
 
 
 def _planner(room):
-    """plan_block_swap for 5 GiB of weights beside a 5.25 GiB table on a card with `room` GiB, reserve 1.5 GiB."""
+    """plan_block_swap for 5 GiB of weights beside a 5.25 GiB table on a card with `room` GiB, reserve 1.5 GiB. Like
+    the real one it plans with 90% of the free memory for a bitsandbytes load."""
 
     def plan(
         name,
@@ -94,7 +95,7 @@ def _planner(room):
         **options,
     ):
         for tables in (False, True)[: 1 + offload_embedding]:
-            if (5 + (0 if tables else 5.25)) * GIB + reserve_bytes <= max_memory[0]:
+            if (5 + (0 if tables else 5.25)) * GIB + reserve_bytes <= 0.9 * max_memory[0]:
                 return types.SimpleNamespace(layers = 0, offload_embedding = tables)
         if max_memory[0] < 2 * GIB:
             raise DeviceMapInfeasible("infeasible")
@@ -111,7 +112,7 @@ def _planner(room):
         # The weights fit, a step does not: main loads it and moves the table afterwards.
         (11.5, False, None),
         (11, True, None),
-        (7, True, None),
+        (7.5, True, None),
         (6, True, 'offload_layers = "auto"'),
         (4, False, 'offload_layers = "auto"'),
         (1, False, "smaller model"),
