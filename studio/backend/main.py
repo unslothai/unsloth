@@ -555,6 +555,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.settings import router as settings_router
+from routes.claude_desktop import router as claude_desktop_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -718,7 +719,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )
@@ -1210,6 +1211,17 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str) -> None:
+        try:
+            from routes import claude_desktop
+            getattr(claude_desktop, step)()
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    threading.Thread(
+        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1248,6 +1260,8 @@ async def lifespan(app: FastAPI):
     if _invalidate_detection is not None:
         _invalidate_detection()
     _first_response_sent.set()
+
+    await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
@@ -2412,6 +2426,7 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
@@ -3105,8 +3120,12 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                # SMI row numbers are pin ids only without torch (#22649).
+                inference_gpu_info = {
+                    **cross_vendor_info,
+                    "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
+                    is True,
+                }
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:

@@ -3092,6 +3092,23 @@ def test_a_legacy_archive_written_in_one_clock_tick_is_still_ordered(conn, monke
     assert quoted == ["1", "2", "3", "4", "5"], quoted
 
 
+@pytest.mark.parametrize("anchors", [[], ["invoice"]])
+def test_automatic_recall_sends_each_archived_span_once(conn, monkeypatch, anchors):
+    monkeypatch.setattr(config, "CHUNK_TOKENS", 30)
+    monkeypatch.setattr(config, "CHUNK_OVERLAP", 10)
+    monkeypatch.setattr(config, "CONVERSATION_FORCED_MIN_SCORE", 0)
+    lines = [f"invoice {i:02d} had a €{i} fee." for i in range(9)]
+    lines[-1] = lines[1]
+    assert _archive(_turn("Review invoices", "\n".join(lines))) == 1
+    text, sources = conversation_archive.recall(THREAD, "invoice", top_k = 8)
+    assert len(sources) > 1 and any(text.count(line) > lines.count(line) for line in lines)
+    prompt, cards = conversation_archive.recall(
+        THREAD, "fee", top_k = 8, forced = True, extra_queries = anchors
+    )
+    assert [s["text"] for s in cards] == [s["text"] for s in sources]
+    assert all(prompt.count(line) == lines.count(line) for line in lines), prompt
+
+
 def test_two_turns_stamped_alike_are_quoted_whole_and_not_interleaved(conn, monkeypatch):
     """Tied turns must group by document, since chunk_index is only a position within one document."""
     monkeypatch.setattr(config, "CHUNK_TOKENS", 30)

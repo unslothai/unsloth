@@ -650,7 +650,7 @@ export function ConnectorsPage() {
         await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false });
       } else {
         await updateEditorMcp(app.builtin_id as EditorMcpId, {
-          port: app.port,
+          port: app.port || null,
           project_path: app.project_path ?? "",
           is_enabled: enabled,
           consent: false,

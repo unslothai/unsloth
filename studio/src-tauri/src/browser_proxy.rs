@@ -1006,13 +1006,17 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
     }
     let (mut upstream, early) = match opened {
         Ok(opened) => opened,
-        Err(Refusal::Private) => {
-            log::info!("browser proxy refused private host {}", request.host);
-            let _ = reply(&mut client, "403 Forbidden").await;
-            return;
-        }
-        Err(Refusal::Unreachable | Refusal::ProxyDown) => {
-            let _ = reply(&mut client, "502 Bad Gateway").await;
+        Err(refusal) => {
+            let status = if matches!(refusal, Refusal::Private) {
+                log::info!("browser proxy refused private host {}", request.host);
+                "403 Forbidden"
+            } else {
+                "502 Bad Gateway"
+            };
+            // Inside an open tunnel this would load as the site's own empty page.
+            if !established {
+                let _ = reply(&mut client, status).await;
+            }
             return;
         }
     };
@@ -1869,6 +1873,14 @@ mod tests {
             "GET http://{UNRESOLVABLE}/a?q=1 HTTP/1.1\r\n{host}{auth}\r\nConnection: close\r\n\r\n"
         );
         assert_eq!(seen.await.unwrap().as_deref(), Some(expected.as_str()));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_plain_http_tunnel_is_closed_not_answered_with_an_empty_page() {
+        let down = Matcher::builder().http("http://127.0.0.1:1").build();
+        let inner = format!("GET /a HTTP/1.1\r\nHost: {UNRESOLVABLE}\r\n\r\n");
+        let target = format!("{UNRESOLVABLE}:80");
+        assert_eq!(exchange_in_tunnel(down, &target, &inner).await, "");
     }
 
     #[tokio::test]

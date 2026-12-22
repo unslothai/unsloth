@@ -18,6 +18,7 @@ import {
 } from "../audio-options";
 import {
   audioSamplingControlsApply,
+  chatModelReadsAloud,
   isTtsAudioType,
   MINIMAX_MUSIC_DEFAULT_SECONDS,
   minimaxMusicFramesForSeconds,
@@ -172,7 +173,7 @@ export function useSpeechGeneration({
 
   const ttsLoaded = Boolean(
     status?.active_model &&
-      isTtsAudioType(status.audio_type, status.is_gguf === true),
+      (isTtsAudioType(status.audio_type, status.is_gguf === true) || chatModelReadsAloud(status)),
   );
   const musicGeneration = isMusicGenerationModel(
     status?.active_model,

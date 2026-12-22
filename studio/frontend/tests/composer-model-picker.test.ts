@@ -258,6 +258,17 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
   assert.equal(enText("composerModelPicker.sectionHeader.collapse"), "Collapse");
 });
 
+test("a picker outside Chat expands too, without changing Chat's stored choice", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const noThinking =\s+!modelLoading &&\s+!\(pane\s+\? ownsReasoning && reasoning\.supportsReasoning/,
+  );
+  assert.match(picker, /if \(!pane && noThinking && !expanded\) \{\s+setExpanded\(true\);/);
+});
+
 test("Run settings open inside the composer picker, not the header picker", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",

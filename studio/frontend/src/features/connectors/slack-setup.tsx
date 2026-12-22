@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
@@ -55,9 +56,9 @@ export function SlackSetup({ groups, selected, onChange, personal, changed, call
       </section>
       {temporary && <p className="text-xs text-muted-foreground">{t("settings.connectors.temporaryRedirect", { provider: "Slack" })}</p>}
       <details className="text-xs text-muted-foreground" open={personal}>
-        <summary className="cursor-pointer font-medium">
+        <DisclosureSummary className="w-fit font-medium text-muted-foreground">
           {t("settings.connectors.redirect")}
-        </summary>
+        </DisclosureSummary>
         <div className="mt-3 flex flex-col gap-3">
           <p>
             {t("settings.connectors.slackSettings")}{" "}

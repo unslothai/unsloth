@@ -103,6 +103,7 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.projectAttachments",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
+      "settings.chat.autoCompactAt",
     ],
   );
 });
@@ -126,6 +127,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.followUpQuestions",
       "settings.chat.webSearch.images",
     ],
   );
