@@ -4820,8 +4820,8 @@ def _call_signature(args: tuple, kwargs: dict) -> tuple:
         if isinstance(leaf, torch.Tensor):
             try:
                 stride = tuple(leaf.stride())
-                # One value: the step's timestep, a view into the schedule. Its offset moves every step and nothing
-                # compiled depends on it, but as part of the key it made every step of a new prompt length cold.
+                # One value: a step's timestep, a view into the schedule whose offset moves every step. Dynamo can only
+                # guard it under dynamic=True when the first trace starts mid-schedule; renders start at step 0.
                 single = all(n == 1 or by == 0 for n, by in zip(leaf.shape, stride))
                 offset = 0 if single else leaf.storage_offset()
             except Exception:  # noqa: BLE001 - layouts without strides
