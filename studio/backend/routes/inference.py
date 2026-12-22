@@ -6283,11 +6283,24 @@ class _LlamaUpstream:
         kept: dict = {}
 
         async def lines(resp):
-            async for line in cut_sse_at_answer_stop(aiter_sse_lines(resp), stops, False):
-                if line.startswith("data: {"):
+            grace = None
+            async with aclosing(cut_sse_at_answer_stop(aiter_sse_lines(resp), stops, False)) as cut:
+                while True:
+                    try:
+                        line = await asyncio.wait_for(cut.__anext__(), grace)
+                    except (StopAsyncIteration, asyncio.TimeoutError):
+                        return
+                    yield line
+                    if not line.startswith("data: {"):
+                        continue
                     chunk = json.loads(line[6:])
                     kept.update({key: chunk[key] for key in ("model", "timings") if key in chunk})
-                yield line
+                    # Some llama-server builds hold the stream open after the last frame.
+                    state = _openai_passthrough_terminal_state_from_data(chunk)
+                    if state == "usage":
+                        return
+                    if state == "finish":
+                        grace = _OPENAI_PASSTHROUGH_TERMINAL_GRACE_S
 
         stops = AnswerStops(answer_stops)
         async with self.client.stream(

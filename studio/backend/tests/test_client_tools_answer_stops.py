@@ -87,6 +87,7 @@ def _ask(
     answer = "1, 2, 3, 4, 5, 6 END bye",
     calls = (),
     requests = None,
+    server = None,
     **fields,
 ):
     real = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -110,7 +111,7 @@ def _ask(
     monkeypatch.setattr(inf_mod, "get_llama_cpp_backend", lambda: backend)
     client = httpx.AsyncClient
     transport = httpx.MockTransport(
-        _llama_server(answer, list(calls), [] if requests is None else requests)
+        server or _llama_server(answer, list(calls), [] if requests is None else requests)
     )
     monkeypatch.setattr(
         inf_mod.httpx, "AsyncClient", lambda *_a, **_k: client(transport = transport, timeout = 60)
@@ -274,3 +275,31 @@ def test_text_that_only_looked_like_a_stop_survives_an_abrupt_end(usage):
 
     assert text == "FRIEND"
     assert not usage or out[-1].get("usage")
+
+
+@pytest.mark.parametrize("path", list(TOOLS))
+@pytest.mark.parametrize("usage", [True, False], ids = ["usage", "no-usage"])
+def test_a_finished_json_reply_does_not_wait_for_the_stream_to_close(monkeypatch, path, usage):
+    frames = [
+        {"choices": [{"index": 0, "delta": {"reasoning_content": THOUGHT, "content": "Hi"}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    if usage:
+        frames.append({"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}})
+
+    class _HeldOpen(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for frame in frames:
+                yield f"data: {json.dumps(frame)}\n\n".encode()
+            await asyncio.sleep(5)
+            raise httpx.ReadTimeout("upstream never closed")
+
+    monkeypatch.setattr(inf_mod, "_OPENAI_PASSTHROUGH_TERMINAL_GRACE_S", 0.05)
+    reply = _ask(
+        monkeypatch,
+        path,
+        False,
+        ["END"],
+        server = lambda _request: httpx.Response(200, stream = _HeldOpen()),
+    )
+    assert reply.text.strip() == "Hi"
