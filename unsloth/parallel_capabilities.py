@@ -1825,7 +1825,6 @@ def cell_status(query: Query) -> tuple:
                 "unverified",
                 f"cell {cell.name!r} is proven on torch >= {need} only (torch {have} < {need}){eager}",
             )
-    # Nearest supported cells first: the same layout, then the same model family, then the fewest differences.
     layout = ("dp", "tp", "pp", "cp", "ep", "fsdp2", "cp_backend")
     differ = []
     for cell in CELLS:

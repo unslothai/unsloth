@@ -572,7 +572,6 @@ def test_plain_training_error_rewrites_only_the_cell_gate():
     assert pp.plain_training_error(olmoe).startswith(
         "Unsloth has not verified expert parallel with context parallel for olmoe with these settings"
     )
-    # The nearest cell can be the same family, so the differences do not name it.
     same_family = (
         "Unsloth: composition: this cell has no numeric parity / engagement / compile evidence yet: no "
         "supported cell covers it; nearest: 'MoE qwen3_moe x full x aux off x cp' differs in mode='lora' "
