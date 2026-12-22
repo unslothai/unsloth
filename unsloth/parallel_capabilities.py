@@ -764,7 +764,7 @@ _UNSLOTH_GC = "Unsloth's checkpoint (path A and path B): " + _GLOO
 _WITH_UNSLOTH_GC = ("none", "gc", "unsloth_offload")
 _CP_TP = {
     "trainer": ("sft",),
-    "family": ("llama",),
+    "family": ("llama", "qwen3"),
     "hybrid": (False,),
     "multimodal": (False,),
     "windowed": (False,),
@@ -782,7 +782,7 @@ _CP_TP = {
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
-_CP_DP.update(tp = (1,), moe = (False,))
+_CP_DP.update(family = ("llama",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
 _HYBRID_FSDP2_CP = _GLOO + "test_hybrid_qwen3_5_cp_with_native_fsdp2_matches_one_process"
 # Packed rows under generic Ulysses (HF attention, DDP over cp).
