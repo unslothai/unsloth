@@ -28,6 +28,7 @@ import platform
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
@@ -48,7 +49,7 @@ from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir, tensorboard_root
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -245,10 +246,15 @@ def _tensorboard_overrides(training_args) -> dict:
         return {}
     from transformers import TrainingArguments
 
-    folder = str(resolve_tensorboard_dir(training_args.get("tensorboard_dir")))
-    os.environ["TENSORBOARD_LOGGING_DIR"] = folder
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
     return (
-        {"logging_dir": folder} if "logging_dir" in TrainingArguments.__dataclass_fields__ else {}
+        {"logging_dir": str(folder)}
+        if "logging_dir" in TrainingArguments.__dataclass_fields__
+        else {}
     )
 
 

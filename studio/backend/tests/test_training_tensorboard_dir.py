@@ -6,11 +6,13 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from core.training import training
 from core.training.training import _tensorboard_overrides
 from utils.paths import tensorboard_root
 
@@ -23,8 +25,19 @@ def _studio_home(monkeypatch, tmp_path):
     monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "from-an-earlier-run")
 
 
+@pytest.fixture(autouse = True)
+def _clock(monkeypatch):
+    """Each run starts a second after the last."""
+    starts = (datetime(2026, 1, 2, 3, 4, 5) + timedelta(seconds = n) for n in range(60))
+    monkeypatch.setattr(training, "datetime", SimpleNamespace(now = lambda: next(starts)))
+    monkeypatch.setattr(training.socket, "gethostname", lambda: "host")
+
+
 def _fake_arguments(monkeypatch, *fields):
+    # The first lazy load on transformers 5.15 replaces the module, so load before patching.
+    from transformers import TrainingArguments  # noqa: F401
     import transformers
+
     fake = SimpleNamespace(__dataclass_fields__ = dict.fromkeys(fields))
     monkeypatch.setattr(transformers, "TrainingArguments", fake)
 
@@ -41,6 +54,20 @@ def test_a_transformers_without_the_field_is_not_sent_it(monkeypatch):
     _fake_arguments(monkeypatch)
     assert _tensorboard_overrides({"enable_tensorboard": True, "tensorboard_dir": "chosen"}) == {}
     assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(tensorboard_root() / "chosen")
+
+
+@pytest.mark.parametrize("default", [None, "", "runs", "{root}", "{root}/runs"])
+def test_each_run_on_the_default_folder_gets_its_own_subfolder(monkeypatch, default):
+    _fake_arguments(monkeypatch, "logging_dir")
+    root = tensorboard_root()
+    parent = root / "runs" if default == "{root}/runs" else root
+    settings = {
+        "enable_tensorboard": True,
+        "tensorboard_dir": default and default.format(root = root),
+    }
+    for name in ("Jan02_03-04-05_host", "Jan02_03-04-06_host"):
+        assert _tensorboard_overrides(settings) == {"logging_dir": str(parent / name)}
+        assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(parent / name)
 
 
 def test_tensorboard_off_changes_nothing():
@@ -69,8 +96,9 @@ def test_the_installed_callback_writes_each_run_to_its_own_folder(tmp_path):
 
     chosen = tensorboard_root() / "chosen"
     assert run(tensorboard_dir = "chosen") == {chosen}
-    # No folder means the Studio root, not the previous run's folder.
-    assert run() == {chosen, tensorboard_root()}
+    first, second = (tensorboard_root() / f"Jan02_03-04-0{n}_host" for n in (5, 6))
+    assert run() == {chosen, first}
+    assert run() == {chosen, first, second}
 
 
 def test_every_trainer_path_uses_the_shared_helper():
