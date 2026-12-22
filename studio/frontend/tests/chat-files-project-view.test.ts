@@ -130,3 +130,13 @@ test("the Files tab reads the published project, so overlays outside the chat ru
   const menu = readFileSync(new URL("../src/features/chat/components/chat-files-menu.tsx", import.meta.url), "utf8");
   assert.match(menu, /function ChatFilesPanel\(\) \{[^}]*const projectId = useFilesProject\(/);
 });
+
+test("Files is offered in every chat; one without files or a project asks for a folder", () => {
+  const source = (path: string) => readFileSync(new URL(`../src/features/chat/${path}`, import.meta.url), "utf8");
+  assert.match(source("workspace-surfaces.tsx"), /useTarget: \(\) => FILES/);
+  assert.match(source("components/chat-files-menu.tsx"), /if \(!projectId && !hasFiles\) \{\s*return <ChooseFolder/);
+  const chooser = source("components/folder-chooser.tsx");
+  assert.match(chooser, /canChoose && !incognito && \(listed \|\| !started\)/);
+  assert.match(chooser, /activeThreadId !== threadId\) return;\s*if \(menu\) \{\s*menu\.moveToProject\(id\);/);
+  assert.match(source("chat-page.tsx"), /now\.activeThreadId !== before\.activeThreadId[\s\S]{0,200}setCurrentProjectId\(now\.activeProjectId\)/);
+});

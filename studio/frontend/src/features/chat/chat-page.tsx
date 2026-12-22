@@ -3853,6 +3853,34 @@ export function ChatPage({
     };
   }, [search.compare, search.project, search.thread]);
 
+  // "Move to project" files the open chat without navigating; the page follows it.
+  const chatSearch = useRef(search);
+  chatSearch.current = search;
+  useEffect(
+    () =>
+      useChatRuntimeStore.subscribe((now, before) => {
+        const { thread, compare, new: draft, project } = chatSearch.current;
+        if (
+          now.activeProjectId === before.activeProjectId ||
+          now.activeThreadId === null ||
+          now.activeThreadId !== before.activeThreadId ||
+          compare ||
+          (project && !thread && !draft)
+        ) {
+          return;
+        }
+        setCurrentProjectId(now.activeProjectId);
+        if (active && project && project !== now.activeProjectId) {
+          void navigate({
+            to: "/chat",
+            search: { ...chatSearch.current, project: now.activeProjectId ?? undefined },
+            replace: true,
+          });
+        }
+      }),
+    [active, navigate],
+  );
+
   const view = useMemo<ChatView>(() => {
     if (search.compare) {
       return {

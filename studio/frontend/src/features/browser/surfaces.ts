@@ -22,7 +22,6 @@ export type SurfaceEntry = { kind: "surface" } & SurfaceTarget;
 export type SurfaceHost = {
   useHasCalls: () => boolean;
   useHasSteps: () => boolean;
-  useHasFiles: () => boolean;
   useHasEdits: () => boolean;
   useResearchRunId: () => string | undefined;
 };
@@ -30,7 +29,6 @@ export type SurfaceHost = {
 const NO_HOST: SurfaceHost = {
   useHasCalls: () => false,
   useHasSteps: () => false,
-  useHasFiles: () => false,
   useHasEdits: () => false,
   useResearchRunId: () => undefined,
 };

@@ -33,7 +33,6 @@ import {
 import {
   ChatFilesPanel,
   FilesProjectBridge,
-  useChatHasFiles,
   useFilesProjectId,
 } from "./components/chat-files-menu";
 import { SummaryBridge } from "./components/chat-summary";
@@ -61,7 +60,6 @@ import {
 const chatHost: SurfaceHost = {
   useHasCalls: useHasToolActivity,
   useHasSteps: () => Boolean(useTaskList()),
-  useHasFiles: useChatHasFiles,
   useHasEdits: () => {
     const edited = useHasChatEdits();
     const projectId = useFilesProjectId();
@@ -105,7 +103,7 @@ registerSurface("files", {
   description: "browser.surfaces.filesDescription",
   empty: "browser.surfaces.filesEmpty",
   shortcut: "openSidePanelFiles",
-  useTarget: (given) => (useSurfaceHost(given).useHasFiles() ? FILES : null),
+  useTarget: () => FILES,
   component: ChatFilesPanel,
 });
 
@@ -187,11 +185,7 @@ function WorkspaceShortcuts() {
     openView(ACTIVITY),
     viewShortcut(activity),
   );
-  useShortcut(
-    "openSidePanelFiles",
-    openView(FILES),
-    viewShortcut(host.useHasFiles()),
-  );
+  useShortcut("openSidePanelFiles", openView(FILES), viewShortcut(true));
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
   return null;
 }

@@ -118,6 +118,7 @@ import {
   ChatFileIcon,
 } from "./chat-file-icon";
 import { CHAT_MENU_TRIGGER } from "./chat-header-menu";
+import { ChooseFolder, useCanAddFolder } from "./folder-chooser";
 import {
   ChatSummaryPage,
   SUMMARY_ICON,
@@ -1021,22 +1022,29 @@ function ChatFilesList() {
   );
 }
 
-const useFilesSource = create<{ source: "chat" | "project" }>(() => ({ source: "chat" }));
+/** Null until a side is picked: a chat with no files of its own then shows its folder. */
+const useFilesSource = create<{ source: "chat" | "project" | null }>(() => ({ source: null }));
 
 export function openProjectFolderFiles(): void {
   useFilesSource.setState({ source: "project" });
-  useBrowserStore.getState().openSurface({ surface: "files" });
+  const { activeTabId, openSurface } = useBrowserStore.getState();
+  openSurface({ surface: "files" }, activeTabId ?? undefined);
 }
 
 export function ChatFilesPanel() {
   const t = useT();
   // The published scope, not context: the mobile and project overlays render outside the runtime.
   const projectId = useFilesProject((state) => state.projectId);
-  const source = useFilesSource((state) => state.source);
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  const canAddFolder = useCanAddFolder();
+  const source = useFilesSource((state) => state.source) ?? (hasFiles ? "chat" : "project");
   const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
   const edits = useChatEdits();
   const turns = useFilesProject((state) => state.turns);
-  if (!projectId) return <ChatFilesList />;
+  if (!projectId && !hasFiles) {
+    return <ChooseFolder title={t("browser.surfaces.filesEmpty")} onChosen={openProjectFolderFiles} />;
+  }
+  if (!projectId && !canAddFolder) return <ChatFilesList />;
   return (
     <div className="flex size-full min-h-0 flex-col">
       <div className="flex shrink-0 px-3 pt-3">
@@ -1055,6 +1063,8 @@ export function ChatFilesPanel() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {source === "chat" ? (
           <ChatFilesList />
+        ) : !projectId ? (
+          <ChooseFolder onChosen={openProjectFolderFiles} />
         ) : (
           <Suspense fallback={null}>
             <div className="p-3">
@@ -1191,11 +1201,6 @@ export function FilesProjectBridge() {
     return rereadProject;
   }, [projectId, running]);
   return null;
-}
-
-export function useChatHasFiles(): boolean {
-  const projectId = useFilesProject((state) => state.projectId);
-  return useChatFiles((state) => state.files.length > 0) || projectId !== null;
 }
 
 function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: JumpToMessage; onOpened: () => void }) {
