@@ -4373,7 +4373,8 @@ function ThreadContextUsageRecount({
   // and a mounted chat never reruns the history loader, so estimate from the branch it shows. No
   // storage read: a just-sent chat has no server row yet.
   useEffect(() => {
-    if (!enabled || !activeThreadId || runActive || modelLoading) return;
+    // The run ends before its last text reaches the thread; the tip stops running once it has.
+    if (!enabled || !activeThreadId || runActive || tipRunning || modelLoading) return;
     // An estimate is replaced, so a run that ends without usage still re-prices the new turn.
     const shown = useChatRuntimeStore.getState().contextUsage;
     if (shown != null && !shown.estimated) return;
@@ -4412,7 +4413,7 @@ function ThreadContextUsageRecount({
     if (!usage) return;
     store.setThreadContextUsage(activeThreadId, usage);
     store.setContextUsage(usage);
-  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, runActive]);
+  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, runActive, tipRunning]);
 
   useEffect(() => {
     if (!enabled || !activeThreadId || modelLoading) return;
