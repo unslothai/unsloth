@@ -1264,8 +1264,6 @@ export const id = {
     },
     navigation: {
       newChat: "Chat baru",
-      returnToChat: "Kembali ke Chat",
-      returnToChats: "Kembali ke {count} Chat",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
       chatRecording: "Merekam di obrolan ini",

@@ -1166,8 +1166,6 @@ export const ru = {
     },
     navigation: {
       newChat: "Новый чат",
-      returnToChat: "Вернуться к чату",
-      returnToChats: "Вернуться к чатам ({count})",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
       chatRecording: "Идёт запись в этом чате",

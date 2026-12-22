@@ -1265,8 +1265,6 @@ export const cs = {
     },
     navigation: {
       newChat: "Nový chat",
-      returnToChat: "Zpět do chatu",
-      returnToChats: "Zpět k chatům ({count})",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",
       chatRecording: "Nahrává se v tomto chatu",

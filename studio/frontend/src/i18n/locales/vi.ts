@@ -1263,8 +1263,6 @@ export const vi = {
     },
     navigation: {
       newChat: "Cuộc trò chuyện mới",
-      returnToChat: "Quay lại Trò chuyện",
-      returnToChats: "Quay lại {count} cuộc trò chuyện",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
       chatRecording: "Đang ghi âm trong cuộc trò chuyện này",

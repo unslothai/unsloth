@@ -1270,8 +1270,6 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
-      returnToChat: "Повернутися до чату",
-      returnToChats: "Повернутися до чатів ({count})",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
       chatRecording: "Триває запис у цьому чаті",

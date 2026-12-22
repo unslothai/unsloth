@@ -1162,8 +1162,6 @@ export const ar = {
     },
     navigation: {
       newChat: "محادثة جديدة",
-      returnToChat: "العودة إلى المحادثة",
-      returnToChats: "العودة إلى المحادثات قيد التشغيل ({count})",
       chatGenerating: "جارٍ الإنشاء",
       chatAwaitingApproval: "بانتظار الموافقة",
       chatRecording: "جارٍ التسجيل في هذه الدردشة",

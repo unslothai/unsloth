@@ -1168,8 +1168,6 @@ export const de = {
     },
     navigation: {
       newChat: "Neuer Chat",
-      returnToChat: "Zurück zum Chat",
-      returnToChats: "Zurück zu {count} Chats",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
       chatRecording: "Aufnahme in diesem Chat",

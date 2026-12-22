@@ -1163,8 +1163,6 @@ export const ja = {
     },
     navigation: {
       newChat: "新規チャット",
-      returnToChat: "チャットに戻る",
-      returnToChats: "{count} 件のチャットに戻る",
       chatGenerating: "生成中",
       chatAwaitingApproval: "承認待ち",
       chatRecording: "このチャットで録音中",

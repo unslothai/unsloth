@@ -1207,8 +1207,6 @@ export const zhTW = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 個聊天",
       chatGenerating: "產生中",
       chatAwaitingApproval: "等候核准",
       chatRecording: "正在此對話中錄音",
