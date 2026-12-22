@@ -19857,8 +19857,7 @@ class LlamaCppBackend:
             from utils.llama_cpp_freshness import read_install_marker
 
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
-            # Rollback landed after the crash fix, so its line marks a fixed build too: later upstream
-            # bases carry the fix in new code without the fork's own line.
+            # Rollback also marks fixed builds: newer upstream bases already carry the fix.
             if _llama_lib_has_nemochonk_mtp_fix(binary) or _llama_lib_has_nemochonk_rollback(
                 binary
             ):

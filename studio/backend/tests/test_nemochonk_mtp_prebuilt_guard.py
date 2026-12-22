@@ -289,7 +289,6 @@ def test_only_the_r14_release_is_listed():
 
 
 def test_newer_base_with_only_the_rollback_line_keeps_auto_mtp(tmp_path, monkeypatch):
-    # Upstream bases from b13487 on carry the crash fix in new code, without the fork's own line.
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP")
     monkeypatch.setattr(freshness, "read_install_marker", lambda _binary: _NEXT)
     rollback = b"%s: NemoChonk GDP layers roll back rejected drafts in place\n"
