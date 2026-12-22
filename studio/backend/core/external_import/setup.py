@@ -29,14 +29,17 @@ _ADDRESS_FIELDS = (
     "url",
     "httpUrl",
     "serverUrl",
-    "command",
-    "args",
     "env",
     "environment",
     "headers",
 )
-_GEMINI_REFERENCE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
-_OPENCODE_REFERENCE = re.compile(r"(?<!\$)\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+_NAME = "[A-Za-z_][A-Za-z0-9_]*"
+_REFERENCE = re.compile(rf"\$\{{(?:env:)?{_NAME}(?::-[^}}]*)?\}}")
+_GEMINI_REFERENCE = re.compile(rf"\$(?:({_NAME})|\{{{_NAME}(?::-[^}}]*)?\}})")
+_CURSOR_REFERENCE = re.compile(
+    rf"\$\{{(?:env:{_NAME}|userHome|pathSeparator|workspaceFolder(?:Basename)?)\}}"
+)
+_OPENCODE_REFERENCE = re.compile(rf"(?<!\$)\{{env:({_NAME})\}}")
 
 
 @dataclass
@@ -68,14 +71,29 @@ def _strings(value) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
 
-def _respell(value, reference: re.Pattern):
+def _replace(value, reference: Optional[re.Pattern], fill: Callable[[re.Match], str]):
     if isinstance(value, str):
-        return reference.sub(r"${\1}", value)
+        return reference.sub(fill, value) if reference else value
     if isinstance(value, list):
-        return [_respell(item, reference) for item in value]
+        return [_replace(item, reference, fill) for item in value]
     if isinstance(value, dict):
-        return {key: _respell(item, reference) for key, item in value.items()}
+        return {key: _replace(item, reference, fill) for key, item in value.items()}
     return value
+
+
+def _spelled(match: re.Match) -> str:
+    return match[0] if match[0].startswith("${") else f"${{{match[1]}}}"
+
+
+def _argument(match: re.Match) -> str:
+    from core.inference.mcp_config_import import _EDITOR_VARIABLES, _expand
+    try:
+        return _expand(_spelled(match), os.environ)
+    except ValueError:
+        # An unset ${NAME} stays: the command itself may read it, as bash -c and mcp-remote do.
+        if "env:" in match[0] or match[0][2:-1] in _EDITOR_VARIABLES:
+            raise
+        return match[0]
 
 
 def _tool_names(spec: dict, key: str, alias: str) -> Optional[list[str]]:
@@ -87,19 +105,17 @@ def _tool_names(spec: dict, key: str, alias: str) -> Optional[list[str]]:
     return names
 
 
-def _server(
-    name: str,
-    spec: dict,
-    reference: Optional[re.Pattern] = None,
-) -> Optional[McpServer]:
+def _server(name: str, spec: dict, reference: Optional[re.Pattern]) -> Optional[McpServer]:
     from core.inference.mcp_config_import import _expand
 
+    resolved = dict(spec)
     try:
-        fields = {k: spec[k] for k in _ADDRESS_FIELDS if k in spec}
-        resolved = {
-            **spec,
-            **_expand(_respell(fields, reference) if reference else fields, os.environ),
-        }
+        for key in _ADDRESS_FIELDS if reference else ("headers",):
+            if key in spec:
+                resolved[key] = _expand(_replace(spec[key], reference, _spelled), os.environ)
+        for key in ("command", "args"):
+            if key in spec:
+                resolved[key] = _replace(spec[key], reference, _argument)
         allowed = _tool_names(resolved, "enabled_tools", "includeTools")
         disabled = _tool_names(resolved, "disabled_tools", "excludeTools") or []
     except ValueError as exc:
@@ -119,21 +135,21 @@ def _address(name: str, spec: dict) -> Optional[McpServer]:
     if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
         return McpServer(name, url.strip(), _strings(spec.get("headers")))
     command = spec.get("command")
+    env = _strings(spec.get("env") or spec.get("environment"))
     if isinstance(command, list):
         argv = [str(c) for c in command]
     elif isinstance(command, str) and command.strip():
         argv = stdio_argv(
             command.strip(),
             [a for a in spec.get("args") or [] if isinstance(a, (str, int, float))],
+            env,
         )
     else:
         return None
-    return McpServer(
-        name, join_stdio_command(argv), _strings(spec.get("env") or spec.get("environment"))
-    )
+    return McpServer(name, join_stdio_command(argv), env)
 
 
-def _from_map(servers, reference: Optional[re.Pattern] = None) -> list[McpServer]:
+def _from_map(servers, reference: Optional[re.Pattern] = _REFERENCE) -> list[McpServer]:
     found = []
     for name, spec in servers.items() if isinstance(servers, dict) else []:
         if isinstance(spec, dict) and (server := _server(str(name), spec, reference)):
@@ -161,7 +177,8 @@ def _codex_servers() -> list[McpServer]:
     except (OSError, tomllib.TOMLDecodeError):
         return []
     servers = mcp_local_configs._codex_servers(config, [])["mcpServers"]
-    return _from_map({k: v for k, v in servers.items() if not v.get("disabled")})
+    # Codex passes everything but its own token settings through as written.
+    return _from_map({k: v for k, v in servers.items() if not v.get("disabled")}, None)
 
 
 def _opencode_config() -> Path:
@@ -184,7 +201,7 @@ def _opencode_servers() -> list[McpServer]:
 def _json_servers(
     source: str,
     *relative: str,
-    reference: Optional[re.Pattern] = None,
+    reference: re.Pattern = _CURSOR_REFERENCE,
 ) -> Callable[[], list[McpServer]]:
     def read() -> list[McpServer]:
         servers = _read_json(sources()[source].home().joinpath(*relative)).get("mcpServers")

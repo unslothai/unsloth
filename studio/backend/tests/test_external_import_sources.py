@@ -671,6 +671,66 @@ def test_setup_fills_tokens_kept_in_environment_variables(
     assert json.loads(servers["hdr"]["headers_json"]) == {"X-Api-Key": "ghp_real"}
 
 
+def test_setup_leaves_arguments_the_server_reads_itself(
+    claude_home, codex_home, cursor_home, tmp_path, monkeypatch, client
+):
+    from core.inference import mcp_client
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("UNSLOTH_GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("REGION", "eu")
+    monkeypatch.setenv("SHARED", "studio")
+    monkeypatch.delenv("AUTH", raising = False)
+    env = {"AUTH": "secret", "SHARED": "server"}
+
+    def saved(source, *args):
+        spec = {"command": "npx", "args": list(args), "env": env}
+        if source == "codex":
+            table = "".join(f"{key} = {json.dumps(spec[key])}\n" for key in ("command", "args"))
+            table += "[mcp_servers.codex.env]\nAUTH = 'secret'\nSHARED = 'server'\n"
+            codex_home.mkdir(parents = True, exist_ok = True)
+            (codex_home / "config.toml").write_text(f"[mcp_servers.codex]\n{table}")
+        elif source == "opencode":
+            spec = {"type": "local", "command": ["npx", *args], "environment": env}
+            _write(tmp_path / "xdg" / "opencode" / "opencode.json", [{"mcp": {source: spec}}])
+        else:
+            path = {
+                "claude": claude_home / ".claude.json",
+                "cursor": cursor_home / "mcp.json",
+                "gemini": tmp_path / "gemini" / "settings.json",
+            }[source]
+            _write(path, [{"mcpServers": {source: spec}}])
+        request = {"chats": False, "mcpServers": [source]}
+        body = client.post(f"/api/import/{source}", json = request).json()
+        if body["warnings"]:
+            return body["warnings"]
+        row = _saved_servers()[source]
+        assert json.loads(row["headers_json"]) == env
+        return mcp_client.parse_stdio_command(row["url"])[1:]
+
+    _session(claude_home)
+    assert saved("codex", "${AUTH}", "${SHARED}", "${x%.*}") == ["${AUTH}", "${SHARED}", "${x%.*}"]
+    assert saved("cursor", "${AUTH}", "${SHARED}", "${env:REGION}") == [
+        "${AUTH}",
+        "${SHARED}",
+        "eu",
+    ]
+    assert saved("claude", "${AUTH}", "${REGION}", "${NO:-d}") == ["${AUTH}", "eu", "d"]
+    assert saved("gemini", "$AUTH", "$REGION", "${REGION}") == ["$AUTH", "eu", "eu"]
+    assert saved("opencode", "${AUTH}", "{env:REGION}") == ["${AUTH}", "eu"]
+
+
+@pytest.mark.parametrize("argument", ["${env:MISSING_PAT}", "${workspaceFolder}"])
+def test_setup_skips_an_argument_only_cursor_can_fill(cursor_home, client, monkeypatch, argument):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    server = {"command": "npx", "args": [argument]}
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"s": server}}])
+    body = client.post("/api/import/cursor", json = {"chats": False, "mcpServers": ["s"]}).json()
+    assert body["mcp_servers_added"] == 0 and len(body["warnings"]) == 1
+
+
 def test_setup_keeps_the_tool_limits_set_in_the_source_app(
     codex_home, tmp_path, monkeypatch, client
 ):

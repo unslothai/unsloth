@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from core.inference.mcp_client import join_stdio_command, parse_stdio_command
+from core.inference.mcp_client import _path_key, join_stdio_command, parse_stdio_command
 
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
@@ -25,10 +26,17 @@ _EDITOR_VARIABLES = frozenset(
 )
 
 
-def stdio_argv(command: str, args: list) -> list[str]:
-    if not args and len(command.split()) > 1 and not os.path.exists(command):
+def stdio_argv(
+    command: str,
+    args: list,
+    env: Optional[dict] = None,
+) -> list[str]:
+    if not args and len(command.split()) > 1:
+        env = env or {}
         try:
-            return parse_stdio_command(command)
+            path = env.get(_path_key(env))
+            if not os.path.exists(command) and not shutil.which(command, path = path):
+                return parse_stdio_command(command)
         except ValueError:
             pass
     return [command, *(str(a) for a in args)]
@@ -168,8 +176,8 @@ def _parse_entry(
             return None, f"{label}: 'env' must be an object."
         if _has_null_value(env):
             return None, f"{label}: null environment values are not supported by import."
-        url = join_stdio_command(stdio_argv(command, args))
         headers = _coerce_str_dict(env) if env else None
+        url = join_stdio_command(stdio_argv(command, args, headers))
         return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled, **filters), None
 
     url = spec["url"]
