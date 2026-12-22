@@ -168,7 +168,6 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             views.push([tab, patch]),
         }),
       },
-      fileReadId: () => 1,
       filesOpenInBrowser: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
       openFileInBrowser: (input: {
@@ -239,13 +238,14 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   assert.equal(typeof htmlPage.refetch, "function");
   const refetch = htmlPage.refetch as () => Promise<Blob>;
   delete htmlPage.refetch;
+  assert.ok(htmlPage.code instanceof Blob);
+  assert.equal(await htmlPage.code.text(), "<p>hi</p>");
   assert.deepEqual(pages, [
     {
       key: "sandbox:s:game.html",
       sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
-      code: "<p>hi</p>",
-      readId: 1,
+      code: htmlPage.code,
       diff: undefined,
       view: "preview",
     },

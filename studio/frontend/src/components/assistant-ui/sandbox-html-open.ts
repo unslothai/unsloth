@@ -3,7 +3,6 @@
 
 // Each open re-reads the file, so a page the model edited shows the edit.
 
-import { fileReadId } from "../../features/browser/file-read-order.ts";
 import {
   type SandboxOpenFailure,
   sandboxHtmlLabels,
@@ -17,8 +16,7 @@ export type SandboxHtmlPorts = {
   load: (sessionId: string, file: string) => Promise<Blob>;
   openPage: (page: {
     sandbox: SandboxHtmlTarget;
-    code: string;
-    readId?: number;
+    code: Blob;
     name: string;
     key: string;
     view: HtmlView;
@@ -47,10 +45,13 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
     const key = sandboxHtmlOpenKey(sessionId, file);
     const current = loading.get(key);
     if (current) return current;
-    const started = ports.load(sessionId, file).finally(() => {
-      if (loading.get(key) === started) loading.delete(key);
-    });
+    const started = ports.load(sessionId, file);
     loading.set(key, started);
+    // Await the original read so cleanup cannot delay opening past a newer refresh.
+    const clear = () => {
+      if (loading.get(key) === started) loading.delete(key);
+    };
+    void started.then(clear, clear);
     return started;
   };
 
@@ -64,13 +65,11 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
         if (target.maxBytes !== undefined && blob.size > target.maxBytes) {
           return { ok: false, reason: "too-large" };
         }
-        const code = await blob.text();
         // The tab would otherwise land in whichever chat is now showing.
         if (target.stillWanted && !target.stillWanted()) return { ok: true };
         ports.openPage({
           sandbox: { sessionId: target.sessionId, file: target.file },
-          code,
-          readId: fileReadId(blob),
+          code: blob,
           name: sandboxHtmlLabels(target.file).title,
           key: sandboxHtmlOpenKey(target.sessionId, target.file),
           view: target.view,

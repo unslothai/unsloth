@@ -818,7 +818,7 @@ test("sandbox file links and chips pass a refetch so Reload re-reads the file", 
     menu,
     /\? \(\) => loadSandboxFile\(sandboxTarget\.sessionId, sandboxTarget\.name\)/,
   );
-  assert.match(menu, /code: await blob\.text\(\),\n\s+diff,\n\s+refetch,/);
+  assert.match(menu, /code: blob,\n\s+diff,\n\s+refetch,/);
   assert.match(menu, /openFileInBrowser\(\{ blob, name: file\.name, contentType, key, diff, refetch \}\);/);
   const contextMenu = readSrc("components/assistant-ui/link-menu-content.tsx");
   assert.match(
@@ -892,7 +892,7 @@ test("a later read of identical bytes still supersedes a delayed re-click", asyn
   assert.equal(await shownText(tab), "v2");
 });
 
-for (const first of ["open first", "refresh first", "back to back", "unchanged refresh", "closed source"]) {
+for (const first of ["open first", "refresh first", "open then refresh", "back to back", "unchanged refresh", "closed source"]) {
   test(`a delayed HTML preview uses the edit (${first})`, async () => {
     const { createSandboxHtmlOpener } = await import("../src/components/assistant-ui/sandbox-html-open.ts");
     const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
@@ -906,16 +906,19 @@ for (const first of ["open first", "refresh first", "back to back", "unchanged r
       new Promise<Response>((resolve) => held.push((text) => resolve(new Response(text))));
     const opener = createSandboxHtmlOpener({
       load: loadSandboxFile,
-      openPage: ({ key, code, name, readId, sandbox }) => {
-        const blob = new Blob([code], { type: "text/html" });
+      openPage: ({ key, code: blob, name, sandbox }) => {
         sandboxHtmlOrigins.set(blob, sandbox);
-        useBrowserStore.getState().openFile({ blob, key: `html:${key}`, name, readId });
+        useBrowserStore.getState().openFile({ blob, key: `html:${key}`, name, contentType: "text/html" });
       },
     });
     const open = opener.open({ sessionId, file, view: "preview" });
     refreshSandboxFileTabs(sessionId, file);
     assert.equal(held.length, 2);
-    if (first === "open first") {
+    if (first === "open then refresh") {
+      held[0]("v1");
+      held[1]("v2");
+      await open;
+    } else if (first === "open first") {
       held[0]("v1");
       await open;
       held[1]("v2");

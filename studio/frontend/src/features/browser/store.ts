@@ -116,8 +116,6 @@ export function chatKeyOfThread(threadId: string): string {
 
 export type OpenFileInput = {
   blob: Blob;
-  /** Original read when an HTML preview rebuilds the blob from source. */
-  readId?: number;
   name: string;
   contentType?: string;
   plainText?: boolean;
@@ -879,10 +877,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff, refetch, readId }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff, refetch }) => {
       const openKey = key ? `file:${key}` : null;
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
-      const order = readId ?? fileReadId(blob) ?? nextFileReadId();
+      const order = fileReadId(blob) ?? nextFileReadId();
       if (openKey && existing) {
         focusExisting(openKey);
         if (page) get().setFileView(existing.id, { pageTarget: { page } });
