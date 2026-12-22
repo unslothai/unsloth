@@ -396,8 +396,8 @@ _STACK_LOCK = threading.Lock()
 
 def _plain_expert(expert, dtype):
     # A wrapper (torch.compile, PEFT modules_to_save) only forwards its projections: it keeps the loop.
-    children = getattr(expert, "_modules", {})
-    linears = [children.get(name) for name in _EXPERT_PROJECTIONS]
+    owned = getattr(expert, "_modules", ())
+    linears = [getattr(expert, name) if name in owned else None for name in _EXPERT_PROJECTIONS]
     return all(
         type(linear) is torch.nn.Linear
         and linear.bias is None
