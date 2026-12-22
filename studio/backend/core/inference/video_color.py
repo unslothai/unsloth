@@ -36,6 +36,8 @@ def tagged_rgb_kwargs(frame: Any) -> dict:
 
 def copy_color_tags(source: Any, target: Any) -> None:
     """Copy the colour tags between codec contexts when the pixels are re-encoded without a matrix change."""
+    if not str(getattr(source, "pix_fmt", None) or "").startswith("yuv"):
+        return  # RGB-coded clip: its "gbr" matrix label on yuv420p breaks the VP9 encoder
     names = ["color_primaries", "color_trc", "colorspace"]
     # PyAV 15.1 turns full-range yuvj into limited range on the way to yuv420p, so "full" could be a wrong label.
     if getattr(source, "color_range", None) != _RANGE_JPEG:

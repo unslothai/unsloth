@@ -169,3 +169,22 @@ def test_webm_export_keeps_the_colour_tags(tmp_path, name):
         assert int(context.color_primaries) == (2 if want is None else want)
         # PyAV 15.1 writes yuvj sources as limited range, so they must not be labelled full
         assert name != "bt709_full" or int(context.color_range) != 2
+
+
+def test_webm_export_of_an_rgb_coded_clip_stays_playable(tmp_path):
+    if not {"libvpx-vp9", "libx264rgb"} <= av.codec.codecs_available:
+        pytest.skip("no VP9 or RGB x264 encoder")
+    source, target = tmp_path / "clip.mp4", tmp_path / "clip.webm"
+    pixels = np.repeat(np.array(_BANDS, np.uint8), _BAND, axis = 0)[:, None].repeat(_WIDTH, axis = 1)
+    with av.open(str(source), "w", format = "mp4") as container:
+        stream = container.add_stream("libx264rgb", rate = 24, options = {"crf": "4"})
+        stream.width, stream.height, stream.pix_fmt = _WIDTH, _HEIGHT, "rgb24"
+        for _ in range(4):
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format = "rgb24")))
+        container.mux(stream.encode())
+    with av.open(str(source)) as container:
+        assert int(container.streams.video[0].codec_context.colorspace) == 0
+    video_gallery._transcode_webm(source, target)
+    with av.open(str(target)) as container:
+        frames = list(container.decode(video = 0))
+    assert len(frames) == 4 and int(frames[0].colorspace) != 0
