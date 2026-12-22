@@ -16505,6 +16505,7 @@ _CACHE_RAM_LOWERED_SHARE = 0.5
 # the same slot. Without it every chat step re-reads the whole prompt. Timed on Qwen4-35B-A3B, 8 GB card, 80K context.
 _HYBRID_KEEP_ENV = "LLAMA_SERVER_CACHE_HYBRID_KEEP"
 _HYBRID_KEEP_SWITCH = "UNSLOTH_SERVER_CACHE_HYBRID_KEEP"
+_HYBRID_KEEP_GLOBS = ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES)
 # Checkpoints cached beside the state, and the fewest a slot keeps after paying for a larger prompt cache.
 _HYBRID_KEEP_CACHED_CHECKPOINTS = 2
 _HYBRID_KEEP_MIN_CHECKPOINTS = 8
@@ -39983,7 +39984,7 @@ class LlamaCppBackend:
         )
         if plan is None or not _lib_reads_env(
             _llama_lib_dir(binary),
-            ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+            _HYBRID_KEEP_GLOBS,
             _HYBRID_KEEP_ENV,
         ):
             return None
@@ -70401,6 +70402,7 @@ for _row in _PIN_OPT_INS:
         *(re.compile(re.escape(m)) for m in (*_row.markers, *_row.absent)),
     )
 del _row
+_binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
