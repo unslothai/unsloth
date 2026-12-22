@@ -42,6 +42,7 @@ CELLS = {
     "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
     "ink12": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib",
+    "ink16": "cuda-linux|inkling2_mini_q4kxl|v16|g4|r64|pin_oi_lib",
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
     "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
     "nc24": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib",
@@ -272,13 +273,13 @@ def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
-    lending = ("g12", "g16", "nc24", "q4_rocm16")
+    lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16")
     for key in lending:
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == "20480", key
         assert _env(plans[key], SHARE) == "0", key
     # Every other cell stays off: kill switch, a build without the growth fix, no expert cache, other cards, Qwen4 on
-    # CUDA, Inkling 2, Gemma 4 on ROCm, CPU and stock builds.
+    # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:
             assert _env(plans[key], KV_LEND) is None, key

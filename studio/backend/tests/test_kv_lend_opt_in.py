@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells only for the spilled MoE cache launches whose
-decode gain earns the growth back: Gemma 4 on one 12 or 16 GB class CUDA card, NemoChonk on one 24 GB class CUDA card and
+decode gain earns the growth back: Gemma 4 on one 12 or 16 GB class CUDA card, Inkling 2 on one 16 GB class CUDA card, NemoChonk on one 24 GB class CUDA card and
 Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ SWITCH = "UNSLOTH_KV_LEND"
 CACHE = ["--moe-cache-mib", "auto"]
 # Studio's 12 GB Auto plans (g12 / i12, step 0 of the measurement).
 G12 = ["-c", "133888", "-np", "2", "--fit", "on", *CACHE]
-I12 = ["-c", "135680", "-np", "2", "--fit", "on", *CACHE]
+I12 = ["-c", "54784", "-np", "1", "--fit", "on", *CACHE]
+I16 = ["-c", "74752", "-np", "2", "--kv-unified", "--fit", "on", *CACHE]
 FREE12 = (12015,)
 
 
@@ -93,12 +94,13 @@ def test_measured_12gb_plan_gets_the_measured_cells(tmp_path):
 
 
 @pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
-def test_inkling_2_stays_off(tmp_path, monkeypatch, arch):
-    # Not measured on the build with the growth fix, and =on never lifts the architecture check.
+def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
     binary = _build(tmp_path)
+    # 12 GB is not measured on the build with the growth fix.
     assert _run(binary, I12, arch = arch) == ([], {})
-    monkeypatch.setenv(SWITCH, "on")
-    assert _run(binary, I12, arch = arch) == ([], {})
+    assert _run(binary, I16, arch = arch, free = FREE16)[1][ENV] == "20480"
+    assert _run(binary, I16, arch = arch, free = FREE24) == ([], {})
+    assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
 
 
 @pytest.mark.parametrize("arch", ["qwen4exp", "nemochonk", "qwen35moe", "qwen3moe", None])
@@ -397,7 +399,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
     assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
-        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._GEMMA4_ARCHS | lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]

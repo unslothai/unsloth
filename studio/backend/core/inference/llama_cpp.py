@@ -14997,7 +14997,7 @@ _PIN_OPT_INS = (
     # tokens it pays once: the growth, then the experts it uploads again into the empty cache. A plan lends if that costs at
     # most 0.3 s, or if the decode gain past the growth earns it back within 10 replies of 300 tokens. Off: Qwen4 on CUDA
     # (+2.1 s on a 64K prompt at 24 GB, +1.2 s on 32K at 16 GB, no gain past it), Gemma 4 on ROCm (+3.2 s, 23 replies).
-    # Off until measured on the build with the growth fix: Inkling 2.
+    # Inkling 2 is off on 12 GB cards until it is measured there on the build with the growth fix.
     # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
     # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
     _PinOptIn(
@@ -15016,7 +15016,7 @@ _PIN_OPT_INS = (
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
-        _GEMMA4_ARCHS,
+        _GEMMA4_ARCHS | _INKLING2_ARCHS,
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
