@@ -107,6 +107,62 @@ test("a temporary chat's scene never reaches the server, and leaves memory-only 
   assert.deepEqual(calls, ["PUT t"]);
 });
 
+for (const edited of [false, true]) {
+  test(`a save ${edited ? "keeps and stores a scene edited meanwhile" : "stores the scene once"}`, async () => {
+    let server: ChatScene | null = null;
+    let writes = 0;
+    const api = {
+      getChatScene: () => Promise.resolve(server),
+      updateChatScene: (threadId: string, patch: object) => {
+        writes += 1;
+        server = applyScenePatch(server ?? scene([], { threadId }), patch);
+        return Promise.resolve(server);
+      },
+      listCharacters: () => Promise.resolve([]),
+    };
+    const { useCharactersStore } = loadWithStubs<{ useCharactersStore: Store }>(
+      new URL("../src/features/characters/store.ts", import.meta.url),
+      {
+        zustand,
+        "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "cleared" },
+        "./api": api,
+        "./meta": {},
+        "./temporary-chat": { applyScenePatch },
+      },
+    );
+    const { temporaryCharacterChatRecord } = loadWithStubs<{
+      temporaryCharacterChatRecord: (id: string) => {
+        saveScene: () => Promise<ChatScene>;
+        saved: (stored: ChatScene) => void;
+      } | null;
+    }>(new URL("../src/features/characters/chat-runtime.ts", import.meta.url), {
+      "@/i18n": {},
+      "./api": api,
+      "./chat-title": { castNames: () => [], castTitle: () => "Ann" },
+      "./chat-gate": {},
+      "./meta": {},
+      "./persona": {},
+      "./prompt/build": {},
+      "./preferences-store": {},
+      "./prompt/round": {},
+      "./store": { useCharactersStore },
+      "./temporary-chat": { scenePatchOf },
+    });
+    const store = () => useCharactersStore.getState();
+    store().setTemporaryScene(scene(["ann", "bo"], { settings: { scenario: "A train." } }), {});
+    const record = temporaryCharacterChatRecord("t")!;
+    const stored = await record.saveScene();
+    if (edited) await store().patchScene("t", { remove: ["ann"], settings: { scenario: null } });
+    record.saved(stored);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const expected = edited ? scene(["bo"]) : scene(["ann", "bo"], { settings: { scenario: "A train." } });
+    assert.deepEqual(server, expected);
+    assert.deepEqual(store().scenes.t, expected);
+    assert.deepEqual(store().temporaryChats, {});
+    assert.equal(writes, edited ? 2 : 1);
+  });
+}
+
 test("characters picked in a temporary chat stay temporary", () => {
   const picker = readSrc("features/characters/chat/start-picker.tsx");
   assert.match(picker, /if \(useChatRuntimeStore\.getState\(\)\.incognito\) \{\s*void open\(ids, \{ temporary: true \}\);\s*return;/);

@@ -141,8 +141,17 @@ export function temporaryCharacterChatRecord(threadId: string) {
     settings,
     saveScene: async () => updateChatScene(threadId, scenePatchOf(scene, await getChatScene(threadId))),
     saved: (stored: ChatScene | null) => {
-      if (stored) useCharactersStore.getState().setScene(stored);
-      void useCharactersStore.getState().refresh().catch(() => undefined);
+      const store = useCharactersStore.getState();
+      const current = store.scenes[threadId];
+      if (stored && current && current !== scene) {
+        // Edited while saving: keep the edit and store it too.
+        store.setScene(current);
+        void store
+          .patchScene(threadId, scenePatchOf(current, stored))
+          .catch(() => store.loadScene(threadId, true))
+          .catch(() => undefined);
+      } else if (stored) store.setScene(stored);
+      void store.refresh().catch(() => undefined);
     },
   };
 }
