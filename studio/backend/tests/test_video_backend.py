@@ -644,7 +644,12 @@ class _FakeHookedEncoder:
     def __init__(self, calls, tag):
         self.calls, self.tag, self.hooks = calls, tag, {}
 
-    def register_forward_pre_hook(self, hook):
+    def register_forward_pre_hook(
+        self,
+        hook,
+        *,
+        prepend = False,
+    ):
         key, hooks = object(), self.hooks
         hooks[key] = hook
         return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))

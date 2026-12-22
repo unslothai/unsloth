@@ -21138,7 +21138,7 @@ class DiffusionBackend:
                         bind_adaln_pipe(pipe)
                         te_stop = nullcontext()
                         if (
-                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
+                            fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME
                             and not batch_idle_race.racing()
                         ):
                             from .diffusion_minimax_h3_image import deferred_te_stop_scope

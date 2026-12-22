@@ -395,6 +395,8 @@ from .video_minimax_h3_te import (
     h3_te_quant_source,
     h3_te_resident_gb,
 )
+from .stop_pacing import record_device_event as _record_device_event
+from .stop_pacing import stop_before_calls
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .video_stream_encode import (
@@ -1975,61 +1977,11 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
             del vae._decode_clip
 
 
-@contextlib.contextmanager
 def _h3_encode_stop(pipe: Any, check_cancel: Any):
-    """Stop before each VAE encoder call. Call n waits for call n-2 to finish, so at most one earlier encode is pending."""
-    handles: list = []
-    previous: list = []
-
-    def before_call(_module: Any, _args: Any) -> None:
-        event = previous.pop() if previous else None
-        while event is not None:
-            check_cancel()
-            try:
-                if event.query():
-                    break
-            except Exception:  # noqa: BLE001
-                break
-            time.sleep(0.002)
-        check_cancel()
-        previous.append(_record_device_event())
-
-    for name in ("vae", "audio_vae"):
-        encoder = getattr(getattr(pipe, name, None), "encoder", None)
-        register = getattr(encoder, "register_forward_pre_hook", None)
-        if not callable(register):
-            continue
-        try:
-            handles.append(register(before_call))
-        except Exception:  # noqa: BLE001 -- Stop then lands at set_timesteps
-            pass
-    try:
-        yield
-    finally:
-        for handle in handles:
-            try:
-                handle.remove()
-            except Exception:  # noqa: BLE001
-                pass
-
-
-def _record_device_event() -> Any:
-    """Returns a CUDA or MPS event or None; never synchronises, and never records inside a graph capture."""
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            if torch.cuda.is_current_stream_capturing():
-                return None
-            event = torch.cuda.Event()
-        elif torch.backends.mps.is_available():
-            event = torch.mps.Event()
-        else:
-            return None
-        event.record()
-        return event
-    except Exception:  # noqa: BLE001 -- progress reporting must never fail a render
-        return None
+    encoders = [
+        getattr(getattr(pipe, name, None), "encoder", None) for name in ("vae", "audio_vae")
+    ]
+    return stop_before_calls(encoders, check_cancel, record_event = _record_device_event)
 
 
 class _CompletedStepTicker:
