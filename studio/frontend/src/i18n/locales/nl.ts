@@ -980,11 +980,17 @@ export const nl = {
     dragTooltip: "Slepen om volgorde te wijzigen",
     reorderLabel:
       "Volgorde wijzigen van prompt {position} van {total} in wachtrij",
+    count: "{count} in wachtrij",
+    clearAll: "Alles wissen",
+    clearConfirm: "Alle prompts in de wachtrij wissen?",
     paused: "Gepauzeerd",
     steer: "Bijsturen",
     steerTooltip:
       "Het antwoord onderbreken en deze prompt als volgende versturen",
     steerLabel: "Bijsturen met prompt {position} in wachtrij",
+    sendNow: "Nu verzenden",
+    sendNowTooltip: "Deze prompt nu verzenden. Gepauzeerde prompts blijven wachten.",
+    sendNowLabel: "Prompt {position} in wachtrij nu verzenden",
     removeTooltip: "Verwijderen uit wachtrij",
     removeLabel: "Prompt {position} uit wachtrij verwijderen",
     moreTooltip: "Meer opties",
@@ -1006,6 +1012,7 @@ export const nl = {
     announceEditFailed:
       "Deze prompt kan niet meer worden bewerkt omdat de wachtrij is gewijzigd.",
     announceRemoved: "Prompt uit wachtrij verwijderd.",
+    announceSentNow: "Prompt verzonden.",
     announceSteered: "Deze prompt stuurt het antwoord als volgende bij.",
     announceSteerFailed:
       "Deze prompt kan het antwoord niet bijsturen. Controleer de wachtrij en probeer het opnieuw.",
@@ -1363,10 +1370,11 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
-      returnToChat: "Terug naar chat",
-      returnToChats: "Terug naar {count} chats",
+      chatQueuePaused: "Wachtrij gepauzeerd",
+      chatQueued: "In wachtrij",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
+      chatRecording: "Opname in deze chat",
       chatUnread: "Ongelezen",
       compare: "Vergelijken",
       search: "Zoeken",
@@ -1664,6 +1672,7 @@ export const nl = {
       custom: "Eigen app",
       add: "Toevoegen",
       manageApps: "Gekoppelde apps beheren",
+      moreAppsOn: "Meer ingeschakelde apps ({count})",
       connect: "Verbinden",
       signIn: "Aanmelden",
       signOut: "Afmelden",
@@ -2602,6 +2611,11 @@ export const nl = {
         audioUploadVideoUnsupported: "Kies een audio-opname, geen video.",
         audioUploadNoSpeech:
           "Het model heeft geen spraak gehoord in die opname.",
+        noSpeech:
+          "Er is geen spraak gehoord. Controleer of de juiste microfoon is geselecteerd.",
+        micDisconnected: "De microfoon is losgekoppeld. De opname is gestopt.",
+        pausedAway:
+          "Opname gepauzeerd. Die gaat verder als je teruggaat naar de chat.",
         audioUploadFailed: "Kan de opname niet transcriberen.",
         audioUploadCancel: "Transcriptie annuleren",
         audioUploadTranscribing: "Audio transcriberen…",
@@ -8244,6 +8258,7 @@ export const nl = {
     dictate: "Dicteren",
     stopDictation: "Dicteren stoppen",
     cancelTranscription: "Transcriptie annuleren",
+    discardRecording: "Opname verwijderen",
     stopGenerating: "Genereren stoppen",
     stopPromptQueue: "Promptwachtrij stoppen",
     stopQueue: "Wachtrij stoppen {current}/{total}",
@@ -8296,6 +8311,10 @@ export const nl = {
       queueStoppedDescription:
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
+      queuePaused: "Wachtrij gepauzeerd",
+      queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotQueued: "Bericht is niet in de wachtrij gezet",
+      messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
       tryAgain: "Probeer het opnieuw.",
       followUpQueued: "Je vervolgbericht staat als volgende in de wachtrij",
@@ -8621,6 +8640,8 @@ export const nl = {
     previous: "Vorige",
     next: "Volgende",
     scrollToBottom: "Naar beneden scrollen",
+    newRepliesOne: "1 nieuw antwoord",
+    newRepliesMany: "{count} nieuwe antwoorden",
     cancelled: "Geannuleerd.",
     continuingAutomatically: "Gaat automatisch verder.",
     forkedFrom: "Afgesplitst van {title}",

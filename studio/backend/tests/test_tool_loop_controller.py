@@ -896,6 +896,48 @@ def test_a_malformed_container_is_repaired_only_when_healing(text, repaired):
     assert at_seam(False) == text
 
 
+def _held_write_call(
+    monkeypatch,
+    sent,
+    held = True,
+):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__write"
+    text = {"type": "string"}
+    spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    spec["function"]["parameters"]["properties"] = {
+        "sha": text,
+        "content": {"anyOf": [text, {"type": "null"}]},
+        "page": {"type": "number"},
+    }
+    monkeypatch.setattr(controller_mod, "_mcp_tool_specs", lambda names: {name: spec})
+    controller = controller_mod.ToolLoopController(
+        tools = [{"type": "function", "function": {"name": "mcp_tool_search"}}],
+        loaded_mcp_tools = (name,),
+    )
+    controller.mcp_listing_held = held
+    call = {"id": "c1", "function": {"name": name, "arguments": json.dumps(sent)}}
+    return controller, controller.prepare_call(call)
+
+
+def test_a_string_the_server_parsed_without_a_schema_is_a_string_again(monkeypatch):
+    sent = {"sha": 1234567, "content": None, "page": 2.5}
+    _, decision = _held_write_call(monkeypatch, sent)
+    assert decision.should_execute
+    assert decision.arguments == {"sha": "1234567", "content": None, "page": 2.5}
+    _, declared = _held_write_call(monkeypatch, {"content": {"a": 1}}, held = False)
+    assert declared.should_execute
+
+
+@pytest.mark.parametrize("value", [3.1, {"private": True}, ["a"]])
+def test_a_string_that_cannot_be_restored_is_asked_for_again(monkeypatch, value):
+    controller, decision = _held_write_call(monkeypatch, {"content": value, "sha": 7})
+    assert decision.action == "schema_needed" and not controller.release_mcp_listing
+    controller.record_noop(decision)
+    assert controller.release_mcp_listing and not controller.force_final_answer
+
+
 def test_an_mcp_tool_call_parsed_from_xml_arrives_typed():
     content = (
         "<function=mcp__notes__search>"

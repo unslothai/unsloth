@@ -3,9 +3,6 @@
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -26,78 +23,17 @@ WIN_6000ADA = "cuda-win|qwen4_35b_a3b_q4kxl|v48|g4|r64|auto"
 LINUX_PRO6000 = "cuda-linux|qwen4_35b_a3b_q4kxl|v96|g4|r128|auto"
 
 
-def _cell(cid: str) -> dict:
-    group, model, vram, gen, ram, profile = cid.split("|")
-    return dict(
-        id = cid,
-        group = group,
-        model = model,
-        vram_gb = int(vram[1:]),
-        gen = int(gen[1:]),
-        ram_gb = int(ram[1:]),
-        profile = profile,
-    )
-
-
-def _run(
-    tmp_path: Path,
-    cids,
-    extra_env,
-    retry = False,
-) -> dict:
-    models_dir = tmp_path / "models"
-    if not models_dir.exists():
-        H.materialize(str(models_dir))
-    by_group: dict = {}
-    for cid in cids:
-        by_group.setdefault(cid.split("|")[0], []).append(_cell(cid))
-    out = {}
-    for group, cells in by_group.items():
-        cdir = tmp_path / f"run_{group}_{len(list(tmp_path.iterdir()))}"
-        cdir.mkdir(parents = True)
-        spec = cdir / "cells.json"
-        spec.write_text(json.dumps(cells), encoding = "utf-8")
-        env = dict(os.environ)
-        env["LAUNCH_PLAN_ENV"] = json.dumps(extra_env)
-        env.pop("LAUNCH_PLAN_TEXTONLY_RETRY", None)
-        if retry:
-            env["LAUNCH_PLAN_TEXTONLY_RETRY"] = "1"
-        cmd = [
-            sys.executable,
-            str(_TESTS_DIR / "_launch_plan_harness.py"),
-            "--group",
-            group,
-            "--cells",
-            str(spec),
-            "--models",
-            str(models_dir),
-            "--workdir",
-            str(cdir),
-            "-j",
-            "1",
-        ]
-        res = subprocess.run(cmd, capture_output = True, text = True, env = env, timeout = 900)
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
-        loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
-        for cid, row in loaded.items():
-            for key in ("env_added", "retry_env_added"):
-                row[key] = {
-                    k: str(v).replace(str(cdir), "<RUN>") for k, v in (row.get(key) or {}).items()
-                }
-            out[cid] = (
-                row,
-                H.summary(row, str(models_dir)),
-                H.normalize(row["argv"], str(models_dir)),
-            )
-    return out
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_windows_keepalive_default_only_on_geforce(tmp_path):
     cids = [WIN_5090, WIN_PRO6000, WIN_6000ADA, LINUX_PRO6000]
-    dflt = _run(tmp_path, cids, {})
-    forced = _run(tmp_path, cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"})
-    off = _run(tmp_path, cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "0"})
+    dflt, forced, off = H.plan_variants(
+        tmp_path,
+        [
+            (cids, {}),
+            (cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"}),
+            (cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "0"}),
+        ],
+    )
 
     row, summ, argv = dflt[WIN_PRO6000]
     assert H.flag(argv, "--spec-type") == "draft-mtp" and H.flag(argv, "--parallel") == "4", summ

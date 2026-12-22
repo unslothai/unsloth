@@ -8,6 +8,7 @@ import * as zustandMiddleware from "zustand/middleware";
 
 import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
+import * as sttVocabulary from "../src/features/settings/stores/stt-vocabulary.ts";
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
 import * as openAIModelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
@@ -27,6 +28,7 @@ const { useVoiceSettingsStore } = loadWithStubs<
     "zustand/middleware": zustandMiddleware,
     "./stt-model-catalog": sttModelCatalog,
     "./stt-context": sttContext,
+    "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
     "../api/openai-model-catalog": openAIModelCatalog,
   },
