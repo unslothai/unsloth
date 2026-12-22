@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useCharacterReplyText } from "@/features/characters";
 import { openImageViewer } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
@@ -21,6 +22,7 @@ import {
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
+  EMPTY_SEARCH_IMAGES,
   holdBackPartialSearchImageToken,
   parseSearchImagesSignature,
   placeSubjectImages,
@@ -31,7 +33,7 @@ import {
   partsHaveRenderableRenderHtmlTool,
   partsPrecedingText,
   partsSearchImagesSignature,
-  partsTextKey,
+  partsImageTokens,
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -73,7 +75,9 @@ import { createMathPlugin } from "@streamdown/math";
 import {
   type ComponentProps,
   type ReactNode,
+  cloneElement,
   createContext,
+  isValidElement,
   memo,
   useCallback,
   useContext,
@@ -89,6 +93,7 @@ import {
   type BlockProps,
   Streamdown,
   type StreamdownProps,
+  useIsCodeFenceIncomplete,
 } from "streamdown";
 import {
   awaitWorker,
@@ -558,7 +563,7 @@ function SandboxFileLink({
         void target
           .load()
           .then((blob) =>
-            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}` }),
+            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}`, sandbox: { sessionId, file } }),
           )
           .catch(() => toast.error(t("linkMenu.openFailed", { name: target.name })));
         return;
@@ -607,6 +612,7 @@ const STREAMDOWN_COMPONENTS = {
   // Module-scoped: Streamdown's memo comparator ignores `components`.
   [SEARCH_IMAGE_TAG]: SearchImageElement,
   img: MarkdownMedia,
+  pre: MarkdownPre,
   table: MarkdownTable,
 };
 const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
@@ -901,6 +907,25 @@ export function CodeBlockActions({
   );
 }
 
+function MarkdownPre({ children }: ComponentProps<"pre">) {
+  const isIncomplete = useIsCodeFenceIncomplete();
+  if (!isValidElement<{ className?: string; children?: ReactNode }>(children)) return children;
+  const code = cloneElement(children, { "data-block": "true" } as object);
+  const language = /language-(\S+)/.exec(children.props.className ?? "")?.[1] ?? null;
+  const source = children.props.children;
+  if (language === "mermaid" || typeof source !== "string") return code;
+  return (
+    <div className="relative isolate">
+      {code}
+      <CodeBlockActions
+        disabled={isIncomplete}
+        language={language}
+        source={trimTrailingNewlines(source)}
+      />
+    </div>
+  );
+}
+
 function useAnimationFreeBlockProps(props: BlockProps): BlockProps {
   // Drop animated's word-wrapping rehype plugin (kept only for direct scheduling); keep the array
   // stable so completed blocks stay memoised.
@@ -1043,18 +1068,27 @@ function StreamdownBlockContent(props: BlockProps) {
   /* Fence forms getCodeFence misses (tildes, 4+ backticks, indent) stay on the bounded renderer too. */
   const settledFence = props.isIncomplete ? null : markdownBlockFallback(props.content);
   if (settledFence?.fenced && !(settledFence.language === "mermaid" && mermaidSource)) {
-    return highlightCode ? (
-      <StreamingFenceBlock
-        isIncomplete={false}
-        language={settledFence.language}
-        source={settledFence.text}
-      />
-    ) : (
-      <LiveThinkingFence
-        language={settledFence.language}
-        settled
-        source={settledFence.text}
-      />
+    return (
+      <div className="relative isolate">
+        {highlightCode ? (
+          <StreamingFenceBlock
+            isIncomplete={false}
+            language={settledFence.language}
+            source={settledFence.text}
+          />
+        ) : (
+          <LiveThinkingFence
+            language={settledFence.language}
+            settled
+            source={settledFence.text}
+          />
+        )}
+        <CodeBlockActions
+          disabled={false}
+          language={settledFence.language}
+          source={settledFence.text}
+        />
+      </div>
     );
   }
 
@@ -1597,7 +1631,7 @@ type MarkdownTextRendererProps = {
   isStreaming: boolean;
   messageHasRenderableRenderHtmlTool: boolean;
   messageId: string;
-  messageTextKey: string;
+  placedTokens: string;
   precedingText: string;
   cut?: boolean;
   settledFragment?: boolean;
@@ -1611,7 +1645,7 @@ function MarkdownTextRenderer({
   isStreaming,
   messageHasRenderableRenderHtmlTool,
   messageId,
-  messageTextKey,
+  placedTokens,
   precedingText,
   cut = !isStreaming,
   settledFragment = false,
@@ -1638,12 +1672,8 @@ function MarkdownTextRenderer({
     [threadId, projectId],
   );
   const searchImages = useMemo(
-    () => parseSearchImagesSignature(searchImagesKey),
+    () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
-  );
-  const messageTexts = useMemo(
-    () => JSON.parse(messageTextKey) as string[],
-    [messageTextKey],
   );
   const displayText = useCoalescedStreamingText(text, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({
@@ -1664,7 +1694,7 @@ function MarkdownTextRenderer({
                 searchImages,
                 isStreaming,
                 precedingText,
-                messageTexts,
+                placedTokens,
               ),
               searchImages,
             ),
@@ -1677,7 +1707,7 @@ function MarkdownTextRenderer({
     [
       displayText,
       isStreaming,
-      messageTexts,
+      placedTokens,
       precedingText,
       searchImages,
       settledEscapedMath,
@@ -1752,28 +1782,29 @@ function MarkdownTextRenderer({
 const MarkdownTextImpl = () => {
   const allowSearchImages = useContext(SearchImagesEnabledContext);
   const aui = useAui();
-  const { text, status } = useMessagePartTextSafe();
+  const { text: partText, status } = useMessagePartTextSafe();
   const partIndex =
     aui.part.source === "message" && aui.part.query.type === "index"
       ? aui.part.query.index
       : undefined;
+  const text = useCharacterReplyText(partText);
   // Streamdown only extends parsed blocks, so key per message; the cache generation covers edits
   // that drop retained blocks without changing the tail.
   const messageId = useAuiState(({ message }) => message.id);
   const messageHasRenderableRenderHtmlTool = useAuiState(({ message }) =>
     partsHaveRenderableRenderHtmlTool(message.parts),
   );
-  // A string, not the Map: selector results are compared by identity.
+  const searchImagesEnabled = useChatRuntimeStore((state) => state.searchImages);
   const searchImagesKey = useAuiState(({ message }) =>
-    allowSearchImages ? partsSearchImagesSignature(message.parts) : "",
+    allowSearchImages && searchImagesEnabled ? partsSearchImagesSignature(message.parts) : "",
   );
+  // Settled parts still need to see tokens added later in the same reply.
+  const placeImages = status.type !== "running" && searchImagesKey !== "";
   const precedingText = useAuiState(({ message }) =>
-    allowSearchImages ? partsPrecedingText(message.parts, partIndex ?? 0) : "",
+    placeImages ? partsPrecedingText(message.parts, partIndex ?? 0) : "",
   );
-  const messageTextKey = useAuiState(({ message }) =>
-    allowSearchImages && partsSearchImagesSignature(message.parts) !== ""
-      ? partsTextKey(message.parts)
-      : "[]",
+  const placedTokens = useAuiState(({ message }) =>
+    placeImages ? partsImageTokens(message.parts) : "",
   );
   // Every streamed yield carries the incomplete stamp and only a normal finish clears it.
   const cut = useAuiState(
@@ -1789,7 +1820,7 @@ const MarkdownTextImpl = () => {
       messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
       messageId={messageId}
       filePartIndex={allowSearchImages ? partIndex : undefined}
-      messageTextKey={messageTextKey}
+      placedTokens={placedTokens}
       precedingText={precedingText}
       cut={cut}
       searchImagesKey={searchImagesKey}
@@ -1817,7 +1848,7 @@ const MarkdownTextSourceImpl = ({
     isStreaming={streaming}
     messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
     messageId={messageId}
-    messageTextKey="[]"
+    placedTokens=""
     precedingText=""
     searchImagesKey=""
     statusType={streaming ? "running" : "complete"}

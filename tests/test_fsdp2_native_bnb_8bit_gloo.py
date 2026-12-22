@@ -572,6 +572,19 @@ def test_trainer_adamw_8bit_keeps_bnb_state_and_resumes(tmp_path):
     assert results[0]["saved_keys"] == ["state1", "state2", "step"], results[0]
 
 
+@pytest.mark.parametrize("n", [0, 1, 255, 256, 257, 512, 513, 777])
+def test_decode_block_scales_and_tail(n):
+    _load_native()
+    from unsloth.models.fsdp2_bnb_optim import _dequantize
+
+    codes = torch.arange(2 * n).to(torch.uint8)[1::2]
+    code = torch.arange(256, dtype = torch.float32) - 129
+    scales = torch.arange((n + 255) // 256, dtype = torch.float32)
+    raw = {"state1": codes, "qmap1": code, "absmax1": scales}
+    ref = code[codes.long()] * scales.repeat_interleave(256)[:n]
+    assert torch.equal(_dequantize(raw, "state1", "cpu", chunk_blocks = 2), ref)
+
+
 def test_percentile_clipping_history_survives_resume(tmp_path):
     bnb = pytest.importorskip("bitsandbytes")
     import inspect
@@ -595,6 +608,22 @@ def test_bnb_optimizer_that_cannot_step_shards_is_refused_when_built(tmp_path):
     for rank, r in _run("refuse", tmp_path).items():
         assert r["base_hook"] == "refused", (rank, r)
         assert r["subclass_hook"] == "refused", (rank, r)
+
+
+def test_quantize_into_keeps_permuted_map_and_high_tie():
+    _load_native()
+    from unsloth.models.fsdp2_bnb_optim import _quantize_into
+    for low in (-127, 0):
+        code = torch.arange(256, dtype = torch.float32).add_(low).roll(29)
+        high = float(255 + low)
+        code.div_(high)
+        x = torch.tensor([high, 1.5, 0.0, 2.5, high] * 103)
+        out = torch.empty_like(x, dtype = torch.uint8)
+        scale = torch.empty(3)
+        _quantize_into(x, code, out, scale, chunk_blocks = 1)
+        assert torch.equal(scale, torch.full_like(scale, high))
+        expected = (torch.tensor([high, 2, 0, 3, high] * 103).long() - low + 29) % 256
+        assert torch.equal(out.long(), expected)
 
 
 def test_chunked_requantization_is_bitwise_equal_to_one_pass():

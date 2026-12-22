@@ -314,6 +314,55 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
     return None
 
 
+def gguf_training_origin(checkpoint_path: str | os.PathLike) -> Optional[dict]:
+    """``{"repo", "filename", "revision", "architecture"}`` of the Hub GGUF a GGUF run's adapter (its output folder or a checkpoint-N
+    inside it) was trained on, from its record or the HF cache path it stored; None for a local GGUF or any other
+    folder. Lets export fetch the base again once the cache it was trained from is gone."""
+    try:
+        folder = Path(checkpoint_path).expanduser()
+        if not folder.is_dir():
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+    for candidate in (folder, folder.parent):
+        base = None
+        try:
+            config = json.loads((candidate / "adapter_config.json").read_text(encoding = "utf-8"))
+            base = config.get("unsloth_gguf_file") if isinstance(config, dict) else None
+        except (OSError, ValueError):
+            pass
+        record = read_gguf_lora_record(candidate) or {}
+        if not isinstance(base, str):
+            base = record.get("base_gguf")
+        if not isinstance(base, str) or not base.lower().endswith(".gguf"):
+            continue
+        repo, filename = record.get("base_repo"), record.get("base_filename")
+        if (
+            isinstance(repo, str)
+            and isinstance(filename, str)
+            and repo.count("/") == 1
+            and filename
+        ):
+            revision = record.get("base_revision")
+            origin = {
+                "repo": repo,
+                "filename": filename,
+                "revision": revision if isinstance(revision, str) and revision else None,
+            }
+        else:
+            origin = hf_cache_origin(base)
+        if origin is not None:
+            architecture = record.get("architecture")
+            if not isinstance(architecture, str) and candidate == folder:
+                # A checkpoint-N stores only the base path; its run's record holds the architecture.
+                parent = read_gguf_lora_record(folder.parent) or {}
+                if os.path.basename(str(parent.get("base_gguf"))) == os.path.basename(base):
+                    architecture = parent.get("architecture")
+            origin["architecture"] = architecture if isinstance(architecture, str) else None
+        return origin
+    return None
+
+
 def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
     from utils.models.model_config import _quant_token_with_bpw
 

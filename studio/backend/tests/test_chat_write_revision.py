@@ -129,6 +129,33 @@ def test_an_unchanged_resave_moves_no_revision(client):
     assert _revisions(client)[0] > before[0]
 
 
+def test_project_changes_move_the_history_revision(client):
+    project = {"id": "p1", "name": "Alpha", "createdAt": 1, "updatedAt": 1}
+    changes = [
+        lambda: client.post("/api/chat/projects", json = project),
+        lambda: client.patch("/api/chat/projects/p1", json = {"name": "Beta", "updatedAt": 2}),
+        lambda: client.patch("/api/chat/projects/p1", json = {"archived": True}),
+        lambda: client.patch("/api/chat/projects/p1", json = {"archived": False}),
+        lambda: client.delete("/api/chat/projects/p1"),
+    ]
+    revision = _revisions(client)[1]
+    for change in changes:
+        assert change().status_code == 200
+        assert _revisions(client)[1] > revision
+        revision = _revisions(client)[1]
+        assert client.get("/api/chat/projects?include_archived=true").status_code == 200
+        assert _revisions(client)[1] == revision
+
+
+def test_an_unchanged_project_resave_moves_no_revision(client):
+    project = {"id": "p1", "name": "Alpha", "createdAt": 1, "updatedAt": 1}
+    client.post("/api/chat/projects", json = project)
+    before = _revisions(client)
+    assert client.post("/api/chat/projects", json = project).status_code == 200
+    assert client.patch("/api/chat/projects/p1", json = {"name": "Alpha"}).status_code == 200
+    assert _revisions(client) == before
+
+
 def test_updated_at_still_ratchets_forward(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))

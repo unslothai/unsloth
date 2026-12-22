@@ -249,6 +249,36 @@ class TestMtpReserveFollowsTheLoader:
         )
         assert out["spec_bytes"] is None
 
+    @pytest.mark.parametrize(
+        "mode, tag, fixed_lib, charged",
+        [
+            ("auto", "b13171-mix-8dc11a8", False, False),
+            ("auto", "b13171-mix-0000000", False, True),
+            ("auto", "b13500-mix-0000000", False, False),
+            ("auto", "b13500-mix-0000000", True, True),
+            ("auto", "b13500", False, True),
+            ("mtp", "b13171-mix-8dc11a8", False, True),
+        ],
+    )
+    def test_nemochonk_on_the_crashing_prebuilt(
+        self, monkeypatch, tmp_path, mode, tag, fixed_lib, charged
+    ):
+        import core.inference.llama_cpp as lc
+        import utils.llama_cpp_freshness as freshness
+
+        monkeypatch.setattr(freshness, "read_install_marker", lambda _b: {"release_tag": tag})
+        monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_mtp_fix", lambda _b: fixed_lib)
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "NemoChonk-Q4_K_M.gguf", fields, arch = "nemochonk")
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/NemoChonk",
+            speculative_type = mode,
+        )
+        assert bool(out["spec_bytes"]) is charged, out["spec_bytes"]
+
 
 class TestDrafterDiscoveryMatchesTheLoader:
     """_resolve_mtp_drafter must name the file _pick_mtp names."""
@@ -1009,6 +1039,43 @@ class TestTheInheritedEnvironmentIsPriced:
         gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", _PLAIN_GQA)
         monkeypatch.setenv("LLAMA_ARG_DEVICE", value)
         assert _call_std_route(monkeypatch, path = gguf)["inherited_device_pin"] is False
+
+
+class TestPooledEmbeddingAutoContext:
+    _POOLED = {**_SWA_MODEL, "context_length": 262144}
+
+    @pytest.mark.parametrize("pooling_type", [1, 2])
+    def test_auto_stops_at_the_pooled_batch_ceiling(self, monkeypatch, tmp_path, pooling_type):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        gguf = _write_gguf(
+            tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": pooling_type}
+        )
+        auto = _call_std_route(monkeypatch, path = gguf, n_ctx = None)
+        typed = _call_std_route(monkeypatch, path = gguf, n_ctx = _POOLED_AUTO_MAX_CTX)
+        assert auto["n_ctx"] == _POOLED_AUTO_MAX_CTX
+        assert auto["native_context"] == 262144
+        assert auto["context_is_pinned"] is False
+        assert auto["kv_bytes"] == typed["kv_bytes"]
+
+    @pytest.mark.parametrize(
+        "fields, n_ctx, expected",
+        [
+            ({"pooling_type": 3}, None, 262144),
+            ({}, None, 262144),
+            ({"pooling_type": 1}, 32768, 32768),
+        ],
+    )
+    def test_last_pooling_chat_models_and_typed_contexts_are_unchanged(
+        self, monkeypatch, tmp_path, fields, n_ctx, expected
+    ):
+        gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", {**self._POOLED, **fields})
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = n_ctx)["n_ctx"] == expected
+
+    def test_an_inherited_context_is_unchanged(self, monkeypatch, tmp_path):
+        gguf = _write_gguf(tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": 1})
+        monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "65536")
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = None)["n_ctx"] == 65536
 
 
 def test_the_shared_loggers_stub_is_still_a_package():

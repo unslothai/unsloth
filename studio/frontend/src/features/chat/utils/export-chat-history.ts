@@ -18,8 +18,6 @@ function dateStamp(): string {
 }
 
 const STRING_SLICE = 1 << 24;
-// The importer reads the backup as one string, limited to this many characters in desktop V8.
-const BACKUP_IMPORT_MAX_BYTES = 2 ** 29 - 24;
 
 // Firefox's JSON.stringify throws past ~2^28 chars, so one video can overflow it; long strings go in slices.
 function pushJson(parts: string[], value: unknown): void {
@@ -72,8 +70,7 @@ async function chatBackupBlob(data: ChatExportData): Promise<Blob> {
   const prefix = ',\n  "attachmentOriginals":{';
   const close = "\n}";
   const suffix = `}${close}`;
-  const budget = BACKUP_IMPORT_MAX_BYTES - backup.size - prefix.length - suffix.length + close.length;
-  const entries = Object.entries(await backupAttachmentOriginals(data.messages, budget));
+  const entries = Object.entries(await backupAttachmentOriginals(data.messages));
   if (entries.length === 0) return backup;
   const parts: BlobPart[] = [backup.slice(0, -close.length), prefix];
   entries.forEach(([sha256, base64], index) => {

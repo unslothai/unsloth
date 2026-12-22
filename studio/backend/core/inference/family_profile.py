@@ -92,6 +92,7 @@ class FamilyProfile:
     rdna_explicit_w8a8: Optional[str] = None
     # Turing (sm_75, fp16-only) AUTO int8 evidence; None = fp16. Kill switch UNSLOTH_DIFFUSION_FP16_CARD_INT8=0.
     turing_auto_int8: Optional[str] = None
+    turing_auto_int8_variants: tuple[tuple[str, str], ...] = ()
     # Video: prequant DiT schemes AUTO seeds even where bf16 fits resident (else auto keeps resident bf16).
     auto_prequant_when_resident: frozenset[str] = frozenset()
     # Text-encoder int8 keep-bf16 schedule (skip_first, skip_last) decoder blocks; None = int8 falls back to fp8.

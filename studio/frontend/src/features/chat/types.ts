@@ -16,6 +16,8 @@ export type ChatView =
     }
   | { mode: "compare"; pairId: string; projectId?: string | null };
 
+export type ProjectMemoryMode = "default" | "project_only" | "off";
+
 export interface ProjectRecord {
   id: string;
   name: string;
@@ -28,6 +30,7 @@ export interface ProjectRecord {
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
   sandboxWorkingFolder?: boolean;
+  memoryMode?: ProjectMemoryMode;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -57,6 +60,8 @@ export interface ThreadRecord {
   modifiedAt?: number | null;
   /** The scheduled task whose run made this chat (server-set). */
   scheduledTaskId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: "run" | null;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings

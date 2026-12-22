@@ -29,6 +29,12 @@ test("sandbox tools keep the terminal glyph", () => {
   }
 });
 
+
+test("admission waits keep the clock glyph", () => {
+  assert.equal(toolStatusKind("Waiting for shared context capacity"), "queue");
+  assert.equal(toolStatusKind("Waiting for a serving slot"), "queue");
+});
+
 test("recognizable web search and browser statuses use the globe", () => {
   for (const status of [
     "Searching: red square",

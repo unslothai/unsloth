@@ -34,10 +34,16 @@ def test_accelerate_fsdp2_refuses_bnb_that_cannot_step_local_shards(monkeypatch)
     import torch
 
     from unsloth.models.fsdp2 import _localize_or_refuse_bnb
+    from unsloth.models.fsdp2_bnb_optim import is_local_shard_bnb_optimizer
 
-    lion = bnb.optim.Lion8bit([torch.nn.Parameter(torch.zeros(8))], lr = 1e-4)
-    with pytest.raises(ValueError, match = "Unsloth: FSDP2 .*Lion8bit.*adamw_torch"):
-        _localize_or_refuse_bnb([lion])
+    lamb = bnb.optim.LAMB8bit([torch.nn.Parameter(torch.zeros(8))], lr = 1e-4)
+    with pytest.raises(ValueError, match = "Unsloth: FSDP2 .*LAMB8bit.*adamw_torch"):
+        _localize_or_refuse_bnb([lamb])
+    # Lion and AdEMAMix update elementwise: they step local shards like AdamW.
+    for cls in (bnb.optim.Lion8bit, bnb.optim.AdEMAMix8bit):
+        opt = cls([torch.nn.Parameter(torch.zeros(8))], lr = 1e-4)
+        _localize_or_refuse_bnb([opt])
+        assert is_local_shard_bnb_optimizer(opt)
 
     monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     opt = bnb.optim.AdamW8bit([torch.nn.Parameter(torch.zeros(8))], lr = 1e-3)

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export type DesktopAppVersion =
+  | { status: "loading" | "unavailable" }
+  | { status: "ready"; version: string };
+
+export function formatDesktopAppVersion(
+  state: DesktopAppVersion,
+  labels: { loading: string; unavailable: string },
+): string {
+  return state.status === "ready" ? state.version : labels[state.status];
+}
+
 type VersionReader = () => Promise<string>;
 
 async function readTauriAppVersion(): Promise<string> {

@@ -415,7 +415,9 @@ def quant_layers(path: str) -> dict[str, Any]:
     """``{layer name (file naming, no .weight): ComfyQuantLayer}``; raises for a format Studio cannot run."""
     from .diffusion_comfy_quant import scan_comfy_quant
 
-    scan = scan_comfy_quant(path)
+    scan = scan_comfy_quant(
+        path, resolved_component = os.environ.get("UNSLOTH_COMFY_COMPONENT_BLOBS", "1") != "0"
+    )
     if scan is None:
         return {}
     if scan.problems:
@@ -712,6 +714,9 @@ def build_text_encoder(
     encoder.requires_grad_(False)
     encoder.eval()
     if kept_int8:
+        # float16 only, like the hosted loader: the unscaled int8 dot product overflows 65504 into NaN conditioning.
+        from .video_minimax_h3_te import scale_int8_weights_first
+        scale_int8_weights_first(encoder, dtype)
         # Already quantized: the runtime text-encoder cast must leave it alone and report it as int8.
         setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "int8")
     if logger is not None:

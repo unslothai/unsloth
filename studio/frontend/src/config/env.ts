@@ -52,11 +52,14 @@ interface PlatformState {
   cloudflareUrl: string | null;
   serverUrl: string | null;
   secure: boolean;
+  toolCallsPaused: boolean;
   lanUrls: string[];
   fetched: boolean;
   verdictStale: boolean;
   // Detection stays cold until a hardware-dependent page or operation requests it.
   detectionDeferred: boolean;
+  // deviceType came from the server; a deferred reply names it while fetched stays false.
+  deviceTypeReported: boolean;
   isChatOnly: () => boolean;
   // Train and /studio are off: chat-only, except a host that trains on the CPU backend.
   isTrainUnavailable: () => boolean;
@@ -91,10 +94,12 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   cloudflareUrl: null,
   serverUrl: null,
   secure: false,
+  toolCallsPaused: false,
   lanUrls: [],
   fetched: false,
   verdictStale: false,
   detectionDeferred: false,
+  deviceTypeReported: false,
   isChatOnly: () => get().chatOnly,
   isTrainUnavailable: () => get().chatOnly && !get().isCpuTrainingHost(),
   isCpuTrainingHost: () => {
@@ -134,7 +139,7 @@ function localPlatformFallback(force?: boolean): DeviceType {
   }
   const deviceType = detectLocalPlatform();
   const chatOnly = deviceType === "mac";
-  usePlatformStore.setState({ deviceType, chatOnly, fetched: false });
+  usePlatformStore.setState({ deviceType, chatOnly, fetched: false, deviceTypeReported: false });
   return deviceType;
 }
 
@@ -224,6 +229,23 @@ export async function fetchDeviceType(options?: {
   return entry.promise;
 }
 
+export async function refreshToolCallsPaused(): Promise<void> {
+  if (isTauri && getApiPort() === null) return;
+  try {
+    const token = readAuthToken();
+    if (!token) return;
+    const res = await fetch(apiUrl("/api/health"), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { version?: string; tool_calls_paused?: boolean };
+    if (data.version === undefined) return;
+    usePlatformStore.setState({ toolCallsPaused: data.tool_calls_paused === true });
+  } catch {
+    return;
+  }
+}
+
 async function readHealth(
   options: { force?: boolean; detectHardware?: boolean } | undefined,
   knownToken?: string | null,
@@ -278,6 +300,7 @@ async function readHealth(
         cloudflare_url?: string | null;
         server_url?: string | null;
         secure?: boolean;
+        tool_calls_paused?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
@@ -370,10 +393,12 @@ async function readHealth(
         cloudflareUrl: data.cloudflare_url ?? null,
         serverUrl: data.server_url ?? null,
         secure: data.secure ?? false,
+        toolCallsPaused: data.tool_calls_paused === true,
         // A deferred reply names the platform but stays unfetched, so later reads can settle the verdict.
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
         detectionDeferred: isDetectionDeferred(data),
+        deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
       return deviceType;
     }

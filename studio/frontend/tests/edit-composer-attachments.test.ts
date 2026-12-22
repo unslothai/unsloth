@@ -48,7 +48,7 @@ test("the edit box keeps the prompt's line at full width, with the standard butt
   // The dialog pair: outline Cancel, dark action, both default size.
   assert.match(
     editComposer,
-    /<Button type="button" variant="outline">\s*Cancel/,
+    /<Button type="button" variant="outline">\s*\{t\("common\.cancel"\)\}/,
   );
   assert.match(editComposer, /type="submit"\s*variant="dark"\s*disabled=/);
 });

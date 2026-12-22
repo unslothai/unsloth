@@ -205,8 +205,12 @@ COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY studio_launch.sh /usr/local/bin/unsloth-studio-launch
 COPY studio_password.sh /usr/local/bin/unsloth-studio-password
 COPY studio_run.sh /usr/local/bin/unsloth-studio-run
+# Vast.ai / RunPod start /usr/sbin/sshd themselves: the wrapper mints missing host keys first.
+COPY sshd_host_keys.sh /usr/local/lib/unsloth/sshd_host_keys.sh
+RUN dpkg-divert --local --rename --divert /usr/sbin/sshd.real --add /usr/sbin/sshd \
+ && install -m 0755 /usr/local/lib/unsloth/sshd_host_keys.sh /usr/sbin/sshd
 # In-place updaters (no image pull):
-#   unsloth-studio-update  refresh Studio packages (backend + frontend) and restart
+#   unsloth-studio-update  refresh Studio packages (backend + frontend) and llama.cpp, then restart
 #   unsloth-llama-update   swap the baked llama.cpp prebuilt to the latest release
 COPY unsloth_studio_update.sh /usr/local/bin/unsloth-studio-update
 COPY unsloth_llama_update.sh /usr/local/bin/unsloth-llama-update
@@ -266,6 +270,8 @@ RUN chmod +x /usr/local/bin/unsloth-studio-home \
              /usr/local/bin/unsloth-studio-update \
              /usr/local/bin/unsloth-llama-update \
              /usr/local/bin/unsloth-jupyter-tunnel
+# Studio reads this to show Docker update steps in Settings.
+RUN echo "unsloth/unsloth" > /etc/unsloth-studio-image
 
 # Studio, JupyterLab, sshd. All bind 0.0.0.0 in the container; publish with -p.
 EXPOSE 8000 8888 22

@@ -464,6 +464,8 @@ def test_two_shards_do_not_share_one_screenshot_identity(tmp_path):
 NOT_GATED: dict[str, str] = {
     "studio/backend/auth/authentication.py": "session plumbing shared by every route in the app; "
     "routes/auth.py already gates the endpoints studiobench actually calls",
+    "studio/backend/core/inference/claude_agent.py": "Claude Agent status probe only; studiobench "
+    "posts a custom provider, which never starts the local claude CLI",
     "studio/backend/core/inference/key_exchange.py": "encrypts stored credentials. studiobench "
     "posts its provider without one, so this code is not on the measured path",
     "studio/backend/core/inference/pricing.py": "cost figures, which the scene never renders",
@@ -477,6 +479,9 @@ NOT_GATED: dict[str, str] = {
     "it would run this workflow on nearly every PR and defeat the filter",
     "studio/backend/utils/account_context.py": "request identity ContextVar imported across the "
     "backend; studiobench runs as the sole owner session, where it resolves to the legacy root",
+    "studio/backend/core/inference/model_catalog_snapshot.py": "generated table of bundled "
+    "catalog context windows; only cached_catalog_chat_context reads it, for scheduled task "
+    "memory sizing, which studiobench never runs, and its custom provider has no catalog entry",
 }
 
 
@@ -498,7 +503,7 @@ def test_every_import_of_a_measured_route_is_gated_or_explicitly_waived():
             target = backend / (mod.replace(".", "/") + ".py")
             if not target.exists():
                 continue
-            path = f"studio/backend/{target.relative_to(backend)}"
+            path = target.relative_to(repo).as_posix()
             if path in workflow or path in NOT_GATED:
                 continue
             missing.append((rel, path))

@@ -814,6 +814,20 @@ fn backend_update_confirmed(
     }
 }
 
+/// Before stopping the attached server to update: the conflict check with `port` ignored, then, last,
+/// that `port` still serves this install's backend, since the stop sends it the desktop secret.
+#[tauri::command]
+pub async fn attached_update_blocker(port: u16) -> Option<String> {
+    if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
+        return Some(external_conflict_message(&conflict));
+    }
+    (!crate::preflight::attachable_backend_on(port).await).then(|| {
+        format!(
+            "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
+        )
+    })
+}
+
 #[tauri::command]
 pub async fn confirm_backend_update(app: AppHandle) -> bool {
     // blocking_show parks its thread until the user answers: keep it off the async workers.

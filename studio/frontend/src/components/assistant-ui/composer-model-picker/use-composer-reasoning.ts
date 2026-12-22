@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { parseExternalModelId } from "@/features/chat/external-providers";
 import {
   clampReasoningEffortToLevels,
@@ -20,6 +21,7 @@ import {
 } from "@/features/chat/stores/compare-reasoning-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
+import { type TranslationKey, useT } from "@/i18n";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   OFF_LEVEL,
@@ -41,12 +43,23 @@ export interface ComposerReasoning {
   setEnabled: (next: boolean) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
+  codexFast: boolean;
   fast: boolean;
   setFast: (next: boolean) => void;
   preserve: boolean;
   setPreserve: (next: boolean) => void;
   chipLabel: string | null;
 }
+
+const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
+  [OFF_LEVEL]: "composerModelPicker.effort.off",
+  none: "composerModelPicker.effort.none",
+  minimal: "composerModelPicker.effort.minimal",
+  low: "composerModelPicker.effort.low",
+  medium: "composerModelPicker.effort.medium",
+  high: "composerModelPicker.effort.high",
+  max: "composerModelPicker.effort.max",
+};
 
 export interface ComposerReasoningPane {
   key: ComparePaneKey;
@@ -78,6 +91,9 @@ export function useComposerReasoning(
   const reasoningEffortLevels = useChatRuntimeStore(
     (s) => s.reasoningEffortLevels,
   );
+  const reasoningEffortDefault = useChatRuntimeStore(
+    (s) => s.reasoningEffortDefault,
+  );
   const setReasoningEffort = useChatRuntimeStore((s) => s.setReasoningEffort);
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
@@ -90,7 +106,7 @@ export function useComposerReasoning(
     (s) => s.connectionsEnabled,
   );
   const providers = useExternalProvidersStore((s) => s.providers);
-  const fast = useChatRuntimeStore((s) => s.params.fastMode === true);
+
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
   // Recorded so they survive the other pane's load.
@@ -107,6 +123,7 @@ export function useComposerReasoning(
       reasoningStyle,
       supportsReasoningOff,
       reasoningEffortLevels,
+      reasoningEffortDefault,
     });
   }, [
     paneKey,
@@ -118,6 +135,7 @@ export function useComposerReasoning(
     reasoningStyle,
     supportsReasoningOff,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   ]);
   const paneCaps =
     pane && paneReasoning?.caps?.forId === pane.id ? paneReasoning.caps : null;
@@ -163,14 +181,33 @@ export function useComposerReasoning(
   // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
-      ? clampReasoningEffortToLevels(chosenEffort, ladder)
+      ? clampReasoningEffortToLevels(
+          chosenEffort,
+          ladder,
+          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+        )
       : chosenEffort;
   const isEffort =
     supports &&
     (style === "reasoning_effort" || style === "enable_thinking_effort");
   const offStop = isEffort && supportsOff && !lockedOn;
+  const t = useT();
+  const effortText = (level: string) => {
+    const label = effortLabel(level, externalSelection?.modelId);
+    if (level === "xhigh") {
+      return t(
+        label === "Max"
+          ? "composerModelPicker.effort.max"
+          : "composerModelPicker.effort.extraHigh",
+      );
+    }
+    const key = EFFORT_TEXT[level];
+    return key ? t(key) : label;
+  };
   const levels = isEffort
-    ? sliderLevels(ladder, offStop, externalSelection?.modelId)
+    ? sliderLevels(ladder, offStop, externalSelection?.modelId).map(
+        (level) => ({ ...level, label: effortText(level.value) }),
+      )
     : [];
   const value = sliderValue(enabled, effort, offStop);
 
@@ -212,13 +249,18 @@ export function useComposerReasoning(
     if (next) turnOn();
     else turnOff();
   };
+  const codexFast = provider?.providerType === "openai_codex";
+  const fast = useChatRuntimeStore((s) =>
+    codexFast ? s.codexFastMode : s.params.fastMode === true,
+  );
   const supportsFast =
     !pane &&
     provider != null &&
     providerSupportsFastMode(provider.providerType, externalSelection?.modelId);
   const setFast = (next: boolean) => {
     const store = useChatRuntimeStore.getState();
-    store.setParams({ ...store.params, fastMode: next });
+    if (codexFast) store.setCodexFastMode(next);
+    else store.setParams({ ...store.params, fastMode: next });
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
@@ -238,9 +280,9 @@ export function useComposerReasoning(
       ? isEffort
         ? value === OFF_LEVEL
           ? null
-          : effortLabel(value, externalSelection?.modelId)
+          : effortText(value)
         : enabled
-          ? "Thinking"
+          ? t("composerModelPicker.chip.thinking")
           : null
       : null;
 
@@ -255,6 +297,7 @@ export function useComposerReasoning(
     enabled,
     setEnabled,
     supportsPreserve: !pane && supportsPreserve,
+    codexFast,
     supportsFast,
     fast,
     setFast,

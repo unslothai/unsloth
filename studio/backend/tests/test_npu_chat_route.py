@@ -80,15 +80,16 @@ def _script(prompt: str) -> str:
     if "PYCALL" in prompt and prompt.count('"role": "tool"') < (
         2 if "PYBIG" in prompt or "PYTWO" in prompt else 1
     ):
+        # Repeating an identical Python call reuses the first result instead of filling the window.
+        turn = prompt.count('"role": "tool"')
+        code = f"print('word ' * {9000 + turn})" if "PYBIG" in prompt else "print(6*7)"
         call = {
             "index": 0,
-            "id": "call_py",
+            "id": f"call_py_{turn}" if "PYBIG" in prompt else "call_py",
             "type": "function",
             "function": {
                 "name": "python",
-                "arguments": json.dumps(
-                    {"code": "print('word ' * 9000)" if "PYBIG" in prompt else "print(6*7)"}
-                ),
+                "arguments": json.dumps({"code": code}),
             },
         }
         return (
@@ -275,7 +276,7 @@ def _request():
     )
 
 
-def _call(**fields):
+def _call(*, skip_api_monitor = False, **fields):
     """Run the route; return (status, parsed body or SSE lines)."""
     import routes.inference as ri
 
@@ -290,7 +291,9 @@ def _call(**fields):
 
     async def go() -> None:
         try:
-            response = await ri._npu_chat_completions(payload, _request(), "tester")
+            request = _request()
+            request.state.skip_api_monitor = skip_api_monitor
+            response = await ri._npu_chat_completions(payload, request, "tester")
             if hasattr(response, "body_iterator"):
                 lines = []
                 async for piece in response.body_iterator:
@@ -1183,6 +1186,35 @@ def test_a_streamed_reply_cut_short_ends_with_an_error(flm):
     assert status == 200
     assert lines[-1] == "data: [DONE]"
     assert "before finishing" in lines[-2]
+
+
+@pytest.mark.parametrize("tools", [False, True], ids = ["cut-short", "owed-stop"])
+def test_a_provider_error_is_terminal_without_api_monitoring(flm, monkeypatch, tools):
+    recorded = flm(tools = tools)
+    error = {"code": 502, "message": "Engine connection lost."}
+    call = {
+        "index": 0,
+        "id": "call_py",
+        "type": "function",
+        "function": {"name": "python", "arguments": '{"code":"print(1)"}'},
+    }
+    delta = {"tool_calls": [call]} if tools else {"content": "partial"}
+    error_frame = {"error": error, "choices": [], "usage": {"prompt_tokens": 2}}
+    script = _chunk(delta) + "data: " + json.dumps(error_frame) + "\n\ndata: [DONE]\n\n"
+    monkeypatch.setattr(sys.modules[__name__], "_script", lambda _prompt: script)
+
+    settings = {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "off"}
+    status, lines = _call(stream = True, skip_api_monitor = True, **(settings if tools else {}))
+    chunks = _data(lines)
+
+    assert status == 200
+    assert [chunk["error"] for chunk in chunks if "error" in chunk] == [error]
+    assert not any(
+        choice.get("finish_reason") for chunk in chunks for choice in chunk.get("choices", [])
+    )
+    assert lines[-1] == "data: [DONE]"
+    assert len(recorded) == 1
+    assert bool(recorded[0]["body"].get("tools")) is tools
 
 
 @pytest.mark.parametrize(

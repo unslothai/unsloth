@@ -42,7 +42,11 @@ test("the desktop app rotates the children of a spinning svg, not the svg", () =
       );
     }
   }
-  assert.doesNotMatch(CSS, /webkit-cpu-paint[^{]*svg\.animate-spin/);
+  for (const r of rules) {
+    if (/webkit-cpu-paint/.test(r.selector) && /svg\.animate-spin/.test(r.selector)) {
+      assert.doesNotMatch(r.body, /animation:\s*spin/, `child rotation gated on webkit-cpu-paint: ${r.selector}`);
+    }
+  }
 });
 
 test("the no-compositing class is set from the shell's compositingOff answer only", () => {

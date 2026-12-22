@@ -919,7 +919,7 @@ def foreign_on(owner: str, account_id: Optional[str]) -> int:
             return active_generations.foreign_count(account_id)
         if owner == arb.DIFFUSION:
             from hub.services.models import account_access
-            if account_access.generation_is_foreign("diffusion"):
+            if account_access.generation_is_foreign("diffusion", riders = True):
                 return 1
             return 0
         if owner == arb.VIDEO:
@@ -946,10 +946,10 @@ def _record_evicted(slots: list[dict], evicted: Optional[list], freed: list[str]
     except Exception:  # noqa: BLE001
         api_monitor = None
     arb.note_evictions(slots, evicted)
-    for slot in slots:
-        model = slot.get("model") or slot.get("kind") or ""
-        freed.append(model)
-        if api_monitor is not None:
+    for slot, shown in zip(slots, arb.public_slots(slots)):
+        freed.append(slot.get("model") or slot.get("kind") or "")
+        if api_monitor is not None and (shown["model"] or not slot.get("model")):
+            model = shown["model"] or shown["kind"]
             try:
                 api_monitor.record_lifecycle(event = "unload", model = model, reason = "evicted")
             except Exception:  # noqa: BLE001

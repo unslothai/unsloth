@@ -79,6 +79,25 @@ class ExportCancelRequest(BaseModel):
     )
 
 
+class ExportRunStatus(BaseModel):
+    id: str = Field(..., description = "The op_id the run was started with")
+    phase: Literal["loading", "exporting", "success", "error", "cancelled"] = Field(
+        ...,
+        description = "A finished phase is reported once the worker has been freed",
+    )
+    steps_done: int = Field(0, description = "Exports finished so far")
+    steps_total: int = Field(1, description = "Exports the run was asked for")
+    outputs: List[Optional[Dict[str, Any]]] = Field(
+        default_factory = list,
+        description = "The details of each finished export, in request order",
+    )
+    error: Optional[str] = Field(None, description = "Why the run failed")
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The caller's summary, returned as sent",
+    )
+
+
 class ExportStatusResponse(BaseModel):
     """Current export backend status."""
 
@@ -130,6 +149,10 @@ class ExportStatusResponse(BaseModel):
     decision: Optional[Dict[str, Any]] = Field(
         None,
         description = "{layout, adapter_only} when the loaded checkpoint is a decision model",
+    )
+    run: Optional[ExportRunStatus] = Field(
+        None,
+        description = "The latest POST /api/export/run, while it runs and after it ends",
     )
 
 
@@ -264,6 +287,12 @@ class ExportCommonOptions(BaseModel):
     )
 
 
+# compressed_method that exports a QAT run's checkpoint in its trained scheme.
+QAT_EXPORT_METHOD = "qat"
+# REAP merges the adapter into the base, which leaves no LoRA for the QAT export to re-apply QAT to.
+_QAT_REAP_REFUSAL = "The trained QAT scheme export cannot be combined with REAP expert pruning."
+
+
 class ExportMergedModelRequest(ExportCommonOptions):
     """Request for exporting a merged PEFT model."""
 
@@ -282,7 +311,9 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "Optional quantized-export alias. Either a compressed-tensors scheme "
         "(e.g. 'fp8', 'fp8_static', 'w8a8', 'w4a16', 'mxfp4', 'mxfp8', 'nvfp4' - NVIDIA only) "
         "from unsloth.save COMPRESSED_EXPORT_SCHEMES, or a portable torchao alias "
-        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU. "
+        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU, "
+        "or 'qat': a LoRA checkpoint of a Studio QAT run, quantized with torchao in the scheme it "
+        "trained with (written to '<save_directory>-torchao'). "
         "When set, it overrides format_type. Lets the export UI expose the full set of formats "
         "beyond the quick buttons.",
     )
@@ -294,6 +325,13 @@ class ExportMergedModelRequest(ExportCommonOptions):
     reap: Optional[ReapOptions] = Field(
         None, description = "Prune MoE experts with REAP before exporting (off when omitted)."
     )
+
+    @field_validator("reap")
+    @classmethod
+    def _qat_without_reap(cls, reap, info):
+        if reap is not None and info.data.get("compressed_method") == QAT_EXPORT_METHOD:
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return reap
 
 
 class ExportBaseModelRequest(ExportCommonOptions):
@@ -428,6 +466,33 @@ class ExportLoRAAdapterRequest(ExportCommonOptions):
         description = "GGUF LoRA output float type (only used when gguf=True). "
         "Q8_0 falls back to F16 per tensor for dims not divisible by the block size (32).",
     )
+
+
+class ExportRunRequest(BaseModel):
+    op_id: str = Field(
+        ...,
+        min_length = 1,
+        max_length = 128,
+        description = "Caller's id for the run; POST /api/export/cancel with it as expected_op_id stops it.",
+    )
+    load: LoadCheckpointRequest
+    merged: List[ExportMergedModelRequest] = Field(default_factory = list, max_length = 32)
+    gguf: Optional[ExportGGUFRequest] = None
+    lora: Optional[ExportLoRAAdapterRequest] = None
+    summary: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Returned unchanged in the run's status, so a page that reloads can label the run.",
+    )
+
+    @field_validator("gguf")
+    @classmethod
+    def _qat_without_reap(cls, gguf, info):
+        merged = info.data.get("merged") or []
+        if getattr(gguf, "reap", None) is not None and any(
+            b.compressed_method == QAT_EXPORT_METHOD for b in merged
+        ):
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return gguf
 
 
 class LlmCompressorExportProbeResponse(BaseModel):

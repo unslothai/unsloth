@@ -832,7 +832,12 @@ _add(
                 "explicit",
                 evidence = "RTX 5090 (GeForce: FP32-accumulate bf16 / fp8 tensor paths run at half rate): "
                 "the int8 GEMM is 3.03x a bf16 GEMM and 1.54x fp8 tensorwise over a Qwen3-8B layer at 8192 "
-                "tokens (A/A 0.25%). RTX PRO 6000: int8 = fp8 rowwise = ~1.9x bf16 per GEMM. Eval loss after "
+                "tokens (A/A 0.25%). RTX PRO 6000: int8 = fp8 rowwise = ~1.9x bf16 per GEMM; automatic there for dense "
+                "Qwen3 with hidden size 2560+ (Colab G4, torch 2.14.1, Triton 3.8, LoRA r=16 on all linears, bs 2 x "
+                "2048, 30 steps, 3 interleaved runs per arm): Qwen3-4B 1.126x bf16 step time (A/A 0.31%), peak 22.3 "
+                "-> 18.6 GB, Qwen3-8B 1.222x (A/A 0.19%), 34.1 -> 27.2 GB, eval loss within +0.24% (+0.20% on the "
+                "exact base), 0 16-bit fallbacks; Qwen3-1.7B stays bf16, and so do micro-batches under 2048 tokens "
+                "(Qwen3-4B 1 x 768 0.95x, Qwen3-8B 1 x 1024 1.00x; 1 x 2048 1.06x / 1.17x). Eval loss after "
                 "100 LoRA steps vs bf16 (A/A 0.02-0.05%): +0.02% on the exact base, +0.16% with the int8 "
                 "forward at Qwen3-1.7B (fp8 rowwise: +0.10% / +0.42%)",
             ),

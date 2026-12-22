@@ -3,6 +3,8 @@
 
 // Shared so the in-place collapse and the post-message auto-render agree on renderable fences.
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
+
 export type CodeFence = {
   language: string | null;
   source: string;
@@ -18,7 +20,16 @@ export type ToolCallPartLike = {
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  toolApprovalId?: string;
+  provenance?: unknown;
 };
+
+// Test result presence, not its text: a low-context run shortens the "Rendered HTML canvas" receipt.
+export function isHeldRenderHtmlToolPart(part: unknown): boolean {
+  const toolPart = part as ToolCallPartLike;
+  if (approvalOutcomeOf(toolPart) !== null) return true;
+  return !!toolPart.toolApprovalId && toolPart.result == null;
+}
 
 // True when a part is a render_html tool call with usable code or a non-error result.
 export function isRenderableRenderHtmlToolPart(part: unknown): boolean {
@@ -26,6 +37,7 @@ export function isRenderableRenderHtmlToolPart(part: unknown): boolean {
   if (toolPart.type !== "tool-call" || toolPart.toolName !== "render_html") {
     return false;
   }
+  if (isHeldRenderHtmlToolPart(toolPart)) return false;
   if (
     typeof toolPart.result === "string" &&
     toolPart.result.startsWith("Error:")

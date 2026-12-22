@@ -72,12 +72,17 @@ VANILLA = BUILD + textwrap.dedent(
 
 
 def _apply_zoo_patches():
-    from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
-    for patch in TEMPORARY_PATCHES:
-        try:
-            patch()
-        except Exception:
-            pass
+    """Only the patches this export depends on: Zoo's Qwen3-VL-MoE expert re-layout and the LoRA factor swap.
+
+    Zoo patches mutate classes for the whole process and are never undone, so running every entry of
+    TEMPORARY_PATCHES here also replaced unrelated models' code (DSV4.1's experts forward) for whatever
+    test the same xdist worker ran next.
+    """
+    from unsloth_zoo.temporary_patches.moe_lora_factor_swap import patch_expert_lora_factor_swap
+    from unsloth_zoo.temporary_patches.qwen3_vl_moe import patch_qwen3_vl_moe
+
+    patch_qwen3_vl_moe()
+    patch_expert_lora_factor_swap()
 
 
 def _key(name, parameter_name):
