@@ -5924,7 +5924,7 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
             getattr(state, "cuda_graphs", ())
             or "compiled" in (getattr(state, "speed_optims", None) or ())
         )
-        # FLUX.3's idle race reads no tokenizer copy, and the copy takes 0.6 s of the first image's prompt encode.
+        # FLUX.3's idle race reads no copy, and making one slows the first image.
         and _key_tokenizes(state.family, state.pipe)
     )
     with _KEY_TOKENIZERS_LOCK:

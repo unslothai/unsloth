@@ -184,8 +184,6 @@ def test_the_key_uses_a_private_tokenizer_copy_and_never_builds_the_modular_pipe
 
 @pytest.mark.parametrize("speed", [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}])
 def test_the_first_render_copies_no_tokenizer_until_a_request_asked_for_a_pair_key(speed):
-    """The copy takes 0.6 s inside the render. A compiled or graphed Klein load made it in its first image, on one card
-    too, where no request ever reads it."""
     pipe = types.SimpleNamespace(tokenizer = _Processor(), _modular = object())
     state = types.SimpleNamespace(
         family = _family(F.FLUX3_KLEIN_FAMILY_NAME),
@@ -194,7 +192,6 @@ def test_the_first_render_copies_no_tokenizer_until_a_request_asked_for_a_pair_k
     )
     D.prime_coalesce_tokenizers_for(state)
     assert pipe.tokenizer.tokenizer not in D._KEY_TOKENIZERS
-    # A waiting request on a load that pairs asks for it: the next render makes the copy.
     assert D._flux3_coalesce_key(pipe, "a fox") is None
     D.prime_coalesce_tokenizers_for(state)
     assert pipe.tokenizer.tokenizer in D._KEY_TOKENIZERS
