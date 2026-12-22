@@ -43,6 +43,7 @@ ALL = (
     "LLAMA_HIP_PROMPT_DOWN_DMA",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
+    "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
@@ -835,7 +836,7 @@ HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
 
 
-def test_hip_mmvq_dense_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
+def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     binary = _build(tmp_path, {"libggml-hip.so": (HIP_MULTI, HIP_UNROLL)})
     q4 = {"arch": "qwen4exp", "backend": "rocm"}
     on = ([HIP_MULTI, HIP_UNROLL], {HIP_MULTI: "1", HIP_UNROLL: "8"})
@@ -843,8 +844,18 @@ def test_hip_mmvq_dense_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
         for args in (MTP, [*MTP, *CACHE]):  # resident and spilled plans
             assert _run(binary, args, hip_arch = gfx, **q4) == on
             assert _run(binary, args, arch = "gemma4", backend = "rocm", hip_arch = gfx) == on
-    # RX 9060 XT, RDNA3 cards, the APU, an unknown card: not measured or no gain.
-    for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None, lambda: None):
+    # RX 9060 XT: only the unroll gains, and only Qwen4 was measured there.
+    for args in (MTP, [*MTP, *CACHE]):
+        assert _run(binary, args, hip_arch = "gfx1200", **q4) == ([HIP_UNROLL], {HIP_UNROLL: "8"})
+    for value in ("", "4"):
+        assert _run(binary, MTP, env = {HIP_UNROLL: value}, hip_arch = "gfx1200", **q4) == (
+            [],
+            {HIP_UNROLL: value},
+        )
+    assert _run(binary, CACHE, hip_arch = "gfx1200", **q4) == ([], {})
+    assert _run(binary, MTP, arch = "gemma4", backend = "rocm", hip_arch = "gfx1200") == ([], {})
+    # RDNA3 cards, the APU, an unknown card: not measured or no gain.
+    for gfx in ("gfx1100", "gfx1151", "gfx1030", "", None, lambda: None):
         assert _run(binary, MTP, hip_arch = gfx, **q4) == ([], {})
     for args in ([], CACHE, DFLASH, DSPARK, [*MTP, "-ngl", "0"]):
         assert _run(binary, args, hip_arch = "gfx1201", **q4) == ([], {})
@@ -864,6 +875,12 @@ def test_hip_mmvq_dense_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "on")  # lifts the card gate, not the drafter gate
     assert _run(binary, MTP, hip_arch = "gfx1151", **q4) == on
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
+
+
+def test_rx_9060_xt_is_known_without_rocm_torch():
+    listed = [("ROCm0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")]
+    assert lc._hip_listed_arch(listed) == "gfx1200"
+    assert "gfx1200" not in lc._HIP_HC_PROMPT_FUSE_ARCHS  # the name turns on nothing else
 
 
 def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):

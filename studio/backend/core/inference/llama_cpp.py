@@ -13959,6 +13959,7 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 XT": "gfx1201",
     "AMD Radeon RX 9070": "gfx1201",
     "AMD Radeon RX 9070 GRE": "gfx1201",
+    "AMD Radeon RX 9060 XT": "gfx1200",
 }
 _HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
 
@@ -15056,8 +15057,8 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _moe_cache_no_direct_io,
     ),
-    # The next two: 4 to 6% faster decode together on a Radeon AI PRO R9700 with an MTP drafter, same text. No gain on gfx1151, and inside
-    # noise without a drafter. The RX 9060 XT (gfx1200) is not measured yet.
+    # The next three need an MTP drafter; same text. gfx1201 (R9700): 4 to 6% faster decode with both switches. gfx1200 (RX 9060 XT):
+    # the unroll alone gives 2% on Qwen4 and MULTI nothing. No gain on gfx1151.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
         "UNSLOTH_HIP_MMVQ_MULTI",
@@ -15078,6 +15079,17 @@ _PIN_OPT_INS = (
         value = "8",
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_HIP_MMVQ_DENSE_UNROLL",
+        "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _extra_args_requests_mtp,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1200"}),
     ),
     # Strix Halo: 3 to 4% faster 8K and 16K prompts, same text and decode speed. Only measured on Qwen4 on this chip.
     _PinOptIn(
