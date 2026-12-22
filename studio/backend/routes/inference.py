@@ -4070,6 +4070,7 @@ from models.inference import (
     OpenAIContainerRequest,
     OpenAIContainerSummary,
 )
+from core.inference.stray_think_close import StrayThinkClose, drop_stray_think_close
 from core.inference.anthropic_compat import (
     TOOL_RESULT_IMAGE_OMITTED,
     anthropic_input_split,
@@ -47782,12 +47783,23 @@ class _ResponsesReasoningExtractor:
         self._after_lead = False
         self._fed = 0
         self._lead = None
+        self._stray_close = StrayThinkClose()
 
     def feed(
         self,
         text: str = "",
         reasoning_content: Any = None,
     ) -> tuple[str, str]:
+        reasoning, visible = self._split(text, reasoning_content)
+        if reasoning:
+            self._stray_close.arm()
+        return reasoning, self._stray_close.feed(visible)
+
+    def finish(self) -> tuple[str, str]:
+        reasoning, visible = self._finish_split()
+        return reasoning, self._stray_close.feed(visible) + self._stray_close.flush()
+
+    def _split(self, text: str, reasoning_content: Any) -> tuple[str, str]:
         reasoning_parts: list[str] = []
         visible_parts: list[str] = []
         structured_reasoning = _coerce_responses_reasoning_text(reasoning_content)
@@ -47959,7 +47971,7 @@ class _ResponsesReasoningExtractor:
         self._provenance["later_claimed"] = claimed
         return later[claimed] if claimed < len(later) else None
 
-    def finish(self) -> tuple[str, str]:
+    def _finish_split(self) -> tuple[str, str]:
         if not self._buffer:
             return "", ""
         remaining = self._buffer
@@ -54764,6 +54776,7 @@ def _split_think_segments(text: str, wrap: Optional[dict] = None) -> list:
             thinking, after = rest, ""
         else:
             thinking, after = rest[:close], rest[close + len("</think>") :]
+    after = drop_stray_think_close(after)
     segments: list = []
     if lead_ws:
         segments.append(("text", lead_ws))
@@ -55767,6 +55780,8 @@ def _anthropic_message_from_openai_completion(
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     finish_reason = choice.get("finish_reason")
+    if parse_think and message.get("reasoning_content") and message.get("content"):
+        message = {**message, "content": drop_stray_think_close(message["content"])}
 
     healing_active = bool(allowed_tools)
     healed_events = (

@@ -15,6 +15,7 @@ import uuid
 from collections import OrderedDict
 from typing import Any, Optional, Union
 
+from core.inference.stray_think_close import StrayThinkClose
 from core.inference.stream_errors import stopping_word_from_chunk
 from core.inference.tool_loop_controller import is_tool_error
 
@@ -759,6 +760,7 @@ class AnthropicStreamEmitter:
         self._active_wrap: Optional[dict] = None
         self._wrap_chars: int = 0
         self._close_skip: int = 0
+        self._stray_close = StrayThinkClose()
         self._usage: dict = {}
 
     def start(
@@ -829,6 +831,8 @@ class AnthropicStreamEmitter:
                 events.extend(self._emit_thinking_delta(held))
             else:
                 events.extend(self._emit_text_delta(held))
+        if held := self._stray_close.flush():
+            events.extend(self._emit_text_delta(held))
         if (
             self._text_block_open
             or self._thinking_block_open
@@ -879,7 +883,8 @@ class AnthropicStreamEmitter:
         while data:
             if self._route_mode == "text":
                 if self._think_consumed or self._turn_has_text:
-                    events.extend(self._emit_text_delta(data))
+                    if data := self._stray_close.feed(data):
+                        events.extend(self._emit_text_delta(data))
                     break
                 open_tag = "<think>"
                 i = data.find(open_tag)
@@ -925,6 +930,7 @@ class AnthropicStreamEmitter:
                     if self._close_skip == 0:
                         self._route_mode = "text"
                         self._think_consumed = True
+                        self._stray_close.arm()
                         self._active_wrap = None
                     continue
                 if self._active_wrap is not None:
@@ -952,6 +958,7 @@ class AnthropicStreamEmitter:
                 data = data[i + len(close_tag) :]
                 self._route_mode = "text"
                 self._think_consumed = True
+                self._stray_close.arm()
         return events
 
     def _emit_text_delta(self, text: str) -> list[str]:
@@ -1013,6 +1020,8 @@ class AnthropicStreamEmitter:
                 events.extend(self._emit_thinking_delta(held))
             else:
                 events.extend(self._emit_text_delta(held))
+        if held := self._stray_close.flush():
+            events.extend(self._emit_text_delta(held))
         if self._text_block_open or self._thinking_block_open:
             events.append(self._close_block())
         # Defensive: close a stale open tool_use block before starting another.
@@ -1123,6 +1132,7 @@ class AnthropicStreamEmitter:
         self._active_wrap = None
         self._wrap_chars = 0
         self._close_skip = 0
+        self._stray_close = StrayThinkClose()
 
     def _alloc_block_index(self) -> None:
         if self._block_index_used:
@@ -1183,6 +1193,7 @@ class AnthropicPassthroughEmitter:
         # With thinking off, llama-server can still shunt a literal think tag into reasoning_content; rebuild it as visible text, not a thinking block
         self._reasoning_as_thinking = reasoning_as_thinking
         self._reasoning_text_open = False
+        self._stray_close = StrayThinkClose()
         self.block_index: int = -1
         self._current_block_type: Optional[str] = None
         self._tool_call_states: dict = {}
@@ -1279,6 +1290,7 @@ class AnthropicPassthroughEmitter:
                         },
                     )
                 )
+                self._stray_close.arm()
         # Not elif: one chunk can carry the last reasoning AND content, and the closing tag goes between.
         if self._reasoning_text_open and (
             delta.get("content") or delta.get("tool_calls") or finish_reason
@@ -1286,13 +1298,16 @@ class AnthropicPassthroughEmitter:
             self._reasoning_text_open = False
             events.extend(self._emit_text_delta("</think>"))
 
+        content = self._stray_close.feed(delta.get("content") or "")
+        if delta.get("tool_calls") or finish_reason:
+            content += self._stray_close.flush()
+
         # Structured tool calls win over healing: flush held text that preceded the call, then relay verbatim
         if delta.get("tool_calls") and self._healer is not None and not self._healer.dormant:
             for kind, value in self._healer.structured_tool_call_seen():
                 if kind == "text" and value:
                     events.extend(self._emit_text_delta(value))
 
-        content = delta.get("content")
         if content and self._healer is not None and not self._healer.dormant:
             # Healer output: held or promoted spans become synthetic tool_use blocks; the rest streams as text
             for kind, value in self._healer.feed(content):

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import json
+
+import pytest
+
+from core.inference.anthropic_compat import AnthropicPassthroughEmitter, AnthropicStreamEmitter
+from routes import inference
+
+THOUGHT = "The user said hi."
+CASES = [
+    ("\n\n</think>\n\nHello", "\n\nHello"),
+    ("</think></think>Hello", "Hello"),
+    ("\n\nHello", "\n\nHello"),
+    ("Close it with </think> here", "Close it with </think> here"),
+    ("</thing> is not a tag", "</thing> is not a tag"),
+    ("</think>", ""),
+]
+
+
+def _blocks(events):
+    blocks = []
+    for event in events:
+        for line in event.splitlines():
+            if not line.startswith("data: "):
+                continue
+            data = json.loads(line[6:])
+            if data["type"] == "content_block_start":
+                blocks.append([data["content_block"]["type"], ""])
+            delta = data.get("delta") or {}
+            if delta.get("type") in ("text_delta", "thinking_delta"):
+                blocks[-1][1] += delta.get("text") or delta.get("thinking")
+    return blocks
+
+
+def _chunks(text, size):
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def _passthrough(
+    answer,
+    size,
+    thinking = True,
+):
+    emitter = AnthropicPassthroughEmitter(reasoning_as_thinking = thinking)
+    deltas = [{"reasoning_content": THOUGHT}, *({"content": c} for c in _chunks(answer, size))]
+    events = []
+    for delta in deltas:
+        events += emitter.feed_chunk({"choices": [{"delta": delta}]})
+    events += emitter.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    return _blocks(events + emitter.finish())
+
+
+def _in_process(answer, size):
+    emitter = AnthropicStreamEmitter()
+    text, events = f"<think>{THOUGHT}</think>", []
+    events += emitter.feed({"type": "content", "text": text})
+    for chunk in _chunks(answer, size):
+        text += chunk
+        events += emitter.feed({"type": "content", "text": text})
+    return _blocks(events + emitter.finish())
+
+
+@pytest.mark.parametrize("size", [1, 5, 100])
+@pytest.mark.parametrize("answer,shown", CASES)
+@pytest.mark.parametrize("path", [_passthrough, _in_process])
+def test_streamed_claude_replies(path, answer, shown, size):
+    expected = [["thinking", THOUGHT], *([["text", shown]] if shown else [])]
+    assert path(answer, size) == expected
+
+
+def test_a_tag_rebuilt_as_text_keeps_its_closer():
+    assert _passthrough("Hello", 5, thinking = False) == [["text", f"<think>{THOUGHT}</think>Hello"]]
+
+
+def test_a_tool_call_after_a_stray_close_is_kept():
+    emitter = AnthropicPassthroughEmitter()
+    call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+    events = []
+    for delta in ({"reasoning_content": THOUGHT}, {"content": "</think>"}, {"tool_calls": [call]}):
+        events += emitter.feed_chunk({"choices": [{"delta": delta}]})
+    assert [kind for kind, _ in _blocks(events + emitter.finish())] == ["thinking", "tool_use"]
+
+
+@pytest.mark.parametrize("answer,shown", CASES)
+def test_whole_claude_replies(answer, shown):
+    expected = [("thinking", THOUGHT), *([("text", shown.strip())] if shown else [])]
+    message = {"reasoning_content": THOUGHT, "content": answer}
+    response = inference._anthropic_message_from_openai_completion(
+        {"choices": [{"message": message, "finish_reason": "stop"}]},
+        "msg",
+        "model",
+        openai_tools = None,
+        allowed_tools = None,
+        disable_parallel_tool_use = False,
+        response_format = None,
+        parse_think = True,
+    )
+    in_process = inference._think_markup_to_blocks(f"<think>{THOUGHT}</think>{answer}")
+    blocks = json.loads(response.body)["content"]
+    assert [(b["type"], b.get("text") or b.get("thinking")) for b in blocks] == expected
+    assert [
+        (b.type, b.thinking if b.type == "thinking" else b.text.strip()) for b in in_process
+    ] == expected
+
+
+@pytest.mark.parametrize("size", [1, 5, 100])
+@pytest.mark.parametrize("answer,shown", CASES)
+def test_codex_and_chat_replies(answer, shown, size):
+    extractor = inference._ResponsesReasoningExtractor(single_block = True)
+    parts = [extractor.feed("", THOUGHT)]
+    parts += [extractor.feed(chunk) for chunk in _chunks(answer, size)]
+    parts.append(extractor.finish())
+    assert "".join(p[0] for p in parts) == THOUGHT
+    assert "".join(p[1] for p in parts) == shown
