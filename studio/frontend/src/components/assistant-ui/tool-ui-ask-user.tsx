@@ -138,7 +138,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
               disabled={!answerable}
               onClick={() => choose(option)}
               className={cn(
-                "h-auto min-h-8 justify-start whitespace-normal py-1.5 text-left font-normal disabled:opacity-100",
+                "h-auto min-h-8 justify-start rounded-xl whitespace-normal py-1.5 text-left font-normal disabled:opacity-100",
                 picked && "border-primary bg-primary/5",
                 !answerable && !picked && "text-muted-foreground",
               )}
