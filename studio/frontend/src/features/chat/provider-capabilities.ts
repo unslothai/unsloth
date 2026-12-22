@@ -120,6 +120,7 @@ export function resolveExternalReasoningEffort(opts: {
   current: ReasoningEffortLevel;
   pinned?: string | null;
   restore?: boolean;
+  chosen?: boolean;
 }): ReasoningEffortLevel {
   const { caps, current, pinned } = opts;
   const providerType = effectiveExternalReasoningProviderType(
@@ -132,6 +133,7 @@ export function resolveExternalReasoningEffort(opts: {
   if (pinned && levels.includes(pinned as ReasoningEffortLevel)) {
     return pinned as ReasoningEffortLevel;
   }
+  if (opts.restore && opts.chosen === false && caps.fallbackEffort) return caps.fallbackEffort;
   if (opts.restore) return clampReasoningEffortToLevels(current, levels, caps.fallbackEffort);
   if (caps.defaultEffort && levels.includes(caps.defaultEffort)) {
     return caps.defaultEffort;
@@ -1551,7 +1553,11 @@ export function getExternalReasoningCapabilities(
 export type RuntimeReasoningFields = Pick<
   ExternalReasoningCapabilities,
   "supportsReasoning" | "reasoningAlwaysOn" | "reasoningStyle" | "supportsReasoningOff" | "reasoningEffortLevels"
-> & { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean };
+> & {
+  reasoningEffort: ReasoningEffortLevel;
+  reasoningEffortDefault: ReasoningEffortLevel | null;
+  reasoningEnabled: boolean;
+};
 
 export function reasoningFieldsAfterCatalogRefresh(
   current: {
@@ -1575,6 +1581,7 @@ export function reasoningFieldsAfterCatalogRefresh(
       : levels.length > 0 && !levels.includes(current.reasoningEffort)
         ? clampReasoningEffortToLevels(current.reasoningEffort, levels, caps.fallbackEffort)
         : current.reasoningEffort,
+    reasoningEffortDefault: caps.fallbackEffort ?? null,
     reasoningEnabled:
       caps.supportsReasoning && !caps.supportsReasoningOff ? true : current.reasoningEnabled,
   };

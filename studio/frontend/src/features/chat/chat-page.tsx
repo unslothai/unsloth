@@ -330,6 +330,7 @@ import {
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
   readPendingAttachmentTargetClaim,
+  reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
   rememberedModelPill,
@@ -3586,6 +3587,7 @@ export function ChatPage({
           : state.reasoningEffort,
       pinned: pinnedEffort,
       restore: pinnedEffort === null,
+      chosen: reasoningEffortSaved(),
     });
     // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
@@ -3668,7 +3670,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: null,
+      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -4720,7 +4722,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: null,
+          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff

@@ -249,3 +249,40 @@ test("picking a llama.cpp model whose server came up after Studio opened reads i
     catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
   }
 });
+
+test("a renamed llama.cpp model keeps its server's level in new chats until the user picks one", async () => {
+  const { getExternalReasoningCapabilities, reasoningFieldsAfterCatalogRefresh, resolveExternalReasoningEffort } =
+    await vite.ssrLoadModule("/src/features/chat/provider-capabilities.ts");
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const { useChatRuntimeStore: store } = await vite.ssrLoadModule(
+    "/src/features/chat/stores/chat-runtime-store.ts",
+  );
+  const connection = { id: "strata", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8082/v1" };
+  const key = catalog.providerLiveCatalogKey("llama_cpp", connection);
+  catalog.setProviderModelCatalog(key, [
+    { id: "strata", reasoning: { supported_efforts: ["low", "medium", "xhigh"], default_effort: "xhigh" } },
+  ]);
+  const caps = getExternalReasoningCapabilities("llama_cpp", "strata", { baseUrl: connection.baseUrl });
+  const reopened = (chosen: boolean) =>
+    resolveExternalReasoningEffort({
+      caps,
+      providerType: "llama_cpp",
+      current: "medium",
+      restore: true,
+      chosen,
+    });
+  const before = store.getState();
+  try {
+    assert.equal(reopened(false), "xhigh");
+    assert.equal(reopened(true), "medium", "a picked level is kept");
+    store.setState({ params: { ...before.params, checkpoint: "external::strata::strata" } });
+    store.setState(reasoningFieldsAfterCatalogRefresh(store.getState(), caps));
+    store.getState().applyThreadScopedSettings("chat-1", { reasoningEffort: "low" });
+    assert.equal(store.getState().reasoningEffort, "low");
+    store.getState().applyThreadScopedSettings(null, null);
+    assert.equal(store.getState().reasoningEffort, "xhigh");
+  } finally {
+    store.setState(before, true);
+    catalog.clearProviderModelCatalog(key);
+  }
+});
