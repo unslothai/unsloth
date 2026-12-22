@@ -14591,6 +14591,8 @@ class _PinOptIn:
     sets: tuple = ()
     # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
+    # byte strings none of the ``globs`` libraries may contain (a build with the fix); =on never lifts it
+    absent: tuple = ()
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -14639,6 +14641,61 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
         experts |= part_experts
         other |= part_other
     return experts, other
+
+
+_LOOP_ARCH = "inkling2_loop"
+# Read by the looped expert copies, which depend on the slot table fix and ship in the same release.
+_MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
+
+
+@functools.lru_cache(maxsize = 64)
+def _gguf_lone_loop_layers(path: str, _size: int, _mtime_ns: int) -> tuple:
+    """Looped layers whose expert tensors no other looped layer matches in type and shape: llama.cpp caches equal
+    layouts as one group, so each of these is the only looped layer of its group."""
+    from core.inference.offload_layout import _BLOCK_RE
+
+    loop = dict.fromkeys(("start", "end", "count"), 0)
+    layouts: dict = {}
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            raise ValueError(f"not a GGUF v2+ file: {path}")
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        for _ in range(n_kv):
+            key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            vtype = struct.unpack("<I", f.read(4))[0]
+            name = key.removeprefix(f"{_LOOP_ARCH}.loop.")
+            if name != key and name in loop and vtype == 4:  # UINT32
+                loop[name] = struct.unpack("<I", f.read(4))[0]
+            else:
+                LlamaCppBackend._gguf_skip_value(f, vtype)
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            n_dims = struct.unpack("<I", f.read(4))[0]
+            shape = f.read(8 * n_dims)
+            ggml_type, _offset = struct.unpack("<IQ", f.read(12))
+            block = _BLOCK_RE.match(name)
+            # The per-expert .scale rows count too: they are part of llama.cpp's group key.
+            if block and "_exps." in block.group(2):
+                layouts.setdefault(int(block.group(1)), set()).add(
+                    (block.group(2), ggml_type, shape)
+                )
+    if loop["count"] < 2:
+        return ()
+    looped = {
+        il: frozenset(layouts[il]) for il in range(loop["start"], loop["end"]) if il in layouts
+    }
+    seen = list(looped.values())
+    return tuple(il for il, layout in looped.items() if seen.count(layout) == 1)
+
+
+def _moe_cache_lone_loop_layer(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not _moe_cache_on(cmd, env):
+        return False
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    st = os.stat(model)
+    return bool(_gguf_lone_loop_layers(str(model), st.st_size, st.st_mtime_ns))
 
 
 def _cpu_runs_weight_types(
@@ -15101,6 +15158,20 @@ _PIN_OPT_INS = (
         cpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_MXFP4}),
     ),
+    # Not a speed switch: up to r14.2 a looped layer that is alone in its expert cache group reads the slot table from
+    # before the prompt refilled the cache, so its second and third pass use other experts' weights. No refill, no
+    # stale table. The cache itself stays on, and builds with the fix keep the refill.
+    _PinOptIn(
+        "LLAMA_MOE_CACHE_SEED",
+        "UNSLOTH_INKLING_CACHE_REFILL_GUARD",
+        _LLAMA_LIB_GLOBS,
+        frozenset({_LOOP_ARCH}),
+        backends = frozenset(),  # shared cache code, the same on every GPU backend
+        single_gpu = False,
+        when = _moe_cache_lone_loop_layer,
+        value = "0",
+        absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
+    ),
 )
 
 
@@ -15169,6 +15240,8 @@ def _pin_opt_in_env(
             if not _lib_reads_env(lib_dir, row.globs, row.env):
                 continue
             if not all(_lib_has_bytes(lib_dir, row.globs, m) for m in row.markers):
+                continue
+            if any(_lib_has_bytes(lib_dir, row.globs, m) for m in row.absent):
                 continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -68251,7 +68324,9 @@ _binary_scan.register(
 )
 for _row in _PIN_OPT_INS:
     _binary_scan.register(
-        _row.globs, _env_marker(_row.env), *(re.compile(re.escape(m)) for m in _row.markers)
+        _row.globs,
+        _env_marker(_row.env),
+        *(re.compile(re.escape(m)) for m in (*_row.markers, *_row.absent)),
     )
 del _row
 # Both families name llama-server too: registered late, their first ask would read the server again.
