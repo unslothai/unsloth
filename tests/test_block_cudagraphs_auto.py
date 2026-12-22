@@ -335,6 +335,7 @@ def test_static_reason_full_finetuning(monkeypatch):
         is_cuda = True
 
     layer = torch.nn.Linear(4, 4)  # every weight trainable
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.14.1")
     assert bc._auto_static_reason(layer, FakeCuda()) == "full finetuning"

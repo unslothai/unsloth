@@ -7914,7 +7914,8 @@ def patch_gradient_accumulation_fix(Trainer):
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
-                    from .float8_training import settle_int8_lora_auto
+                    from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
+                    note_longest_int8_batch(self)
                     settle_int8_lora_auto(getattr(self, "model", None), inputs)
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
@@ -16664,11 +16665,21 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
+    # A packed GGUF head priced at load that is no longer packed has since been densified.
+    head_decoded = any(
+        (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
+        for m in _wrapper_chain(model)
+    ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
     if optim_only and not (
         _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        return getattr(model, "_unsloth_block_swap", None)
+        if not head_decoded:
+            return getattr(model, "_unsloth_block_swap", None)
+        # Make room for the head only: never plan for a larger batch than the load did.
+        planned_len = getattr(model, "max_seq_length", None) or 2048
+        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
+            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
@@ -16696,7 +16707,7 @@ def replan_auto_offload_for_trainer(trainer):
                     home = home,
                     max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
                 )
-                if optim_only
+                if optim_only or head_decoded
                 else None
             )
             budget = (
@@ -17126,13 +17137,17 @@ def get_moe_target_parameters(
     target_modules = None,
     moe_module_targets = None,
     path_prefix: str = "",
+    module_targets = None,
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
     *moe_module_targets* is get_moe_target_modules(model, target_modules) when the caller has
     already computed it. It is only read to decide whether the no-experts-resolved warning
     applies, and passing it in is what keeps this function from walking named_modules a
-    second time right before the caller does."""
+    second time right before the caller does.
+
+    *module_targets* is what PEFT matches module names against when that is not *target_modules*
+    (the default targets' regex). Only the no-experts-resolved warning reads it."""
     if not is_moe_model(model):
         return None
 
@@ -17250,7 +17265,7 @@ def get_moe_target_parameters(
         if not moe_module_targets and not _moe_experts_reachable_by_module_name(
             model,
             target_set,
-            target_modules,
+            target_modules if module_targets is None else module_targets,
         ):
             logger.warning(
                 f"Unsloth: MoE model with {num_experts = } resolved no expert parameters for "

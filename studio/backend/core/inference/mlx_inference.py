@@ -668,6 +668,12 @@ def _cache_classes(name):
     return tuple(getattr(m, name) for m in modules if hasattr(m, name))
 
 
+def _kv_classes():
+    # mlx-vlm >= 0.8.6 RaggedKVCache: a KVCache that differs only in row batching.
+    plain = _cache_classes("KVCache") + _cache_classes("RaggedKVCache")
+    return plain, _cache_classes("RotatingKVCache")
+
+
 def _rows_in_order(entry, classes):
     """Rows are positions 0..offset-1: plain KV, or a ring that has not dropped a row yet."""
     kv, rings = classes
@@ -704,7 +710,7 @@ def _shared_kv_pairs(entries, base, classes, pairs):
 def share_kv_rows(entries, base):
     """Point in-order entries at ``base``'s leading rows; returns bytes now read through ``base``."""
     pairs = []
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     if not _shared_kv_pairs(entries, base, classes, pairs):
         return 0
     shared = 0
@@ -721,7 +727,7 @@ def kv_skeleton(entries, keeps_rows = None):
     None for any other entry. With ``keeps_rows``, only its rows are left out, the rest copied."""
     import mlx.core as mx
 
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     recurrent = _cache_classes("ArraysCache")
     in_order = lambda entry: type(entry) in classes[0] + classes[1] and _rows_in_order(
         entry, classes
@@ -745,12 +751,12 @@ def kv_skeleton(entries, keeps_rows = None):
 
 def _owner_type(entry, rows, converts):
     """Plain KV the turn does not convert, or a ring that cannot wrap within ``rows``."""
-    kv, rings = _cache_classes("KVCache"), _cache_classes("RotatingKVCache")
+    kv, rings = _kv_classes()
     return not converts if type(entry) in kv else type(entry) in rings and entry.max_size >= rows
 
 
 def _owner_eligible(entry, rows, converts):
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     return _owner_type(entry, rows, converts) and _rows_in_order(entry, classes)
 
 
@@ -811,7 +817,7 @@ def own_kv_rows(layers, wait = True):
 
 def own_shared_kv_rows(entries, base):
     pairs = []
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     if not _shared_kv_pairs(entries, base, classes, pairs):
         raise ValueError("entries cannot share every row with base")
     # Not mx.eval: a store can run between prefill chunks.
@@ -821,10 +827,12 @@ def own_shared_kv_rows(entries, base):
 def fill_kv_skeleton(skeleton, final):
     """Point ``skeleton``'s KV entries at the leading rows of the same row's ``final`` cache;
     False when ``final`` does not hold them from row 0 (a wrapped ring)."""
-    kv = _cache_classes("KVCache") + _cache_classes("RotatingKVCache")
+    plain, rings = _kv_classes()
     if len(final) != len(skeleton):
         return False
-    pairs = [(entry, source) for entry, source in zip(skeleton, final) if type(entry) in kv]
+    pairs = [
+        (entry, source) for entry, source in zip(skeleton, final) if type(entry) in plain + rings
+    ]
     if not all(
         type(source) is type(entry)
         and source.keys is not None

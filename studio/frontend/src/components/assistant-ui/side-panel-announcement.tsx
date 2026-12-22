@@ -357,7 +357,7 @@ const EditsScene: FC = () => (
       <span className="flex-1 font-medium text-foreground">sales.py</span>
       <Counts added={3} removed={1} />
     </div>
-    <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-[21px]">
+    <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-ui-21">
       {DIFF.map(({ mark, at, text, word }, index) => (
         <div
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed rows
