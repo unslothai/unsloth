@@ -1647,6 +1647,7 @@ export const id = {
       custom: "Aplikasi khusus",
       add: "Tambah",
       manageApps: "Kelola aplikasi terhubung",
+      moreAppsOn: "Aplikasi aktif lainnya ({count})",
       connect: "Hubungkan",
       signIn: "Masuk",
       signOut: "Keluar",
