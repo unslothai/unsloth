@@ -707,9 +707,11 @@ def prepare_for_training_mode(f):
                     # raise, since one of them carrying on alone would hang the others.
                     if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
                         raise
+                    # No braces: this source goes through str.format.
                     print(
-                        "Unsloth: Training is complete, but switching the model back to its previous mode failed "
-                        f"({type(e).__name__}: {str(e)[:300]}). Save the adapter with model.save_pretrained first."
+                        "Unsloth: Training is complete, but switching the model back to its previous mode failed ("
+                        + type(e).__name__ + ": " + str(e)[:300]
+                        + "). Save the adapter with model.save_pretrained first."
                     )
         # Reset gradient checkpointing buffers to free memory while staying ready for next run
         try:

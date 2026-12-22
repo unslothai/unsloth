@@ -172,3 +172,18 @@ def test_free_graph_pool_only_with_a_pool(monkeypatch):
     assert bc.free_graph_pool("test") is True and state["off"] == "memory"
     # A second call has nothing left to free.
     assert bc.free_graph_pool("test") is False
+
+
+def test_the_trainer_template_still_formats():
+    """The wrapper's source is part of a str.format template: a stray brace leaves every trainer unpatched."""
+    import string
+
+    from unsloth.models import rl
+
+    fields = {
+        field
+        for _, field, _, _ in string.Formatter().parse(rl.RLTrainer_replacement)
+        if field is not None
+    }
+    assert all(field.isidentifier() for field in fields), fields
+    assert "Training is complete" in rl.RLTrainer_replacement.format(**{f: "" for f in fields})
