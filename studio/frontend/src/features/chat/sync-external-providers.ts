@@ -720,7 +720,8 @@ export async function refreshProviderModelCatalogs(
   if (isCurrent && !isCurrent()) return;
   for (const provider of providers) {
     const providerType = provider.providerType;
-    if (providerType !== "openrouter") continue;
+    // Custom servers may publish OpenRouter-shaped per-model reasoning (#21510).
+    if (providerType !== "openrouter" && providerType !== "custom") continue;
     const catalogKey = providerLiveCatalogKey(providerType, provider);
     const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
@@ -731,7 +732,14 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
+      // A successful empty refresh clears stale capabilities for THIS connection's
+      // scoped catalog (Custom gateways, non-default OpenRouter URLs). The shared
+      // default-URL OpenRouter key is different: one credential's empty response
+      // (e.g. only an unlisted alias) must not mark the shared catalog fresh and
+      // block other connections from populating it for 24h. Failures keep stale data.
+      if (models.length > 0 || catalogKey !== providerType) {
+        setProviderModelCatalog(catalogKey, models);
+      }
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }
