@@ -384,6 +384,27 @@ class FallbackLoadRefusedError(RuntimeError):
         super().__init__(detail if isinstance(detail, str) else str(http))
 
 
+class _EveryLock:
+    def __init__(self, locks: list[Any]) -> None:
+        self._locks = locks
+
+    def acquire(
+        self,
+        blocking: bool = True,
+        timeout: float = -1,
+    ) -> bool:
+        for i, lock in enumerate(self._locks):
+            if not lock.acquire(blocking, timeout):
+                for taken in reversed(self._locks[:i]):
+                    taken.release()
+                return False
+        return True
+
+    def release(self) -> None:
+        for lock in reversed(self._locks):
+            lock.release()
+
+
 class RoutedMlxEngine:
     runs_off_torch_device = False
     parses_prompt_attention = False
@@ -444,6 +465,13 @@ class RoutedMlxEngine:
     @property
     def _load_token(self) -> int:
         return self._logical_load
+
+    @property
+    def _generate_lock(self) -> Any:
+        # Same lock order as a render: the route lock, then each engine's.
+        engines = (self._mlx(), self._diffusers())
+        locks = (getattr(engine, "_generate_lock", None) for engine in engines)
+        return _EveryLock([self._route_lock, *(lock for lock in locks if lock is not None)])
 
     @property
     def is_loaded(self) -> bool:
@@ -678,6 +706,7 @@ class RoutedMlxEngine:
         with generation_lock(self._route_lock):
             with self._lock:
                 epoch = self._epoch
+                load = self._logical_load
             mlx, diffusers = self._mlx(), self._diffusers()
             mlx_params = frozenset(_parameters(mlx.generate))
             family = self._family()
@@ -750,6 +779,7 @@ class RoutedMlxEngine:
                     self._serving = None
             out = dict(result)
             out["engine"] = route.engine
+            out["routed_load"] = load
             with self._lock:
                 self._last = {"served_by": route.engine, "reason": route.reason}
             return out

@@ -97,6 +97,7 @@ test("every load path reads the response the same way", () => {
       cpu_fallback_reason: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       gpu_backend_unavailable: false,
+      gpu_backend_error: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       overflow_layers: 7,
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -114,6 +115,7 @@ test("every load path reads the response the same way", () => {
       offloadOverridden: false,
       cpuFallbackReason: null,
       gpuBackendUnavailable: false,
+      gpuBackendError: null,
       overflowLayers: 7,
       expertCacheMib: null,
       gpuWeightsMib: 1228.8,
@@ -156,6 +158,18 @@ test("a GPU that llama.cpp could not use is not a size problem", () => {
       ?.description ?? "",
     /^20 of 60 layers/,
   );
+});
+
+test("a failed GPU backend names its reason when the server found it", () => {
+  const text =
+    offloadWarning({
+      offloaded: 0,
+      total: 60,
+      gpuBackendUnavailable: true,
+      gpuBackendError: "libggml-cuda.so did not load (undefined symbol: x).",
+    })?.description ?? "";
+  assert.match(text, /Reason: libggml-cuda\.so did not load/);
+  assert.doesNotMatch(text, /Repair installation/);
 });
 
 test("a known reason for the CPU wins over the counts", () => {
