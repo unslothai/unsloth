@@ -65549,11 +65549,11 @@ class LlamaCppBackend:
                 else:
                     # ── DRAINING path: assemble tool_calls ──
                     tool_calls = None
+                    _written_thought = reasoning_accum
                     _written = (
                         sum(len(c["function"]["arguments"]) for c in tool_calls_acc.values())
                         - _carried_args
                         + len(content_accum)
-                        + len(reasoning_accum)
                     )
                     _carried = 0
                     if _open_reply:
@@ -65676,7 +65676,8 @@ class LlamaCppBackend:
                                 reasoning_accum,
                                 _carried,
                                 _written,
-                                spent,
+                                # Code takes more tokens than the words of a thought.
+                                spent - self.reasoning_tokens(_written_thought, spent),
                                 int(usage.get("prompt_tokens") or 0),
                             )
                         _reply_room.replied(spent, cut = True)
@@ -65752,7 +65753,11 @@ class LlamaCppBackend:
                                 retry = draft = None
                         elif left != 0 and _cut_calls_in_a_row <= _MAX_CUT_CALLS_IN_A_ROW and known:
                             retry, cut_results = _after_cut_calls(
-                                tool_calls, content_text, reasoning_accum, _written, spent
+                                tool_calls,
+                                content_text,
+                                reasoning_accum,
+                                _written + len(_written_thought),
+                                spent,
                             )
                             status = "Continuing after an interrupted tool call..."
                         if retry:
