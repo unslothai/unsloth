@@ -36,7 +36,6 @@ export function sideChatHistory(
       next.content = `${text}\n\n${next.content}`;
     else kept.unshift({ role: message.role, content: text });
   }
-  // ...and the first turn after the system prompt to be the user's.
   while (kept[0]?.role === "assistant") kept.shift();
   return kept;
 }

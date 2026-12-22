@@ -443,7 +443,6 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
           <ContextMenuItem onSelect={() => useBrowserStore.getState().reopenTab()}>
             <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
             {t("browser.tabMenu.reopenClosed")}
-            {/* A web browser takes the key for its own tabs. */}
             {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
           </ContextMenuItem>
         ) : null}
@@ -872,7 +871,6 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
-  // Suggestions wait for a change: focusing the bar only selects the page's own address.
   const [typed, setTyped] = useState(false);
   const pillRef = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -894,7 +892,6 @@ function AddressBar({
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
     if (!input || (!hero && tab && currentEntry(tab).kind === "newtab")) return;
-    // Blank tabs stay mounted behind the active one; only the shown bar may take the request.
     if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
@@ -910,7 +907,6 @@ function AddressBar({
     inputRef.current?.blur();
   };
   const [picked, setPicked] = useState(-1);
-  // Read when the text changes, not subscribed: history writes on every page load.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the typed text is the trigger
   const suggestions = useMemo(() => {
     if (!editing || !typed) return [];
@@ -1051,7 +1047,6 @@ function AddressBar({
       ) : (
         <Popover open={open}>
           <PopoverAnchor asChild={true}>{pill}</PopoverAnchor>
-          {/* Portaled like the toolbar's menus, so it clears the page below, a desktop view included. */}
           <PopoverContent
             role={undefined}
             align="start"
@@ -1144,7 +1139,6 @@ function AddressSuggestionList({
             role="option"
             tabIndex={-1}
             aria-selected={index === picked}
-            // Keeps focus in the field, which would otherwise blur and close the list first.
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => onPick(index)}
             onClick={() => onRun(suggestion)}
@@ -1539,7 +1533,6 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
-  // A desktop view's markup stays in its engine; a framed page hands over a copy, as for printing.
   const savable = pageSave !== undefined || (showsWebPage(tab) && !tab?.pageError && !nativePage(tab));
   const save = async () => {
     if (pageSave) return saveBrowserDownload(pageSave);
@@ -2732,7 +2725,7 @@ const MAX_MOUNTED_TABS = 4;
 // Hidden pages share the chat's thread; keep only one ordinary page and three drafts.
 const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
-// Put away mid-load, a page's request stops, and with it a download.
+// Unmounting a loading page aborts its download.
 const MAX_LOADING_PAGES = 3;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
@@ -2949,7 +2942,6 @@ export const BrowserPanel = memo(function BrowserPanel({
               <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             )
           ) : (
-            // Hidden, its Downloads button has no place to show a finished file: a toast says so instead.
             <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
           )}
         </div>

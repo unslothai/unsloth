@@ -3,7 +3,6 @@
 
 import type { DiffRow } from "./diff-rows";
 
-/** Character offsets into a line, end exclusive. */
 export type WordRange = [start: number, end: number];
 
 const WORDS = /[\p{L}\p{N}\p{M}_]+|\s+|[^\p{L}\p{N}\p{M}_\s]/gu;
@@ -34,7 +33,6 @@ function rangesOf(words: readonly string[], kept: ReadonlySet<number>) {
   return ranges;
 }
 
-/** What changed between two versions of a line, or null when they are not versions of one line. */
 export function changedWords(
   before: string,
   after: string,
@@ -72,7 +70,6 @@ export function changedWords(
   return { before: rangesOf(a, keptBefore), after: rangesOf(b, keptAfter) };
 }
 
-/** Changed words by row index: a run of removed lines is matched in order with the added run after it. */
 export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
   const found = new Map<number, WordRange[]>();
   let at = 0;
@@ -96,7 +93,6 @@ export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
   return found;
 }
 
-/** A line's tokens cut at the ranges' edges, so a marked piece keeps its colours. */
 export function markedPieces<T extends { content: string }>(
   tokens: readonly T[],
   ranges: readonly WordRange[],

@@ -17,8 +17,7 @@ export function browserPanelAvailable(): boolean {
   return panelAvailable;
 }
 
-// Studio's own views also open over the chat, where a narrow window has no room beside it. Links, files
-// and Browser use keep to `browserPanelAvailable`: on a phone they open the way the phone opens them.
+// Studio's own views also open over a narrow window's chat; links, files and Browser use don't.
 let viewsAvailable = false;
 
 export function setPanelViewsAvailable(available: boolean): void {

@@ -161,7 +161,6 @@ registerSurface("activity", {
 
 const openView = (target: SurfaceTarget) => () =>
   useBrowserStore.getState().openSurface(target);
-// Unclaimed off Chat, where the panel is not on screen, so the chord reaches the page.
 const viewShortcut = (available: boolean) => ({
   enabled: available,
   claims: panelViewsAvailable,

@@ -32,7 +32,6 @@ import { openEditedFile, useFilesProjectId } from "./chat-files-menu";
 
 export function EditsBridge() {
   const projectId = useFilesProjectId();
-  // A string, so streamed text that adds no edit does not re-render.
   const serialized = useAuiState(({ thread }) => {
     if (!projectId) return "[]";
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
@@ -44,7 +43,6 @@ export function EditsBridge() {
       ),
     );
   });
-  // Compare keeps this runtime mounted behind it; its hidden chat's edits must not show there.
   const shown = useChatActive();
   useEffect(() => {
     useEditsStore.setState({
@@ -72,7 +70,6 @@ export function EditsPanel() {
       onShow={(file) => {
         const last = file.edits.at(-1);
         if (!last) return;
-        // An edit's id is its message's, then its call's.
         const toolCallId = last.id.slice(last.messageId.length + 1);
         requestJumpToMessage(last.messageId, (message) =>
           findChatOutputTarget(message, {
@@ -88,7 +85,6 @@ export function EditsPanel() {
 
 const MAX_INLINE_LINES = 400;
 
-/** A side shows only when something changed on it: a new file reads +41, not +41 −0. */
 export function Counts({
   added,
   removed,
@@ -212,7 +208,6 @@ function FileRow({
                 {file.name.slice(dot)}
               </span>
             ) : null}
-            {/* After the name: a long folder is what truncates. */}
             {file.dir ? (
               <span className="ms-2 text-xs text-muted-foreground">
                 {file.dir}
@@ -255,14 +250,12 @@ export function EditsView({
   const t = useT();
   const [latestOnly, setLatestOnly] = useState(false);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  // Newest change first, so the first file's last edit names the latest reply that edited.
   const latest = all[0]?.edits.at(-1)?.messageId;
   const several = all.some((file) =>
     file.edits.some((edit) => edit.messageId !== latest),
   );
   const files =
     latestOnly && several && latest ? editsOfMessage(all, latest) : all;
-  // A lone file has nothing to choose between: its diff is already open.
   const isOpen = (path: string) => toggled[path] ?? files.length === 1;
   const anyOpen = files.some((file) => isOpen(file.path));
   if (files.length === 0) {

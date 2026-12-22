@@ -266,7 +266,6 @@ function PageError({
   const t = useT();
   const locale = useLocale();
   const tooLarge = sizeLimit !== null;
-  // Trying again can't help either of these; the system browser can.
   const elsewhere = botCheck || tooLarge;
   return (
     <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
@@ -421,7 +420,6 @@ function WebPage({
     };
   }, [entry, url, method, body, reloadKey, blocked, tab.id, updateTab]);
 
-  // Put away mid-load, its tab isn't loading any more: it starts over when shown.
   useEffect(
     () => () => {
       const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);

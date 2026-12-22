@@ -11,7 +11,6 @@ const TRANSIENT =
 
 type Target = Pick<Element, "closest">;
 
-/** The side chat in use after `target` takes focus or a press; null for the main chat. */
 export function nextSideChat<T>(target: Target, current: T | null): T | null {
   const side = target.closest(SIDE_CHAT);
   if (side) return side as T;
@@ -34,11 +33,9 @@ function listen(): void {
 }
 
 function sideChatInUse(): Element | null {
-  // A closed panel or another tab leaves it off screen: chords are the main chat's again.
   return inUse?.isConnected && inUse.getClientRects().length > 0 ? inUse : null;
 }
 
-/** For useShortcut's `claims`: a chord acts on one chat, the side chat in use or else the main chat. */
 export function useChatShortcutClaims(
   within: RefObject<Element | null>,
 ): () => boolean {

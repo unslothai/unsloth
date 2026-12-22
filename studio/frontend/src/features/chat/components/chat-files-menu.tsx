@@ -975,10 +975,8 @@ function ChatFilesContents({
   );
 }
 
-// Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
 const useFilesProject = create<{
   projectId: string | null;
-  /** Counts finished turns: tools may have written to the folder without naming a file. */
   turns: number;
 }>(() => ({ projectId: null, turns: 0 }));
 
@@ -1054,7 +1052,6 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                // Flat like the other views: the panel is already its surface.
                 className="mt-0 rounded-none bg-transparent p-0"
                 changedByChat={changedByChat(edits)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
@@ -1103,7 +1100,6 @@ export async function openEditedFile(
   );
 }
 
-/** A changed file on its diff against the last commit, or as itself where there is none to draw. */
 async function openProjectChange(
   projectId: string,
   path: string,
@@ -1124,7 +1120,6 @@ async function openProjectChange(
     },
     {
       view: "changes",
-      // The text the diff shows; the file itself is gone.
       load: () =>
         deleted
           ? Promise.resolve(new Blob([""], { type: "text/plain" }))
@@ -1250,7 +1245,6 @@ export function ChatFilesMenu() {
   );
   const shown = files.length > 0 || hasMessages;
   if (!shown) {
-    // Closed while hidden, so the chat's first turn does not pop the menu open.
     if (open) {
       setOpen(false);
     }

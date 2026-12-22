@@ -35,7 +35,6 @@ export function bareUrl(url: string): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^www\./i, "");
 }
 
-/** One key for the ways an address is written: its scheme, "www." and a trailing slash aside. */
 function sameAddress(url: string): string {
   return bareUrl(url).replace(/\/$/, "").toLowerCase();
 }
@@ -111,7 +110,6 @@ export function addressSuggestions(
   pages.sort((a, b) => b.value + b.item.bonus - (a.value + a.item.bonus));
   const resolved = resolveAddress(text, engine);
   if (resolved && resolved !== SEARCH_ENGINES[engine].searchUrl(text)) {
-    // A page already known by this address shows its name, in one row rather than two.
     const key = sameAddress(resolved);
     const known = seen.has(key)
       ? undefined

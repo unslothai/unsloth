@@ -205,7 +205,6 @@ export function FolderBrowser({
   );
 
   const typedPath = isPathLike(query, isWindowsPath(current));
-  // The folder a typed path is in, listed as it is typed.
   const [typed, setTyped] = useState<{
     parent: string;
     hidden: boolean;
@@ -231,7 +230,6 @@ export function FolderBrowser({
           setTyped({ parent: typedParent, hidden: typedHidden, data: res });
           setActive(0);
         },
-        // Half a name, or a folder Studio may not list: Enter still reports why.
         () => undefined,
       );
     }, TYPED_LOOKUP_MS);
@@ -249,7 +247,6 @@ export function FolderBrowser({
     [listing, lookup, query],
   );
   const newFolderName = (lookup ? lookup.leaf : query).trim();
-  // The folder on screen, or the one typed once it is known to exist.
   let target: string | undefined = lookup ? undefined : current;
   if (lookup && typedData) {
     const named = namedEntry(typedData.entries, lookup.leaf);
@@ -311,7 +308,6 @@ export function FolderBrowser({
       if (event.metaKey || event.ctrlKey) {
         handleConfirm();
       } else if (visible[activeIndex] && (!lookup || lookup.leaf)) {
-        // A name typed in full wins over the first row, which may differ by case.
         const named =
           activeIndex === 0 && listing
             ? namedEntry(listing.entries, newFolderName)
@@ -325,7 +321,6 @@ export function FolderBrowser({
     if (event.key === "Tab" && !event.shiftKey && lookup && listing) {
       const names = listing.entries.map((entry) => entry.name);
       const completed = completeTyped(query, names, isWindowsPath(current));
-      // Nothing to add: Tab moves on as usual.
       if (completed === query) return;
       event.preventDefault();
       event.stopPropagation();

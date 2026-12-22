@@ -56,12 +56,10 @@ export function useTaskListRunning(): boolean {
 
 export function TaskListBridge() {
   const running = useAuiState(({ thread }) => thread.isRunning);
-  // A string, so a streamed token that leaves the list alone does not re-render.
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(latestTaskList(thread.messages, live));
   });
-  // Compare keeps this runtime mounted behind it; its hidden chat's list must not show there.
   const shown = useChatActive();
   useEffect(() => {
     useTaskListStore.setState({
@@ -73,7 +71,6 @@ export function TaskListBridge() {
   return null;
 }
 
-/** `running` false: the turn ended mid-step, so the step it was on waits rather than spins. */
 function StepIcon({
   status,
   running,

@@ -270,7 +270,6 @@ function onNativeEvent(event: NativeEvent): void {
       titleSettled(tab.id, event.title, temporary);
       break;
     case "url":
-      // A router's move. Its page may still be loading, which records it as it ends.
       if (!tab.loading && event.url.split("#")[0] !== shownUrl(tab).split("#")[0]) history.recordVisit(event.url, tab.title, temporary);
       store.updateTab(tab.id, { displayUrl: event.url, ...leftOpenedPage(tab, event.url) });
       page(tab.id).url = event.url;
@@ -373,8 +372,7 @@ function remember(tabId: string, url: string): void {
   if (entry !== undefined && /^https?:/i.test(url)) resume.set(tabId, { entry, url });
 }
 
-// Longer than the app's address poll (URL_POLL in browser_webview.rs): a router's new title can arrive
-// before its new address, and would rename the page it left.
+// Past URL_POLL (browser_webview.rs): a router's title can precede its address, and would rename the page it left.
 const TITLE_SETTLE_MS = 1000;
 const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 

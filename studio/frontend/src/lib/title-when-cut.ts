@@ -3,7 +3,6 @@
 
 import type { MouseEvent } from "react";
 
-/** onMouseEnter for a row: its full text as a tooltip, only while its `.truncate` text is cut short. */
 export function titleWhenCut(text: string) {
   return ({ currentTarget }: MouseEvent<HTMLElement>): void => {
     const label = currentTarget.querySelector(".truncate");

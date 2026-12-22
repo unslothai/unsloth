@@ -7671,7 +7671,6 @@ const ComposerToolsMenu: FC<{
     },
     {
       enabled: chatActive,
-      // An open menu keeps its chord; a chat behind one leaves it to the menu's own chat.
       claims: () =>
         plusOpen ||
         (claimsShortcut() && isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)),

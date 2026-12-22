@@ -321,20 +321,14 @@ test("scripted editing cannot claim typing but keyboard editors and paste can", 
   assert.equal(notices.length, 4);
 });
 
-test("pages still loading stay behind the shown one, so switching tabs doesn't stop a download", () => {
-  const ids = openTabs(["https://file.example/", "https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/", "https://e.example/"]);
-  const [file, ...pages] = ids;
-  useBrowserStore.getState().updateTab(file, { loading: true });
-  const mounted = visit(ids);
-  const shown = pages.at(-1) ?? "";
-  assert.ok(liveTabIds(mounted, tabs(), shown).has(file));
-  useBrowserStore.getState().updateTab(file, { loading: false });
-  assert.ok(!liveTabIds(mounted, tabs(), shown).has(file));
-});
-
-test("only the latest three loading pages stay", () => {
-  const ids = openTabs(["https://1.example/", "https://2.example/", "https://3.example/", "https://4.example/", "https://5.example/"]);
-  for (const id of ids.slice(0, 4)) useBrowserStore.getState().updateTab(id, { loading: true });
-  const live = liveTabIds(ids, tabs(), ids[4]);
-  assert.deepEqual(ids.slice(1, 4).map((id) => live.has(id)), [true, true, true]);
+test("the latest three loading pages stay live, so switching tabs doesn't stop a download", () => {
+  const ids = openTabs(["1", "2", "3", "4", "5", "6"].map((name) => `https://${name}.example/`));
+  // One ordinary hidden page is kept besides them.
+  const live = () => ids.map((id) => liveTabIds(ids, tabs(), ids[5]).has(id));
+  for (const id of ids.slice(0, 5)) useBrowserStore.getState().updateTab(id, { loading: true });
+  assert.deepEqual(live(), [false, true, true, true, true, true]);
+  for (const id of ids) useBrowserStore.getState().updateTab(id, { loading: false });
+  assert.deepEqual(live(), [false, false, false, false, true, true]);
+  useBrowserStore.getState().updateTab(ids[0], { loading: true });
+  assert.ok(visit(ids).includes(ids[0]));
 });

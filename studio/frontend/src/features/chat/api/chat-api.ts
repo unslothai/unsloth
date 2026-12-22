@@ -1540,7 +1540,6 @@ export type ProjectFileDiff = {
   truncated: boolean;
 };
 
-/** One changed file against the last commit; a deleted file has one too. */
 export async function getProjectFileDiff(
   projectId: string,
   path: string,

@@ -183,7 +183,6 @@ function folderLabel(project: ProjectRecord, managed: string): string {
   return project.workingFolderDisplay ?? project.workingFolder ?? managed;
 }
 
-/** The tools fall back to the managed folder until it is chosen again. */
 const folderGone = (project: ProjectRecord): boolean =>
   Boolean(project.workingFolder) &&
   (project.workingFolderStatus ?? "ok") !== "ok";
@@ -207,7 +206,6 @@ function MenuSearch({
 }: { value: string; onChange: (value: string) => void; placeholder: string }) {
   const input = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    // After the menu's own focus; a touch screen would raise its keyboard over the list.
     if (!window.matchMedia("(hover: hover)").matches) return;
     const frame = requestAnimationFrame(() => input.current?.focus());
     return () => cancelAnimationFrame(frame);
@@ -254,7 +252,6 @@ function NoMatches({ children }: { children: ReactNode }) {
 
 const MIN_MENU_ROOM = 260;
 
-/** Under the pill, unless a composer docked at the bottom leaves no room there. */
 function menuSide(trigger: HTMLElement | null): "top" | "bottom" {
   const rect = trigger?.getBoundingClientRect();
   if (!rect) return "bottom";
@@ -262,7 +259,6 @@ function menuSide(trigger: HTMLElement | null): "top" | "bottom" {
   return below < MIN_MENU_ROOM && rect.top > below ? "top" : "bottom";
 }
 
-/** Keys pressed on a row: typing goes back to the search box, and up from the first row does too. */
 function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
   const target = event.target as HTMLElement;
   if (target.matches("[data-menu-search]")) return;
@@ -278,7 +274,6 @@ function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
   const input =
     event.currentTarget.querySelector<HTMLInputElement>("[data-menu-search]");
   if (!input) return;
-  // The menu's own type-ahead would jump to a row instead. The key itself lands in the box.
   event.stopPropagation();
   if (leaves) event.preventDefault();
   input.focus();
@@ -307,7 +302,6 @@ function PickerMenu({
       align="start"
       sideOffset={6}
       onKeyDownCapture={returnToSearch}
-      // The side is settled as it opens: the list scrolls in that room rather than the menu flipping as it filters.
       avoidCollisions={false}
       collisionPadding={8}
       className={cn(PICKER, "w-[calc(280px*var(--ui-space-scale,1))]")}
@@ -338,7 +332,6 @@ function PickerMenu({
 
 const PILL = `${ROW_BUTTON} data-[state=open]:bg-accent data-[state=open]:text-foreground`;
 
-/** Only this machine is listed: tools run where Studio runs. */
 export function ComposerWorkspaceRow() {
   const t = useT();
   const navigate = useNavigate();
@@ -521,7 +514,6 @@ export function ComposerWorkspaceRow() {
             <DropdownMenuItem
               key={entry.id}
               title={folderLabel(entry, managed)}
-              // What Enter picks from the search box.
               className={cn(projectQuery.trim() && index === 0 && "bg-accent")}
               onSelect={() => {
                 if (entry.id !== projectId) start(entry.id);

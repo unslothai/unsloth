@@ -98,7 +98,6 @@ export function splitTypedPath(
   return { parent, leaf };
 }
 
-/** The folder to list while a path is typed, and what its names must match. */
 export function typedLookup(
   current: string,
   text: string,
@@ -108,7 +107,6 @@ export function typedLookup(
   return (!whole && splitTypedPath(path)) || { parent: path, leaf: "" };
 }
 
-/** The entry a typed name means: itself where case matters, else whichever differs only by case. */
 export function namedEntry<T extends { name: string }>(
   entries: readonly T[],
   name: string,
@@ -120,7 +118,6 @@ export function namedEntry<T extends { name: string }>(
   );
 }
 
-/** `text` with its last segment completed: a lone match in full, else as far as the matches agree. */
 export function completeTyped(
   text: string,
   names: readonly string[],

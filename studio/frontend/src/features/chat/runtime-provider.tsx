@@ -360,7 +360,6 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   constructor(
     delegate: AttachmentAdapter,
     getThreadIds: () => Array<string | null | undefined>,
-    // A side chat beside a saved chat: its files are a temporary chat's, never uploaded to keep.
     alwaysTemporary = false,
   ) {
     this.delegate = delegate;

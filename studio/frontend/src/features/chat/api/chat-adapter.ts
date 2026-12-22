@@ -5571,7 +5571,6 @@ export function createOpenAIStreamAdapter(
       };
       const deepResearchHandoff = newDeepResearchHandoff();
       const continuation = readContinuationRequest(runConfig);
-      // A side chat is never saved, and a research run needs a saved thread.
       let deepResearchArmed =
         runtime.deepResearchEnabled &&
         !options.pairId &&

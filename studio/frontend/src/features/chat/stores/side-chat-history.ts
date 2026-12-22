@@ -10,7 +10,6 @@ export type SideChatSession = {
   title: string;
   updatedAt: number;
   repo: unknown;
-  /** From a temporary chat: in memory only. */
   temporary?: boolean;
 };
 
@@ -24,7 +23,6 @@ const MAX_SESSIONS = 200;
 // A side chat with large attachments stays in memory only; one entry must not fill localStorage.
 const MAX_SAVED_CHARS = 1_000_000;
 
-/** What reaches localStorage: not a temporary chat's side chats, nor one too large to keep. */
 export function storedSideChats(state: State): Pick<State, "sessions"> {
   return {
     sessions: state.sessions.filter(
@@ -35,8 +33,7 @@ export function storedSideChats(state: State): Pick<State, "sessions"> {
   };
 }
 
-// Tab bindings live with the tabs, in sessionStorage: a new window restores no tabs, so a binding
-// kept in localStorage would hide its side chat from Reopen for good.
+// Per window, like the tabs: a stale binding would hide its side chat from Reopen.
 const OPEN_KEY = "unsloth_side_chat_tabs";
 
 function sessionStore(): Storage | null {
@@ -65,7 +62,6 @@ export const useSideChatHistory = create<State>()(
     name: "unsloth_side_chat_history",
     storage: createJSONStorage(() => localStorage),
     partialize: storedSideChats,
-    // Only sessions come back: an older build also kept tab bindings here.
     merge: (persisted, current) => ({
       ...current,
       sessions:

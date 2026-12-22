@@ -128,7 +128,6 @@ export function mirrorSiteCookies(url: string, cookies: SiteCookies | undefined,
 
 export class BrowserFetchError extends Error {
   readonly botCheck: boolean;
-  /** The most bytes the backend fetches, when the answer was larger. */
   readonly sizeLimit: number | null;
 
   constructor(message: string, botCheck: boolean, sizeLimit: number | null = null) {

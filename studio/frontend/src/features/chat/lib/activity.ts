@@ -37,7 +37,6 @@ export type ToolActivity = {
   tool: string;
   kind: ActivityKind;
   subject: string;
-  /** The edited file, so two edits of one file count once. */
   path?: string;
   action?: string;
   files?: string[];
@@ -276,7 +275,6 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      // Left without a result once its turn ended: stopped or lost, not still running.
       state: pending
         ? live
           ? "running"
@@ -329,7 +327,6 @@ type Line = Pick<
   "kind" | "subject" | "path" | "action" | "files" | "delta" | "state"
 > & { tool?: string };
 
-// Their sentences name the subject, which is missing while the call's arguments still stream.
 const NEEDS_SUBJECT: ReadonlySet<ActivityKind> = new Set([
   "search",
   "read",
@@ -500,7 +497,6 @@ function detailText(text: string): string {
     : plain;
 }
 
-/** What a call was given and what it returned, read only when its row is opened. */
 export function toolDetail(raw: unknown): ToolDetail | null {
   const part = raw as PartLike | null;
   if (part?.type !== "tool-call" || typeof part.toolName !== "string")

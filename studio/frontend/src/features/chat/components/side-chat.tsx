@@ -57,7 +57,6 @@ let mainThreadMessages: () => readonly MessageLike[] = () => [];
 
 export function MainThreadBridge() {
   const aui = useAui();
-  // Compare keeps this runtime mounted behind it: a side chat there must not read the hidden chat.
   const shown = useChatActive();
   useEffect(() => {
     if (!shown) return;
@@ -137,8 +136,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
     if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
     else bindSideChatTab(tabId, null);
-    // The tab reads as its first question, so several side chats can be told apart. Titles are kept
-    // for a reload, so a temporary chat's words stay out of them.
     let named: string | null = null;
     const name = () => {
       const title = temporary ? "" : threadTitle(aui.thread().getState().messages);
@@ -155,7 +152,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       const key = JSON.stringify(repo);
       if (key === last) return;
       last = key;
-      // Read each time: Reopen rebinds the tab to the session it brought back.
       let sessionId = useSideChatHistory.getState().open[tabId];
       if (!sessionId) {
         sessionId = newSideChatId();
@@ -174,8 +170,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
-    // Turning an empty chat temporary also takes back what was saved before. It never goes the other
-    // way: what was asked while temporary stays unsaved. A chat with messages is not the one switched.
+    // One way only: what was asked while temporary stays unsaved.
     const stopTemporary = useChatRuntimeStore.subscribe((state) => {
       if (temporary || !state.incognito || !shown() || mainThreadMessages().length > 0) return;
       temporary = true;
@@ -189,7 +184,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       try {
         save();
       } catch {
-        // The runtime may already be gone; the last change was saved when it happened.
       }
       bindSideChatTab(tabId, null);
     };
@@ -230,7 +224,6 @@ function SessionLabel({ session }: { session: SideChatSession }) {
 
 const BAR_BUTTON = `${CHAT_FILE_ICON_BUTTON} disabled:cursor-default disabled:opacity-40`;
 
-/** Over a started side chat: begin another, or go back to an earlier one. */
 function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
   const t = useT();
   const aui = useAui();
@@ -240,7 +233,6 @@ function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
   const reopen = useReopen(tabId);
   if (empty) return null;
   const startNew = () => {
-    // The finished chat is already saved; unbound, it joins the earlier ones.
     bindSideChatTab(tabId, null);
     aui.thread().reset();
   };
@@ -399,7 +391,6 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
 
 function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[tabId]);
-  // A new chat's key changes when it is first saved; the runtime must not rebuild for that.
   const chatRef = useRef(chat);
   chatRef.current = chat;
   // Bound to its own chat: only that chat's messages are context, never whichever chat is shown.
@@ -433,7 +424,6 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
   );
 }
 
-// Keyed by tab, which keeps its id when its chat is adopted, so the unsaved side chat survives the first send.
 const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
   state.tabs
     .flatMap((tab) => {

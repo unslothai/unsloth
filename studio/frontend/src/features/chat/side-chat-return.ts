@@ -15,7 +15,6 @@ export function setMainChat(next: MainChat | null): void {
   mainChat = next;
 }
 
-/** False when the side chat's own chat is no longer shown: a reply never lands in another chat. */
 export function sendToMainChat(origin: string, text: string): boolean {
   const body = text.trim();
   if (!mainChat || !body || !origin || mainChat.chat() !== origin) return false;
@@ -35,7 +34,6 @@ export function queueSideChatQuote(chat: string, text: string): void {
   }));
 }
 
-/** Takes the chat's waiting selections once, so a duplicated side chat tab does not quote them twice. */
 export function takeSideChatQuotes(chat: string): string[] {
   const waiting = useSideChatInbox.getState().byChat[chat] ?? [];
   if (waiting.length === 0) return waiting;

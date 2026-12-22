@@ -64,10 +64,8 @@ export function useChatHasMessages(): boolean {
 }
 
 export function SummaryBridge() {
-  // Settled messages only, as the Files bridge: a streamed token must not rescan.
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
-  // Compare keeps this runtime mounted behind it; only the shown chat may publish.
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
   // The chat these sources are from: opening one that is still answering must not keep the last chat's.

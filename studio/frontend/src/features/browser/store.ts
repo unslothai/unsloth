@@ -315,7 +315,6 @@ function sameBuffer(x: ArrayBuffer, y: ArrayBuffer): boolean {
 type ClosedTab = { tab: BrowserTab; at: number };
 
 const MAX_CLOSED_TABS = 10;
-// A closed tab holds its files in memory, so one with big files isn't kept.
 const MAX_CLOSED_FILE_BYTES = 10 * 1024 * 1024;
 
 function reopenable(tab: BrowserTab): boolean {
@@ -404,9 +403,8 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  /** `forget`: closed for the reader rather than by them, so it can't be reopened. */
+  /** `forget`: Studio closed it, so it can't be reopened. */
   closeTab: (tabId: string, forget?: boolean) => void;
-  /** Tabs the reader closed, newest last, each with its place in the strip. In memory only. */
   closed: ClosedTab[];
   reopenTab: () => void;
   forgetClosedTabs: () => void;
@@ -993,7 +991,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return { tabs: patchTab(state.tabs, tabId, (current) => ({ ...current, ...patch })) };
       }),
     focusAddress: () => set((state) => ({ focusAddressSequence: state.focusAddressSequence + 1 })),
-    // Only a page has a star to answer: a press on a file would wait and bookmark the next page shown.
+    // On a file no star answers, and the next page shown would be bookmarked instead.
     bookmarkPage: () =>
       set((state) => {
         const tab = state.tabs.find((candidate) => candidate.id === state.activeTabId);

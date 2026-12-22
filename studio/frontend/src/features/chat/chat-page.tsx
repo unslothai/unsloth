@@ -518,7 +518,6 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
   const dialogRef = useRef<HTMLDivElement>(null);
   const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
   useDocumentFlag("data-browser-overlay-open", true);
-  // Going to a message from a view here has to uncover the chat it is in.
   useEffect(() => {
     const uncover = () => useBrowserStore.getState().closePanel();
     jumpListeners.add(uncover);
@@ -893,7 +892,6 @@ const SingleContent = memo(function SingleContent({
             ? (artifactPanelWidthRef.current ?? defaultPanelSizeRef.current)
             : "0%",
         );
-        // With the width, not after it: a delay showed an empty column while the panel slid open.
         if (showContextPanel) setIsArtifactSurfaceVisible(true);
       });
     });

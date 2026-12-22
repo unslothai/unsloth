@@ -584,7 +584,6 @@ def git_file_diff(
             _run_git(git, root, [*here, "ls-files", "-z", "--", rel], filters, deadline)
         )
     except subprocess.CalledProcessError:
-        # No commit yet, so nothing to compare with.
         out, known = b"", False
     if not known:
         return _added_diff(root, rel)

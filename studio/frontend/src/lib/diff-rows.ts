@@ -7,14 +7,12 @@ export type DiffRow =
   | {
       kind: "same" | "add" | "remove";
       text: string;
-      /** Null when the diff does not say where in the file the line sits. */
       before: number | null;
       after: number | null;
     };
 
 const HUNK = /^@@(?: -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)?)? ?(.*?) ?@@ ?(.*)$/;
 
-/** Rows of one file's unified diff, git's or an edit receipt's. The file header is left out. */
 export function diffRows(diff: string): DiffRow[] {
   const rows: DiffRow[] = [];
   let before: number | null = null;

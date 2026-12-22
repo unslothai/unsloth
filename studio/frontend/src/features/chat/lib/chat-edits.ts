@@ -8,10 +8,8 @@ export type FileEdit = {
   id: string;
   messageId: string;
   created: boolean;
-  /** replace_all: the hunk applied at every match, so the counts are per match. */
   everywhere: boolean;
   hunks: DiffLine[][];
-  /** Each hunk's first old and new line in the file as it was then; null when the receipt does not say. */
   starts: (LineStart | null)[];
   added: number;
   removed: number;
@@ -91,7 +89,6 @@ export function lineDiff(
       j < cols &&
       (i >= rows || (table[i]?.[j + 1] ?? 0) > (table[i + 1]?.[j] ?? 0))
     ) {
-      // Ties take the removal first, so a replaced line reads - then +.
       out.push({ kind: "+", text: after[j] as string });
       j++;
     } else {
@@ -185,7 +182,6 @@ function writtenPath(result: unknown, args: Args): string | null {
 
 const RECEIPT_HUNK = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/;
 
-/** Where a call's first replacement starts, from the numbered diff _edit_file_receipt returns around it. */
 function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | null {
   const receipt = resultText(result).split("\n");
   const at = receipt.findIndex((line) => RECEIPT_HUNK.test(line));
@@ -313,7 +309,6 @@ function messageEdits(message: MessageLike): Found[] {
   return found;
 }
 
-/** Only what one message changed, with its own counts. */
 export function editsOfMessage(
   files: readonly EditedFile[],
   messageId: string,
@@ -333,7 +328,6 @@ export function editsOfMessage(
   });
 }
 
-/** A result too old to name its sandbox is taken as the folder's. */
 export function chatEdits(
   messages: readonly MessageLike[],
   session: string,
@@ -361,7 +355,6 @@ export function chatEdits(
           edits: [],
         };
       }
-      // Re-inserting moves it last, so the reversed order is newest change first.
       byPath.delete(path);
       byPath.set(path, file);
       file.edits.push(edit);

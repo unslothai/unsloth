@@ -75,7 +75,6 @@ export type ActivityEntry = Pick<
   tool?: string;
   text?: string;
   open: () => void;
-  /** Read when the row is opened; without it a click goes straight to open. */
   detail?: () => ToolDetail | null;
 };
 type Item = ActivityEntry;
@@ -85,7 +84,6 @@ const useToolActivityStore = create<{ items: ToolActivity[] }>(() => ({
 }));
 const useClearedStore = create<{
   cleared: Record<string, ReadonlySet<string>>;
-  /** Whether each chat's finished list is open, once the reader has said. */
   unfolded: Record<string, boolean>;
 }>(() => ({ cleared: {}, unfolded: {} }));
 const NONE: ReadonlySet<string> = new Set();
@@ -118,7 +116,6 @@ export function useHasToolActivity(): boolean {
 
 let readPart: (messageId: string, part: number) => unknown = () => null;
 
-// When this page first saw a call running: the transcript does not record it.
 const firstSeen = new Map<string, number>();
 
 export function ActivityBridge() {
@@ -157,7 +154,6 @@ export function ActivityBridge() {
   return null;
 }
 
-/** The same icons the chat's own tool cards use. */
 const KIND_ICONS: Partial<Record<ActivityKind, IconSvgElement>> = {
   search: InternetIcon,
   read: InternetIcon,
@@ -219,7 +215,6 @@ function Elapsed({ id }: { id: string }) {
 }
 
 function Detail({ item }: { item: Item }) {
-  // Read once per open: a finished call does not change, and a running one has no output yet.
   const [detail] = useState(() => item.detail?.() ?? null);
   if (!detail) return null;
   const { input, output } = detail;
@@ -440,7 +435,6 @@ export function ActivityView({
   const t = useT();
   const cleared = useClearedStore((state) => state.cleared[chat]) ?? NONE;
   const { running, finished, failed } = arrangeActivity(items, cleared);
-  // With nothing running, the finished steps are all there is to see.
   const showFinished =
     useClearedStore((state) => state.unfolded[chat]) ?? running.length === 0;
   const setShowFinished = (shown: boolean) =>

@@ -32,13 +32,11 @@ function useLineTokens(source: string, language: string | null): Tokens | null {
   return done?.source === source ? done.tokens : null;
 }
 
-// Line for line with the rows, so a row's index finds its tokens.
 const side = (rows: readonly DiffRow[], left: "add" | "remove") =>
   rows
     .map((row) => (row.kind === "same" || row.kind === left ? row.text : ""))
     .join("\n");
 
-// Set by unifiedDiff in features/chat/lib/chat-edits.ts for a replace_all edit.
 const EVERY_MATCH = /, every match$/;
 
 function LineText({
@@ -59,7 +57,6 @@ function LineText({
     ) : (
       <>{text || " "}</>
     );
-  // Uncoloured until the highlighter answers, but marked from the start.
   const pieces = markedPieces(
     line ?? ([{ content: text, offset: 0 }] as Tokens[number]),
     ranges,
@@ -91,7 +88,6 @@ function LineText({
   );
 }
 
-/** One file's changes as rows: line numbers where the diff knows them, in the file's own colours. */
 export function DiffView({
   diff,
   name,
@@ -126,7 +122,6 @@ export function DiffView({
     }
     return most ? String(most).length : 0;
   }, [rows]);
-  // No hunk to lay out (an unusual receipt), or too long to draw row by row.
   if (huge || rows.length === 0)
     return (
       <CodeSourceView
@@ -149,7 +144,6 @@ export function DiffView({
       {rows.map((row, index) => {
         if (row.kind === "hunk" || row.kind === "note") {
           const every = row.kind === "hunk" && EVERY_MATCH.test(row.text);
-          // The first change needs no divider, unless it stands for several places.
           if (row.kind === "hunk" && index === 0 && !every) return null;
           let label = row.kind === "note" ? row.text : "⋯";
           if (every) label = t("chatExtras.edits.everywhere");

@@ -85,7 +85,6 @@ export function filesOpenInBrowser(): boolean {
   return browserPanelAvailable() && useBrowserPrefsStore.getState().openFilesInBrowser;
 }
 
-/** Also from a view covering a narrow window's chat: the file opens as a tab beside that view. */
 export function filesOpenInPanel(): boolean {
   if (browserPanelAvailable()) return filesOpenInBrowser();
   return panelViewsAvailable() && useBrowserStore.getState().open;

@@ -289,10 +289,8 @@ export function ProjectFilesPanel({
   projectId: string;
   className?: string;
   changedByChat?: ReadonlyMap<string, "A" | "M">;
-  /** A new value re-reads the folder in place, keeping what is open and shown. */
   refreshKey?: number | string;
   onOpenFile?: (path: string) => void;
-  /** Opens a changed file's diff; without it a change opens as the file. */
   onOpenChange?: (path: string, status: ProjectChangeStatus) => void;
 }): ReactElement {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
@@ -315,7 +313,6 @@ export function ProjectFilesPanel({
       dirControllers.current.get(path)?.abort();
       const controller = new AbortController();
       dirControllers.current.set(path, controller);
-      // A folder already on screen stays there until its new listing arrives.
       setDirs((prev) =>
         dirStateAt(prev, path)?.status === "ready"
           ? prev
@@ -418,7 +415,6 @@ export function ProjectFilesPanel({
     }
     dirControllers.current.clear();
     const shown = ["", ...open];
-    // Folded folders are read again when next opened.
     setDirs((prev) =>
       Object.fromEntries(
         shown.flatMap((path) => {
@@ -753,7 +749,6 @@ export function ProjectFilesPanel({
           className="mt-3 truncate px-3 text-ui-12 text-muted-foreground"
           title={rootListing.root}
         >
-          {/* The folder's own name; the whole path is its tooltip. */}
           {rootListing.root.split(/[\\/]/).filter(Boolean).pop() ??
             rootListing.root}
           {!rootListing.chosen && (

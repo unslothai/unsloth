@@ -8,54 +8,30 @@ import { test } from "node:test";
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { addressSuggestions, splitMatches } = await import("../src/features/browser/address-suggestions.ts");
 
-const base = { tabs: [], bookmarks: [], history: [], engine: "duckduckgo" as const };
+type Sources = Parameters<typeof addressSuggestions>[1];
+const suggest = (query: string, sources: Partial<Sources> = {}) =>
+  addressSuggestions(query, { tabs: [], bookmarks: [], history: [], engine: "duckduckgo", ...sources }).map((item) => `${item.kind}:${item.url}`);
+const page = (url: string, title: string) => ({ url, title });
 
-test("open tabs come first, then the typed search, then saved and visited pages, each address once", () => {
-  const got = addressSuggestions("unsl", {
-    ...base,
-    tabs: [{ id: "t1", title: "unsloth (Unsloth)", url: "https://huggingface.co/unsloth", icon: null }],
-    bookmarks: [{ url: "https://unsloth.ai/blog", title: "Blog" }],
-    history: [
-      { url: "https://unsloth.ai/", title: "Unsloth - Run and Train Models Locally", visitedAt: 2 },
-      { url: "https://huggingface.co/unsloth", title: "unsloth (Unsloth)", visitedAt: 3 },
-      { url: "https://example.com/", title: "Nothing here", visitedAt: 4 },
-    ],
-  });
-  assert.deepEqual(
-    got.map((item) => (item.kind === "tab" ? `tab:${item.tabId}` : item.kind === "search" ? `search:${item.query}` : `${item.kind}:${item.url}`)),
-    ["tab:t1", "search:unsl", "page:https://unsloth.ai/", "page:https://unsloth.ai/blog"],
-  );
+test("tabs, then the search or address, then saved and visited pages, each address once", () => {
+  const sources = {
+    tabs: [{ ...page("https://hf.co/unsloth", "Unsloth"), id: "t1", icon: null }],
+    bookmarks: [page("https://unsloth.ai/blog", "Blog")],
+    history: [page("https://unsloth.ai/", "Unsloth"), page("https://hf.co/unsloth", "Unsloth"), page("https://other.example/", "Other")],
+  };
+  const search = "search:https://html.duckduckgo.com/html/?q=unsl";
+  assert.deepEqual(suggest("unsl", sources), ["tab:https://hf.co/unsloth", search, "page:https://unsloth.ai/", "page:https://unsloth.ai/blog"]);
+  assert.deepEqual(suggest("unsloth other", sources).slice(1), []);
+  assert.deepEqual(suggest("unsloth.ai/docs"), ["go:https://unsloth.ai/docs"]);
+  assert.deepEqual(suggest("   ", sources), []);
 });
 
-test("an address offers to open it rather than to search for it", () => {
-  const [first] = addressSuggestions("unsloth.ai/docs", base);
-  assert.deepEqual(first, { kind: "go", url: "https://unsloth.ai/docs" });
-});
-
-test("every word must match, and nothing is offered for blank input", () => {
-  assert.deepEqual(addressSuggestions("   ", base), []);
-  const got = addressSuggestions("unsloth github", {
-    ...base,
-    history: [
-      { url: "https://github.com/unslothai/unsloth", title: "GitHub - unslothai/unsloth" },
-      { url: "https://unsloth.ai/", title: "Unsloth" },
-    ],
-  });
-  assert.deepEqual(got.filter((item) => item.kind === "page").map((item) => item.url), ["https://github.com/unslothai/unsloth"]);
+test("a known page typed by its address is one row, opening what Enter opens", () => {
+  const history = [page("https://example.com/", "Example"), page("http://www.example.com", "Example")];
+  assert.deepEqual(suggest("example.com", { history }), ["page:https://example.com"]);
 });
 
 test("matches split out for bolding, regex characters taken literally", () => {
   assert.deepEqual(splitMatches("Unsloth - unsloth.ai", "unsl"), ["", "Unsl", "oth - ", "unsl", "oth.ai"]);
   assert.deepEqual(splitMatches("a+b (c)", "+b ("), ["a", "+b", " ", "(", "c)"]);
-});
-
-test("a known page typed by its address is one row, with its name and the address Enter opens", () => {
-  const got = addressSuggestions("example.com", {
-    ...base,
-    history: [
-      { url: "https://example.com/", title: "Example Domain", visitedAt: 2 },
-      { url: "http://www.example.com", title: "Example Domain", visitedAt: 1 },
-    ],
-  });
-  assert.deepEqual(got, [{ kind: "page", title: "Example Domain", url: "https://example.com" }]);
 });

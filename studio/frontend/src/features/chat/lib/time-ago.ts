@@ -3,7 +3,6 @@
 
 import { type Locale, formatRelativeTime } from "@/i18n";
 
-/** "5 min. ago", "3 days ago"; nothing within the first minute. */
 export function timeAgo(locale: Locale, at: number, now = Date.now()): string {
   const minutes = Math.floor((now - at) / 60_000);
   if (minutes < 1) return "";

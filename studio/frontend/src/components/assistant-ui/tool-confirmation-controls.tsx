@@ -186,7 +186,6 @@ export function ToolConfirmationControls({
     !((autoAllowed || chatFullAccess) && !failed);
   // keyboardReady stays true under a dialog, so the chords claim only while chat is uncovered;
   // answering a tool call the user cannot see must never happen by accident.
-  // Nor from the other chat: a side chat and the main chat each answer only their own request.
   const chatUncovered = () =>
     claimsShortcut() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {
