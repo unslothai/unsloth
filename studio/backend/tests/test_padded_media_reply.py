@@ -170,6 +170,29 @@ def test_speech_starts_its_reply_early_too(studio, quick_padding, monkeypatch):
     assert runs == [1]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_late_speech_failure_does_not_claim_the_model(studio, quick_padding, monkeypatch, fails):
+    from core.inference import llama_keepwarm
+
+    app, _backend, _saved = studio
+    claims = []
+    sent: list[dict] = []
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: claims.append(1))
+
+    async def speak(*_args, **_kwargs):
+        await _until(lambda: len(sent) >= 2)
+        if fails:
+            raise RuntimeError("the speech engine stopped")
+        return b"RIFF", 24000, "tts", "orpheus"
+
+    monkeypatch.setattr(route, "_generate_tts_wav", speak)
+    monkeypatch.setattr(route, "_persist_tts_clip", lambda *_a, **_k: {"id": "clip0"})
+    asyncio.run(_post(llama_keepwarm.LlamaKeepWarmMiddleware(app), _SPEECH, True, sent))
+    assert sent[0]["status"] == 200
+    assert (_reply(sent)[0] >= 400) is fails
+    assert claims == ([] if fails else [1])
+
+
 def test_the_padding_beats_the_browsers_first_keep_alive_probe():
     # Chromium and Edge: 45 s without traffic.
     assert max(route._TUNNEL_KEEPALIVE_AFTER_S, route._TUNNEL_KEEPALIVE_EVERY_S) < 45
