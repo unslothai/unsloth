@@ -357,7 +357,9 @@ test("the + menu keeps 5 app rows with every app on, and a More apps on row reve
   assert.match(src, /\(held \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
   // The open expander renders nothing, so it must not count as a search result.
   assert.match(src, /if \(query \|\| \(hidden\.length === 0 && !held\)\) return rows;/);
-  assert.match(src, /t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
+  assert.match(src, /<span className="min-w-0">\{t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
+  // The first revealed app takes over the focus or keyboard highlight of the row it replaces.
+  assert.match(src, /if \(open\) handoff\.current\?\.\(\);/);
   assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
 });
 

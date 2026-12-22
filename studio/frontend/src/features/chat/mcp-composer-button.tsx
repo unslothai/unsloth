@@ -212,7 +212,8 @@ function MoreAppsOn({
       className="text-muted-foreground"
     >
       <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} />
-      <span className="truncate">{t("settings.connectors.moreAppsOn", { count })}</span>
+      {/* Wraps: truncating a long translation would cut off the count. */}
+      <span className="min-w-0">{t("settings.connectors.moreAppsOn", { count })}</span>
     </DropdownMenuItem>
   );
 }
