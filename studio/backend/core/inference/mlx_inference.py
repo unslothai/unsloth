@@ -669,7 +669,6 @@ def _cache_classes(name):
 
 
 def _kv_classes():
-    """(plain KV, rings)."""
     # mlx-vlm >= 0.8.6 gives Muse Glimmer RaggedKVCache: a KVCache that differs only in how rows batch.
     plain = _cache_classes("KVCache") + _cache_classes("RaggedKVCache")
     return plain, _cache_classes("RotatingKVCache")

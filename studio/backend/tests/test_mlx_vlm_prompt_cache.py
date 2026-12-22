@@ -1756,7 +1756,6 @@ def test_publish_keeps_only_rows_the_final_cache_still_holds(fault):
 
 
 def test_ragged_kv_rows_are_shared_and_owned_like_plain_ones():
-    """mlx-vlm >= 0.8.6 keeps the full-attention rows of Muse Glimmer in RaggedKVCache."""
     cache = pytest.importorskip("mlx_vlm.models.cache")
     if not hasattr(cache, "RaggedKVCache"):
         pytest.skip("mlx-vlm < 0.8.6 has no RaggedKVCache")
