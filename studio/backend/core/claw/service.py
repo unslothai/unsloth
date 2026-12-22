@@ -866,13 +866,16 @@ class ClawService:
             self.delivery.wake()
         return " ".join(parts) or "Nothing to retry."
 
-    async def new_conversation(self, origin: str, reuse_empty: bool = False) -> str:
+    async def new_conversation(
+        self,
+        origin: str,
+        reuse_empty: bool = False,
+    ) -> str:
         from core.inference.tools import close_mcp_thread_sessions
 
         old = await asyncio.to_thread(self.conversation.ensure_thread)
         if reuse_empty and not self.lane.turn_active:
             from storage import studio_db
-
             if not await asyncio.to_thread(studio_db.list_chat_messages, old):
                 return old
         new = await asyncio.to_thread(self.conversation.new_thread)
