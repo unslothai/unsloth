@@ -69,7 +69,7 @@ def test_probe_does_not_block_startup(monkeypatch):
     app = _FakeApp()
     main._start_llama_cpp_probes_if_enabled(app)
 
-    # Back here with the check still held open: no clock, since a busy runner can pause any thread.
+    # Check still held open; no timing, since a busy runner can pause any thread.
     assert app.state.llama_cpp_freshness is None
     assert entered.wait(_BACKSTOP_S), "the probe thread never reached the freshness check"
     assert probe_threads[0] is not threading.current_thread(), "the probe ran on the caller"

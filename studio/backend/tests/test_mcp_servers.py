@@ -20,8 +20,7 @@ def _reset_db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mcp_logs(monkeypatch):
-    """Everything the MCP modules log, debug included. structlog's capture_logs misses records once
-    another test has configured logging: the level filter drops them, or a cached logger does."""
+    """Keeps debug records; structlog's capture_logs drops them via a level filter or cached logger."""
     from core.inference import mcp_client, mcp_connectors, mcp_images, tools
     from routes import mcp_servers as routes
 
