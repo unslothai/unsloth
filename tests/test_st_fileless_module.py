@@ -74,6 +74,8 @@ def _hub(monkeypatch, snapshot_download, hf_hub_download):
     file_io = sys.modules[sentence_transformers.util.load_dir_path.__module__]
     monkeypatch.setattr(file_io, "snapshot_download", snapshot_download)
     monkeypatch.setattr(file_io, "hf_hub_download", hf_hub_download)
+    unsloth_module = sys.modules[FastSentenceTransformer.__module__]
+    monkeypatch.setattr(unsloth_module, "hf_hub_download", hf_hub_download)
 
 
 def _serve_as_hub_repo(
@@ -82,7 +84,8 @@ def _serve_as_hub_repo(
     folders_fail = False,
     files_fail = False,
 ):
-    from huggingface_hub.errors import EntryNotFoundError
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+    from huggingface_hub.utils import validate_repo_id
     from sentence_transformers.models import Transformer
 
     def snapshot_download(repo_id, **kwargs):
@@ -97,9 +100,11 @@ def _serve_as_hub_repo(
         subfolder = None,
         **kwargs,
     ):
+        validate_repo_id(repo_id)
         assert repo_id == REPO_ID
         if files_fail:
-            raise ConnectionError(RATE_LIMIT)
+            # hf_hub_download reports rate limits, 5xx and lost connections this way.
+            raise LocalEntryNotFoundError(RATE_LIMIT)
         path = folder / (subfolder or "") / filename
         if not path.exists():
             raise EntryNotFoundError(f"{path} is not in the repo")
@@ -167,6 +172,27 @@ def test_a_folder_that_failed_to_download_is_not_replaced_by_defaults(
     assert f"Could not download module 2_Normalize: {RATE_LIMIT}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("known_from", ["cached absence", "offline mode"])
+def test_an_unreachable_hub_keeps_a_normalize_known_to_have_no_folder(
+    tmp_path, monkeypatch, known_from
+):
+    import huggingface_hub
+
+    folder = _saved_model(tmp_path)
+    stock = _stock_without_normalize_folder(folder)
+    _serve_as_hub_repo(monkeypatch, folder, files_fail = True)
+    if known_from == "offline mode":
+        monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    else:
+        monkeypatch.setattr(
+            huggingface_hub,
+            "try_to_load_from_cache",
+            lambda *args, **kwargs: huggingface_hub._CACHED_NO_EXIST,
+        )
+
+    _assert_normalized_like_stock(_fast(REPO_ID, folder), stock)
+
+
 def test_a_missing_folder_of_a_module_without_defaults_is_reported(tmp_path, monkeypatch, capsys):
     folder = _saved_model(tmp_path)
     shutil.rmtree(folder / "1_Pooling")
@@ -175,4 +201,5 @@ def test_a_missing_folder_of_a_module_without_defaults_is_reported(tmp_path, mon
     fast = _fast(REPO_ID, folder)
 
     assert _module_names(fast) == ["Transformer", "Normalize"]
-    assert "Could not download module 1_Pooling" in capsys.readouterr().out
+    # "Could not download module 1_Pooling", or "Failed to load module 1" below 6.1.
+    assert "module 1" in capsys.readouterr().out

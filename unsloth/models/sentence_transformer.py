@@ -2390,18 +2390,31 @@ class FastSentenceTransformer(FastModel):
     def _load_fileless_module(module_class, model_name, module_path, token, cache_dir, revision):
         """Build a module that has no folder from its defaults, as stock does; raise if the repo holds its config."""
         if not os.path.isdir(model_name):
-            from sentence_transformers.util import load_file_path
+            from huggingface_hub import constants, try_to_load_from_cache
+            from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
-            # None once the Hub confirms the repo has no such config; rate limits and auth errors raise.
             config_name = getattr(module_class, "config_file_name", None) or "config.json"
-            config_path = load_file_path(
-                model_name,
-                f"{module_path}/{config_name}",
-                token = token,
-                cache_folder = cache_dir,
-                revision = revision,
-            )
-            if config_path is not None:
+            config_file = f"{module_path}/{config_name}" if module_path else config_name
+            # Not load_file_path: it returns None for a rate-limited or unreachable Hub too.
+            try:
+                hf_hub_download(
+                    model_name,
+                    config_file,
+                    token = token,
+                    cache_dir = cache_dir,
+                    revision = revision,
+                )
+            except LocalEntryNotFoundError:
+                # Before EntryNotFoundError, which it subclasses: unreachable is not absent, unless an
+                # earlier load cached the absence. Offline, the cache is all there is, as in stock.
+                cached = try_to_load_from_cache(
+                    model_name, config_file, cache_dir = cache_dir, revision = revision
+                )
+                if cached is None and not constants.HF_HUB_OFFLINE:
+                    raise
+            except EntryNotFoundError:
+                pass
+            else:
                 raise OSError(f"{module_path} is in the repo but was not downloaded")
         return module_class()
 
@@ -2487,7 +2500,10 @@ class FastSentenceTransformer(FastModel):
                             load_path, load_error = None, e
 
                     # A module saved without files (Normalize before sentence-transformers 6) has no folder to load.
-                    if load_path is None or not os.path.isdir(load_path):
+                    # Below 6.1 load_dir_path returns the missing path of a Hub repo, which load() handles.
+                    if load_path is None or (
+                        os.path.isdir(model_name) and not os.path.isdir(load_path)
+                    ):
                         try:
                             modules[name] = FastSentenceTransformer._load_fileless_module(
                                 module_class, model_name, module_path, token, cache_dir, revision
