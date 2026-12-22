@@ -126,6 +126,7 @@ _ATTACHMENT = [{"sha256": "a" * 64, "name": "data.parquet"}]
         ({"deep_research_armed": True}, "Deep research"),
         ({"enabled_tools": ["python", "browser_navigate"]}, "Browser and computer use"),
         ({"enabled_tools": ["computer"]}, "Browser and computer use"),
+        ({"thread_id": "t", "compact_context": True}, "compact again"),
         ({"private": {"_scheduled_skill_names": frozenset({"a"})}}, "Scheduled tasks"),
         ({"private": {"_scheduled_mcp_server_ids": frozenset({"s"})}}, "Scheduled tasks"),
         ({"ui_events": False}, "X-Unsloth-Events"),
@@ -148,8 +149,6 @@ def test_a_chat_with_files_on_this_machine_is_refused(monkeypatch):
 
 
 def test_a_long_or_remembered_chat_stays_on_the_peer(monkeypatch):
-    [body], _ = _send(monkeypatch, thread_id = "t", compact_context = True)
-    assert body["enable_tools"] is True
     monkeypatch.setattr(ri, "_thread_has_saved_compaction", lambda thread_id: True)
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     [body], _ = _send(monkeypatch, thread_id = "t")
@@ -173,6 +172,26 @@ def test_a_long_chat_with_tools_off_is_not_searched_here(monkeypatch, only_there
     else:
         with pytest.raises(AssertionError, match = "about to run on this machine"):
             _send(monkeypatch, row = row, **fields)
+
+
+def test_a_chat_with_tools_off_can_still_be_compacted(monkeypatch):
+    seen = []
+    fit = ri._fit_external_context
+
+    def record(*args, **kwargs):
+        seen.append(kwargs.get("can_reset"))
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(ri, "_fit_external_context", record)
+    [body], _ = _send(
+        monkeypatch,
+        thread_id = "t",
+        enable_tools = False,
+        enabled_tools = None,
+        compact_context = True,
+        compaction_mode = "checkpoint",
+    )
+    assert seen == [True] and not body.get("tools")
 
 
 def _handler(status: int, handshake = None):
