@@ -14928,6 +14928,17 @@ def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return LlamaCppBackend._get_gguf_size_bytes(model) <= avail_mib * 1024 * 1024
 
 
+def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MTP or DSpark with a draft depth of 2: each verify step is the last token plus two drafts."""
+    if not (_extra_args_requests_mtp(cmd, env) or _extra_args_requests_dspark(cmd, env)):
+        return False
+    depth = _extra_args_spec_draft_n_max(cmd)
+    if depth is None:
+        names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        return next((str(env[n]).strip() for n in names if env.get(n)), "") == "2"
+    return depth == 2
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -15325,6 +15336,20 @@ _PIN_OPT_INS = (
         when = _moe_cache_lone_loop_layer,
         value = "0",
         absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
+    ),
+    # Q8_0 weights are read once, not twice, for the three rows of a verify step. CPU-only decode, same text:
+    # Qwen4-35B-A3B + MTP on a Ryzen 7 5800X +11%, on a Core i7-13700 +9%; Inkling 2 + DSpark +5%.
+    # Only the AVX2 libraries read it: the AVX-512 ones already do this.
+    _PinOptIn(
+        "GGML_CPU_Q8_THREE",
+        "UNSLOTH_CPU_Q8_THREE",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _QWEN4_ARCHS | _INKLING2_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _spec_verifies_three_rows,
+        host = _x86_64_linux,
+        cpu_only = True,
     ),
 )
 

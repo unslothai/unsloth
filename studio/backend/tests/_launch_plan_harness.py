@@ -531,6 +531,7 @@ def cells(full = None):
     add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 32, "pin_oi_lib")
     for ram in (16, 32):
         add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, ram, "pin_oi_lib")
+    add("cpu-linux", "qwen4_35b_a3b_q4kxl", 0, 0, 64, "pin_oi_lib")
     for vram, profile in (
         (12, "pin_oi_lib_ot"),
         (12, "pin_oi_lib"),
