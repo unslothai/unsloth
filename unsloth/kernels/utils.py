@@ -844,6 +844,31 @@ class _NF4Plan(list):
         return (_no_plan, ())
 
 
+def _plan_inputs(quant_state):
+    """The quantization tensors a cached launch reads. The kernels read their values at each launch, so an
+    in-place change is seen; a replaced tensor is not, so a plan is reused only while _same_inputs holds."""
+    state2 = quant_state.state2
+    return (
+        quant_state.absmax,
+        quant_state.code,
+        quant_state.offset,
+        state2,
+        getattr(state2, "absmax", None),
+        getattr(state2, "code", None),
+    )
+
+
+def _same_inputs(inputs, quant_state):
+    absmax, code, offset, state2, absmax2, code2 = inputs
+    return (
+        absmax is quant_state.absmax
+        and code is quant_state.code
+        and offset is quant_state.offset
+        and state2 is quant_state.state2
+        and (absmax2 is None or (absmax2 is state2.absmax and code2 is state2.code))
+    )
+
+
 # Set by unsloth.models.fsdp2_qlora on an FSDP2 all-gathered 4-bit weight.
 _FSDP2_GATHERED = "_unsloth_fsdp2_gathered"
 
@@ -1097,7 +1122,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             if (
                 plan is not None
                 and (plan[0] == W.data_ptr() or _gathered_plan_hit(plan, W))
-                and plan[1] is quant_state.absmax
+                and _same_inputs(plan[1], quant_state)
                 and plan[2] is quant_state.dtype
             ):
                 if _SCRATCH.get(("weight", device.index)) is plan[4]:
@@ -1137,7 +1162,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     quant_state._unsloth_nf4_plan = _NF4Plan(
                         [
                             W.data_ptr(),
-                            absmax,
+                            _plan_inputs(quant_state),
                             dtype,
                             rerun,
                             _SCRATCH.get(("weight", device.index)),
@@ -1452,7 +1477,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             if (
                 plan is not None
                 and plan[0] == W.data_ptr()
-                and plan[1] is quant_state.absmax
+                and _same_inputs(plan[1], quant_state)
                 and plan[2] is X.dtype
                 and X.data_ptr() & 15 == plan[3]
                 and X.numel() == plan[6]
@@ -1513,7 +1538,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     quant_state._unsloth_gemv_plan = _NF4Plan(
                         [
                             W.data_ptr(),
-                            absmax,
+                            _plan_inputs(quant_state),
                             X.dtype,
                             X.data_ptr() & 15,
                             int(shape[0]),
@@ -2024,7 +2049,7 @@ def _gemv_rows(
         if (
             plan
             and plan[0] == W.data_ptr()
-            and plan[1] is quant_state.absmax
+            and _same_inputs(plan[1], quant_state)
             and plan[2] is X.dtype
             and X.data_ptr() & 15 == plan[3]
             and X.numel() == M * plan[7]
@@ -2081,7 +2106,7 @@ def _gemv_rows(
             _rows_plans(quant_state)[M] = _NF4Plan(
                 [
                     W.data_ptr(),
-                    quant_state.absmax,
+                    _plan_inputs(quant_state),
                     X.dtype,
                     X.data_ptr() & 15,
                     out.stride(0),
