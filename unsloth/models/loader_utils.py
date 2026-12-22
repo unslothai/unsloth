@@ -1528,7 +1528,7 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
         )
     print(
         "Unsloth: this GPU holds the model's weights but may be short of memory for training. "
-        f"If training runs out of memory: {hint[0].lower()}{hint[1:]}"
+        f"DPO needs about twice the memory of SFT. If training runs out of memory: {hint[0].lower()}{hint[1:]}"
         if fits
         else f"Unsloth: this model does not fit this GPU, even with its token tables in host RAM. {hint}"
     )
