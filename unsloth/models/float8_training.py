@@ -2590,8 +2590,8 @@ def _int8_rollout_decode(bases) -> bool:
 
 
 def _free_training_only_gpu_memory():
-    """The 16-bit weights come back at the end of training and ran out of memory: give back the pool of the block CUDA
-    graphs (1.44 GiB for Qwen3.5-2B on an 8 GB card) and the cache of decoded 4-bit weights."""
+    """Give back what only training uses: the pool of the block CUDA graphs (1.44 GiB for Qwen3.5-2B on an 8 GB card)
+    and the cache of decoded 4-bit weights."""
     try:
         from ..kernels.dequant_cache import clear_dequant_cache
         clear_dequant_cache()
@@ -2606,7 +2606,31 @@ def _free_training_only_gpu_memory():
     torch.cuda.empty_cache()
 
 
-def restore_fp8_lora_for_inference(model):
+def _masters_short_of_room(bases, drop_codes):
+    """Whether the base weights waiting in host RAM do not fit the GPU, layer by layer, each one's int8 codes going as
+    its weight arrives. False when it cannot be measured (the out-of-memory path then decides)."""
+    try:
+        grow = peak = 0
+        device = None
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is None or not state.offloaded:
+                continue
+            sizes = state.resident_bytes(module)
+            device = state.device
+            peak = max(peak, grow + sizes["master_host"])
+            grow += sizes["master_host"] - (sizes["fp8"] if drop_codes else 0)
+        if device is None or device.type != "cuda":
+            return False
+        return _cuda_free_bytes(device) < max(peak, grow)
+    except Exception:
+        return False
+
+
+def restore_fp8_lora_for_inference(model, keep_if_short = False):
+    """Back from the int8 / fp8 base to its own weights. `keep_if_short` (for_inference, which also runs after the last
+    training step): running out of GPU memory does not raise; the layers that do not fit keep the int8 / fp8 base they
+    trained with, and a later call tries again. Undoing a conversion and merging need every layer, so they raise."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -2643,20 +2667,34 @@ def restore_fp8_lora_for_inference(model):
             codes_to = "host"
         else:
             codes_to = "drop"
-    retried = False
-    for module in bases:
-        how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
+    how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
+    freed = _masters_short_of_room(bases, drop_codes = how["codes_to"] != "gpu")
+    if freed:
+        # Before the first weight returns, not after a failure: nothing is recorded into the pool between steps.
+        _free_training_only_gpu_memory()
+    left = list(bases)
+    while left:
         try:
-            kernels.detach_fp8_lora_base(module, **how)
+            kernels.detach_fp8_lora_base(left[0], **how)
+            left.pop(0)
             continue
         except torch.cuda.OutOfMemoryError:
-            if retried:
+            # The layer is untouched: its weight is still in host RAM and its int8 / fp8 codes on the GPU.
+            if freed and not keep_if_short:
                 raise
-            retried = True
-        # Outside the handler. This layer still runs in int8 with its 16-bit weight in host RAM: free what training no
-        # longer needs and bring it back again. Training must not end on an error after its last step.
+        if freed:
+            break
+        freed = True
         _free_training_only_gpu_memory()
-        kernels.detach_fp8_lora_base(module, **how)
+    if left:
+        owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(left)
+        torch.cuda.empty_cache()
+        print(
+            f"Unsloth: {len(left)} of {len(bases)} base layers stay in int8 / fp8 with their original weights in host "
+            "RAM: they do not fit in free GPU memory. Training is complete and the LoRA adapter is unaffected: "
+            "save_pretrained and generate work. Delete the trainer and call for_inference(model) to try again."
+        )
+        return
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
 
 

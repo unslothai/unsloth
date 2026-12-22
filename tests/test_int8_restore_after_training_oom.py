@@ -46,9 +46,22 @@ def test_restore_frees_the_graph_pool_and_goes_on(model, monkeypatch):
         model.room = 9
 
     monkeypatch.setattr(f8t, "_free_training_only_gpu_memory", free, raising = False)
-    f8t.restore_fp8_lora_for_inference(model)
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.log == list(model) and freed == [1]
     assert model.__dict__["_unsloth_fp8_lora_bases"] == ()
+
+
+def test_a_shortage_that_shows_up_front_frees_before_the_first_weight(model, monkeypatch):
+    freed = []
+    model.room = 9
+    monkeypatch.setattr(
+        f8t, "_masters_short_of_room", lambda bases, drop_codes: True, raising = False
+    )
+    monkeypatch.setattr(
+        f8t, "_free_training_only_gpu_memory", lambda: freed.append(len(model.log)), raising = False
+    )
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    assert freed == [0] and model.log == list(model)
 
 
 def test_restore_that_fits_frees_nothing(model, monkeypatch):
@@ -56,16 +69,78 @@ def test_restore_that_fits_frees_nothing(model, monkeypatch):
     monkeypatch.setattr(
         f8t, "_free_training_only_gpu_memory", lambda: pytest.fail("nothing to free"), raising = False
     )
-    f8t.restore_fp8_lora_for_inference(model)
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.log == list(model)
 
 
-def test_restore_still_raises_when_freeing_does_not_help(model, monkeypatch):
+def test_layers_that_do_not_fit_stay_in_int8_without_an_error(model, monkeypatch, capsys):
+    monkeypatch.setattr(f8t, "_free_training_only_gpu_memory", lambda: None, raising = False)
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(model[1:])
+    out = capsys.readouterr().out
+    assert "2 of 3" in out and "Training is complete" in out
+    # Room again: the next call finishes, and does not restore the first layer twice.
+    model.room = 9
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    assert model.log == list(model) and model.__dict__["_unsloth_fp8_lora_bases"] == ()
+
+
+def test_strict_callers_still_get_the_error(model, monkeypatch):
     monkeypatch.setattr(f8t, "_free_training_only_gpu_memory", lambda: None, raising = False)
     with pytest.raises(torch.cuda.OutOfMemoryError):
         f8t.restore_fp8_lora_for_inference(model)
-    # Every layer still has its state: a second for_inference can finish the job.
     assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 3
+
+
+def test_room_is_counted_layer_by_layer(monkeypatch):
+    def base(gib, offloaded = True):
+        layer = torch.nn.Linear(1, 1)
+        layer.__dict__["_unsloth_fp8_lora"] = types.SimpleNamespace(
+            offloaded = offloaded,
+            device = torch.device("cuda", 0),
+            resident_bytes = lambda module: {"master_host": 2 * gib, "fp8": gib},
+        )
+        return layer
+
+    bases = [base(4), base(4), base(4, offloaded = False)]
+    for free in (12, 11):
+        monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda device: free)
+        # 8 for the first weight, then 4 net + 8 for the second one = 12 when codes stay until their weight is there.
+        assert f8t._masters_short_of_room(bases, drop_codes = True) is (free < 12)
+        assert f8t._masters_short_of_room(bases, drop_codes = False) is True  # 16
+
+
+def test_a_finished_training_returns_its_result_when_the_mode_switch_fails(capsys, monkeypatch):
+    import functools
+    import os
+    import re
+
+    from unsloth.models import rl
+
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    source = open(rl.__file__, encoding = "utf-8").read()
+    body = source[source.index("def prepare_for_training_mode(f):") :]
+    body = body[: re.search(r"\n    return wrapper\n", body).end()]
+    scope = dict(functools = functools, os = os, _unsloth_reset_stray_compile_cache = lambda self: None)
+    scope["reset_unsloth_gradient_checkpointing_buffers"] = lambda: None
+    exec(body, scope)
+
+    class Model:
+        training = False
+
+        def for_training(self, **kwargs):
+            pass
+
+        def for_inference(self):
+            raise RuntimeError("no room")
+
+    trainer = types.SimpleNamespace(model = Model(), args = types.SimpleNamespace())
+    train = scope["prepare_for_training_mode"](lambda self: "metrics")
+    assert train(trainer) == "metrics" and trainer._unsloth_training_completed
+    assert "Training is complete" in capsys.readouterr().out
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with pytest.raises(RuntimeError):
+        train(trainer)
 
 
 def test_free_graph_pool_only_with_a_pool(monkeypatch):
