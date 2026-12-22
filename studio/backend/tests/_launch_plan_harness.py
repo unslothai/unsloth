@@ -394,7 +394,6 @@ PROFILES["gfx1151_vk_off"] = {
 }
 # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
 # --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
-# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667) and GGML_CUDA_MOE_REDUCE_COL_GRID; "rocm_torch" stubs a ROCm torch's arch.
 PROFILES["gfx1151_hip"] = {
     "card": "AMD Radeon(TM) 8060S Graphics",
     "total_mib": 100575,

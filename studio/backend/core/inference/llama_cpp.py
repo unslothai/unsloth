@@ -14592,7 +14592,6 @@ class _PinOptIn:
     sets: tuple = ()
     # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
-    # gfx targets of the one ROCm GPU the row was measured on; an unknown arch keeps the row off
     hip_archs: frozenset = frozenset()
 
 
@@ -15058,8 +15057,7 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _moe_cache_no_direct_io,
     ),
-    # The next three need an MTP drafter; same text. gfx1201 (R9700): 4 to 6% faster decode with both switches. gfx1200 (RX 9060 XT):
-    # the unroll alone gives 2% on Qwen4 and MULTI nothing. No gain on gfx1151.
+    # MTP decode: gfx1201 4 to 6% faster with both switches; gfx1200 2% on Qwen4 with the unroll alone, MULTI nothing; no gain on gfx1151.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
         "UNSLOTH_HIP_MMVQ_MULTI",
@@ -15092,7 +15090,7 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # Strix Halo: 3 to 4% faster 8K and 16K prompts, same text and decode speed. Only measured on Qwen4 on this chip.
+    # gfx1151: 3 to 4% faster 8K and 16K prompts, decode unchanged; only Qwen4 was measured.
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
         "UNSLOTH_MOE_REDUCE_COL_GRID",
@@ -15167,7 +15165,7 @@ def _pin_opt_in_env(
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend``, ``weights_on_cpu`` and ``hip_arch`` may be callables: each runs lazily (the first two at most once)."""
+    ``backend``, ``weights_on_cpu`` and ``hip_arch`` may be callables, evaluated lazily."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []

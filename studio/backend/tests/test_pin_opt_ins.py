@@ -841,10 +841,9 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     q4 = {"arch": "qwen4exp", "backend": "rocm"}
     on = ([HIP_MULTI, HIP_UNROLL], {HIP_MULTI: "1", HIP_UNROLL: "8"})
     for gfx in ("gfx1201", "GFX1201:sramecc-", lambda: "gfx1201"):
-        for args in (MTP, [*MTP, *CACHE]):  # resident and spilled plans
+        for args in (MTP, [*MTP, *CACHE]):
             assert _run(binary, args, hip_arch = gfx, **q4) == on
             assert _run(binary, args, arch = "gemma4", backend = "rocm", hip_arch = gfx) == on
-    # RX 9060 XT: only the unroll gains, and only Qwen4 was measured there.
     for args in (MTP, [*MTP, *CACHE]):
         assert _run(binary, args, hip_arch = "gfx1200", **q4) == ([HIP_UNROLL], {HIP_UNROLL: "8"})
     for value in ("", "4"):
@@ -854,7 +853,6 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
         )
     assert _run(binary, CACHE, hip_arch = "gfx1200", **q4) == ([], {})
     assert _run(binary, MTP, arch = "gemma4", backend = "rocm", hip_arch = "gfx1200") == ([], {})
-    # RDNA3 cards, the APU, an unknown card: not measured or no gain.
     for gfx in ("gfx1100", "gfx1151", "gfx1030", "", None, lambda: None):
         assert _run(binary, MTP, hip_arch = gfx, **q4) == ([], {})
     for args in ([], CACHE, DFLASH, DSPARK, [*MTP, "-ngl", "0"]):
@@ -864,7 +862,7 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     for backend in ("cuda", "vulkan", "unified", "cpu", "unknown"):
         assert _run(binary, MTP, arch = "qwen4exp", backend = backend, hip_arch = "gfx1201") == ([], {})
     assert _run(binary, MTP, hip_arch = "gfx1201", n_gpus = 2, **q4) == ([], {})
-    for value in ("0", "", "1"):  # a value the user set stays, the other switch is still set
+    for value in ("0", "", "1"):
         done, env = _run(binary, MTP, env = {HIP_MULTI: value}, hip_arch = "gfx1201", **q4)
         assert done == [HIP_UNROLL] and env == {HIP_MULTI: value, HIP_UNROLL: "8"}
     monkeypatch.setenv("UNSLOTH_HIP_MMVQ_MULTI", "off")
@@ -872,7 +870,7 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_HIP_MMVQ_DENSE_UNROLL", "off")
     assert _run(binary, MTP, hip_arch = "gfx1201", **q4) == ([], {})
     for name in ("UNSLOTH_HIP_MMVQ_MULTI", "UNSLOTH_HIP_MMVQ_DENSE_UNROLL"):
-        monkeypatch.setenv(name, "on")  # lifts the card gate, not the drafter gate
+        monkeypatch.setenv(name, "on")
     assert _run(binary, MTP, hip_arch = "gfx1151", **q4) == on
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
 
@@ -880,7 +878,7 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
 def test_rx_9060_xt_is_known_without_rocm_torch():
     listed = [("ROCm0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")]
     assert lc._hip_listed_arch(listed) == "gfx1200"
-    assert "gfx1200" not in lc._HIP_HC_PROMPT_FUSE_ARCHS  # the name turns on nothing else
+    assert "gfx1200" not in lc._HIP_HC_PROMPT_FUSE_ARCHS
 
 
 def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):
@@ -900,7 +898,7 @@ def test_moe_reduce_col_grid_qwen4_on_strix_halo_rocm_only(tmp_path, monkeypatch
     q4 = {"arch": "qwen4exp", "hip_arch": "gfx1151"}
     on = ([COL_GRID], {COL_GRID: "1"})
     for backend in ("rocm", "unified"):
-        for args in ([], MTP):  # a prompt gain: no drafter needed
+        for args in ([], MTP):
             assert _run(binary, args, backend = backend, **q4) == on
         for gfx in ("gfx1201", "gfx1200", "gfx1100", "", None):
             got = _run(binary, [], arch = "qwen4exp", backend = backend, hip_arch = gfx)
@@ -911,10 +909,9 @@ def test_moe_reduce_col_grid_qwen4_on_strix_halo_rocm_only(tmp_path, monkeypatch
         assert _run(binary, [], arch = arch, backend = "unified", hip_arch = "gfx1151") == ([], {})
     assert _run(binary, ["-ngl", "0"], backend = "unified", **q4) == ([], {})
     assert _run(binary, [], backend = "unified", n_gpus = 2, **q4) == ([], {})
-    for value in ("0", "1"):  # a value the user set stays
+    for value in ("0", "1"):
         got = _run(binary, [], env = {COL_GRID: value}, backend = "unified", **q4)
         assert got == ([], {COL_GRID: value})
-    # The CUDA library reads the same name: it does not open the ROCm rule.
     (tmp_path / "cuda").mkdir()
     cuda = _build(tmp_path / "cuda", {"libggml-cuda.so": (COL_GRID,)})
     assert _run(cuda, [], backend = "unified", **q4) == ([], {})

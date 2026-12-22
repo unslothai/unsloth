@@ -234,7 +234,6 @@ def test_hip_prompt_down_dma_reaches_spilled_rocm_qwen4_launches_only(plans):
 
 
 def test_hip_mmvq_dense_reaches_mtp_launches_on_gfx1201_only(plans):
-    # q4_rdna4: ROCm torch names gfx1201. q4_rocm16: no ROCm torch, the listed RX 9070 XT names it.
     for key in ("q4_rdna4", "q4_rocm16", "g16_rocm", "g16_rocm_hip"):
         argv = plans[key]["argv"]
         assert argv[argv.index("--spec-type") + 1] == "draft-mtp"
