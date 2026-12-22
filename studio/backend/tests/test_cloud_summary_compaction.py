@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import select
 import sys
 import time
 from pathlib import Path
@@ -56,7 +57,9 @@ class _SummarisingHandler(_Handler):
     overflow_chars: int | None = None
     summary_finish_reason = "stop"
     summary_text = _SUMMARY
-    summary_delay_s = 0.0
+
+    def before_summary(self) -> None:
+        """Runs once a summary call is recorded, before it is answered."""
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -81,7 +84,7 @@ class _SummarisingHandler(_Handler):
             self.send_header("Content-Type", "application/json")
         else:
             if summary:
-                time.sleep(self.summary_delay_s)
+                self.before_summary()
             payload = _sse(self.summary_text, self.summary_finish_reason) if summary else _sse("ok")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -110,8 +113,16 @@ class _LongSummaryAfterCutOff(_CutOffOnce):
     summary_text = "word " * 2_200
 
 
+# Time for the request to reach the stub on a busy host; the stub holds the reply for longer than this.
+_STALL_TIMEOUT_S = 2.0
+
+
 class _StalledSummary(_SummarisingHandler):
-    summary_delay_s = 1.0
+    """Never answers a summary call: holds it until the client hangs up."""
+
+    def before_summary(self) -> None:
+        readable, _, _ = select.select([self.connection], [], [], 30)
+        assert readable, "the client never gave up on the stalled summary"
 
 
 class _SlowlyStreamedSummary(_SummarisingHandler):
@@ -340,7 +351,7 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
 
 def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", _STALL_TIMEOUT_S)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
     thread = _saved_thread("thread-timed-out-summary")
     chat = _long_chat()
@@ -677,7 +688,7 @@ _COMPACT_CUSTOM = dict(
 )
 def test_a_failed_compact_tells_the_client_why(handler, reason, monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", _STALL_TIMEOUT_S)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
     thread = _saved_thread(f"thread-compact-fails-{reason}")
     chat = _long_chat()

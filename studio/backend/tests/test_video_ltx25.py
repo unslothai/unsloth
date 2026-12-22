@@ -3471,6 +3471,8 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    # Windows also reads its commit headroom, which on a small runner is below the reserve of a 128 GB host.
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
     model = _stack_model()
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
