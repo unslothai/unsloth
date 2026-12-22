@@ -10,6 +10,8 @@ stop string (a speaker label in a character chat) would end the reply before its
 import json
 from typing import Iterable, Optional
 
+_CHUNK_HEADER = ("id", "object", "created", "model", "system_fingerprint")
+
 
 class AnswerStops:
     __slots__ = ("stops", "held", "hit")
@@ -89,7 +91,7 @@ async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
                 yield line
                 continue
             timings = chunk.pop("timings", None) or timings
-            last = {key: chunk[key] for key in ("id", "object", "created", "model") if key in chunk}
+            last = {key: chunk[key] for key in _CHUNK_HEADER if key in chunk}
             choice = choices[0]
             delta = choice.get("delta") or {}
             if isinstance(delta.get("content"), str):

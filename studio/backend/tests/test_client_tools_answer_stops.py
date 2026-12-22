@@ -64,13 +64,14 @@ def _llama_server(answer, calls, requests):
         deltas = [{"reasoning_content": thought}]
         deltas += [{"content": text[i : i + 2]} for i in range(0, len(text), 2)]
         deltas += [{"tool_calls": [{"index": i, **call}]} for i, call in enumerate(tool_calls)]
-        extra = {"timings": {"prompt_n": 10, "cache_n": 30, "predicted_n": 7}}
+        head = {"created": 1700000000, "system_fingerprint": "b1-test"}
+        extra = {**head, "timings": {"prompt_n": 10, "cache_n": 30, "predicted_n": 7}}
         chunks = [
             {"choices": [{"index": 0, "delta": delta, "finish_reason": None}], **extra}
             for delta in deltas
         ]
         chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
-        chunks.append({"choices": [], "usage": usage})
+        chunks.append({"choices": [], "usage": usage, **extra})
         lines = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks] + ["data: [DONE]\n\n"]
         return httpx.Response(
             200, stream = _Frames(lines, sent), headers = {"content-type": "text/event-stream"}
@@ -200,6 +201,14 @@ def test_anthropic_client_gets_its_answer_and_the_stop_that_ended_it(monkeypatch
 
     assert reply.text.strip() == "1, 2, 3, 4, 5, 6"
     assert (reply.finish, reply.stop) == ("stop_sequence", "END")
+
+
+@pytest.mark.parametrize("stop", ["END", "never said"])
+def test_a_json_reply_keeps_what_llama_server_reports_about_itself(monkeypatch, stop):
+    reply = json.loads(_ask(monkeypatch, "/v1/chat/completions", False, [stop]).raw)
+
+    assert (reply["created"], reply["system_fingerprint"]) == (1700000000, "b1-test")
+    assert reply["timings"]["predicted_n"] == 7
 
 
 @pytest.mark.parametrize("path", list(TOOLS))

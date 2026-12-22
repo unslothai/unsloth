@@ -6281,6 +6281,7 @@ class _LlamaUpstream:
             "timings_per_token": True,
         }
         kept: dict = {}
+        reported = ("created", "model", "system_fingerprint", "timings")
 
         async def lines(resp):
             grace = None
@@ -6294,7 +6295,7 @@ class _LlamaUpstream:
                     if not line.startswith("data: {"):
                         continue
                     chunk = json.loads(line[6:])
-                    kept.update({key: chunk[key] for key in ("model", "timings") if key in chunk})
+                    kept.update({key: chunk[key] for key in reported if key in chunk})
                     # Some llama-server builds hold the stream open after the last frame.
                     state = _openai_passthrough_terminal_state_from_data(chunk)
                     if state == "usage":
