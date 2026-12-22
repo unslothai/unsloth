@@ -11,7 +11,6 @@ export type DiffEntry = { key: string } & (
   | { kind: "note"; text: string }
   | { kind: "jump"; everywhere: boolean }
 );
-/** `lines` of text and `spacing` between them add up to a chunk's height when none of them wraps. */
 export type DiffChunk = {
   key: string;
   entries: DiffEntry[];
@@ -28,8 +27,7 @@ const EVERY_MATCH = /, every match$/;
 const WIDE =
   /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\uff60\ud83c-\ud83e]/g;
 
-/** The rows as drawn, in chunks. `lines` is the whole file, for the gaps in `open` and the tail.
- *  A chunk keeps its key while a gap elsewhere opens, so only what moved is drawn again. */
+/** Chunk keys hold while a gap elsewhere opens, so only what moved is drawn again. */
 export function diffChunks(
   rows: readonly DiffRow[],
   split: boolean,

@@ -122,8 +122,7 @@ test("the rule is armed by nothing except that attribute", () => {
   );
 
   // Two gated copies of `auto`, one per population, plus the engine-gated ones on windowed code
-  // bodies, settled reasoning chunks, distant message rows and unwrapped diff chunks. An ungated
-  // one would turn the flag into decoration.
+  // bodies, settled reasoning chunks, distant message rows and unwrapped diff chunks; an ungated one would make the flag decoration.
   const declarations = INDEX_CSS.split("content-visibility: auto;").length - 1;
   assert.equal(
     declarations,

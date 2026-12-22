@@ -25,9 +25,7 @@ function holdsSelection(element: Element): boolean {
 const FLYING_VIEWPORTS_PER_SECOND = 10;
 const SETTLE_MS = 100;
 
-/** Reports when an element comes within one viewport of its scroller, at once and on every change.
- *  Told once it matters: not while the view flies past, nor while the element holds an end of the
- *  selection, which redrawing it would drop. */
+/** Holds reports while the view flies past, and while the element holds the selection, which a redraw would drop. */
 export function watchNear(): WatchNear {
   const reports = new Map<Element, (near: boolean) => void>();
   const waiting = new Map<Element, boolean>();
@@ -75,7 +73,7 @@ export function watchNear(): WatchNear {
       root = scrollerOf(element);
       observer = new IntersectionObserver(
         (entries) => {
-          // Nothing is told while a closed tab hides the view, so it returns as it was left.
+          // A hidden view (zero width) is not told, so it returns as it was left.
           for (const { target, isIntersecting, boundingClientRect } of entries)
             if (isIntersecting || boundingClientRect.width)
               waiting.set(target, isIntersecting);
