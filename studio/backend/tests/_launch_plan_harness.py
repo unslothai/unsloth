@@ -63,6 +63,7 @@ AMD_CARDS = {
     16: "AMD Radeon RX 9070 XT",
     24: "AMD Radeon RX 7900 XTX",
     32: "AMD Radeon AI PRO R9700",
+    48: "AMD Radeon PRO W7900",
 }
 
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
@@ -92,6 +93,11 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
+    "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
+    "pin_oi_lib_loop_off": {
+        "pin_oi_lib": True,
+        "env": {"UNSLOTH_INKLING_CACHE_REFILL_GUARD": "off"},
+    },
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -187,18 +193,18 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
-    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
-    "hip_cpu_miss_lib_nofix": {
+    "hip_cpu_miss_lib_on_nofix": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": "nofix",
         "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    "hip_cpu_miss_lib_off": {
+    "hip_cpu_miss_lib_on": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": True,
         "rocm_torch": "gfx1201",
-        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
@@ -351,6 +357,11 @@ PROFILES = {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
     },
     # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
+    # Picture-cap cells: image_cap_lib fakes a build with the lower default picture cap.
+    "px_lib": {"image_cap_lib": True},
+    "px_lib_off": {"image_cap_lib": True, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
+    "px_lib_user": {"image_cap_lib": True, "extra_args": ("--image-max-tokens", "1500")},
+    "px_lib_txt": {"image_cap_lib": True, "disable_vision": True},
     "mmsib_off": {"env": {"UNSLOTH_MMPROJ_SMALL_SIBLING": "0"}},
     "mmsib_noq4": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",)},
     "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
@@ -375,6 +386,8 @@ PROFILES["spark_win_mmap_off"] = {
     **PROFILES["spark_win"],
     "env": {"UNSLOTH_WINDOWS_IGPU_SPILL_MMAP": "0"},
 }
+PROFILES["gb10_px"] = {**PROFILES["gb10_linux"], "image_cap_lib": True}
+PROFILES["gb10_px_off"] = {**PROFILES["gb10_px"], "env": {"UNSLOTH_IMAGE_DETAIL": "0"}}
 PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
@@ -394,7 +407,6 @@ PROFILES["gfx1151_vk_off"] = {
 }
 # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
 # --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
-# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
 PROFILES["gfx1151_hip"] = {
     "card": "AMD Radeon(TM) 8060S Graphics",
     "total_mib": 100575,
@@ -505,14 +517,20 @@ def cells(full = None):
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
-    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_on_nofix", "hip_cpu_miss_lib_on"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
-    add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_loop_fix", "pin_oi_lib_loop_off"):
+        add("cuda-linux", "inkling2_mini_iq2xxs", 8, 4, 32, profile)
+    for group, vram in (("cuda-win", 8), ("rocm-linux", 8), ("cuda-linux", 24)):
+        add(group, "inkling2_mini_iq2xxs", vram, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 32, "pin_oi_lib")
+    for ram in (16, 32):
+        add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, ram, "pin_oi_lib")
     for vram, profile in (
         (12, "pin_oi_lib_ot"),
         (12, "pin_oi_lib"),
@@ -648,11 +666,21 @@ def cells(full = None):
         for vram in (24, 32):
             for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):
                 add(group, "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for vram in (16, 24, 32, 48):
+            add(group, "muse_glimmer_q4kxl", vram, 4, 64)
+        add(group, "muse_glimmer_q4kxl", 24, 4, 64, "mmfloor_off")
     for vram in (24, 32):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for vram in (12, 16, 24, 32, 48):
+        for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
+            add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("cuda-linux", "qwen38_27b_q4kxl", 32, 4, 64, "px_lib")
+    for profile in ("gb10_px", "gb10_px_off"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -758,6 +786,10 @@ def _parse_header(path):
     return mod._parse(buf, tensors = True)
 
 
+# (block, bytes) of ggml types a released gguf package may not know yet: Q2_0.
+_NEW_QUANT_SIZES = {42: (64, 18)}
+
+
 def model_facts(models_dir, key):
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
@@ -774,7 +806,9 @@ def model_facts(models_dir, key):
             if ".ssm." in k or k.endswith(".full_attention_interval"):
                 recurrent = True
         for name, dims, ttype in tensors:
-            block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            block, size = (
+                _NEW_QUANT_SIZES.get(ttype) or GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            )
             n = 1
             for d in dims:
                 n *= d
@@ -1801,6 +1835,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if prof.get("pin_oi_no_markers")
                 else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
             )
+            if prof.get("pin_oi_loop_fix"):
+                _oi_marks |= {m for row in L._PIN_OPT_INS for m in getattr(row, "absent", ())}
             L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
@@ -1884,16 +1920,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._amd_host_link_gbps = lambda *a, **k: 15.76
-        L._moe_cpu_miss_physical_cores = lambda: 6
+        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
-        L._lib_reads_env = (
-            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
-            or _hc_reads(d, g, name, *a, **k)
-        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in (
+            "GGML_HIP_HC_PROMPT_FUSE",
+            "GGML_CUDA_MOE_REDUCE_COL_GRID",
+        ) or _hc_reads(d, g, name, *a, **k)
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):
+        L._build_caps_image_tokens = lambda *_a, **_k: True
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -2040,6 +2077,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if flag(a, "--image-max-tokens"):
+        parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):
         parts.append("kvr=%s" % flag(a, "--kv-resident"))
     if spec.startswith("dspark") and isinstance(flag(a, "-md", "--model-draft"), str):

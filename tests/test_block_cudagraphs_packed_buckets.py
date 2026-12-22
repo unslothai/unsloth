@@ -46,6 +46,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
     monkeypatch.setattr(bc, "_auto_platform_reason", lambda: None)
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
     monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
@@ -322,7 +323,7 @@ def test_new_graph_shape_needs_free_memory(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
     room = [True]
-    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device: room[0])
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: room[0])
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
     room[0] = False
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]

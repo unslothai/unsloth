@@ -523,25 +523,34 @@ def _messages(value: Any) -> Optional[list[dict]]:
     return out
 
 
-def _reasoning_message_features(dataset, columns):
+def _turn_keys(dataset, columns, wanted) -> set:
+    """The `wanted` keys that chat turns in these columns may hold."""
     features = getattr(dataset, "features", None) or {}
+    found: set = set()
     for name in columns:
         column = features.get(name)
         turn = (
             column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
         )
         # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
-        untyped = "Json" in (type(column).__name__, type(turn).__name__)
-        if untyped or (isinstance(turn, dict) and any(key in turn for key in _REASONING_KEYS)):
-            from datasets import Value
-            return [
-                {
-                    "role": Value("string"),
-                    "content": Value("string"),
-                    "reasoning_content": Value("string"),
-                }
-            ]
-    return None
+        if "Json" in (type(column).__name__, type(turn).__name__):
+            return set(wanted)
+        if isinstance(turn, dict):
+            found.update(key for key in wanted if key in turn)
+    return found
+
+
+def _reasoning_message_features(dataset, columns):
+    if not _turn_keys(dataset, columns, _REASONING_KEYS):
+        return None
+    from datasets import Value
+    return [
+        {
+            "role": Value("string"),
+            "content": Value("string"),
+            "reasoning_content": Value("string"),
+        }
+    ]
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
