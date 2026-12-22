@@ -1014,8 +1014,7 @@ def test_an_allowed_ambient_animation_still_fails_in_a_blend_mode():
 
 
 def test_the_waiting_label_glint_has_no_blend_mode():
-    # The glint runs at the display rate. In a blend mode Chromium redraws the page behind it on each
-    # of those frames: `wait` with motion on read 4-4.7x the default look on CI.
+    # A blend mode on the display-rate glint made `wait` with motion on read 4-4.7x the default look on CI.
     css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
         encoding = "utf-8"
     )

@@ -21,8 +21,7 @@ the renderer's main thread, the longest main-thread task, and the CPU time of ev
       LENGTH_RATIO (healthy: 1x; restyling the thread on open: ~LONG/SHORT x).
   (b) appearance: an area's CPU, or elements restyled, in a mode over the same area in the default
       appearance above MAX_RATIO (settings that exist only on glass compare with plain glass).
-  (c) ambient: while idle or with a reply pending, every endless animation must use steps() (#24446)
-      and none may sit in a mix-blend-mode, which redraws the page behind it on every frame.
+  (c) ambient: idle or reply pending, endless animations must use steps() (#24446) and no mix-blend-mode.
 A failure is measured again on fresh pages before the verdict, and names the area, the mode, the
 counters and the threads; for (b) the worst one is re-run with backdrop-filter, box-shadow and
 filter switched off to name the property responsible.

@@ -4807,8 +4807,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	/* Transform-only so it stays on the compositor (a background-clip: text sweep restyles every
-	   frame). No mix-blend-mode: it blends with the whole page, which is then redrawn every frame,
-	   and the page colour already shows only on the letters. */
+	   frame). No mix-blend-mode: it would redraw the page behind it on every frame. */
 	.generating-glint {
 		position: relative;
 		display: inline-block;
