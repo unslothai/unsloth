@@ -322,9 +322,10 @@ def _messages(value: Any) -> Optional[list[dict]]:
         reasoning = m.get("reasoning_content")
         if role == "assistant" and isinstance(reasoning, str) and reasoning:
             message["reasoning_content"] = reasoning
-        tool_calls = _tool_calls(m.get("tool_calls")) if role == "assistant" else None
-        if tool_calls:
-            message["tool_calls"] = tool_calls
+        if role == "assistant" and m.get("tool_calls"):
+            tool_calls = _tool_calls(m["tool_calls"])
+            if tool_calls:
+                message["tool_calls"] = tool_calls
         if role == "tool":
             for key in ("tool_call_id", "name"):
                 if m.get(key) not in (None, ""):
