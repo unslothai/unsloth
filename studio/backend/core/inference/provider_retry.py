@@ -6,6 +6,7 @@ from __future__ import annotations
 import email.utils
 import ipaddress
 import math
+import os
 import random
 import re
 import ssl
@@ -28,22 +29,28 @@ RETRY_AFTER_MAX_S = 60.0
 # From the first attempt, so a gateway's slow 504s are not multiplied by the budget.
 RETRY_WINDOW_S = 120.0
 
-_QUOTA_RE = re.compile(
+_ACCOUNT_CAP_RE = re.compile(
     r'"(?:code|type)"\s*:\s*"(?:'
     r"insufficient_quota|usage_not_included|billing_error|gousagelimiterror|"
     r"budgetlimiterror|freeusagelimiterror|freelimitgoactiveerror|creditlimitexceeded"
     r')"|'
-    r"insufficient[-_\s]?(?:quota|balance)|(?<!token_)quota[-_\s]?exceeded|"
-    r"exceeded your current quota|budget exceeded|usage limit|"
+    r"insufficient[-_\s]?(?:quota|balance)|budget exceeded|usage limit|"
     r"(?<!rate)(?<!rate[-_ ])limit exhausted|"
-    r"\bper[-_ ](?:day|week|month)\b|\b(?:daily|weekly|monthly)[-_ ](?:\w+[-_ ])?(?:limit|quota)|"
+    r"per[-_ ]?(?:day|week|month)|\b(?:daily|weekly|monthly)[-_ ](?:\w+[-_ ])?(?:limit|quota)|"
     r"package has expired|plan does not yet include",
     re.IGNORECASE,
 )
+_QUOTA_RE = re.compile(
+    r"(?<!token_)quota[-_\s]?exceeded|exceeded your current quota", re.IGNORECASE
+)
+# Gemini words a per-minute throttle and a spent quota alike; only the metric tells them apart.
+_SHORT_WINDOW_RE = re.compile(r"per[-_ ]?(?:minute|second)|\b[rt]p[ms]\b", re.IGNORECASE)
 
 
 def is_quota_exhausted(error_text: str) -> bool:
-    return bool(_QUOTA_RE.search(error_text))
+    if _ACCOUNT_CAP_RE.search(error_text):
+        return True
+    return bool(_QUOTA_RE.search(error_text)) and not _SHORT_WINDOW_RE.search(error_text)
 
 
 def is_retryable_status(status_code: int) -> bool:
@@ -92,9 +99,13 @@ class RetryBudget:
         self.attempt = 0
         self._transport_retries = 0
         self._started = time.monotonic()
+        try:
+            self._limit = int(os.environ.get("UNSLOTH_STUDIO_PROVIDER_RETRIES", MAX_RETRIES))
+        except ValueError:
+            self._limit = MAX_RETRIES
 
     def _next(self, minimum: float = 0.0) -> Optional[float]:
-        if self.attempt >= MAX_RETRIES:
+        if self.attempt >= self._limit:
             return None
         backoff = min(BASE_DELAY_S * 2**self.attempt, MAX_DELAY_S)
         delay = max(backoff * random.uniform(JITTER_MIN, JITTER_MAX), minimum)

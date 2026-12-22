@@ -2028,47 +2028,11 @@ class _StreamBounds:
 _LOCAL_ENGINE_PROVIDERS = frozenset({"llama_cpp", "vllm", "ollama", "lemonade", "unsloth_studio"})
 
 
-@contextlib.asynccontextmanager
-async def _open_with_retries(
-    bounds: _StreamBounds, send: Callable[[], Any], provider_type: str, model: str
-):
-    budget = RetryBudget()
-    while True:
-        yielded = False
-        try:
-            async with bounds.opened(send()) as response:
-                delay = None
-                if is_retryable_status(response.status_code):
-                    error_text = (await response.aread()).decode("utf-8", errors = "replace")
-                    delay = budget.after_response(
-                        response.status_code, response.headers, error_text
-                    )
-                if delay is None:
-                    yielded = True
-                    yield response
-                    return
-                failure = f"HTTP {response.status_code}"
-        except httpx.TransportError as exc:
-            if yielded or isinstance(exc, _FirstTokenTimeout):
-                raise
-            delay = budget.after_error(exc)
-            if delay is None:
-                raise
-            failure = type(exc).__name__
-        # Never the error body: a provider can echo the prompt in it.
-        logger.warning(
-            "%s failed for %s (%s); retry %d in %.1fs",
-            provider_type,
-            model,
-            failure,
-            budget.attempt,
-            delay,
-        )
-        await asyncio.sleep(delay)
-
-
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
+
+    # The Studio tool loop retries 5xx and connection failures itself, with a visible status.
+    throttle_retries_only = False
 
     def __init__(
         self,
@@ -2144,8 +2108,46 @@ class ExternalProviderClient:
 
     def _open_stream(self, bounds: _StreamBounds, model: str, send: Callable[[], Any]):
         if getattr(self, "_retry_transient", False):
-            return _open_with_retries(bounds, send, self.provider_type, model)
+            return self._open_with_retries(bounds, model, send)
         return bounds.opened(send())
+
+    @contextlib.asynccontextmanager
+    async def _open_with_retries(self, bounds: _StreamBounds, model: str, send: Callable[[], Any]):
+        budget = RetryBudget()
+        while True:
+            yielded = False
+            try:
+                async with bounds.opened(send()) as response:
+                    delay = None
+                    if response.status_code in (409, 429) or (
+                        not self.throttle_retries_only and is_retryable_status(response.status_code)
+                    ):
+                        error_text = (await response.aread()).decode("utf-8", errors = "replace")
+                        delay = budget.after_response(
+                            response.status_code, response.headers, error_text
+                        )
+                    if delay is None:
+                        yielded = True
+                        yield response
+                        return
+                    failure = f"HTTP {response.status_code}"
+            except httpx.TransportError as exc:
+                if yielded or self.throttle_retries_only or isinstance(exc, _FirstTokenTimeout):
+                    raise
+                delay = budget.after_error(exc)
+                if delay is None:
+                    raise
+                failure = type(exc).__name__
+            # Never the error body: a provider can echo the prompt in it.
+            logger.warning(
+                "%s failed for %s (%s); retry %d in %.1fs",
+                self.provider_type,
+                model,
+                failure,
+                budget.attempt,
+                delay,
+            )
+            await asyncio.sleep(delay)
 
     def set_header_context(self, thread_id: Optional[str], model: Optional[str]) -> None:
         """Values for ``{{VAR}}`` in extra headers; set before any request of a chat turn."""

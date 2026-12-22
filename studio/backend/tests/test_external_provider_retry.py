@@ -7,6 +7,7 @@ import asyncio
 import email.utils
 import json
 import ssl
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -15,7 +16,9 @@ import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference import provider_retry as retry_mod
+from core.inference import studio_tool_loop as loop_mod
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_tool_transport import OAICompatTransport
 
 _active_mock_clients: list[httpx.AsyncClient] = []
 
@@ -177,6 +180,7 @@ def test_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
         {"message": "You exceeded your current quota, please check your plan."},
         {"code": 429, "message": "Rate limit exceeded: free-models-per-day. Add 10 credits."},
         {"message": "Rate limit reached on tokens per day (TPD): Limit 100000, Used 99990"},
+        {"message": "You exceeded your current quota. GenerateRequestsPerDayPerProject-FreeTier"},
     ],
 )
 def test_account_cap_429_is_not_retried(monkeypatch, error):
@@ -191,7 +195,12 @@ def test_account_cap_429_is_not_retried(monkeypatch, error):
 
 @pytest.mark.parametrize(
     "message",
-    ["Rate limit exceeded: 20 requests per minute", "Request rate limit exhausted, slow down"],
+    [
+        "Rate limit exceeded: 20 requests per minute",
+        "Request rate limit exhausted, slow down",
+        "Quota exceeded for quota metric 'Requests per minute'",
+        "You exceeded your current quota. quotaId: GenerateRequestsPerMinutePerProject-FreeTier",
+    ],
 )
 def test_throttling_429_is_not_mistaken_for_an_account_cap(message):
     assert not retry_mod.is_quota_exhausted(message)
@@ -406,3 +415,62 @@ def test_error_after_output_started_is_not_retried(monkeypatch):
     assert len(requests) == 1 and sleeps == []
     assert "partial" in out
     assert '"code": "502"' in out
+
+
+@pytest.mark.parametrize("status, expected, shown", [(503, 4, 3), (None, 4, 3), (429, 11, 0)])
+def test_the_tool_loop_and_the_client_never_multiply_retries(monkeypatch, status, expected, shown):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if status is None:
+            raise httpx.ConnectError("no answer", request = request)
+        return httpx.Response(status, json = _capacity_error())
+
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(delay):
+        await real_sleep(0)
+
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 0.0)
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", no_sleep)
+    _mock_http(monkeypatch, handler)
+
+    async def run():
+        client = ExternalProviderClient(
+            provider_type = "custom", base_url = "https://gateway.example/v1", api_key = "k"
+        )
+        stream = loop_mod.stream_with_studio_tools(
+            OAICompatTransport(client, model = "test-model"),
+            run = loop_mod.ToolLoopRun(
+                messages = [{"role": "user", "content": "hi"}],
+                session_id = "s1",
+                thread_id = "t1",
+                tool_choice = None,
+            ),
+            policy = loop_mod.ToolLoopPolicy(
+                tools = [],
+                max_calls = 1,
+                timeout = 5,
+                permission_mode = "off",
+                confirm_calls = False,
+                bypass_permissions = False,
+                rag_scope = None,
+            ),
+            cancel_event = threading.Event(),
+        )
+        return "\n".join([line async for line in stream])
+
+    out = _drive(run())
+
+    assert len(requests) == expected
+    assert out.count("Waiting for the provider to recover") == shown
+    assert '"error"' in out
+
+
+def test_retries_can_be_turned_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
+
+    requests, sleeps, _ = _stream(monkeypatch, lambda request, attempt: httpx.Response(503))
+
+    assert len(requests) == 1 and sleeps == []
