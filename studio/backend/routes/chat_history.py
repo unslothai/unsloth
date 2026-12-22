@@ -428,11 +428,14 @@ class ProjectFileSearch(BaseModel):
 class ProjectChange(BaseModel):
     path: str
     status: Literal["modified", "added", "deleted", "renamed", "untracked", "conflicted"]
+    added: Optional[int] = None
+    removed: Optional[int] = None
 
 
 class ProjectChanges(BaseModel):
     repo: bool
     branch: Optional[str] = None
+    base: Optional[str] = None
     changes: list[ProjectChange]
     truncated: bool
 
@@ -1954,22 +1957,32 @@ def read_project_file(
     return StreamingResponse(_read(), media_type = media_type, headers = headers)
 
 
-@router.get("/projects/{project_id}/changes", response_model = ProjectChanges)
-def get_project_changes(project_id: str, current_subject: str = Depends(get_current_subject)):
+@router.get(
+    "/projects/{project_id}/changes",
+    response_model = ProjectChanges,
+    response_model_exclude_unset = True,
+)
+def get_project_changes(
+    project_id: str,
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
+    counts: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     """Changed files when the project's folder is the root of a git repository."""
     from core import project_files
 
     root, _ = _project_files_root(project_id)
-    return ProjectChanges(**project_files.git_changes(root))
+    return ProjectChanges(**project_files.git_changes(root, scope, counts))
 
 
 @router.get("/projects/{project_id}/changes/diff", response_model = ProjectFileDiff)
 def get_project_file_diff(
     project_id: str,
     path: str = Query(..., min_length = 1, max_length = 4096),
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
     current_subject: str = Depends(get_current_subject),
 ):
-    """One changed file against the last commit. Paths outside the folder are 404."""
+    """One changed file against the last commit, or the default branch. Paths outside the folder are 404."""
     import subprocess
 
     from core import project_files
@@ -1978,7 +1991,7 @@ def get_project_file_diff(
     root, chosen = _project_files_root(project_id)
     skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
     try:
-        return ProjectFileDiff(**project_files.git_file_diff(root, path, skip_names))
+        return ProjectFileDiff(**project_files.git_file_diff(root, path, skip_names, scope))
     except project_files.ProjectPathError as exc:
         raise HTTPException(status_code = 404, detail = "File not found") from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:

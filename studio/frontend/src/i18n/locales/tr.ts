@@ -9544,6 +9544,18 @@ export const tr = {
       expandAll: "Tümünü genişlet",
       collapseAll: "Tümünü daralt",
       showInChat: "Sohbette göster",
+      uncommitted: "Commit edilmemiş değişiklikler",
+      branch: "Dal değişiklikleri",
+      sideBySide: "Yan yana",
+      hideWhitespace: "Boşluk değişikliklerini gizle",
+      onlyWhitespace: "Yalnızca boşluklar değişti",
+      noChanges: "Değişiklik yok",
+      fileList: "Dosya listesi",
+      filter: "Dosyaları filtrele",
+      noMatch: "Eşleşen dosya yok",
+      binary: "İkili dosya, karşılaştırılacak metin yok",
+      loadFailed: "Bu değişiklik yüklenemedi",
+      firstFiles: "İlk {count} dosya gösteriliyor",
     },
     activity: {
       search: {

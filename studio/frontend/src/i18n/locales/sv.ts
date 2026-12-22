@@ -9393,6 +9393,18 @@ export const sv = {
       expandAll: "Expandera alla",
       collapseAll: "Fäll ihop alla",
       showInChat: "Visa i chatten",
+      uncommitted: "Ändringar som inte har committats",
+      branch: "Ändringar i grenen",
+      sideBySide: "Sida vid sida",
+      hideWhitespace: "Dölj ändringar av blanksteg",
+      onlyWhitespace: "Bara blanksteg har ändrats",
+      noChanges: "Inga ändringar",
+      fileList: "Fillista",
+      filter: "Filtrera filer",
+      noMatch: "Inga matchande filer",
+      binary: "Binär fil, ingen text att jämföra",
+      loadFailed: "Det gick inte att läsa in ändringen",
+      firstFiles: "Visar de första {count} filerna",
     },
     activity: {
       search: {

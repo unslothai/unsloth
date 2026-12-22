@@ -9180,6 +9180,18 @@ export const ptBR = {
       expandAll: "Expandir tudo",
       collapseAll: "Recolher tudo",
       showInChat: "Mostrar no chat",
+      uncommitted: "Alterações sem commit",
+      branch: "Alterações do branch",
+      sideBySide: "Lado a lado",
+      hideWhitespace: "Ocultar alterações de espaços",
+      onlyWhitespace: "Só os espaços mudaram",
+      noChanges: "Nenhuma alteração",
+      fileList: "Lista de arquivos",
+      filter: "Filtrar arquivos",
+      noMatch: "Nenhum arquivo corresponde",
+      binary: "Arquivo binário, sem texto para comparar",
+      loadFailed: "Não foi possível carregar esta alteração",
+      firstFiles: "Mostrando os primeiros {count} arquivos",
     },
     activity: {
       search: {

@@ -8802,6 +8802,18 @@ export const en = {
       expandAll: "Expand all",
       collapseAll: "Collapse all",
       showInChat: "Show in chat",
+      uncommitted: "Uncommitted changes",
+      branch: "Branch changes",
+      sideBySide: "Side by side",
+      hideWhitespace: "Hide whitespace changes",
+      onlyWhitespace: "Only spacing changed",
+      noChanges: "No changes",
+      fileList: "File list",
+      filter: "Filter files",
+      noMatch: "No files match",
+      binary: "Binary file, no text to compare",
+      loadFailed: "Couldn't load this change",
+      firstFiles: "Showing the first {count} files",
     },
     activity: {
       search: {

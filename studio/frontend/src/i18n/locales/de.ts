@@ -9242,6 +9242,18 @@ export const de = {
       expandAll: "Alle ausklappen",
       collapseAll: "Alle einklappen",
       showInChat: "Im Chat anzeigen",
+      uncommitted: "Nicht committete Änderungen",
+      branch: "Änderungen des Branches",
+      sideBySide: "Nebeneinander",
+      hideWhitespace: "Leerraumänderungen ausblenden",
+      onlyWhitespace: "Nur Leerraum geändert",
+      noChanges: "Keine Änderungen",
+      fileList: "Dateiliste",
+      filter: "Dateien filtern",
+      noMatch: "Keine passenden Dateien",
+      binary: "Binärdatei, kein Text zum Vergleichen",
+      loadFailed: "Diese Änderung konnte nicht geladen werden",
+      firstFiles: "Die ersten {count} Dateien werden angezeigt",
     },
     activity: {
       search: {

@@ -9250,6 +9250,18 @@ export const fr = {
       expandAll: "Tout développer",
       collapseAll: "Tout réduire",
       showInChat: "Afficher dans la discussion",
+      uncommitted: "Modifications non validées",
+      branch: "Modifications de la branche",
+      sideBySide: "Côte à côte",
+      hideWhitespace: "Masquer les changements d'espaces",
+      onlyWhitespace: "Seuls les espaces ont changé",
+      noChanges: "Aucune modification",
+      fileList: "Liste des fichiers",
+      filter: "Filtrer les fichiers",
+      noMatch: "Aucun fichier ne correspond",
+      binary: "Fichier binaire, aucun texte à comparer",
+      loadFailed: "Impossible de charger cette modification",
+      firstFiles: "Affichage des {count} premiers fichiers",
     },
     activity: {
       search: {

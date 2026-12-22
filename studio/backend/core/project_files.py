@@ -25,6 +25,7 @@ SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
 DIFF_MAX_BYTES = 512 * 1024
+COUNT_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SEGMENT = 255
 _MAX_RELATIVE_PATH = 4096
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
@@ -474,7 +475,98 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
-def git_changes(root: str) -> dict:
+_DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"]
+_BASE_REFS = ("origin/main", "origin/master", "main", "master")
+
+
+def _worktree_args(root: str) -> list[str]:
+    # The repository's own config must not point git at a work tree outside the folder.
+    return [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
+
+
+def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Optional[tuple]:
+    """The default branch and the commit this branch left it at; None on the default branch itself."""
+    from utils.paths.folder_info import git_head_branch
+
+    def ask(*args: str) -> str:
+        try:
+            out = _run_git(git, root, [*_worktree_args(root), *args], filters, deadline)
+        except subprocess.CalledProcessError:
+            return ""
+        return out.decode("utf-8", "replace").strip()
+
+    default = ask("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    branch = git_head_branch(root)
+    for ref in dict.fromkeys([default, *_BASE_REFS]):
+        if not ref:
+            continue
+        kind = "remotes" if ref.startswith("origin/") else "heads"
+        commit = ask("merge-base", "HEAD", f"refs/{kind}/{ref}")
+        if commit:
+            name = ref.removeprefix("origin/")
+            return None if name == branch else (name, commit)
+    return None
+
+
+def _line_counts(root: str, numstat: bytes, changes: list[dict]) -> None:
+    """Adds each change's added and removed lines; neither for a binary file or past the budget."""
+    counts = {}
+    for record in numstat.split(b"\0"):
+        fields = record.split(b"\t", 2)
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            path = fields[2].decode("utf-8", "replace")
+            counts[path] = (int(fields[0]), int(fields[1]))
+    budget = COUNT_MAX_BYTES
+    for change in changes:
+        if change["path"] in counts:
+            change["added"], change["removed"] = counts[change["path"]]
+        elif change["status"] == "untracked" and budget > 0:
+            try:
+                handle, size = open_file(root, change["path"])
+            except (OSError, ProjectPathError):
+                continue
+            with os.fdopen(handle, "rb") as opened:
+                if size > DIFF_MAX_BYTES:
+                    continue
+                data = opened.read(DIFF_MAX_BYTES)
+            budget -= len(data)
+            if b"\0" not in data[:8000]:
+                lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+                change["added"], change["removed"] = lines, 0
+
+
+def _changes_since(git: str, root: str, commit: str, filters: list[str], deadline: float) -> list:
+    out = _run_git(
+        git,
+        root,
+        [
+            *_worktree_args(root),
+            "diff",
+            *_DIFF_FLAGS,
+            "--ignore-submodules=dirty",
+            "--name-status",
+            "-z",
+            commit,
+            "--",
+        ],
+        filters,
+        deadline,
+    )
+    fields = out.decode("utf-8", "replace").split("\0")
+    # An unmerged file is listed twice.
+    found = {}
+    for letter, path in zip(fields[::2], fields[1::2]):
+        found.setdefault(path, change_status(f"{letter[:1]} ") or "modified")
+    return [{"path": path, "status": status} for path, status in found.items()]
+
+
+def git_changes(
+    root: str,
+    scope: str = "uncommitted",
+    counts: bool = False,
+) -> dict:
+    """Changed files since the last commit, or with scope "branch" since the default branch.
+    `counts` adds each file's lines and names the default branch."""
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -502,17 +594,47 @@ def git_changes(root: str) -> dict:
             filters,
             deadline,
         )
+        found = parse_porcelain(out)
+        base = None
+        if counts or scope == "branch":
+            base = _branch_base(git, root, filters, deadline)
+        if base and scope == "branch":
+            untracked = [c for c in found if c["status"] == "untracked"]
+            found = _changes_since(git, root, base[1], filters, deadline)
+            known = {c["path"] for c in found}
+            found = sorted(
+                [*found, *(c for c in untracked if c["path"] not in known)], key = lambda c: c["path"]
+            )
     except (OSError, subprocess.SubprocessError, ValueError):
         return none
-    changes = [
-        c
-        for c in parse_porcelain(out)
-        if not any(_hidden_name(part) for part in c["path"].split("/"))
-    ]
+    changes = [c for c in found if not any(_hidden_name(part) for part in c["path"].split("/"))]
     truncated = len(changes) > CHANGES_MAX
+    if counts:
+        since = base[1] if base and scope == "branch" else "HEAD"
+        try:
+            numstat = _run_git(
+                git,
+                root,
+                [
+                    *_worktree_args(root),
+                    "diff",
+                    *_DIFF_FLAGS,
+                    "--ignore-submodules=dirty",
+                    "--numstat",
+                    "-z",
+                    since,
+                    "--",
+                ],
+                filters,
+                deadline,
+            )
+        except (OSError, subprocess.SubprocessError):
+            numstat = b""  # No commit yet, or too slow: the list still shows.
+        _line_counts(root, numstat, changes[:CHANGES_MAX])
     return {
         "repo": True,
         "branch": git_head_branch(root),
+        "base": base[0] if base else None,
         "changes": changes[:CHANGES_MAX],
         "truncated": truncated,
     }
@@ -546,8 +668,9 @@ def git_file_diff(
     root: str,
     path: str,
     skip_names: frozenset = frozenset(),
+    scope: str = "uncommitted",
 ) -> dict:
-    """One changed file against the last commit. Same path rules as the listing; a deleted file still has a diff."""
+    """One changed file against the last commit, or the default branch. Same path rules as the listing; a deleted file still has a diff."""
     parts = relative_parts(path)
     root = os.path.realpath(root)
     git = shutil.which("git")
@@ -556,14 +679,23 @@ def git_file_diff(
         raise ProjectPathError(path)
     rel = "/".join(parts)
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
-    # The repository's own config must not point git at a work tree outside the folder.
-    here = [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
+    here = _worktree_args(root)
     filters = _disabled_filters(git, root, deadline)
+    base = _branch_base(git, root, filters, deadline) if scope == "branch" else None
     try:
         names = _run_git(
             git,
             root,
-            [*here, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--", rel],
+            [
+                *here,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                base[1] if base else "HEAD",
+                "--",
+                rel,
+            ],
             filters,
             deadline,
         )
@@ -576,13 +708,10 @@ def git_file_diff(
             [
                 *here,
                 "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
+                *_DIFF_FLAGS,
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
-                "HEAD",
+                base[1] if base else "HEAD",
                 "--",
                 rel,
             ],

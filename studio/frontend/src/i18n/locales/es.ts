@@ -9223,6 +9223,18 @@ export const es = {
       expandAll: "Desplegar todo",
       collapseAll: "Contraer todo",
       showInChat: "Mostrar en el chat",
+      uncommitted: "Cambios sin confirmar",
+      branch: "Cambios de la rama",
+      sideBySide: "En paralelo",
+      hideWhitespace: "Ocultar cambios de espacios",
+      onlyWhitespace: "Solo han cambiado los espacios",
+      noChanges: "Sin cambios",
+      fileList: "Lista de archivos",
+      filter: "Filtrar archivos",
+      noMatch: "Ningún archivo coincide",
+      binary: "Archivo binario, no hay texto que comparar",
+      loadFailed: "No se ha podido cargar este cambio",
+      firstFiles: "Se muestran los primeros {count} archivos",
     },
     activity: {
       search: {

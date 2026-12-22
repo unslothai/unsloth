@@ -19,8 +19,9 @@ import {
   FOLDER_ROW_CLASS,
 } from "@/features/rag/components/linked-folders-manager";
 import { Folder02Icon } from "@/lib/folder-icons";
-import { Alert02Icon, GitBranchIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { getProjectFolderAccess } from "../api/chat-api";
 
@@ -238,11 +239,7 @@ export function WorkingFolderPicker({
                 name: detail.branch,
               })}
             >
-              <HugeiconsIcon
-                icon={GitBranchIcon}
-                strokeWidth={1.75}
-                className="size-3 shrink-0"
-              />
+              <GitBranchIcon strokeWidth={1.75} className="size-3 shrink-0" aria-hidden={true} />
               <span className="truncate font-mono text-ui-12">
                 {detail.branch}
               </span>

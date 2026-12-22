@@ -411,6 +411,55 @@ def test_changes_of_a_real_repository(tmp_path):
     assert out["truncated"] is False
 
 
+@needs_git
+def test_a_branch_compares_with_where_it_left_the_default_branch(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "checkout", "-q", "-b", "topic")
+    (repo / "edit.py").write_text("one\ntwo\n")
+    (repo / "drop.py").unlink()
+    _git(repo, "commit", "-qam", "topic")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "keep.py").write_text("main moved on\n")
+    _git(repo, "commit", "-qam", "later")
+    _git(repo, "checkout", "-q", "topic")
+    (repo / "loose.txt").write_text("a\nb")
+    (repo / "logo.bin").write_bytes(b"\0\1")
+    root = str(repo)
+
+    def listed(scope):
+        out = project_files.git_changes(root, scope, counts = True)
+        assert (out["branch"], out["base"]) == ("topic", "main")
+        return [(c["path"], c["status"], c.get("added"), c.get("removed")) for c in out["changes"]]
+
+    loose = [("logo.bin", "untracked", None, None), ("loose.txt", "untracked", 2, 0)]
+    assert listed("uncommitted") == loose
+    assert listed("branch") == [
+        ("drop.py", "deleted", 0, 1),
+        ("edit.py", "modified", 2, 1),
+        *loose,
+    ]
+    assert project_files.git_file_diff(root, "edit.py")["diff"] == ""
+    diff = project_files.git_file_diff(root, "edit.py", scope = "branch")["diff"]
+    assert "-edit.py\n+one\n+two\n" in diff
+    # A remote's default branch wins over a local one of a usual name.
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "topic")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    out = project_files.git_changes(root, "branch", counts = True)
+    assert (out["base"], len(out["changes"])) == ("trunk", 2)
+    _git(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+    _git(repo, "checkout", "-q", "main")
+    assert project_files.git_changes(root, "branch", counts = True)["base"] is None
+
+
+@needs_git
+def test_counts_survive_a_repository_without_commits(tmp_path):
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "new.py").write_text("a\n")
+    out = project_files.git_changes(str(tmp_path), "branch", counts = True)
+    assert out["changes"] == [{"path": "new.py", "status": "untracked", "added": 1, "removed": 0}]
+
+
 def _refused(call, *args, **kwargs):
     with pytest.raises(project_files.ProjectPathError):
         call(*args, **kwargs)
@@ -579,6 +628,19 @@ def test_a_repositorys_config_cannot_make_git_run_a_program(tmp_path):
     out = project_files.git_changes(str(repo))
     assert out["repo"] is True
     assert ("edit.py", "modified") in [(c["path"], c["status"]) for c in out["changes"]]
+    _git(
+        repo,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "branch",
+        "-f",
+        "topic",
+    )
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
+    project_files.git_changes(str(repo), "branch", counts = True)
+    project_files.git_file_diff(str(repo), "edit.py", scope = "branch")
     assert not marker.exists()
     subprocess.run(["git", "status", "--porcelain"], cwd = repo, capture_output = True)
     assert marker.exists()

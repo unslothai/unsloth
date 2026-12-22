@@ -9253,6 +9253,18 @@ export const th = {
       expandAll: "ขยายทั้งหมด",
       collapseAll: "ยุบทั้งหมด",
       showInChat: "แสดงในแชต",
+      uncommitted: "การเปลี่ยนแปลงที่ยังไม่ได้คอมมิต",
+      branch: "การเปลี่ยนแปลงของสาขา",
+      sideBySide: "เทียบเคียงกัน",
+      hideWhitespace: "ซ่อนการเปลี่ยนแปลงช่องว่าง",
+      onlyWhitespace: "เปลี่ยนเฉพาะช่องว่าง",
+      noChanges: "ไม่มีการเปลี่ยนแปลง",
+      fileList: "รายการไฟล์",
+      filter: "กรองไฟล์",
+      noMatch: "ไม่มีไฟล์ที่ตรงกัน",
+      binary: "ไฟล์ไบนารี ไม่มีข้อความให้เปรียบเทียบ",
+      loadFailed: "โหลดการเปลี่ยนแปลงนี้ไม่ได้",
+      firstFiles: "กำลังแสดง {count} ไฟล์แรก",
     },
     activity: {
       search: {

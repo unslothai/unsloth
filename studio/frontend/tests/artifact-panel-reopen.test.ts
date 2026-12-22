@@ -102,11 +102,11 @@ test("the project overview hosts its modal and the conversation uses the single-
   assert.match(page, /const hasConversationLayout = view\.mode === "single" \|\| projectChatShownId !== null;/);
   assert.match(
     page,
-    /<BrowserToggleButton\s*active=\{active\}\s*hideWhenOpen=\{hasConversationLayout \|\| showBrowserOverlay\}\s*layoutControls=\{hasConversationLayout\}/,
+    /<BrowserToggleButton\s*active=\{active\}\s*hideWhenOpen=\{hasConversationLayout \|\| showBrowserOverlay\}\s*holdWhileOpening=\{!IMMEDIATE_CONTEXT_PANEL && !showBrowserOverlay\}\s*layoutControls=\{hasConversationLayout\}/,
   );
   const toggle = read("../src/features/browser/browser-toggle.tsx");
   assert.match(toggle, /hideWhenOpen = true,/);
-  assert.match(toggle, /if \(hideWhenOpen && open\) return null;/);
+  assert.match(toggle, /if \(hideWhenOpen && open && !holding\) return null;/);
   assert.match(toggle, /\{ enabled: active && layoutControls && !\(hideWhenOpen && panelOpen\) \}/);
   assert.match(page, /<BrowserOverlay allowFullView=\{!projectOverview\} \/>/);
 });

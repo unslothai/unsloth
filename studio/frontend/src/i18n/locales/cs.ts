@@ -9566,6 +9566,18 @@ export const cs = {
       expandAll: "Rozbalit vše",
       collapseAll: "Sbalit vše",
       showInChat: "Zobrazit v chatu",
+      uncommitted: "Necommitované změny",
+      branch: "Změny ve větvi",
+      sideBySide: "Vedle sebe",
+      hideWhitespace: "Skrýt změny mezer",
+      onlyWhitespace: "Změnily se jen mezery",
+      noChanges: "Žádné změny",
+      fileList: "Seznam souborů",
+      filter: "Filtrovat soubory",
+      noMatch: "Žádný soubor neodpovídá",
+      binary: "Binární soubor, není co porovnat",
+      loadFailed: "Tuto změnu se nepodařilo načíst",
+      firstFiles: "Zobrazeno prvních {count} souborů",
     },
     activity: {
       search: {

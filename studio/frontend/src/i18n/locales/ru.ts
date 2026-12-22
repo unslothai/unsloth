@@ -9177,6 +9177,18 @@ export const ru = {
       expandAll: "Развернуть всё",
       collapseAll: "Свернуть всё",
       showInChat: "Показать в чате",
+      uncommitted: "Незакоммиченные изменения",
+      branch: "Изменения ветки",
+      sideBySide: "Рядом",
+      hideWhitespace: "Скрыть изменения пробелов",
+      onlyWhitespace: "Изменились только пробелы",
+      noChanges: "Нет изменений",
+      fileList: "Список файлов",
+      filter: "Фильтр файлов",
+      noMatch: "Нет подходящих файлов",
+      binary: "Двоичный файл, нет текста для сравнения",
+      loadFailed: "Не удалось загрузить это изменение",
+      firstFiles: "Показаны первые файлы: {count}",
     },
     activity: {
       search: {

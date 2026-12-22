@@ -9227,6 +9227,18 @@ export const it = {
       expandAll: "Espandi tutto",
       collapseAll: "Comprimi tutto",
       showInChat: "Mostra nella chat",
+      uncommitted: "Modifiche senza commit",
+      branch: "Modifiche del ramo",
+      sideBySide: "Affiancate",
+      hideWhitespace: "Nascondi modifiche agli spazi",
+      onlyWhitespace: "Sono cambiati solo gli spazi",
+      noChanges: "Nessuna modifica",
+      fileList: "Elenco dei file",
+      filter: "Filtra i file",
+      noMatch: "Nessun file corrispondente",
+      binary: "File binario, nessun testo da confrontare",
+      loadFailed: "Impossibile caricare questa modifica",
+      firstFiles: "Vengono mostrati i primi {count} file",
     },
     activity: {
       search: {

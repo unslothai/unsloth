@@ -9606,6 +9606,18 @@ export const pl = {
       expandAll: "Rozwiń wszystko",
       collapseAll: "Zwiń wszystko",
       showInChat: "Pokaż w czacie",
+      uncommitted: "Niezatwierdzone zmiany",
+      branch: "Zmiany w gałęzi",
+      sideBySide: "Obok siebie",
+      hideWhitespace: "Ukryj zmiany odstępów",
+      onlyWhitespace: "Zmieniły się tylko odstępy",
+      noChanges: "Brak zmian",
+      fileList: "Lista plików",
+      filter: "Filtruj pliki",
+      noMatch: "Brak pasujących plików",
+      binary: "Plik binarny, brak tekstu do porównania",
+      loadFailed: "Nie udało się wczytać tej zmiany",
+      firstFiles: "Wyświetlane pliki: pierwsze {count}",
     },
     activity: {
       search: {

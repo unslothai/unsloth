@@ -9218,6 +9218,18 @@ export const he = {
       expandAll: "הרחבת הכול",
       collapseAll: "כיווץ הכול",
       showInChat: "הצגה בצ'אט",
+      uncommitted: "שינויים שלא נשמרו ב-commit",
+      branch: "שינויי הענף",
+      sideBySide: "זה לצד זה",
+      hideWhitespace: "הסתרת שינויי רווחים",
+      onlyWhitespace: "רק הרווחים השתנו",
+      noChanges: "אין שינויים",
+      fileList: "רשימת קבצים",
+      filter: "סינון קבצים",
+      noMatch: "אין קבצים תואמים",
+      binary: "קובץ בינארי, אין טקסט להשוואה",
+      loadFailed: "לא ניתן לטעון את השינוי הזה",
+      firstFiles: "מוצגים {count} הקבצים הראשונים",
     },
     activity: {
       search: {

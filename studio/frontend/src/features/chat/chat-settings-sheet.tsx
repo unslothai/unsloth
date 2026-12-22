@@ -1268,12 +1268,12 @@ export function ChatSettingsPanel({
   const settingsContent = (
     <>
       <div className="hint-on-hover flex h-full min-h-0 flex-col">
-      {/* Header outside the scroll area so the scrollbar never shifts the close button. */}
+      {/* Header outside the scroll area so the scrollbar never shifts the close button. Its 30px buttons land on the chat header's. */}
       <div className={cn("flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))] pt-[var(--studio-chat-header-padding-top,11px)]", dockSlot
         ? // A floating card reads cramped at the docked panel's 18px.
           "bg-transparent !pl-[calc(26px*var(--ui-space-scale,1))] !pr-[calc(26px*var(--ui-space-scale,1))] !pt-[calc(14px*var(--ui-space-scale,1))]"
         : "bg-panel-surface")}>
-        <span className="flex h-[var(--studio-chat-control-height,34px)] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
+        <span className="flex h-[calc(30px*var(--ui-space-scale,1))] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
           {t("runSettings.title")}
         </span>
         {isCompact || dockSlot ? null : (
@@ -1283,7 +1283,7 @@ export function ChatSettingsPanel({
                 type="button"
                 onClick={() => onOpenChange?.(false)}
                 aria-pressed={true}
-                className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 aria-label={t("runSettings.close")}
               >
                 <HugeiconsIcon
@@ -1299,7 +1299,7 @@ export function ChatSettingsPanel({
           </Tooltip>
         )}
         {isCompact || dockSlot || !panelToggle ? null : (
-          <span className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] -ms-1 flex">
+          <span className="-ms-1 flex">
             {panelToggle}
           </span>
         )}

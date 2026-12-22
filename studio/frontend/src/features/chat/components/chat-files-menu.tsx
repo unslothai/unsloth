@@ -87,6 +87,7 @@ import {
 } from "react";
 import { create } from "zustand";
 import {
+  type ProjectChangeScope,
   type ProjectChangeStatus,
   getProjectFileDiff,
   readProjectFile,
@@ -980,6 +981,11 @@ const useFilesProject = create<{
   turns: number;
 }>(() => ({ projectId: null, turns: 0 }));
 
+/** Counts the chat's finished replies: each may have changed the folder. */
+export function useFilesProjectTurns(): number {
+  return useFilesProject((state) => state.turns);
+}
+
 export function useFilesProjectId(): string | null {
   return useFilesProject((state) => state.projectId);
 }
@@ -1100,12 +1106,13 @@ export async function openEditedFile(
   );
 }
 
-async function openProjectChange(
+export async function openProjectChange(
   projectId: string,
   path: string,
   status: ProjectChangeStatus,
+  scope?: ProjectChangeScope,
 ): Promise<boolean> {
-  const { diff } = await getProjectFileDiff(projectId, path);
+  const { diff } = await getProjectFileDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
   return openChatFile(

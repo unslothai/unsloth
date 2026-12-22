@@ -9593,6 +9593,18 @@ export const uk = {
       expandAll: "Розгорнути все",
       collapseAll: "Згорнути все",
       showInChat: "Показати в чаті",
+      uncommitted: "Незакомічені зміни",
+      branch: "Зміни гілки",
+      sideBySide: "Поруч",
+      hideWhitespace: "Приховати зміни пробілів",
+      onlyWhitespace: "Змінилися лише пробіли",
+      noChanges: "Немає змін",
+      fileList: "Список файлів",
+      filter: "Фільтр файлів",
+      noMatch: "Немає відповідних файлів",
+      binary: "Двійковий файл, немає тексту для порівняння",
+      loadFailed: "Не вдалося завантажити цю зміну",
+      firstFiles: "Показано перші файли: {count}",
     },
     activity: {
       search: {

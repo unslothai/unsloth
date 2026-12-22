@@ -9548,6 +9548,18 @@ export const vi = {
       expandAll: "Mở rộng tất cả",
       collapseAll: "Thu gọn tất cả",
       showInChat: "Hiển thị trong cuộc trò chuyện",
+      uncommitted: "Thay đổi chưa commit",
+      branch: "Thay đổi của nhánh",
+      sideBySide: "Cạnh nhau",
+      hideWhitespace: "Ẩn thay đổi khoảng trắng",
+      onlyWhitespace: "Chỉ khoảng trắng thay đổi",
+      noChanges: "Không có thay đổi",
+      fileList: "Danh sách tệp",
+      filter: "Lọc tệp",
+      noMatch: "Không có tệp nào khớp",
+      binary: "Tệp nhị phân, không có văn bản để so sánh",
+      loadFailed: "Không thể tải thay đổi này",
+      firstFiles: "Đang hiển thị {count} tệp đầu tiên",
     },
     activity: {
       search: {

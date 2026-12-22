@@ -8982,6 +8982,18 @@ export const zhCN = {
       expandAll: "全部展开",
       collapseAll: "全部收起",
       showInChat: "在对话中显示",
+      uncommitted: "未提交的更改",
+      branch: "分支更改",
+      sideBySide: "并排显示",
+      hideWhitespace: "隐藏空白更改",
+      onlyWhitespace: "仅空白有变化",
+      noChanges: "没有更改",
+      fileList: "文件列表",
+      filter: "筛选文件",
+      noMatch: "没有匹配的文件",
+      binary: "二进制文件，没有可比较的文本",
+      loadFailed: "无法加载此更改",
+      firstFiles: "显示前 {count} 个文件",
     },
     activity: {
       search: {

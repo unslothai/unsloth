@@ -9046,6 +9046,18 @@ export const ja = {
       expandAll: "すべて展開",
       collapseAll: "すべて折りたたむ",
       showInChat: "チャットで表示",
+      uncommitted: "コミットされていない変更",
+      branch: "ブランチの変更",
+      sideBySide: "左右に並べて表示",
+      hideWhitespace: "空白の変更を隠す",
+      onlyWhitespace: "空白のみの変更です",
+      noChanges: "変更はありません",
+      fileList: "ファイル一覧",
+      filter: "ファイルを絞り込む",
+      noMatch: "一致するファイルはありません",
+      binary: "バイナリファイルのため比較できるテキストがありません",
+      loadFailed: "この変更を読み込めませんでした",
+      firstFiles: "最初の {count} 件のファイルを表示中",
     },
     activity: {
       search: {

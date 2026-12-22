@@ -9516,6 +9516,18 @@ export const fa = {
       expandAll: "باز کردن همه",
       collapseAll: "جمع کردن همه",
       showInChat: "نمایش در گفتگو",
+      uncommitted: "تغییرات کامیت‌نشده",
+      branch: "تغییرات شاخه",
+      sideBySide: "کنار هم",
+      hideWhitespace: "پنهان کردن تغییرات فاصله‌ها",
+      onlyWhitespace: "فقط فاصله‌ها تغییر کرده‌اند",
+      noChanges: "بدون تغییر",
+      fileList: "فهرست فایل‌ها",
+      filter: "فیلتر فایل‌ها",
+      noMatch: "فایلی مطابقت ندارد",
+      binary: "فایل دودویی، متنی برای مقایسه نیست",
+      loadFailed: "این تغییر بارگیری نشد",
+      firstFiles: "نمایش {count} فایل نخست",
     },
     activity: {
       search: {

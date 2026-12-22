@@ -9151,6 +9151,18 @@ export const hi = {
       expandAll: "सभी खोलें",
       collapseAll: "सभी समेटें",
       showInChat: "चैट में दिखाएँ",
+      uncommitted: "कमिट न किए गए बदलाव",
+      branch: "ब्रांच के बदलाव",
+      sideBySide: "अगल-बगल",
+      hideWhitespace: "स्पेस के बदलाव छिपाएँ",
+      onlyWhitespace: "सिर्फ़ स्पेस बदले हैं",
+      noChanges: "कोई बदलाव नहीं",
+      fileList: "फ़ाइल सूची",
+      filter: "फ़ाइलें फ़िल्टर करें",
+      noMatch: "कोई फ़ाइल मेल नहीं खाती",
+      binary: "बाइनरी फ़ाइल, तुलना के लिए कोई टेक्स्ट नहीं",
+      loadFailed: "यह बदलाव लोड नहीं हो सका",
+      firstFiles: "पहली {count} फ़ाइलें दिखाई जा रही हैं",
     },
     activity: {
       search: {

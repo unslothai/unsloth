@@ -10,8 +10,8 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Selection = { displayName: string } & ({ token: string } | { serverPath: string });
 
-const UNUSED = `@/components/ui/dropdown-menu @/components/ui/tooltip radix-ui @/i18n @/lib/chevron-icons
-  @/lib/project-icon @/lib/tick-icon @/lib/utils @assistant-ui/react @hugeicons/core-free-icons @hugeicons/react
+const UNUSED = `@/components/assistant-ui/composer-model-picker/list-scrollbar @/components/ui/dropdown-menu @/components/ui/tooltip radix-ui @/i18n
+  @/lib/project-icon @/lib/tick-icon @/lib/utils @assistant-ui/react @hugeicons/core-free-icons @hugeicons/react lucide-react
   @tanstack/react-router ../chat-project-scope @/features/settings ../stores/chat-runtime-store ../runtime-provider
   ./chat-files-menu ./lazy-project-dialogs ./working-folder-picker`.split(/\s+/);
 

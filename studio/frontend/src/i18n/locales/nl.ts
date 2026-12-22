@@ -9620,6 +9620,18 @@ export const nl = {
       expandAll: "Alles uitvouwen",
       collapseAll: "Alles invouwen",
       showInChat: "Tonen in chat",
+      uncommitted: "Niet-gecommitte wijzigingen",
+      branch: "Wijzigingen in de branch",
+      sideBySide: "Naast elkaar",
+      hideWhitespace: "Wijzigingen in witruimte verbergen",
+      onlyWhitespace: "Alleen witruimte gewijzigd",
+      noChanges: "Geen wijzigingen",
+      fileList: "Bestandslijst",
+      filter: "Bestanden filteren",
+      noMatch: "Geen overeenkomende bestanden",
+      binary: "Binair bestand, geen tekst om te vergelijken",
+      loadFailed: "Kan deze wijziging niet laden",
+      firstFiles: "De eerste {count} bestanden worden getoond",
     },
     activity: {
       search: {

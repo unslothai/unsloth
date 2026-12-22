@@ -3,15 +3,11 @@
 
 import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Cancel01Icon,
-  Clock01Icon,
-  StarIcon,
-  Download01Icon,
   Telescope02Icon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
@@ -257,27 +253,6 @@ function OpenResearchToggle() {
   );
 }
 
-function MoreMenuItems() {
-  const t = useT();
-  const { openInternal } = useBrowserStore.getState();
-  return (
-    <>
-      <DropdownMenuItem onSelect={() => openInternal("bookmarks")}>
-        <HugeiconsIcon icon={StarIcon} strokeWidth={1.75} className="size-icon" />
-        {t("browser.pages.bookmarks")}
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => openInternal("history")}>
-        <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-icon" />
-        {t("browser.pages.history")}
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => openInternal("downloads")}>
-        <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
-        {t("browser.pages.downloads")}
-      </DropdownMenuItem>
-    </>
-  );
-}
-
 function PageButton({
   label,
   icon,
@@ -442,7 +417,6 @@ export function NewTabPage({ tabId }: { tabId: string }) {
           <SurfaceLaunchers
             tabId={tabId}
             title={t("browser.surfaces.open")}
-            menuItems={<MoreMenuItems />}
           />
         </div>
         {visited ? recentsSection : suggestedSection}
