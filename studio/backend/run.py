@@ -1778,7 +1778,8 @@ class _AsyncLogFile:
         self._closed = False
         self._dropped = 0
         self._dropped_total = 0
-        self._cond = threading.Condition(threading.Lock())
+        # Condition's own lock is reentrant: a finalizer collected under it can write to stderr on this thread.
+        self._cond = threading.Condition()
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
         self._worker.start()
         if hasattr(os, "register_at_fork"):
@@ -1797,7 +1798,7 @@ class _AsyncLogFile:
         # The writer thread does not survive a fork; the parent still writes its own queue.
         import threading
 
-        self._cond = threading.Condition(threading.Lock())
+        self._cond = threading.Condition()
         self._queue.clear()
         self._queued_chars = 0
         self._busy = False
@@ -1856,16 +1857,17 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
+                # Taken whole first, so a finalizer that writes from here on lands in the next batch.
+                queue, self._queue = self._queue, type(self._queue)()
+                self._queued_chars = 0
                 try:
-                    batch = "".join(self._queue)
+                    batch = "".join(queue)
                 except TypeError:
                     # Never let one bad item end the thread: every later write would be lost with it.
-                    text = [item for item in self._queue if isinstance(item, str)]
+                    text = [item for item in queue if isinstance(item, str)]
                     batch = "".join(text)
-                    self._dropped += len(self._queue) - len(text)
-                    self._dropped_total += len(self._queue) - len(text)
-                self._queue.clear()
-                self._queued_chars = 0
+                    self._dropped += len(queue) - len(text)
+                    self._dropped_total += len(queue) - len(text)
                 dropped, self._dropped = self._dropped, 0
                 self._busy = True
             try:

@@ -32,7 +32,8 @@ _WINDOWS_STAT_USES_FILE_ID_INFO = os.name == "nt" and sys.version_info >= (3, 12
 
 _REPLAY_LOCK = threading.Lock()
 _USED_NONCES: dict[str, int] = {}
-_REDACTION_LOCK = threading.Lock()
+# Reentrant: every log line takes it, so a finalizer that logs can need it on the thread that holds it.
+_REDACTION_LOCK = threading.RLock()
 _NATIVE_PATH_REDACTIONS: list[str] = []
 _NATIVE_PATH_LABELS: dict[str, str] = {}
 _NATIVE_PATH_ENV_LOCK = threading.RLock()

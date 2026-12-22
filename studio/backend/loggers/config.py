@@ -355,7 +355,8 @@ def quiet_third_party_progress_bars() -> None:
     _redirect_every_bar_output()
 
 
-_STDOUT_LOCK = threading.Lock()
+# Reentrant: a collection inside the write can run a finalizer that logs on this thread.
+_STDOUT_LOCK = threading.RLock()
 
 
 class _CurrentStdoutLogger:
