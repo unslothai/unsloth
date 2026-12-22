@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import pickle
+
 import pytest
 from datasets import Dataset, Features, Sequence, Value
 from datasets import Image as ImageFeature
 from PIL import Image
 
+from core.training.eval_dataset import split_dataset_for_evaluation
 from utils.datasets import format_and_template_dataset
 from utils.datasets.format_conversion import normalize_chatml_roles
 
@@ -133,6 +136,34 @@ def test_vision_rows_with_known_names_are_not_copied():
     dataset = _vision_rows(["system", "user", "assistant"], "image path in part")
     result = format_and_template_dataset(dataset, model_name = "vlm", tokenizer = None, is_vlm = True)
     assert result["dataset"] is dataset
+
+
+@pytest.mark.parametrize("first", ["image", "text"])
+def test_embedded_images_stay_on_disk(first):
+    part = {"type": Value("string"), "image": ImageFeature(), "text": Value("string")}
+    turns = [
+        {"role": "human", "content": [{"type": first, "image": None, "text": "hi"}]},
+        {"role": "gpt", "content": [{"type": "text", "image": None, "text": "ok"}]},
+    ]
+    if first == "image":
+        turns[0]["content"][0]["image"] = _IMAGE
+    dataset = Dataset.from_dict(
+        {"conversations": [turns] * 40, "id": list(range(40))},
+        features = Features(
+            {
+                "conversations": [{"role": Value("string"), "content": [part]}],
+                "id": Value("int64"),
+            }
+        ),
+    )
+    result = format_and_template_dataset(dataset, model_name = "vlm", tokenizer = None, is_vlm = True)
+    renamed = pickle.loads(pickle.dumps(result["dataset"]))
+    assert isinstance(renamed, Dataset) and renamed.data.nbytes == dataset.data.nbytes
+    train, evaluation = split_dataset_for_evaluation(renamed)
+    rows = [*train, *evaluation, *renamed.__getitems__([0, 1])]
+    assert all([turn["role"] for turn in row["conversations"]] == _CHAT for row in rows)
+    assert sorted(row["id"] for row in rows[:40]) == list(range(40))
+    assert (rows[0]["conversations"][0]["content"][0]["image"] is None) == (first == "text")
 
 
 def test_each_conversation_is_read_on_its_own():
