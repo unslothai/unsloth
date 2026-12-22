@@ -808,6 +808,10 @@ def _is_image_value(value) -> bool:
         r"(next|redirect|return|callback|continue|goto|back|dest|destination)([_-]?(to|url|uri|path))?"
         r"|ref|referr?er|from|to|q|query|search|utm_\w+"
     )
+    # Only these may be followed by more parameters: "?title=File:a.jpg&action=edit" is a page.
+    _IMAGE_QUERY_KEYS = (
+        r"file|filename|image|img|src|path|asset|photo|picture|attachment|name|key|object|blob"
+    )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
         # Local names and prose use "?" and "#" literally: "photo#1.png", "How do I make a .png?".
@@ -816,15 +820,18 @@ def _is_image_value(value) -> bool:
         ):
             return lower.endswith(_IMAGE_EXTS)
         # Not urlsplit: it raises on text such as "http://[your-host]/docs".
-        path, _, query = lower.partition("#")[0].partition("?")
+        url = lower.partition("#")[0]
+        path, _, query = url.partition("?")
         if path.endswith(_IMAGE_EXTS):
             return True
+        if url.endswith(_IMAGE_EXTS):
+            last_key = query.rpartition("&")[2].partition("=")[0]
+            return not re.fullmatch(_PAGE_QUERY_KEYS, last_key)
         from urllib.parse import parse_qsl
 
-        return any(
-            (val or key).endswith(_IMAGE_EXTS) or val.partition("?")[0].endswith(_IMAGE_EXTS)
-            for key, val in parse_qsl(query, keep_blank_values = True)
-            if not re.fullmatch(_PAGE_QUERY_KEYS, key)
+        return not re.search(r"\s", url) and any(
+            re.fullmatch(_IMAGE_QUERY_KEYS, key) and val.partition("?")[0].endswith(_IMAGE_EXTS)
+            for key, val in parse_qsl(query)
         )
 
     return False
