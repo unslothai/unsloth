@@ -31,6 +31,8 @@ NAMES = (
     "_mark_layer_kept",
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
+    "_give_back_after_oom",
+    "_drop_partial_grads",
     "_pipeline_stand_in",
     "_stores_shared_kv",
     "_fsdp2_sharded",
@@ -730,6 +732,118 @@ def test_oom_in_the_first_step_gives_the_measured_layers_back():
     step(ids)
     assert trainer.steps == 2 and _checkpointed(model) == [True] * 6
     assert not hasattr(model, "_unsloth_auto_skip")
+
+
+class _DequantCache:
+    """unsloth.kernels.dequant_cache as the retry sees it."""
+
+    def __init__(self, held):
+        import collections
+        self.held, self.STATS, self._DISABLED = held, collections.Counter(), False
+
+    def cached_count(self):
+        return self.held
+
+    def clear_dequant_cache(
+        self,
+        oom = False,
+        release = False,
+    ):
+        self.held = 0
+        self.STATS["oom_clears"] += oom
+
+
+def _with_cache(monkeypatch, held):
+    import sys
+
+    cache = _DequantCache(held)
+    monkeypatch.setitem(sys.modules, "unsloth.kernels.dequant_cache", cache)
+    return cache
+
+
+def test_the_real_dequant_cache_has_what_the_retry_uses():
+    names = {
+        n.name if isinstance(n, ast.FunctionDef) else t.id
+        for n in ast.parse(open(DEQUANT_CACHE, encoding = "utf-8").read()).body
+        if isinstance(n, (ast.FunctionDef, ast.Assign))
+        for t in (n.targets if isinstance(n, ast.Assign) else [n])
+        if isinstance(n, ast.FunctionDef) or isinstance(t, ast.Name)
+    }
+    assert {"cached_count", "clear_dequant_cache", "STATS", "_DISABLED"} <= names
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_oom_retry_empties_the_dequant_cache_before_the_second_try(monkeypatch, where):
+    ns, found = _load()
+    cache = _with_cache(monkeypatch, held = 3)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, where)
+    held = []
+    trainer._full = lambda *_: (held.append(cache.held), _OomTrainer._full(trainer)) and None
+    step(ids)
+    # Full when the first try failed, empty for all of the second.
+    assert trainer.steps == 2 and held[0] == 3 and set(held[1:]) == {0} and planner.kept == []
+    assert not cache._DISABLED
+
+
+@pytest.mark.parametrize("planner_left", ["none", "nothing_kept"])
+def test_oom_retries_without_kept_layers_when_the_dequant_cache_holds_weights(
+    monkeypatch, capsys, planner_left
+):
+    ns, found = _load()
+    cache = _with_cache(monkeypatch, held = 3)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "backward", kept = 0)
+    if planner_left == "none":
+        del model._unsloth_auto_skip
+
+    def full(*_):
+        if cache.held:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    trainer._full, trainer.state = full, type("State", (), {"global_step": 0})()
+    loss = step(ids)
+    assert trainer.steps == 2 and capsys.readouterr().out.count("decoded 4-bit weights") == 1
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}), _reference_grads(ids)
+    )
+    assert not cache._DISABLED
+    # The second micro-batch adds to the gradients just made: not again after a backward that may have changed them.
+    cache.held = 3
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == 3
+    # Filled again and in the way again: off for the rest of the run.
+    model.zero_grad(set_to_none = True)
+    trainer.state.global_step = 1
+    step(ids)
+    assert trainer.steps == 5 and cache._DISABLED
+    # An empty cache and no kept layer: nothing to give back.
+    trainer._full, trainer.state.global_step = _OomTrainer._full.__get__(trainer), 2
+    trainer.always = True
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == 6
+
+
+def test_a_step_that_starts_without_gradients_costs_no_gradient_list(monkeypatch):
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "forward")
+    trainer._full = lambda *_: None
+    trainer.state = type("State", (), {"global_step": 0})()
+    marks = []
+    real = planner.grad_marks
+    planner.grad_marks = lambda: marks.append(1) or real()
+    monkeypatch.setitem(
+        ns, "_give_back_after_oom", lambda *_: pytest.fail("looked for memory without an OOM")
+    )
+    for trainer.state.global_step in range(3):
+        step(ids)
+        model.zero_grad(set_to_none = True)
+    assert marks == [] and trainer.steps == 3
+    step(ids)  # a second micro-batch of the same optimizer step, with kept layers
+    assert marks == [1]
 
 
 def test_every_trainer_gets_the_oom_retry():

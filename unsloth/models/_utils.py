@@ -14501,9 +14501,14 @@ class _AutoCheckpointSkip:
         self._apply(count)
         self._recount_offload()
 
+    @property
+    def can_give_back(self):
+        """Layers keep their activations, or the first step's measured ones do."""
+        return bool(self.kept) or (self.kept is None and self.non_reentrant)
+
     def grad_marks(self):
-        """Every trainable weight's gradient before a micro-batch ({id: (grad, version)}), None when no kept layer
-        could be given back. The weight list is read once; checkpoint_all_after_oom refuses a weight not in it."""
+        """Every trainable weight's gradient before a micro-batch that adds to held ones ({id: (grad, version)}), None
+        when no layer is or can be kept."""
         if self.sizing is None and self.kept is not None and not self.kept:
             return None
         params = self.__dict__.get("_trainable")
@@ -14513,42 +14518,14 @@ class _AutoCheckpointSkip:
             id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
         }
 
-    def checkpoint_all_after_oom(self, marks):
-        """The micro-batch that started at `marks` ran out of memory: recompute every layer from now on, as the
-        first step did. False (nothing changed) when no layer kept its activations, with several processes, or when
-        a gradient held before the micro-batch already has part of it added, so it cannot run again."""
-        if (
-            not (self.kept or (self.kept is None and self.non_reentrant))
-            or not self._single_process()
-        ):
-            return False
-        partial = []
-        for p in self.model.parameters():
-            if not p.requires_grad or p.grad is None:
-                continue
-            if id(p) not in marks:
-                return False
-            grad, version = marks[id(p)]
-            if grad is None:
-                partial.append(p)
-            elif p.grad is not grad or grad._version != version:
-                return False
-        for p in partial:
-            p.grad = None
-        import sys
-
-        zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-        if zoo_gc is not None:
-            # The aborted graph is gone: the next checkpointed layer is the first of a new one.
-            zoo_gc.CURRENT_GC_INDEX = 0
-            zoo_gc.BACKWARD_PASS = True
+    def checkpoint_all(self):
+        """Recompute every layer from now on, as the first step did."""
         if self.kept is None:
             self._recheck_probes()
             self.remove()
             self._recount_offload()
         else:
             self._stop_resizing(0)
-        return True
 
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
@@ -15000,25 +14977,78 @@ class _AutoCheckpointSkip:
             self._recount_offload()
 
 
+def _drop_partial_grads(model, marks):
+    """Undo what an aborted micro-batch did to the gradients. `marks`: grad_marks() before it, {} when none was held.
+    False (nothing changed) when a held gradient already has part of it added."""
+    partial = []
+    for p in model.parameters():
+        if not p.requires_grad or p.grad is None:
+            continue
+        if marks and id(p) not in marks:
+            return False
+        grad, version = marks.get(id(p), (None, None))
+        if grad is None:
+            partial.append(p)
+        elif p.grad is not grad or grad._version != version:
+            return False
+    for p in partial:
+        p.grad = None
+    return True
+
+
+def _give_back_after_oom(trainer, planner, marks):
+    """Free what Unsloth keeps on the GPU only for speed: kept activations and the cache of decoded 4-bit weights. What
+    was freed, or None (nothing changed) when there is nothing, or the step cannot run a second time: gradients held
+    before it were changed, several processes, or a trainer that generates inside the step (GRPO and its family)."""
+    import sys
+
+    cache = sys.modules.get("unsloth.kernels.dequant_cache")
+    cached = cache is not None and cache.cached_count() > 0
+    kept = planner is not None and planner.can_give_back
+    if (
+        not (kept or cached)
+        or marks is None
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+        or not _AutoCheckpointSkip._single_process()
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if zoo_gc is not None:
+        # The aborted graph is gone: the next checkpointed layer is the first of a new one.
+        zoo_gc.CURRENT_GC_INDEX = 0
+        zoo_gc.BACKWARD_PASS = True
+    if kept:
+        planner.checkpoint_all()
+    if cached:
+        cache.clear_dequant_cache(oom = True)
+        # It refills after the next optimizer step. A second failure with it means this run has no room for it.
+        if cache.STATS["oom_clears"] > 1:
+            cache._DISABLED = True
+    return "kept" if kept else "cached"
+
+
 def _retry_step_on_oom(training_step):
-    """A training step that runs out of memory while "auto" keeps decoder layers' activations runs once more with
-    every layer recomputed, instead of ending the run."""
+    """A training step that runs out of memory while Unsloth holds memory only for speed gives it back and runs once
+    more, instead of ending the run."""
 
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
-        marks = None
-        # GRPO and its family generate inside the step: running it twice is not the same step.
-        if isinstance(planner, _AutoCheckpointSkip) and not any(
-            c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(self).__mro__
-        ):
-            marks = planner.grad_marks()
-        if marks is None:
-            return training_step(self, *args, **kwargs)
+        if not isinstance(planner, _AutoCheckpointSkip):
+            planner = None
+        # The first micro-batch after an optimizer step starts without gradients. A later one adds to held gradients.
+        step = getattr(getattr(self, "state", None), "global_step", None)
+        if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
+            self.__dict__["_unsloth_last_micro_step"] = step
+            marks = {}
+        else:
+            marks = None if planner is None else planner.grad_marks()
         try:
             return training_step(self, *args, **kwargs)
         except torch.cuda.OutOfMemoryError:
-            if not planner.checkpoint_all_after_oom(marks):
+            freed = _give_back_after_oom(self, planner, marks)
+            if freed is None:
                 raise
         # Outside the handler: the traceback, and with it the aborted graph, is gone.
         del marks
@@ -15029,6 +15059,9 @@ def _retry_step_on_oom(training_step):
         print(
             "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
             "step with every layer recomputed, and training on that way. UNSLOTH_GC_KEEP_LAYERS = 0 starts like this."
+            if freed == "kept"
+            else "Unsloth: Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step "
+            "without them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
         )
         return training_step(self, *args, **kwargs)
 
