@@ -87,7 +87,9 @@ def test_is_denied_system_path_linux_allows_non_system(monkeypatch, path):
 
 
 def test_hub_storage_reexports_the_one_store():
-    for name in scan_folders.__all__:
+    names = [name for name in vars(scan_folders) if hasattr(studio_db, name) and name[0] != "_"]
+    assert {"add_scan_folder_with_status", "is_denied_system_path"} <= set(names)
+    for name in names:
         assert getattr(scan_folders, name) is getattr(studio_db, name), name
 
 

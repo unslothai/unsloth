@@ -352,12 +352,15 @@ def test_readable_dirs_within_does_not_restart_a_stuck_probe(monkeypatch):
     ],
 )
 def test_wsl_drive_mount_denies_windows_system_dirs(monkeypatch, path, denied):
-    _stub_linux_path_checks(monkeypatch)
-    _stub_scan_folder_db(monkeypatch)
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
     monkeypatch.setattr(studio_db._path_utils, "_IS_WSL", True)
     monkeypatch.setattr(studio_db._path_utils, "_WSL_AUTOMOUNT_ROOT", "/mnt/")
 
     assert studio_db.is_denied_system_path(path) is denied
+    if sys.platform == "win32":
+        return  # add_scan_folder normalizes with the host's separators
+    _stub_linux_path_checks(monkeypatch)
+    _stub_scan_folder_db(monkeypatch)
     if denied:
         with pytest.raises(ValueError, match = "Path under /mnt/.* is not allowed"):
             studio_db.add_scan_folder(path)
