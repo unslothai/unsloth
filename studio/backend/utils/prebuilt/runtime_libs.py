@@ -15,6 +15,7 @@ import shutil
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -108,7 +109,9 @@ def _loader_resolves_sonames(sonames: tuple[str, ...]) -> bool:
     return result.returncode == 0
 
 
-_library_load_cache: dict[tuple, tuple[bool, str]] = {}
+_library_load_cache: dict[tuple, tuple[float, tuple[bool, str]]] = {}
+# A failure is checked again, so a runtime installed meanwhile is found without a restart.
+_LOAD_FAILURE_TTL_S = 30.0
 _wheel_runtime_warned: set[tuple[str, str]] = set()
 _WHEEL_LIB_DIR_RE = re.compile(r"/site-packages/(?:nvidia/[^/]+|torch)/lib/*$")
 
@@ -127,8 +130,9 @@ def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tup
         env.get("LD_LIBRARY_PATH", ""),
         env.get("LD_PRELOAD", ""),
     )
-    if key in _library_load_cache:
-        return _library_load_cache[key]
+    cached = _library_load_cache.get(key)
+    if cached and (cached[1][0] or time.monotonic() - cached[0] < _LOAD_FAILURE_TTL_S):
+        return cached[1]
     # RTLD_NOW as ggml does; in a child, so CUDA never loads into Studio.
     script = (
         "import ctypes, os, sys\n"
@@ -154,7 +158,7 @@ def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tup
         verdict = (False, error.splitlines()[-1][:500])
     else:
         return None
-    _library_load_cache[key] = verdict
+    _library_load_cache[key] = (time.monotonic(), verdict)
     return verdict
 
 

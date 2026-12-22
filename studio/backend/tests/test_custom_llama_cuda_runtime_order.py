@@ -90,6 +90,16 @@ def test_wheel_dirs_run_py_put_on_the_inherited_path_do_not_hide_it(host, monkey
     assert _loads(host["custom"] / "libggml-cuda.so", env)
 
 
+def test_a_runtime_installed_after_a_failed_load_is_found(host, monkeypatch):
+    library = host["custom"] / "libggml-cuda.so"
+    (host["system"] / "libcudart.so.13").unlink()
+    assert not _loads(library, LlamaCppBackend._llama_server_env_for_binary(host["server"]))
+    _cudart(host["system"], new = True)
+    now = runtime_libs.time.monotonic()
+    monkeypatch.setattr(runtime_libs.time, "monotonic", lambda: now + 60)
+    assert _loads(library, LlamaCppBackend._llama_server_env_for_binary(host["server"]))
+
+
 def test_wheels_runtime_stays_first_when_the_backend_loads_with_it(host):
     _cudart(Path(host["wheels"]), new = True)
     env = LlamaCppBackend._llama_server_env_for_binary(host["server"])
