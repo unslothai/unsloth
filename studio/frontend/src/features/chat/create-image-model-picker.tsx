@@ -37,16 +37,17 @@ import {
 import { ArrowRightIcon } from "lucide-react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type ImageModelChoice,
   type ImageQuantRow,
+  deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
-import { loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
+import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
 import { CreateImageEject } from "./create-image-toggle";
 import {
   type CreateImagePick,
@@ -134,6 +135,7 @@ function ImageModelRow({
           name: choice.name,
           kind: choice.kind,
           filename: choice.filename,
+          displayRepoId: choice.displayRepoId,
         });
       }}
     >
@@ -295,18 +297,23 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   } | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [quants, setQuants] = useState<Record<string, QuantListing>>({});
+  const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
   const choices = useMemo(() => {
     const offerable = new Set(
       catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes).map(
         (option) => option.id,
       ),
     );
-    return imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-      curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
-    );
-  }, [host, denseQuantSchemes]);
+    return [
+      ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
+      ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
+        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
+      ),
+    ];
+  }, [host, denseQuantSchemes, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
-    loaded !== null && loaded.repoId.toLowerCase() === c.repoId.toLowerCase();
+    loaded !== null &&
+    (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),
@@ -321,12 +328,20 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       setDownloadedRead(true);
     });
     void loadedImageInfo().then((info) => live && setLoaded(info));
+    void deviceImageModels().then((models) => live && setDeviceModels(models));
     // Eject keeps the picker open, so picking that row again must load it.
     const unsubscribe = subscribeModelEjected("image", () => live && setLoaded(null));
     return () => {
       live = false;
       unsubscribe();
     };
+  }, []);
+
+  // The + menu's scroll carries over, and on-device rows that land above it would stay out of view.
+  const topRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = topRef.current?.closest('[data-slot="dropdown-menu-viewport"]');
+    if (viewport) viewport.scrollTop = 0;
   }, []);
 
   // StrictMode replays this cleanup on mount: setup sets it back, and only a real unmount closes the picker.
@@ -342,10 +357,14 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   }, []);
 
   const onPick = (pick: CreateImagePick) => {
+    const local = choices.find(
+      (c) => c.localLoaded !== undefined && c.repoId === pick.repoId && c.filename === pick.filename,
+    );
     const same =
       loaded !== null &&
-      loaded.repoId.toLowerCase() === pick.repoId.toLowerCase() &&
-      (!pick.filename || !loaded.filename || loaded.filename === pick.filename);
+      (local?.localLoaded ??
+        (loaded.repoId.toLowerCase() === pick.repoId.toLowerCase() &&
+          (!pick.filename || !loaded.filename || loaded.filename === pick.filename)));
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });
       useCreateImageStore.getState().setGenerator(generatorName(loaded.repoId, pick.filename ?? loaded.filename));
@@ -418,10 +437,10 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       const listing = open ? quants[choice.repoId] : undefined;
       return [
         <ImageModelRow
-          key={choice.repoId}
+          key={generatorName(choice.repoId, choice.filename)}
           choice={choice}
           downloaded={onDeviceRows}
-          loaded={loaded?.repoId.toLowerCase() === choice.repoId.toLowerCase()}
+          loaded={isLoaded(choice)}
           expanded={open}
           quantCount={(() => {
             const known = quants[choice.repoId];
@@ -462,7 +481,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   // Children of the panel, not a wrapper: the headings take the panel's background.
   return (
     <>
-      <div className="create-image-top-fade" aria-hidden="true" />
+      <div ref={topRef} className="create-image-top-fade" aria-hidden="true" />
       <div
         className="plus-menu-empty flex items-center gap-1"
         data-create-image-picker=""

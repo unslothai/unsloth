@@ -172,12 +172,22 @@ export const world: any = {
   promptQueueByThreadId: {} as Record<string, { paused: boolean }>,
 };
 
+const NO_NEW_CHAT_MODEL = {
+  modelId: "",
+  ggufVariant: null,
+  loadId: null,
+  nativePathToken: null,
+  nativePathExpiresAtMs: null,
+};
 const state: any = {
   activeThreadId: null,
   contextUsage: null,
   contextUsageByThreadId: {},
   params: { checkpoint: "", systemPrompt: "", systemVariables: "", maxTokens: 4096 },
   activeGgufVariant: null,
+  activeLoadId: null,
+  newChatModel: { ...NO_NEW_CHAT_MODEL },
+  chatOwnsModel: false,
   loadedContextLength: null,
   modelLoading: false,
   runningByThreadId: {},
@@ -567,6 +577,7 @@ HARNESS_RESIDENT = """
 // is either derived as the source derives it, or a collaborator this file does not
 // measure.
 export async function adoptResidentModel(props: any): Promise<void> {
+  const pickedInChat = false;
   const selection = "pick";
   const modelId: string = props.modelId;
   const loadPath: string = props.modelId;
@@ -627,6 +638,7 @@ __FAST_PATH__
 HARNESS_STATUS_POLL = """
 
 export async function adoptServerStatus(statusRes: any): Promise<void> {
+  const options: any = undefined;
   const selectedCheckpoint: string = state.params?.checkpoint ?? "";
   const checkpointId: string | null =
     statusRes.model_identifier ?? statusRes.active_model ?? null;
