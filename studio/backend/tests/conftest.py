@@ -218,6 +218,16 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_tool_room_left_by_another_test():
+    """execute_tool sets both on every call and never resets them; tests share one context, so a helper called
+    directly would read the last test's room."""
+    module = sys.modules.get("core.inference.tools")
+    if module is not None and hasattr(module, "_REQUEST_RESULT_BUDGET"):
+        module._REQUEST_CONTEXT_TOKENS.set(module._UNSET_CONTEXT_TOKENS)
+        module._REQUEST_RESULT_BUDGET.set(None)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")
