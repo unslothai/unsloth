@@ -1243,10 +1243,17 @@ def _fp4_device_map(infer):
             return infer(model, device_map, max_memory, *args, **kwargs)
         from accelerate.utils import get_max_memory
 
-        sized = copy.deepcopy(model)
-        peak = _apply_planned_sizes(sized, fmt, stacks_in_place = True)
         budgets = get_max_memory(max_memory)
-        for index in [d for d in budgets if isinstance(d, int)]:
+        gpus = [d for d in budgets if isinstance(d, int)]
+        if not gpus:  # MPS and CPU loads stay 16 bit
+            return infer(model, device_map, max_memory, *args, **kwargs)
+        try:
+            sized = copy.deepcopy(model)
+            peak = _apply_planned_sizes(sized, fmt, stacks_in_place = True)
+        except Exception as error:
+            print(f"Unsloth: device_map = '{device_map}' places this load in 16 bit ({error}).")
+            return infer(model, device_map, max_memory, *args, **kwargs)
+        for index in gpus:
             try:
                 from ._utils import usable_cuda_bytes
                 free = usable_cuda_bytes(index)
@@ -1254,7 +1261,7 @@ def _fp4_device_map(infer):
                 free = budgets[index]
             free = max(0, free - peak)
             budgets[index] = free if max_memory is None else min(budgets[index], free)
-        cards = [d for d, size in budgets.items() if isinstance(d, int) and size > 0]
+        cards = [d for d in gpus if budgets[d] > 0]
         tensors = {id(t): t.nbytes for t in [*sized.parameters(), *sized.buffers()]}
         if (
             cards

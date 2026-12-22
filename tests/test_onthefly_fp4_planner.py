@@ -278,3 +278,24 @@ def test_an_offloaded_layer_still_has_a_weight_to_read():
         linear.register_parameter(name, torch.nn.Parameter(empty.clone(), requires_grad = False))
     linear.__class__ = load_models_module("loader_utils")._UnslothNVFP4Linear
     assert linear.weight.quant_state.shape == (32, 64)
+
+
+def test_a_load_that_cannot_be_sized_is_placed_as_before(tmp_path, monkeypatch):
+    oq = load_models_module("onthefly_quant")
+    _dense().save_pretrained(tmp_path)
+    model = planner.build_meta_model(str(tmp_path))[0]
+    monkeypatch.setattr("accelerate.utils.get_max_memory", _budgets(1, 2**30))
+    seen = []
+    place = oq._fp4_device_map(lambda model, *args: seen.append((model, *args)) or {"": "asked"})
+
+    def fail(*args, **kwargs):
+        raise ImportError("an older unsloth_zoo")
+
+    with oq.onthefly_fp4_loading("nvfp4"):
+        with monkeypatch.context() as patch:
+            patch.setattr(oq, "_apply_planned_sizes", fail)
+            assert place(model, "sequential", None, None) == {"": "asked"}
+        # No GPU to quantize on (Apple MPS): the weights stay 16 bit, so they are placed at 16 bit.
+        monkeypatch.setattr("accelerate.utils.get_max_memory", lambda _ = None: {"mps": 2**30})
+        assert place(model, "sequential", None, None) == {"": "asked"}
+    assert seen == [(model, "sequential", None, None)] * 2
