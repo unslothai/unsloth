@@ -337,14 +337,18 @@ def starved_limit_seconds(
     per_block: bool = False,
     warm: bool = False,
     beside: bool = False,
+    own_s: Optional[float] = None,
 ) -> float:
-    """STARVED_ENV (0 or less: never), else the limit for this kind of compile; ``beside``: it would not wait."""
+    """STARVED_ENV (0 or less: never), else ``own_s`` (this model's), else the limit for this kind of compile;
+    ``beside``: it would not wait."""
     raw = (os.environ.get(STARVED_ENV) or "").strip()
     try:
         value = float(raw) if raw else None
     except ValueError:
         value = None
     if value is None or value != value:
+        if own_s is not None:
+            return float(own_s)
         if per_block:
             return _STARVED_BLOCKS_S
         limit = _STARVED_WARM_S if warm else _STARVED_S
@@ -1359,6 +1363,8 @@ class BackgroundCompile:
         # Render seconds this compile stood still for: back-to-back renders leave it no idle time.
         self.held_s = 0.0
         self.beside = False
+        # Seconds of back-to-back renders before this model's compile may cost one; None = the general limits.
+        self.starved_s: Optional[float] = None
         self._switch_s: Optional[float] = None
         self._ended = False
         self._tid: Optional[int] = None
@@ -1514,7 +1520,9 @@ class BackgroundCompile:
         beside: bool = False,
     ) -> bool:
         """Back-to-back renders have already run eager for longer than finishing this compile is worth."""
-        return self.idle and self.held_s >= starved_limit_seconds(self.yields(), warm, beside)
+        return self.idle and self.held_s >= starved_limit_seconds(
+            self.yields(), warm, beside, self.starved_s
+        )
 
     def finish(self, cancel: Any = None) -> float:
         """Skip the idle grace and wait for the compile; returns the seconds waited."""

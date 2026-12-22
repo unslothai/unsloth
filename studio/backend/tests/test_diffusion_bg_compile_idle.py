@@ -557,6 +557,17 @@ def test_starved_limits(monkeypatch):
     assert not whole.starved(beside = True)
     whole.held_s = blocks.held_s = 100.0
     assert whole.starved() and not blocks.starved()
+    whole.starved_s = blocks.starved_s = (
+        400.0  # a model's own limit replaces them all, the switch replaces it
+    )
+    assert not whole.starved() and not whole.starved(warm = True) and not whole.starved(beside = True)
+    whole.held_s = blocks.held_s = 401.0
+    assert whole.starved() and blocks.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "0")
+    assert not whole.starved()
+    monkeypatch.delenv(bg.STARVED_ENV)
+    whole.starved_s = blocks.starved_s = None
+    whole.held_s = blocks.held_s = 100.0
     monkeypatch.setenv(bg.STARVED_ENV, "junk")
     assert whole.starved() and not blocks.starved()
     monkeypatch.setenv(bg.STARVED_ENV, "0")
