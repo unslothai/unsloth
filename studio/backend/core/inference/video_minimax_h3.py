@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import math
 import os
@@ -791,20 +792,10 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     import numpy as np
     from PIL import Image
 
+    from .video_color import tagged_rgb_kwargs
+
     name = frame.format.name
-    color = {}
-    if (
-        name.startswith("yuv")
-        and frame.colorspace == 1  # AVCOL_SPC_BT709
-        and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
-    ):
-        # Equal matrices skip sws_setColorspaceDetails (BT.601 result); DEFAULT forces the tagged inverse for RGB.
-        color = dict(
-            src_colorspace = "ITU709",
-            dst_colorspace = "DEFAULT",
-            src_color_range = "JPEG" if frame.color_range == 2 or name.startswith("yuvj") else "MPEG",
-            dst_color_range = "JPEG",
-        )
+    color = tagged_rgb_kwargs(frame)
     if name in _H3_RGB24_FORMATS:
         image = frame.to_image(**color)
         return image if image.mode == "RGB" else image.convert("RGB")
@@ -1012,6 +1003,18 @@ def _open_reference_media(av: Any, blob: bytes) -> Any:
     return av.open(io.BytesIO(blob), options = {"protocol_whitelist": "none"})
 
 
+# The queue may stop this request before the backend has a generation event it can signal.
+reference_start_check: contextvars.ContextVar[Optional[Callable[[], None]]] = (
+    contextvars.ContextVar("h3_reference_start_check", default = None)
+)
+
+
+def _check_reference_start() -> None:
+    check = reference_start_check.get()
+    if check is not None:
+        check()
+
+
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1153,6 +1156,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         next_target = 0
         fitted_size = None
         for source_index, frame in enumerate(container.decode(video = track)):
+            _check_reference_start()
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
                 raise ValueError(
@@ -1274,6 +1278,7 @@ def _read_h3_video_timestamps(
             frames.extend([image] * (wanted - len(frames)))
 
         for decoded_count, frame in enumerate(container.decode(video = track), 1):
+            _check_reference_start()
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
             timestamp = _frame_timestamp_seconds(frame)
@@ -1363,6 +1368,7 @@ def _decode_h3_video_trim_by_ordinal(
         next_target = 0
         fitted_size = None
         for source_index, frame in enumerate(container.decode(video = track)):
+            _check_reference_start()
             decoded_count = source_index + 1
             if source_index < start_source_frame:
                 continue
@@ -1550,6 +1556,7 @@ def _decode_audio_stream(
 
     stopped = False
     for frame in container.decode(stream):
+        _check_reference_start()
         for resampled in resampler.resample(frame):
             if _take(resampled, frame):
                 stopped = True
@@ -1621,6 +1628,7 @@ def _decode_audio_trim_by_timestamp(
         return next_sample >= target_count
 
     for frame in container.decode(stream):
+        _check_reference_start()
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True

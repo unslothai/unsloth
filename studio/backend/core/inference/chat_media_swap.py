@@ -170,7 +170,6 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
     _transformers_load = None
     if (
         response.is_gguf
-        or response.is_mlx
         or response.is_npu
         or response.is_audio
         or response.is_diffusion
@@ -207,8 +206,9 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
         credential = (_account_key(), SecretStr(request.hf_token)) if request.hf_token else None,
         launch = request.model_copy(
             update = {
-                # The loader may have inherited precision on its private request copy.
                 "load_in_4bit": entry.get("load_in_4bit_requested", request.load_in_4bit),
+                "mlx_preserve_dtype": entry.get("mlx_preserve_dtype", request.mlx_preserve_dtype),
+                "max_seq_length": entry.get("max_seq_length_requested", request.max_seq_length),
                 "n_parallel": entry.get("parallel_slots", request.n_parallel),
                 "hf_token": None,
                 "force_cancel_active": False,
@@ -220,7 +220,11 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
                 "require_idle": False,
             }
         ),
-        extra = {"transformers": True, "user_loaded": user_initiated},
+        extra = {
+            "transformers": True,
+            "mlx": bool(response.is_mlx),
+            "user_loaded": user_initiated,
+        },
     )
 
 
@@ -285,7 +289,7 @@ class RoundTrip:
         if snap is None:
             raise SwapUnavailable(
                 "Error: the chat model cannot be swapped out for the image model "
-                "(load a single GGUF or Transformers chat model)."
+                "(load a single GGUF, MLX or Transformers chat model)."
             )
         if self.cancel.is_set():
             return ERR_STOPPED
@@ -453,11 +457,15 @@ class StudioChat:
         )
 
     async def save_kv(self, snap: ChatSnapshot, should_abort) -> Optional[dict]:
-        if snap.extra.get("transformers"):
+        if snap.extra.get("mlx"):
+            from routes.inference import _peek_inference_backend
+            save = _peek_inference_backend().save_prompt_cache_for_resume
+        elif snap.extra.get("transformers"):
             return None
-        llama = self._llama()
+        else:
+            save = self._llama().save_slots_for_resume
         try:
-            return await asyncio.to_thread(llama.save_slots_for_resume, should_abort)
+            return await asyncio.to_thread(save, should_abort)
         except Exception as exc:  # noqa: BLE001 - a cold prompt reprocess still works
             logger.info("chat image swap: KV save skipped: %s", exc)
             return None
@@ -505,6 +513,11 @@ class StudioChat:
         if snap.extra.get("transformers"):
             from routes import inference
 
+            if kv:
+                from core.inference.llama_keepwarm import _set_kv_resume
+
+                # No identity: an identity would hold a Process.
+                _set_kv_resume({**kv, "origin": "swap"})
             launch = snap.launch
             if snap.credential is not None:
                 account_id, token = snap.credential
@@ -597,11 +610,14 @@ class StudioImage:
     async def prepare(self, name: str) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import IMAGE_TASK
         from utils.paths.path_utils import is_network_or_device_path
 
         pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
+        if pick is None:
+            pick = await asyncio.to_thread(resolve_chat_image_model, name)
         # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
         if (
             pick is None
@@ -641,7 +657,7 @@ class StudioImage:
                 status = await asyncio.to_thread(backend.status)
                 if resident_is_pick(status, name, pick):
                     if not request_image_model.get():
-                        remember_image_model(pick.model_id)
+                        remember_image_model(name)
                     return
                 raise RuntimeError(f"'{pick.model_id}' was replaced by another load")
             if time.monotonic() >= deadline:

@@ -1105,6 +1105,7 @@ def test_write_codex_subagent_bridge_keeps_parent_credentials_out(tmp_path, monk
         "api_key": "private-token",
         "codex_home": str(tmp_path / "child"),
         "bypass_permissions": False,
+        "sandbox": "read-only",
     }
     # POSIX mode bits: Windows reports 0o666 for any writable file, whatever the open mode.
     assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
@@ -1507,12 +1508,53 @@ def test_subagent_model_id_warns_when_status_unavailable(monkeypatch, capsys):
     assert "could not verify the loaded GGUF variant" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("agent", ["openclaw", "hermes", "dsh", "vibe"])
-@pytest.mark.parametrize("flag", ["--as-subagent", "--as-subagent=true", "--as-subagent=false"])
-def test_unsupported_agents_reject_as_subagent(agent, flag):
-    result = CliRunner().invoke(start.start_app, [agent, flag])
-    assert result.exit_code == 1
-    assert f"--as-subagent is not supported for {agent}." in result.output
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_hermes_subagent_requires_exported_parent_key(fake_studio, tmp_path, monkeypatch, dotenv):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("MY_CLOUD_KEY", raising = False)
+    (tmp_path / "config.yaml").write_text(
+        "model: {provider: 'custom:cloud', default: main}\n"
+        "providers: {cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}}\n"
+    )
+    if dotenv:
+        (tmp_path / ".env").write_text("MY_CLOUD_KEY=parent-only")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 1, result.output
+    assert "MY_CLOUD_KEY" in result.output and "parent-only" not in result.output
+    assert not fake_studio
+
+
+def test_hermes_subagent_separates_parent_window_and_worker_route(
+    fake_studio, tmp_path, monkeypatch
+):
+    yaml = pytest.importorskip("yaml")
+    source = tmp_path / "parent"
+    source.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(source))
+    monkeypatch.setenv("MY_CLOUD_KEY", "exported-parent-key")
+    config = source / "config.yaml"
+    original = """model: {provider: 'custom:cloud', default: main, context_length: 262144}
+providers:
+  cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}
+  unused: {api_key: unrelated}
+"""
+    config.write_text(original)
+    (source / ".env").write_text("UNRELATED=unrelated")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / "hermes-subagent"
+    raw = (home / "config.yaml").read_text()
+    assert "exported-parent-key" not in raw + result.output
+    assert "unrelated" not in raw and not (home / ".env").exists()
+    assert config.read_text() == original
+    data = yaml.safe_load(raw)
+    assert data["model"] == {"provider": "custom:cloud", "default": "main"}
+    assert data["providers"]["cloud"]["models"]["main"]["context_length"] == 262144
+    delegation = data["delegation"]
+    provider = data["providers"][delegation["provider"].split(":")[1]]
+    assert provider["base_url"] == BASE + "/v1"
+    assert provider["key_env"] == "UNSLOTH_SUBAGENT_KEY"
+    assert provider["models"][delegation["model"]]["context_length"] == MODEL["context_length"]
 
 
 @pytest.mark.parametrize("agent", ["openclaw", "hermes", "dsh", "vibe"])
@@ -2013,6 +2055,7 @@ def test_connect_claude_as_subagent_preserves_cloud_parent(fake_studio, tmp_path
         "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": "sk-unsloth-feedfacefeedface",
         "UNSLOTH_CLAUDE_SUBAGENT_MODEL": MODEL["id"] + ":UD-Q4_K_XL",
         "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "0",
+        "UNSLOTH_CLAUDE_SUBAGENT_SANDBOX": "read-only",
         "UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW": str(MODEL["context_length"]),
         start._CLAUDE_SUBAGENT_SETTINGS_ENV: str(settings_path),
     }
@@ -3558,6 +3601,45 @@ def test_codex_carries_mcp_servers_with_multiline_values(fake_studio, tmp_path, 
         "notes": {"command": "notes", "args": ["--banner", "[welcome]\nhi"]},
         "docs": {"url": "http://d/mcp"},
     }
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["exec", "--sandbox", "read-only"],
+        ["-sread-only"],
+        ["--sandbox=read-only"],
+        ["-c", 'sandbox_mode="read-only"'],
+        ["--config=sandbox_mode=read-only"],
+    ],
+)
+def test_parent_sandbox_caps_worker_permissions(args):
+    assert start._worker_sandbox("codex", args, "workspace-write", True, True, False) == "read-only"
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+@pytest.mark.parametrize("restricted", [True, False])
+def test_worker_sandbox_override(fake_studio, tmp_path, monkeypatch, agent, restricted):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    args = [agent, "--no-launch", "--as-subagent", "--subagent-sandbox", "workspace-write"]
+    if restricted:
+        if agent == "codex":
+            args += ["exec", "--sandbox", "read-only"]
+        else:
+            args += ["--permission-mode=plan", "--disallowedTools=Grep,Bash(git push:*)"]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / f"{agent}-subagent"
+    if agent == "codex":
+        sandbox = json.loads((home / "subagent.json").read_text())["sandbox"]
+    else:
+        mcp = json.loads((home / "unsloth-local-agent" / ".mcp.json").read_text())
+        env = mcp["mcpServers"]["unsloth"]["env"]
+        sandbox = env["UNSLOTH_CLAUDE_SUBAGENT_SANDBOX"]
+        if restricted:
+            settings = json.loads(Path(env[start._CLAUDE_SUBAGENT_SETTINGS_ENV]).read_text())
+            assert settings["permissions"]["deny"] == ["Grep", "Bash(git push:*)"]
+    assert sandbox == ("read-only" if restricted else "workspace-write")
 
 
 def test_connect_codex_as_subagent_preserves_cloud_parent(fake_studio, tmp_path, monkeypatch):
@@ -7213,6 +7295,47 @@ def test_connect_explicit_api_key_skips_mint(fake_studio):
     assert not any(c[1].endswith("/api/auth/api-keys") for c in fake_studio)
 
 
+@pytest.mark.parametrize("args", [[], ["gateway", "run"]])
+def test_openclaw_subagent_overlays_parent_without_switching_it(
+    fake_studio, tmp_path, monkeypatch, args
+):
+    parent = tmp_path / "cloud.json"
+    original = '{"agents":{"defaults":{"model":{"primary":"cloud/main"}}}}'
+    parent.write_text(original)
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
+    monkeypatch.setenv("OPENAI_API_KEY", "parent-only")
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/openclaw")
+    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist", *args])
+    env = captured["env"]
+    assert captured["command"][-2:] == (args or ["tui", "--local"])
+    assert env["OPENAI_API_KEY"] == "parent-only" and parent.read_text() == original
+    overlay = json.loads(Path(env["OPENCLAW_CONFIG_PATH"]).read_text())
+    assert overlay["$include"] == str(parent)
+    assert str(parent.parent) in env["OPENCLAW_INCLUDE_ROOTS"].split(os.pathsep)
+    provider = overlay["models"]["providers"]["unsloth-local"]
+    assert provider["apiKey"] == "${UNSLOTH_SUBAGENT_KEY}"
+    assert provider["models"][0]["contextWindow"] == MODEL["context_length"]
+    defaults = overlay["agents"]["defaults"]
+    assert "model" not in defaults
+    assert defaults["subagents"]["model"] == "unsloth-local/" + provider["models"][0]["id"]
+
+
+@pytest.mark.parametrize(
+    "policy, tools", [("research-only", {"allow": ["read", "ls"]}), ("no-files", {"deny": ["*"]})]
+)
+def test_openclaw_worker_policy(fake_studio, tmp_path, monkeypatch, policy, tools):
+    parent = tmp_path / "parent.json"
+    parent.write_text("{}")
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
+    result = CliRunner().invoke(
+        start.start_app,
+        ["openclaw", "--as-subagent", "--no-launch", "--subagent-policy", policy, "gateway", "run"],
+    )
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "agents" / "openclaw-subagent" / "openclaw.json"
+    assert json.loads(path.read_text())["tools"] == {"subagents": {"tools": tools}}
+
+
 def test_write_openclaw_config_fresh(tmp_path):
     path = tmp_path / "openclaw.json"
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path)
@@ -9929,7 +10052,7 @@ def _dsh_entries(path):
 def test_write_dsh_patch_fresh(dsh_patch):
     start.write_dsh_patch(BASE, MODEL, dsh_patch)
     entries = _dsh_entries(dsh_patch)
-    assert set(entries) == {"llm-pi-ai", "agent-default-model"}
+    assert set(entries) == {"llm-pi-ai", "agent-default-model", "compaction-basic"}
     assert entries["llm-pi-ai"]["name"] == "@deepseek-ai/dsh-llm-pi-ai"
     assert entries["agent-default-model"]["name"] == "@deepseek-ai/dsh-agent-default-model"
     provider = entries["llm-pi-ai"]["config"]["providers"]["unsloth"]
@@ -9944,7 +10067,7 @@ def test_write_dsh_patch_fresh(dsh_patch):
     assert entries["agent-default-model"]["config"] == {"provider": "unsloth", "model": MODEL["id"]}
 
 
-@pytest.mark.parametrize("window, expected", [(32_768, 8_192), (143_616, 32_000)])
+@pytest.mark.parametrize("window, expected", [(16_384, 4_096), (32_768, 8_192), (143_616, 32_000)])
 def test_pi_and_dsh_output_limit_follows_the_context(tmp_path, window, expected):
     model = {**MODEL, "context_length": window}
     start.write_pi_config(BASE, "sk-unsloth-abc", model, tmp_path / "models.json")
@@ -9955,11 +10078,40 @@ def test_pi_and_dsh_output_limit_follows_the_context(tmp_path, window, expected)
     patch = _dsh_entries(tmp_path / "unsloth.patch.yml")
     dsh = patch["llm-pi-ai"]["config"]["providers"]["unsloth"]["models"][0]
     assert pi["maxTokens"] == subagent["maxTokens"] == dsh["maxTokens"] == expected
+    (policy,) = patch["compaction-basic"]["config"]["modelPolicies"]
+    assert (policy["provider"], policy["model"]) == ("unsloth", model["id"])
+    assert 0 < policy["headroomTokens"] <= window // 8
+
+
+def test_dsh_web_compacts_in_preset_without_changing_other_plugins(dsh_patch, monkeypatch):
+    source = b"""
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  config:
+    modelPolicies: [{provider: cloud, model: parent, headroomTokens: 512}]
+- id: preset-standard
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    plugins:
+      - id: shell
+        disabled: !!js isWindows
+      - id: group
+        config:
+          - name: '@deepseek-ai/dsh-compaction-basic'
+"""
+    monkeypatch.setattr(start.subprocess, "check_output", lambda *a, **k: source)
+    start.write_dsh_patch(BASE, MODEL, dsh_patch, preset_source = ("dsh", "web"))
+    text = dsh_patch.read_text()
+    assert "!!js" in text and "isWindows" in text
+    assert "headroomTokens: 512" in text
+    assert text.count("headroomTokens:") == 3
 
 
 def test_write_dsh_patch_without_window_omits_limits(dsh_patch):
     start.write_dsh_patch(BASE, {"id": "unsloth/unknown-window"}, dsh_patch)
-    provider = _dsh_entries(dsh_patch)["llm-pi-ai"]["config"]["providers"]["unsloth"]
+    entries = _dsh_entries(dsh_patch)
+    assert "compaction-basic" not in entries
+    provider = entries["llm-pi-ai"]["config"]["providers"]["unsloth"]
     assert provider["models"] == [{"id": "unsloth/unknown-window"}]
 
 
@@ -10101,6 +10253,27 @@ def test_dsh_command_places_the_patch_where_dsh_parses_it(args, expected):
     assert start._dsh_command(args, "P") == expected
 
 
+def test_dsh_subagent_keeps_parent_home_and_catalog(fake_studio, tmp_path):
+    yaml = pytest.importorskip("yaml")
+    fake_studio.state["models"] = [{**MODEL, "context_length": 24576, "max_context_length": 65536}]
+    result = CliRunner().invoke(start.start_app, ["dsh", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "DSH_HOME" not in result.output
+    patch = tmp_path / "agents" / "dsh-subagent" / "unsloth.patch.yml"
+    assert _launch_command(result.output) == ["dsh", "web", "--patch", str(patch)]
+    overlay, policy = yaml.safe_load(patch.read_text())
+    assert policy["config"]["modelPolicies"][0]["headroomTokens"] == 3072
+    provider, tool = overlay["insert"]
+    assert provider["name"] == "@deepseek-ai/dsh-llm-pi-ai/provider"
+    (local,) = provider["config"]["models"]
+    assert local["contextWindow"] == 24576 and local["maxTokens"] == 6144
+    assert tool["config"] == {
+        "provider": "spawn",
+        "toolName": "unsloth_agent",
+        "agentOptions": {"provider": provider["config"]["provider"], "model": local["id"]},
+    }
+
+
 def test_connect_dsh_no_launch(fake_studio, tmp_path):
     yaml = pytest.importorskip("yaml")
     result = CliRunner().invoke(start.start_app, ["dsh", "--no-launch"])
@@ -10174,6 +10347,88 @@ def test_agent_checks_the_context_fits_its_own_prompt(
     assert ("so it will compact often" in result.output) is (outcome == "tight")
     assert (f"--max-seq-length {suggested}" in result.output) is (suggested is not None)
     assert bool(launched) is (mode != "no-launch" and not refused)
+
+
+@pytest.mark.parametrize(
+    "agent,flags,window,expected",
+    [
+        ("claude", ["--tools", "minimal"], 16384, ["--tools=Read"]),
+        ("claude", ["--tools=coding"], 65536, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 16384, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 131072, []),
+        ("pi", ["--tools", "minimal"], 8192, ["--tools", "read"]),
+        ("pi", ["--tools=coding"], 8192, ["--tools", "read,bash,edit,write"]),
+        ("pi", ["--tools", "auto"], 8192, []),
+        ("pi", ["--tools", "auto", "-t", "read"], 8192, ["-t", "read"]),
+        ("pi", ["--no-tools", "--tools", "coding"], 8192, ["--no-tools"]),
+        ("claude", ["--tools", "minimal", "-p", "Review"], 16384, ["--tools=Read", "-p", "Review"]),
+        ("claude", ["--tools", "coding", "--tools="], 65536, ["--tools="]),
+        ("claude", ["--", "--tools", "minimal"], 65536, ["--", "--tools", "minimal"]),
+    ],
+)
+def test_tool_profile(fake_studio, launched, agent, flags, window, expected):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, [agent, *flags])
+    assert result.exit_code == 0, result.output
+    [command] = launched
+    if expected:
+        assert command[-len(expected) :] == expected
+        command = command[: -len(expected)]
+    assert not any(flag.startswith("--tools") for flag in command)
+    assert not any(flag in command for flag in ("--allowedTools", "--dangerously-skip-permissions"))
+
+
+def test_measured_profile(monkeypatch, tmp_path):
+    import click.testing
+
+    path = tmp_path / "profiles.json"
+    monkeypatch.setenv("UNSLOTH_AGENT_PROFILES", str(path))
+    seen = []
+
+    def capture(**params):
+        seen.append(params)
+
+    command = typer.main.get_command(start.start_app).commands["pi"]
+    command.callback = capture
+    runner = click.testing.CliRunner()
+    match = {"agent": "pi", "model": "unsloth/gemma-*", "quant": "UD-Q4_K_XL"}
+    rule = {"match": match, "options": {"top_k": 9, "temperature": 0.1}}
+    args = ["--model", "unsloth/gemma-4-E2B-it-GGUF:ud-q4_k_xl", "--top-k", "24"]
+    path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+    result = runner.invoke(command, args)
+    assert result.exit_code == 0, result.output
+    assert seen[-1]["top_k"] == 24 and seen[-1]["temperature"] == 0.1
+    assert seen[-1]["max_seq_length"] == 0
+    assert runner.invoke(command, [*args, "--gguf-variant", "Q8_0"]).exit_code == 0
+    assert seen[-1]["temperature"] is None
+    for invalid in ({"yolo": True}, {"top_p": 3}, {"max_seq_length": 9}):
+        rule["options"] = invalid
+        path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+        assert runner.invoke(command, args).exit_code != 0
+    assert len(seen) == 2
+
+
+def test_tool_profile_continue(fake_studio, launched):
+    runner = CliRunner()
+    for args in (["claude", "--tools", "minimal"], ["--continue"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert "--tools=Read" in launched[-1]
+
+
+def test_tool_profile_conflict(fake_studio, launched):
+    result = CliRunner().invoke(start.start_app, ["pi", "--tools", "minimal", "--tools=coding"])
+    assert result.exit_code == 1
+    assert "only one --tools profile" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize("flags", [["codex"], ["pi", "--as-subagent"], ["claude", "--app"]])
+def test_tool_profile_unsupported(fake_studio, launched, flags):
+    result = CliRunner().invoke(start.start_app, [*flags, "--tools", "minimal"])
+    assert result.exit_code == 1
+    assert "tool profiles" in result.output
+    assert not launched
 
 
 @pytest.mark.parametrize(
@@ -10703,6 +10958,35 @@ def test_antigravity_no_launch_replays_the_inferred_local_checkpoint(fake_studio
     replay = runner.invoke(start.start_app, [*command[2:], "--no-launch"])
     assert replay.exit_code == 0, replay.output
     assert load_targets == [local_path, local_path]
+
+
+@pytest.mark.parametrize("source", ["unrestricted", "file", "env"])
+def test_vibe_subagent_keeps_cloud_model_and_uses_local_context(
+    fake_studio, monkeypatch, tmp_path, source
+):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 40960, "max_context_length": 131072}]
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path))
+    monkeypatch.delenv("VIBE_ALLOWED_MODELS", raising = False)
+    if source != "unrestricted":
+        (tmp_path / "config.toml").write_text('allowed_models = ["cloud-*"]')
+    if source == "env":
+        monkeypatch.setenv("VIBE_ALLOWED_MODELS", '["parent"]')
+    monkeypatch.setenv("VIBE_ACTIVE_MODEL", "cloud")
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/vibe")
+    env = _capture_launch(monkeypatch, ["vibe", "--as-subagent", "--persist"])["env"]
+    assert env["VIBE_ACTIVE_MODEL"] == "cloud"
+    if source == "unrestricted":
+        assert "VIBE_ALLOWED_MODELS" not in env
+    else:
+        parent = "parent" if source == "env" else "cloud-*"
+        assert json.loads(env["VIBE_ALLOWED_MODELS"]) == [parent, "re:" + re.escape(MODEL["id"])]
+    path = tmp_path / "agents" / "vibe-subagent"
+    assert json.loads(env["VIBE_AGENT_PATHS"]) == [str(path)]
+    profile = (path / "unsloth.toml").read_text()
+    model = json.loads(env["VIBE_MODELS"])[0]
+    assert 'agent_type = "subagent"' in profile and f'active_model = "{model["alias"]}"' in profile
+    assert model["max_context_length"] == 40960
+    assert model["auto_compact_threshold"] == 30720
 
 
 def test_connect_vibe_no_launch_uses_env_only(fake_studio, tmp_path):

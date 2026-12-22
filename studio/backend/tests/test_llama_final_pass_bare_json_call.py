@@ -186,3 +186,30 @@ def test_final_pass_stream_json_data_keeps_nested_names(monkeypatch):
     assert baseline[-1] == answer
     assert not any(16384 <= len(t) < len(answer) for t in calls)
     assert answer in calls
+
+
+def test_stream_json_scalar_header():
+    from core.inference.llama_cpp import _StreamingJsonData
+
+    scan = _StreamingJsonData()
+    start = '{"v":1, "ok": true, "x":null, "title":"a,[]", "rows":['
+    for suffix in ("", '[1],{"name":"x"},', '"a' + chr(92), '"]'):
+        start += suffix
+        assert scan.incomplete(start)
+    assert not scan.incomplete(start + '"],"name":"web_search"}')
+    assert not scan.incomplete('{"v":1,"na\\u006de":[')
+    assert not scan.incomplete('{"function":"web_search","rows":[')
+    assert not scan.incomplete('{"v":1e,"rows":[')
+    assert scan.incomplete('{"v":1,"data":{"name":"example"}'[:-1])
+    assert scan.incomplete('{"rows":[1,')
+
+
+@pytest.mark.parametrize("tail", ["]}", '],"name":"web_search","parameters":{}}', '},"name":"web_'])
+def test_final_pass_header_keeps_pending_key_hold(monkeypatch, tail):
+    from core.inference import llama_cpp
+
+    prefix = json.dumps({"version": 1, "rows": [{"name": "x", "tags": [1]}] * 600})[:-2]
+    monkeypatch.setattr(llama_cpp, "_STREAM_JSON_DATA", False)
+    baseline = _final_pass(monkeypatch, prefix + tail, step = 157)
+    monkeypatch.setattr(llama_cpp, "_STREAM_JSON_DATA", True)
+    assert _final_pass(monkeypatch, prefix + tail, step = 157) == baseline

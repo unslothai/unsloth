@@ -469,9 +469,16 @@ async def create_chat_generation_run(
     sanitized = _sanitize_request(payload, request)
     # Large attachments can stall other requests if hashed on the event loop.
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
-    from routes.inference import _request_used_api_key
+    from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 
     sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
+    if (
+        request.headers.get(CHAT_MODEL_HEADER) == "1"
+        and not sanitized.get("provider_id")
+        and not current_account().via_api_key
+        and not _request_has_api_key(request)
+    ):
+        sanitized[db.CHAT_MODEL_FIELD] = True
     if timezone_headers := _timezone_headers(request):
         sanitized[db.TIMEZONE_HEADERS_FIELD] = timezone_headers
     # Serialize with model lifecycle so a run never registers mid-swap.

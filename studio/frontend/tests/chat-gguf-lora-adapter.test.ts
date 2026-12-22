@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   withLoraAdapter,
@@ -90,6 +91,29 @@ test("labels and picker choices come from the scan rows that hold an adapter GGU
       baseModel: "unsloth/Qwen3-0.6B",
     },
   ]);
+});
+
+test("Hub downloads join the choices, told apart by repo and folder", () => {
+  const downloaded = downloadedLoraRows([
+    { repo_id: "org/one", filename: "one-f16.gguf", path: "/hf/one-f16.gguf" },
+    { repo_id: "org/styles", filename: "a/lora.gguf", path: "/hf/a/lora.gguf" },
+    { repo_id: "org/styles", filename: "b/lora.gguf", path: "/hf/b/lora.gguf" },
+  ]);
+  assert.deepEqual(
+    loraAdapterChoices([{ name: "run", ggufAdapter: A }, ...downloaded]).map(
+      (c) => [c.path, c.label],
+    ),
+    [
+      [A, "run (Qwen3-0.6B-lora-q8_0)"],
+      ["/hf/one-f16.gguf", "org/one (one-f16)"],
+      ["/hf/a/lora.gguf", "org/styles/a (lora)"],
+      ["/hf/b/lora.gguf", "org/styles/b (lora)"],
+    ],
+  );
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(page, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
 });
 
 test("the scan's gguf_adapter reaches the chat store", () => {

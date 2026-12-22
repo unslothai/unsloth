@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "@typescript/typescript6";
+import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   composerKeyEventForImeSubmit,
   composerSubmitIntent,
@@ -186,12 +187,14 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
   assert.equal(composingRef.current, false);
 });
 
-for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
+for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
   test(`parked send retains the submitted follow-up choice with ${active} state at release`, () => {
     const calls: unknown[] = [];
     const pendingFollowUpBehaviorRef = { current: "steer" };
     const pendingSendRef = { current: true };
     const deps = {
+      awaitsUserAnswer,
+      cancelReplyRef: { current: null },
       pendingSend: true,
       hasPendingAttachments: false,
       pendingSendRef,
@@ -209,7 +212,13 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
           getState: () => ({ text: "Follow up", attachments: [] }),
         }),
         thread: () => ({
-          getState: () => ({ isRunning: active === "runtime" }),
+          getState: () => ({
+            isRunning: active === "runtime",
+            messages: active === "answer" ? [{
+              role: "assistant",
+              content: [{ type: "tool-call", toolName: "ask_user", result: "Asked the user: Which format?" }],
+            }] : [],
+          }),
         }),
       },
       setPendingSend: () => undefined,
@@ -223,7 +232,7 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => active === "queue",
+      isPromptQueueSending: () => active === "queue" || active === "answer",
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
       canQueueCurrentPrompt: true,
@@ -241,7 +250,9 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
     release(); // stale renders cannot release a consumed or cancelled send twice.
     assert.deepEqual(
       calls,
-      active === "idle" ? ["clear", "send"] : [[active !== "queue", "steer"]],
+      active === "idle" || active === "answer"
+        ? ["clear", "send"]
+        : [[active !== "queue", "steer"]],
     );
     assert.equal(pendingSendRef.current, false);
   });
@@ -262,6 +273,8 @@ for (const [active, behavior] of [
     const pendingSendRef = { current: true };
     const pendingFollowUpBehaviorRef = { current: behavior };
     const deps = {
+      awaitsUserAnswer,
+      cancelReplyRef: { current: null },
       pendingSend: true,
       hasPendingAttachments: false,
       pendingSendRef,
@@ -280,6 +293,7 @@ for (const [active, behavior] of [
         }),
         thread: () => ({
           getState: () => ({
+            messages: [],
             isRunning:
               state.active && (active === "runtime" || active === "ending"),
           }),
@@ -297,7 +311,7 @@ for (const [active, behavior] of [
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => state.active && active === "queue",
+      isPromptQueueSending: () => state.active && active === "queue",
       hasPendingQueueStart: () => false,
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
@@ -414,6 +428,8 @@ test("main cancels an audio upload only after a normal send reservation succeeds
         }),
       },
       reservePreStreamRun: () => reservationToken,
+      formRef: { current: null },
+      submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
       parseExternalModelId: () => null,
       useChatRuntimeStore: {

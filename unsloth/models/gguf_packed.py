@@ -3823,7 +3823,8 @@ _HF_FUSED_HALVES = {
         ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
     ),
 }
-_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+_HF_FUSED_HALVES["qwen35moe"] = _HF_FUSED_HALVES["qwen35"]  # fused by converters from 2026-12-17
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35", "qwen35moe"))
 
 
 def fused_lora_gguf_sibling(path):

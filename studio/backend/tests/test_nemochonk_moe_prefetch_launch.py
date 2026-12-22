@@ -11,7 +11,10 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("nemochonk_moe_prefetch_launch"),
+]
 
 _KEY = "LLAMA_NEMOCHONK_MOE_PREFETCH"
 _SWITCH = "UNSLOTH_NEMOCHONK_MOE_PREFETCH"
@@ -75,7 +78,7 @@ def _capture(root):
             work.mkdir(parents = True)
             rows.update(h.run_group(group, group_cells, str(models), str(work), jobs = 1))
     h._LIBS["base"]["libllama.so"] = base_lib
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":

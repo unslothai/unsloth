@@ -256,7 +256,7 @@ export function subscribeChatHistoryUpdated(
   return () => window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onEvent);
 }
 
-const THREAD_READ_JOIN_MS = 2_000;
+const READ_JOIN_MS = 2_000;
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
@@ -286,7 +286,7 @@ function shareThreadRead(
   if (
     !shared
     || shared.authEpoch !== authEpoch
-    || performance.now() - shared.startedAt > THREAD_READ_JOIN_MS
+    || performance.now() - shared.startedAt > READ_JOIN_MS
   ) {
     const controller = new AbortController();
     const started: InFlightThreadRead = {
@@ -1504,7 +1504,14 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    oldPath?: string;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1539,14 +1546,56 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function readProjectFile(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/content")}?${query}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(
+      response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+    );
+  }
+  return response.blob();
+}
+
+export type ProjectChangeScope = "uncommitted" | "branch";
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const query = counted ? `?scope=${counted}&counts=true` : "";
+  const response = await authFetch(
+    projectFilesUrl(projectId, `changes${query}`),
+    { signal },
+  );
   return parseJsonOrThrow<ProjectChanges>(response);
+}
+
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1624,6 +1673,13 @@ export async function setChatProjectWorkingFolderPath(
   const project = await parseJsonOrThrow<ProjectRecord>(response);
   notifyChatProjectsUpdated();
   return project;
+}
+
+export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
+
+export async function getStudioDevice(): Promise<StudioDevice> {
+  const response = await authFetch("/api/chat/device");
+  return parseJsonOrThrow<StudioDevice>(response);
 }
 
 export async function getProjectFolderAccess(): Promise<{
@@ -2004,10 +2060,21 @@ export interface BrowseFoldersResponse {
   model_files_here?: number;
 }
 
+let recommendedFolders: { epoch: number; startedAt: number; request: Promise<string[]> } | undefined;
+
 export async function listRecommendedFolders(): Promise<string[]> {
-  const response = await authFetch("/api/models/recommended-folders");
-  const data = await parseJsonOrThrow<{ folders: string[] }>(response);
-  return data.folders;
+  const epoch = getAuthSessionEpoch();
+  const startedAt = performance.now();
+  if (recommendedFolders?.epoch !== epoch || startedAt - recommendedFolders.startedAt > READ_JOIN_MS) {
+    const request = authFetch("/api/models/recommended-folders")
+      .then((response) => parseJsonOrThrow<{ folders: string[] }>(response))
+      .then((data) => data.folders)
+      .finally(() => {
+        if (recommendedFolders?.request === request) recommendedFolders = undefined;
+      });
+    recommendedFolders = { epoch, startedAt, request };
+  }
+  return (await recommendedFolders.request).slice();
 }
 
 export async function browseFolders(
@@ -2227,11 +2294,14 @@ export function createReasoningOnlyLengthCheck({
   cap,
   contextLength,
   kvCacheHint = false,
+  local = false,
 }: {
   cap: number | null;
   contextLength: number | null;
   kvCacheHint?: boolean;
+  local?: boolean;
 }) {
+  let checkpoint = false;
   let terminalFinishReason: string | null = null;
   let sawAssistantContent = false;
   let sawReasoningContent = false;
@@ -2245,11 +2315,13 @@ export function createReasoningOnlyLengthCheck({
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
       const {
+        reasoning_checkpoint,
         usage: parsedUsage,
         timings: parsedTimings,
         _toolEvent: parsedToolEvent,
         choices: parsedChoices,
       } = chunk as {
+        reasoning_checkpoint?: boolean;
         usage?: { prompt_tokens?: number };
         timings?: { predicted_n?: number };
         _toolEvent?: { type?: string };
@@ -2279,12 +2351,14 @@ export function createReasoningOnlyLengthCheck({
         }
         if (choice.finish_reason) {
           terminalFinishReason = choice.finish_reason;
+          checkpoint = local && reasoning_checkpoint === true;
         }
       }
     },
     throwIfReasoningOnlyLength() {
       if (
         terminalFinishReason === "length" &&
+        !checkpoint &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2355,8 +2429,11 @@ export async function* streamChatCompletions(
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
-  /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
-  options?: { resumable?: { id: string; stop: () => void } },
+  options?: {
+    /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
+    resumable?: { id: string; stop: () => void };
+    useChatModel?: boolean;
+  },
 ): AsyncGenerator<OpenAIChatChunk> {
   const streamId = options?.resumable?.id ?? null;
   const stopStream = () => {
@@ -2375,6 +2452,7 @@ export async function* streamChatCompletions(
           "Content-Type": "application/json",
           // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
           "X-Unsloth-Events": "1",
+          ...chatModelHeader(payload, options?.useChatModel),
           ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
         },
         body: JSON.stringify(payload),
@@ -2427,6 +2505,7 @@ export async function* streamChatCompletions(
   const lengthCheck = createReasoningOnlyLengthCheck({
     cap: payload.max_tokens ?? null,
     contextLength: loadedContextLength ?? null,
+    local: !payload.provider_id && !payload.external_model,
     kvCacheHint,
   });
 
@@ -2564,6 +2643,14 @@ export async function* streamChatCompletions(
   }
 }
 
+function chatModelHeader(
+  payload: Omit<OpenAIChatCompletionsRequest, "stream">,
+  useChatModel = true,
+): Record<string, string> {
+  if (payload.provider_id || payload.provider_type || payload.external_model) return {};
+  return { "X-Unsloth-Chat-Model": useChatModel ? "1" : "0" };
+}
+
 /** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
 export async function completeChat(
   payload: Omit<OpenAIChatCompletionsRequest, "stream">,
@@ -2572,8 +2659,12 @@ export async function completeChat(
   const response = await authFetch("/api/inference/chat/completions", {
     method: "POST",
     signal: options.signal,
-    // A speech model would echo the prompt back as content; refuse instead.
-    headers: { "Content-Type": "application/json", "X-Unsloth-Require-Text": "1" },
+    headers: {
+      "Content-Type": "application/json",
+      // A speech model would echo the prompt back as content; refuse instead.
+      "X-Unsloth-Require-Text": "1",
+      ...chatModelHeader(payload),
+    },
     body: JSON.stringify({ ...payload, stream: false }),
   });
   if (!response.ok) throw new Error(await readFastApiError(response, options.failure));

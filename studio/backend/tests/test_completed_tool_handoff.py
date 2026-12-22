@@ -95,14 +95,41 @@ def _pair(name, cid, result):
     ]
 
 
-def test_older_receipts_stay_paired_bounded_and_idempotent():
+@pytest.mark.parametrize("prefix", ["", "It had already ended.\n"])
+def test_long_command_does_not_crowd_exit_code_out_of_checkpoint(prefix):
+    from core.inference import tool_tasks
+    from core.inference.completed_tools import with_tool_receipts
+
+    command = "pytest " + " ".join(f"tests/test_report_{i}.py" for i in range(20))
+    task = tool_tasks.ToolTask("uid", "bg-12345678", "terminal", command, "a", "t", "t")
+    task.tee("collected test item\n" * 60 + "report complete\n")
+    task.state, task.exit_code = "finished", 3
+    task.done.set()
+    status = prefix + tool_tasks.status_text(task, 40)
+    user = {"role": "user", "content": "Which errors remain?"}
+    history = [
+        {"role": "user", "content": "Run the report tests."},
+        *_pair("background_task", "check", status),
+        user,
+    ]
+
+    def count(rows):
+        return len(json.dumps(rows)) // 4
+
+    kept, _ = with_tool_receipts(history, [user], count([user]), 2048, count)
+    receipt = kept[-2]["content"]
+    assert task.label in receipt and "exit code 3" in receipt and "report complete" in receipt
+
+
+@pytest.mark.parametrize("tool", ["terminal", "background_task"])
+def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     from core.inference import llama_cpp
     from core.inference.completed_tools import with_tool_receipts
 
     history = [
         {"role": "user", "content": "Correct the credits."},
         *_pair("edit_file", "e1", "Changed song.md. R17."),
-        *_pair("terminal", "t1", "FAIL: one artist missing"),
+        *_pair(tool, "t1", "FAIL: one artist missing"),
         {"role": "assistant", "content": "note " * 4000},
         {"role": "user", "content": "Correct the credits."},
         {"role": "assistant", "content": "Checking."},
