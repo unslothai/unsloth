@@ -344,9 +344,7 @@ def test_a_won_check_s_race_gives_way_to_the_first_render_and_only_the_next_wait
 
     def gate(n, m):
         started.set()
-        while (
-            not first.is_set()
-        ):  # before the first render: a timing check stops the unit once it begins
+        while not first.is_set():  # a timing check stops the unit once the first render begins
             cut._race_check()
             time.sleep(0.005)
         assert go.wait(10)
@@ -407,6 +405,31 @@ def test_a_won_check_s_race_never_drains_into_a_background_compile(monkeypatch):
     defer.render_end(busy = lambda: compiling[0])
     _wait_state("done")
     assert _key() in g8._CUT_PLAN[0]
+
+
+def test_a_won_check_s_finished_race_leaves_no_drain_for_later_races():
+    compiling, ran, checking = [True], [], threading.Event()
+
+    def step():
+        checking.set()
+        while not defer.should_yield():
+            time.sleep(0.005)
+        return False
+
+    nop = lambda: True  # noqa: E731
+    queue_step = lambda: defer.schedule(0, [step], None, nop, nop, owner = 1, drain = False)  # noqa: E731
+    defer.hold(0, [lambda: ran.append("race")], None, nop, queue_step, owner = 1, give_way = True)
+    defer.render_begin()
+    defer._release_held(1)
+    defer.render_end(busy = lambda: compiling[0])
+    compiling[0] = False
+    assert checking.wait(5) and ran == [
+        "race"
+    ]  # an idle spell ran it; its whole-step check is still queued
+    defer.render_begin()
+    defer.schedule(0, [lambda: ran.append("live")] * 2, None, nop, nop, owner = 2)
+    defer.render_end(busy = lambda: compiling[0])
+    assert not defer._STATE["drain"] and not defer._STATE["lead_next"]
 
 
 @pytest.mark.parametrize(

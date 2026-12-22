@@ -1436,9 +1436,11 @@ def _finish(job: _Job) -> None:
             if job.pace_after and job.won and not cancelled and not _CHECK["on"]:
                 # graphs recorded at the switching render run slower (A100-40: 0.550 vs 0.535 s): record a render later
                 _STATE["again"] = True
+            if not cancelled and not _drain_jobs():
+                # its queued whole-step check must not leave a later race a full drain
+                _STATE["lead"] = _STATE["lead_next"] = False
             if not cancelled and not _JOBS:
                 _STATE["drain"] = False
-                _STATE["lead"] = _STATE["lead_next"] = False
                 _STATUS["state"] = "done"
                 _STATUS["done_at"] = time.time()
             _COND.notify_all()
