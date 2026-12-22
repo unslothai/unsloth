@@ -10,6 +10,7 @@ import { openLink } from "@/lib/open-link";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { cn } from "@/lib/utils";
 import { memo, useEffect, useLayoutEffect, useState } from "react";
+import { fileTextChanged } from "./file-text";
 import { type FilePlace, type ListPlace, childAt, useFlowPlace, usePlaceReport } from "./list-place";
 import { type FrameLook, type Notebook, type NotebookCell, type NotebookOutput, outputDocument, readNotebook } from "./notebook";
 import { queueParse } from "./parse-queue";
@@ -43,6 +44,7 @@ function HtmlOutput({ html }: { html: string }) {
     };
     measure();
     new ResizeObserver(measure).observe(page.body);
+    fileTextChanged();
     page.addEventListener("click", (event) => {
       const href = (event.target as Element | null)?.closest?.("a")?.getAttribute("href");
       if (!href) return;
@@ -57,6 +59,7 @@ function HtmlOutput({ html }: { html: string }) {
     <div className="ps-4">
       <iframe
         ref={setFrame}
+        data-find-frame=""
         title={t("library.preview.cellOutput")}
         sandbox="allow-same-origin"
         referrerPolicy="no-referrer"
@@ -86,7 +89,7 @@ const Cell = memo(function Cell({ cell, language, thumbnail }: { cell: NotebookC
   if (cell.kind === "markdown") {
     return (
       <div className="ps-14 pe-4">
-        {cell.source.trim() ? <MarkdownPreview markdown={cell.source} inert={thumbnail} inlineMath={true} className={MARKDOWN} /> : null}
+        {cell.source.trim() ? <MarkdownPreview markdown={cell.source} pictures={cell.pictures} inert={thumbnail} inlineMath={true} className={MARKDOWN} /> : null}
       </div>
     );
   }
@@ -207,7 +210,7 @@ export default function NotebookView({
         ))}
       </div>
       {notebook.truncated && shown >= total ? (
-        <p className="pb-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
+        <p data-file-cut="" className="pb-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
       ) : null}
     </div>
   );

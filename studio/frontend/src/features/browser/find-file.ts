@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// PDFs, slides and sheets draw only a part, so their own text is searched (file-text.ts).
 
 import { type FileText, fileTextIn, onFileText } from "@/components/file-viewer/file-text";
 import type { FindTargetResult } from "@/features/find-in-page";
 import { EMPTY_FIND_RESULT } from "@/features/find-in-page";
+import { type FoundText, foundInFrames, inReadingOrder, paintFrames, revealInFrame } from "./find-frames";
 import {
   cancelRevealPasses,
   clearHighlights,
@@ -44,7 +44,7 @@ export type FileFind = { step: (delta: -1 | 1) => void; stop: () => void };
 export function findInFile(root: Element, query: string, isCode: boolean, report: (result: FindTargetResult) => void): FileFind {
   let text: FileText | undefined;
   let places: Place[] = [];
-  let index: FindTextIndex | null = null;
+  let shownMatches = 0;
   let active = -1;
   let reveal = true;
   let reading: AbortController | null = null;
@@ -72,25 +72,50 @@ export function findInFile(root: Element, query: string, isCode: boolean, report
       if (item === current?.item) currentRange = found[Math.min(current.nth, found.length - 1)] ?? null;
     }
     paint(ranges, currentRange);
-    report({ count: places.length, active, capped: places.length >= MAX_MATCHES });
+    report({ count: places.length, active, capped: places.length >= MAX_MATCHES, truncated: source.cut });
+  };
+
+  const drawFound = (found: FoundText[], capped: boolean, truncated: boolean) => {
+    shownMatches = found.length;
+    active = Math.min(Math.max(active, 0), found.length - 1);
+    const current = found[active]!;
+    const revealing = reveal;
+    paint(found.flatMap(({ range, frame }) => (frame ? [] : [range])), current.frame ? null : current.range);
+    paintFrames(root, found, current);
+    if (revealing && current.frame) {
+      reveal = false;
+      revealInFrame(current);
+    }
+    report({ count: found.length, active, capped, truncated });
   };
 
   const drawText = () => {
-    index = isCode ? indexOfCode(root) : indexOf(root);
+    const index = isCode ? indexOfCode(root) : indexOf(root);
+    const truncated = root.querySelector("[data-file-cut]") !== null;
     const matches = findMatches(index, query, MAX_MATCHES + 1);
     const capped = matches.length > MAX_MATCHES;
     if (capped) matches.length = MAX_MATCHES;
+    const framed = foundInFrames(root, query, MAX_MATCHES - matches.length);
+    if (framed.length > 0) {
+      const page = matches.flatMap((match): FoundText[] => {
+        const range = rangeForMatch(index, match);
+        return range ? [{ range, frame: null }] : [];
+      });
+      drawFound(inReadingOrder(page, framed), capped, truncated);
+      return;
+    }
+    paintFrames(root, [], null);
+    shownMatches = matches.length;
     if (matches.length === 0) active = -1;
     else if (active < 0) active = Math.max(0, firstMatchFromViewport(index, matches));
     else active = Math.min(active, matches.length - 1);
     const { from, to } = paintWindow(matches.length, Math.max(active, 0));
-    const drawn = index;
     const current = matches[active];
     paint(
-      matches.slice(from, to).flatMap((match) => rangeForMatch(drawn, match) ?? []),
-      current ? rangeForMatch(drawn, current) : null,
+      matches.slice(from, to).flatMap((match) => rangeForMatch(index, match) ?? []),
+      current ? rangeForMatch(index, current) : null,
     );
-    report({ count: matches.length, active, capped });
+    report({ count: matches.length, active, capped, truncated });
   };
 
   const draw = () => {
@@ -152,9 +177,8 @@ export function findInFile(root: Element, query: string, isCode: boolean, report
   return {
     step: (delta) => {
       if (!text) {
-        const count = index ? findMatches(index, query).length : 0;
-        if (count === 0) return;
-        active = (active + delta + count) % count;
+        if (shownMatches === 0) return;
+        active = (active + delta + shownMatches) % shownMatches;
         reveal = true;
         draw();
         return;
@@ -172,6 +196,7 @@ export function findInFile(root: Element, query: string, isCode: boolean, report
       unlisten();
       cancelRevealPasses();
       clearHighlights();
+      paintFrames(root, [], null);
       if (!supportsHighlightApi()) selectRangeFallback(null);
       report(EMPTY_FIND_RESULT);
     },

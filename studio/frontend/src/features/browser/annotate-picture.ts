@@ -12,9 +12,43 @@ export type PictureMark = { number: number; box: PercentBox };
 function sourceOf(surface: Element): { source: CanvasImageSource; width: number; height: number } | null {
   if (surface instanceof HTMLCanvasElement) return { source: surface, width: surface.width, height: surface.height };
   if (!(surface instanceof HTMLImageElement) || !surface.complete) return null;
-  // An SVG without a size of its own has no natural one.
   const { width, height } = surface.naturalWidth > 0 ? { width: surface.naturalWidth, height: surface.naturalHeight } : surface.getBoundingClientRect();
   return { source: surface, width, height };
+}
+
+const PROBE_SIDE = 240;
+const DRAWN_SHARE = 0.004;
+
+export function drawsBeyondText(canvas: HTMLCanvasElement, area: DOMRect, texts: readonly DOMRect[]): boolean {
+  const page = canvas.getBoundingClientRect();
+  const [left, top] = [Math.max(area.left, page.left), Math.max(area.top, page.top)];
+  const [width, height] = [Math.min(area.right, page.right) - left, Math.min(area.bottom, page.bottom) - top];
+  if (!(width >= 1 && height >= 1)) return false;
+  const scale = Math.min(1, PROBE_SIDE / Math.max(width, height));
+  const probe = document.createElement("canvas");
+  probe.width = Math.max(1, Math.round(width * scale));
+  probe.height = Math.max(1, Math.round(height * scale));
+  const context = probe.getContext("2d", { willReadFrequently: true });
+  if (!context) return false;
+  const [across, down] = [canvas.width / page.width, canvas.height / page.height];
+  context.drawImage(canvas, (left - page.left) * across, (top - page.top) * down, width * across, height * down, 0, 0, probe.width, probe.height);
+  for (const text of texts) {
+    const room = text.height * 0.3 + 1;
+    context.clearRect((text.left - left - room) * scale, (text.top - top - room) * scale, (text.width + room * 2) * scale, (text.height + room * 2) * scale);
+  }
+  return drawnShare(context.getImageData(0, 0, probe.width, probe.height).data) > DRAWN_SHARE;
+}
+
+export function drawnShare(pixels: ArrayLike<number>): number {
+  const counts = new Map<number, number>();
+  let opaque = 0;
+  for (let at = 0; at < pixels.length; at += 4) {
+    if (pixels[at + 3]! < 255) continue;
+    opaque++;
+    const color = ((pixels[at]! >> 5) << 6) | ((pixels[at + 1]! >> 5) << 3) | (pixels[at + 2]! >> 5);
+    counts.set(color, (counts.get(color) ?? 0) + 1);
+  }
+  return opaque === 0 ? 0 : 1 - Math.max(...counts.values()) / opaque;
 }
 
 const toBlob = (canvas: HTMLCanvasElement) =>
@@ -22,7 +56,6 @@ const toBlob = (canvas: HTMLCanvasElement) =>
     try {
       canvas.toBlob(resolve, "image/png");
     } catch {
-      // Another site's picture can be shown but not read.
       resolve(null);
     }
   });

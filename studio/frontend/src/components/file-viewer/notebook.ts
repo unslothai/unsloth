@@ -10,6 +10,7 @@ export type NotebookOutput =
 export type NotebookCell = {
   kind: "code" | "markdown" | "raw";
   source: string;
+  pictures?: Record<string, string>;
   count?: number;
   outputs: NotebookOutput[];
 };
@@ -71,7 +72,6 @@ function result(data: Json): NotebookOutput | null {
   return json === undefined ? null : { kind: "text", text: cut(JSON.stringify(json, null, 2)) };
 }
 
-// Version 3 names forms by short keys beside the output itself.
 const OLD_FORMS: Record<string, string> = {
   png: "image/png",
   jpeg: "image/jpeg",
@@ -116,8 +116,12 @@ function readOutputs(value: unknown): NotebookOutput[] {
   });
 }
 
-function withAttachments(source: string, attachments: Json): string {
-  return source.replace(/\]\(attachment:([^)\s]+)([^)]*)\)/g, (whole, name: string, rest: string) => {
+// Stands for a picture in the text: megabytes of base64 there are slow to parse, and sanitizing drops them.
+const PICTURE_URL = "/notebook-picture/";
+
+function withAttachments(source: string, attachments: Json): Pick<NotebookCell, "source" | "pictures"> {
+  const pictures: Record<string, string> = {};
+  const urlOf = (name: string): string | null => {
     let key = name;
     try {
       key = decodeURIComponent(name);
@@ -127,10 +131,23 @@ function withAttachments(source: string, attachments: Json): string {
     const forms = object(attachments[key] ?? attachments[name]);
     for (const type of IMAGE_TYPES) {
       const shown = picture(type, forms[type]);
-      if (shown?.kind === "image") return `](${shown.src}${rest})`;
+      if (shown?.kind !== "image") continue;
+      const url = `${PICTURE_URL}${encodeURIComponent(key).replace(/[()']/g, (char) => `%${char.charCodeAt(0).toString(16)}`)}`;
+      pictures[url] = shown.src;
+      return url;
     }
-    return whole;
-  });
+    return null;
+  };
+  const shown = source
+    .replace(/\]\(attachment:([^)\s]+)/g, (whole, name: string) => {
+      const url = urlOf(name);
+      return url ? `](${url}` : whole;
+    })
+    .replace(/(<img\b[^>]*?\ssrc\s*=\s*)(["'])attachment:([^"']+)\2/gi, (whole, before: string, quote: string, name: string) => {
+      const url = urlOf(name);
+      return url ? `${before}${quote}${url}${quote}` : whole;
+    });
+  return { source: shown, ...(Object.keys(pictures).length > 0 && { pictures }) };
 }
 
 export function readNotebook(text: string): Notebook {
@@ -159,7 +176,7 @@ export function readNotebook(text: string): Notebook {
         };
       }
       if (cell.cell_type === "markdown") {
-        return { kind: "markdown", source: withAttachments(source, object(cell.attachments)), outputs: [] };
+        return { kind: "markdown", ...withAttachments(source, object(cell.attachments)), outputs: [] };
       }
       if (cell.cell_type === "heading") {
         const level = Math.min(6, Math.max(1, Number(cell.level) || 1));
@@ -175,7 +192,7 @@ const OUTPUT_TEXT = 20_000;
 export function notebookText(text: string): string {
   const { cells, language, truncated } = readNotebook(text);
   const blocks = cells.flatMap(({ kind, source, count, outputs }) => {
-    if (kind !== "code") return source.trim() ? [source.replace(/\(data:image\/[^)]*\)/g, "()")] : [];
+    if (kind !== "code") return source.trim() ? [source.replace(/\/notebook-picture\/[^)\s"']*/g, "")] : [];
     const shown = outputs.map((output) => {
       if (output.kind === "image") return "[picture]";
       const printed = output.kind === "html" ? output.text || output.html.replace(/<[^>]*>/g, " ") : output.text;
@@ -197,6 +214,6 @@ const FRAME_POLICY =
 export type FrameLook = { dark: boolean; color: string; border: string };
 
 export function outputDocument(html: string, { dark, color, border }: FrameLook): string {
-  const style = `:root{color-scheme:${dark ? "dark" : "light"}}body{margin:0;color:${color};font:13px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}table{border-collapse:collapse;border:0}th,td{border:0;border-bottom:1px solid ${border};padding:4px 12px 4px 0;text-align:start;overflow-wrap:normal}img,svg,video{max-width:100%}a{color:inherit}pre{white-space:pre-wrap}`;
+  const style = `:root{color-scheme:${dark ? "dark" : "light"}}body{margin:0;color:${color};font:13px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}table{border-collapse:collapse;border:0}th,td{border:0;border-bottom:1px solid ${border};padding:4px 12px 4px 0;text-align:start;overflow-wrap:normal}img,svg,video{max-width:100%}a{color:inherit}pre{white-space:pre-wrap}::highlight(unsloth-find){background-color:#ffd84d;color:#1a1a1a}::highlight(unsloth-find-active){background-color:#ff8c1a;color:#1a1a1a}`;
   return `<!doctype html><html><head><meta charset="utf-8">${FRAME_POLICY}<style>${style}</style></head><body>${html}</body></html>`;
 }

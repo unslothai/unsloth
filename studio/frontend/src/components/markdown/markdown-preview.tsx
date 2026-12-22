@@ -63,6 +63,7 @@ type MarkdownPreviewProps = {
   /** Parse on the next idle callback so the UI stays interactive for large documents. */
   defer?: boolean;
   inlineMath?: boolean;
+  pictures?: Record<string, string>;
 };
 
 function MarkdownPreviewImpl({
@@ -72,6 +73,7 @@ function MarkdownPreviewImpl({
   inert = false,
   defer = false,
   inlineMath = false,
+  pictures,
 }: MarkdownPreviewProps): ReactElement {
   const dollars = inlineMath && written.includes("$");
   const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
@@ -85,6 +87,16 @@ function MarkdownPreviewImpl({
     if (needs.mermaid) next.mermaid = mermaid;
     return next;
   }, [markdown, dollars]);
+  const components = useMemo(() => {
+    const base = inert || plain ? INERT_COMPONENTS : MARKDOWN_COMPONENTS;
+    if (!pictures) return base;
+    return {
+      ...base,
+      img: ({ src = "", alt = "" }: ComponentProps<"img">) => (
+        <img src={(typeof src === "string" && pictures[src]) || src} alt={alt} decoding="async" className="max-w-full" />
+      ),
+    };
+  }, [inert, plain, pictures]);
   // Derived during render: resetting from an effect is one commit late and parses twice.
   const [readyMarkdown, setReadyMarkdown] = useState<string | null>(null);
   const ready = !defer || readyMarkdown === markdown;
@@ -111,7 +123,7 @@ function MarkdownPreviewImpl({
           mode="static"
           plugins={plugins}
           rehypePlugins={REHYPE_PLUGINS}
-          components={inert || plain ? INERT_COMPONENTS : MARKDOWN_COMPONENTS}
+          components={components}
           icons={MARKDOWN_TABLE_ICONS}
           urlTransform={safeMarkdownUrl}
           controls={false}

@@ -8,7 +8,6 @@ import { noteAttachmentLength } from "./attachment-length";
 
 export type ReadingTexts = Map<string, Promise<string>>;
 
-/** `read` throws the message the user sees. */
 export async function* addWhileReading(file: File, texts: ReadingTexts, read: () => Promise<string>): AsyncGenerator<PendingAttachment, void> {
   const attachment = {
     id: crypto.randomUUID(),

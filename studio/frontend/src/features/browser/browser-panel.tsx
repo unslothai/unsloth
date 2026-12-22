@@ -52,6 +52,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { startLibraryChat } from "@/features/library";
+import { libraryFileType } from "@/features/library/file-name";
 import {
   useSettingsDialogStore,
   useShortcut,
@@ -1402,6 +1403,9 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
   );
 }
 
+const fileOf = (download: BrowserDownload | undefined): File | undefined =>
+  download?.blob && new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") });
+
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
@@ -2202,7 +2206,7 @@ function BrowserFileToolbar({
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }))
+              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
           }
           className={cn(
             "relative",
@@ -2444,6 +2448,7 @@ function FloatingFileToolbar({
               ? toggleAnnotating()
               : (requestEdits ?? stageEditsPrompt)(
                   t("browser.file.requestEditsPrompt", { name: entry.name }),
+                  fileOf(download),
                 )
           }
           className={cn(

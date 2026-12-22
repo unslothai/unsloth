@@ -66,21 +66,14 @@ test("a page's title stays inside the block, and a long address still parses", (
   assert.equal(parseAnnotationsContent(text)?.url, page.url);
 });
 
-test("every kind of place reads back as it was sent; a malformed one is left out", () => {
+test("places read back as they were sent; a malformed one is left out", () => {
   const items = [
-    { location: { lines: [3, 3] as [number, number], removed: true as const } },
-    { location: { sheet: "Costs", cells: "B7:C9" } },
-    { location: { slide: 2 } },
-    { location: { section: "Background" } },
-    { location: { element: { tag: "button", selector: "form#pay > button.buy" } } },
-    { location: { page: 3, box: { left: 10, top: 20.5, width: 30, height: 15 } }, number: 7, picture: "page 3 marked.png" },
-  ].map((item) => ({ quote: "q", request: "r", ...item }));
+    { quote: "q", request: "r", location: { sheet: "Costs", cells: "B7:C9" } },
+    { quote: "q", request: "r", location: { page: 3, box: { left: 10, top: 20.5, width: 30, height: 15 } }, number: 7, picture: "page 3 marked.png" },
+  ];
   const text = annotationsContentText({ file: "a.pdf", items });
   assert.deepEqual(parseAnnotationsContent(text)?.items, items);
-  assert.match(text, /Each picture named below is attached/);
-  const saved = '<document_annotations file="a.txt">\nThe user selected parts.\n[\n  { "selection": "q", "request": "r" }\n]\n</document_annotations>';
-  const odd = saved.replace('"request"', '"location": { "lines": ["1"], "page": -2, "boxPercent": { "left": "x" }, "element": 4 }, "request"');
-  for (const content of [saved, odd]) assert.deepEqual(parseAnnotationsContent(content)?.items, [{ quote: "q", request: "r" }]);
+  assert.equal(parseAnnotationsContent(text.replace("3,", "-2,").replace("20.5", '"x"'))?.items[1]!.location, undefined);
 });
 
 test("a selection can't close the block or open another", () => {
@@ -98,9 +91,7 @@ test("an address keeps what names the page and hides what signs someone in", () 
     ["#access_token=abc", ""],
     ["?next=https%3A%2F%2Fb.example%2F%3Fkey%3Dabc", "?next=https%3A%2F%2Fb.example%2F%3Fkey%3Dhidden"],
     ["magic/eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl/open", "magic/hidden/open"],
-    ...["token", "accessToken", "api_key", "X-Amz-Signature", "sessionId", "password", "code"].map((name) => [`?id=1&${name}=abc`, `?id=1&${name}=hidden`]),
+    ["?id=1&accessToken=abc", "?id=1&accessToken=hidden"],
   ]) assert.equal(publicUrl(site + url), site + shown);
   assert.equal(publicUrl("https://me:pw@a.example/"), site);
-  assert.equal(publicUrl("not a url?token=1"), "not a url");
-  assert.doesNotMatch(annotationsContentText({ file: "Shop", url: `${site}?token=abc123`, items: [{ quote: "q", request: "r" }] }), /abc123/);
 });

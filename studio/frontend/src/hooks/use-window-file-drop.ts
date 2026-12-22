@@ -11,7 +11,6 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
   const latest = useRef({ accepts, onFiles });
   latest.current = { accepts, onFiles };
   useEffect(() => {
-    // The desktop app reads dropped files itself.
     if (!enabled || isTauri) return;
     let depth = 0;
     // An image or link dragged from the app also carries files.
@@ -61,7 +60,6 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
       drop: onDrop,
     };
     for (const [type, listener] of Object.entries(listeners)) window.addEventListener(type, listener as EventListener);
-    // A drag cancelled over a frame ends without an event.
     window.addEventListener("pointermove", onEnd);
     return () => {
       end();

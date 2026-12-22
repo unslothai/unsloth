@@ -1235,7 +1235,7 @@ _ANNOTATE_JS = r"""
           // A list item marks its own line, not the lists nested under it.
           const NESTED = "ul, ol, table, pre, blockquote, div";
           const MEDIA = /^(img|picture|video|svg)$/i;
-          const PAD = 5, DRAG = 4, MAX_QUOTE = 280, PIN = 28;
+          const PAD = 5, DRAG = 4, MAX_QUOTE = 4000, PIN = 28;
           // An element covering most of the view is a layout box, not something to ask about.
           const MAX_SHARE = 0.6;
           const MAX_PARTS = 50, MAX_KEY = 120, RETRY_MS = 500, MAX_RETRIES = 20;
@@ -1379,8 +1379,39 @@ _ANNOTATE_JS = r"""
               for (const node of copy.querySelectorAll("textarea, script, style, noscript")) node.remove();
               return copy.textContent;
             }).join(" ").replace(/\s+/g, " ").trim();
-          const quoteOf = (elements) => {
-            const text = textOf(elements);
+          const WORD = /[\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]|[^\s\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]+/g;
+          const UNREAD = "textarea, input, select, script, style, noscript";
+          const wordsIn = (elements, area) => {
+            if (elements.some((element) => element.matches(UNREAD) || element.querySelector(UNREAD))) return null;
+            const centred = (rect) => {
+              const middle = rect.top + rect.height / 2;
+              return overlaps(rect, area) && middle >= area.top && middle <= area.bottom;
+            };
+            let first = null, last = null;
+            for (const element of elements) {
+              const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                for (const { index, 0: word } of node.data.matchAll(WORD)) {
+                  const at = document.createRange();
+                  at.setStart(node, index);
+                  at.setEnd(node, index + word.length);
+                  if (![...at.getClientRects()].some(centred)) continue;
+                  first ||= { element, at };
+                  last = { element, at };
+                }
+              }
+            }
+            if (!first) return null;
+            const from = elements.indexOf(first.element), to = elements.indexOf(last.element);
+            return elements.slice(from, to + 1).map((element) => {
+              const range = rangeOf(element);
+              if (element === first.element) range.setStart(first.at.startContainer, first.at.startOffset);
+              if (element === last.element) range.setEnd(last.at.endContainer, last.at.endOffset);
+              return range.toString();
+            }).join(" ").replace(/\s+/g, " ").trim();
+          };
+          const quoteOf = (elements, area) => {
+            const text = (area && wordsIn(elements, area)) || textOf(elements);
             return text.length > MAX_QUOTE ? text.slice(0, MAX_QUOTE - 1) + "…" : text;
           };
           const elementOf = (elements) => {
@@ -1506,7 +1537,7 @@ _ANNOTATE_JS = r"""
           };
           const addMark = (elements, area = null) => {
             if (!elements || !elements.length) return;
-            const quote = quoteOf(elements);
+            const quote = quoteOf(elements, area && new DOMRect(area.left, area.top, area.width, area.height));
             const picture = pictureOf(elements);
             if (!quote && picture === null) return;
             const kept = elements.slice(0, MAX_PARTS);

@@ -728,6 +728,31 @@ export function columnName(index: number): string {
   return name;
 }
 
+const MAX_CELLS_CHARS = 16_000;
+
+export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: [string, string] | null): string {
+  const [from, to] = columns ? columns.map(columnIndex) : [0, Number.POSITIVE_INFINITY];
+  const lines: string[] = [];
+  for (let r = rows ? rows[0] - 1 : 0; r < Math.min(rows ? rows[1] : Number.POSITIVE_INFINITY, sheet.rows.length); r++) {
+    if (sheet.hidden?.rows.has(r)) continue;
+    const row = sheet.rows[r] ?? [];
+    const cells: string[] = [];
+    for (let c = from!; c <= Math.min(to!, row.length - 1); c++) {
+      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.text ?? "").replace(/\s+/g, " ").trim());
+    }
+    lines.push(cells.join("\t").trimEnd());
+  }
+  while (lines.at(-1) === "") lines.pop();
+  let chars = 0;
+  const kept = lines.findIndex((line) => (chars += line.length + 1) > MAX_CELLS_CHARS);
+  const left = kept === -1 ? 0 : lines.length - Math.max(kept, 1);
+  const notes = [
+    ...(left > 0 ? [`[${left} more rows not included]`] : []),
+    ...(!rows && sheet.truncated ? ["[Only the start of this sheet was loaded]"] : []),
+  ];
+  return [...lines.slice(0, lines.length - left).map((line) => line.slice(0, MAX_CELLS_CHARS)), ...notes].join("\n");
+}
+
 interface CellStyle {
   format?: string;
   bold?: boolean;

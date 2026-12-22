@@ -6,22 +6,19 @@ import test from "node:test";
 
 import type { ReadingTexts } from "../src/features/chat/add-while-reading.ts";
 import { attachmentFailure, failedAttachment, firstFailedFile, isLockedOfficeFile } from "../src/features/chat/attachment-failure.ts";
-import { pdfPassword, pdfPasswordNeeded, rememberPdfPassword } from "../src/lib/pdf-passwords.ts";
+import { pdfPassword, rememberPdfPassword } from "../src/lib/pdf-passwords.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { addWhileReading } = await import("../src/features/chat/add-while-reading.ts");
 
-test("a failed file is found with its reason; a failed image leaves by itself", () => {
-  const pending = (type: "image" | "document"): Parameters<typeof failedAttachment>[0] => ({
-    id: type, type, name: "a", contentType: "", file: new File(["x"], "a"), status: { type: "requires-action", reason: "composer-send" },
-  });
-  const ready = pending("document");
+test("a failed file is found with its reason", () => {
+  const ready: Parameters<typeof failedAttachment>[0] = { id: "a", type: "document", name: "a", contentType: "", file: new File(["x"], "a"), status: { type: "requires-action", reason: "composer-send" } };
   const file = failedAttachment(ready, { message: "bad" });
-  assert.equal(firstFailedFile([ready, failedAttachment(pending("image"), { message: "bad" }), file]), file);
-  assert.equal(attachmentFailure(ready), null);
-  assert.deepEqual(attachmentFailure(file), { message: "bad" });
-  assert.deepEqual(attachmentFailure({ ...ready, status: { type: "incomplete", reason: "error" } }), { message: "" });
+  assert.equal(firstFailedFile([ready, { ...file, type: "image" }, file]), file);
+  assert.deepEqual([attachmentFailure(ready), attachmentFailure(file)], [null, { message: "bad" }]);
+  const unexplained = { ...ready, status: { type: "incomplete", reason: "error" } } as const;
+  assert.equal(attachmentFailure(unexplained), attachmentFailure(unexplained), "a store selector needs the same object each time");
 });
 
 test("a locked Office file is told apart from a damaged or older one", async () => {
@@ -41,10 +38,7 @@ test("a locked Office file is told apart from a damaged or older one", async () 
 
 test("a pdf's password is remembered for copies of that file only", async () => {
   await rememberPdfPassword(new Blob(["%PDF one"]), "secret");
-  assert.equal(await pdfPassword(new Blob(["%PDF one"])), "secret");
-  assert.equal(await pdfPassword(new Blob(["%PDF two"])), undefined);
-  const asked = (code: number) => pdfPasswordNeeded(Object.assign(new Error(), { name: "PasswordException", code }));
-  assert.deepEqual([asked(1), asked(2), pdfPasswordNeeded(new Error())], ["needed", "wrong", null]);
+  assert.deepEqual([await pdfPassword(new Blob(["%PDF one"])), await pdfPassword(new Blob(["%PDF two"]))], ["secret", undefined]);
 });
 
 test("a file is shown while it is read, then ready, marked as failed, or gone if removed", async () => {

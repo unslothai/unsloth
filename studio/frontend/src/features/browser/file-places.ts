@@ -51,7 +51,6 @@ export function keepFilePlace(key: string, place: FilePlace, lasting: boolean): 
     passing.set(key, place);
     return;
   }
-  // Another window may have written since.
   const places = stored();
   const id = placeHash(key);
   places.delete(id);

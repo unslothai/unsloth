@@ -15,9 +15,12 @@ export function failedAttachment(
   return { ...attachment, status: { type: "incomplete", reason: "error" }, failure };
 }
 
+// One object: store selectors compare what they read by identity, so a new one each time renders forever.
+const NO_REASON: AttachmentFailure = { message: "" };
+
 export function attachmentFailure(attachment: Attachment): AttachmentFailure | null {
   if (attachment.status.type !== "incomplete" || attachment.status.reason !== "error") return null;
-  return (attachment as { failure?: AttachmentFailure }).failure ?? { message: "" };
+  return (attachment as { failure?: AttachmentFailure }).failure ?? NO_REASON;
 }
 
 export function firstFailedFile(attachments: readonly Attachment[]): Attachment | undefined {
@@ -26,7 +29,6 @@ export function firstFailedFile(attachments: readonly Attachment[]): Attachment 
 
 const OLE_FILE = [0xd0, 0xcf, 0x11, 0xe0];
 
-/** A locked Office file is an old-style container naming its encrypted part. */
 export async function isLockedOfficeFile(file: File): Promise<boolean> {
   const header = new DataView(await file.slice(0, 512).arrayBuffer());
   if (header.byteLength < 512 || OLE_FILE.some((byte, at) => header.getUint8(at) !== byte)) return false;

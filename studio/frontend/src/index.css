@@ -7272,7 +7272,7 @@ html[data-blocking-screen-open] .interface-zoom-position {
 	display: none;
 }
 
-html[data-browser-overlay-open] [data-find-bar-layer] {
+html[data-browser-overlay-open] [data-find-bar-layer]:not([data-find-target]) {
 	display: none;
 }
 

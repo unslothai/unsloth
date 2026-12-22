@@ -42,6 +42,7 @@ import {
   type Slide,
   type SlideBox,
   columnIndex,
+  cellsText,
   columnName,
   picturePixels,
   readDelimited,
@@ -51,7 +52,7 @@ import {
 } from "./office";
 
 type Parsed =
-  | { kind: "docx"; html: string; truncated: boolean }
+  | { kind: "docx"; html: string; truncated: boolean; header: string; footer: string }
   | { kind: "sheet"; sheets: Sheet[] }
   | { kind: "slides"; deck: Deck };
 
@@ -79,11 +80,12 @@ async function parse(
       dropped = true;
       return { src: "" };
     });
-    const { value } = await mammoth.convertToHtml({ arrayBuffer: repacked.archive.buffer as ArrayBuffer }, { convertImage, idPrefix: "docx-" });
+    const { value } = await mammoth.convertToHtml({ arrayBuffer: repacked.archive.buffer as ArrayBuffer }, { convertImage, idPrefix: "docx-", styleMap: DOCX_STYLES });
     const { html, truncated } = thumbnail
       ? sanitizeDocxHtml(value, THUMBNAIL_DOCX_ELEMENTS, { links: false })
       : sanitizeDocxHtml(value, MAX_DOCX_ELEMENTS);
-    return { kind, html, truncated: truncated || repacked.truncated || dropped };
+    const { header, footer } = repacked;
+    return { kind, html, header, footer, truncated: truncated || repacked.truncated || dropped };
   }
   if (kind === "slides") {
     if (!thumbnail) return { kind, deck: readPptx(bytes) };
@@ -100,6 +102,8 @@ async function parse(
   }
   return { kind: "sheet", sheets: readXlsx(bytes, limits).map((sheet) => untruncated(sheet, thumbnail)) };
 }
+
+const DOCX_STYLES = ["p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h3:fresh"];
 
 const DOCX_TAGS = new Set(
   "p h1 h2 h3 h4 h5 h6 strong b em i u s sup sub a img br ul ol li table thead tbody tr td th blockquote pre code span div hr".split(" "),
@@ -157,7 +161,17 @@ const DOCX_PAGE_WIDTH = 816;
 
 type Placed = { startAt?: FilePlace; onPlace?: (place: FilePlace) => void };
 
-function DocxView({ html, truncated, scale, startAt, onPlace }: { html: string; truncated: boolean; scale: number } & Placed) {
+const DOCX_MARGIN = "whitespace-pre-line text-ui-13 text-neutral-500";
+
+function DocxView({
+  html,
+  header,
+  footer,
+  truncated,
+  scale,
+  startAt,
+  onPlace,
+}: Omit<Extract<Parsed, { kind: "docx" }>, "kind"> & { scale: number } & Placed) {
   const t = useT();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const available = useWidth(container);
@@ -187,14 +201,16 @@ function DocxView({ html, truncated, scale, startAt, onPlace }: { html: string; 
   return (
     <div ref={setContainer} className="size-full overflow-auto bg-muted/60 py-6 [overflow-anchor:none]">
       <article
-        ref={setPage}
         onClick={onClick}
         style={{ zoom: scale, width: pageWidth }}
         className="mx-auto min-h-full select-text bg-white px-[clamp(24px,8%,80px)] py-16 text-ui-15 leading-relaxed text-neutral-900 shadow-sm ring-1 ring-black/5 [&_a]:text-blue-700 [&_a]:underline [&_h1]:mb-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:inline-block [&_img]:max-w-full [&_li]:my-1 [&_ol]:mb-3 [&_ol]:list-decimal [&_ol]:pl-7 [&_p]:mb-2.5 [&_table]:my-3 [&_table]:border-collapse [&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1 [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-7"
-        dangerouslySetInnerHTML={markup}
-      />
+      >
+        {header ? <header className={cn(DOCX_MARGIN, "mb-8")}>{header}</header> : null}
+        <div ref={setPage} dangerouslySetInnerHTML={markup} />
+        {footer ? <footer className={cn(DOCX_MARGIN, "mt-10 border-t border-neutral-200 pt-3")}>{footer}</footer> : null}
+      </article>
       {truncated && (
-        <p className="mt-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
+        <p data-file-cut="" className="mt-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
       )}
     </div>
   );
@@ -328,7 +344,6 @@ function SheetGrid({
     const column = visibleColumns.indexOf(target.column);
     if (row >= 0) virtualizer.scrollToIndex(row, { align: "center" });
     if (column >= 0) columnVirtualizer.scrollToIndex(column, { align: "auto" });
-    // Or the next zoom, which remounts the grid, would go back to it.
     onTargetShown();
   }, [target, onTargetShown, scroller, visibleRows, visibleColumns, virtualizer, columnVirtualizer]);
   useEffect(() => {
@@ -463,6 +478,11 @@ function SheetView({
               const sheet = Math.max(0, sheets.findIndex((sheet) => sheet.name === name));
               return [sheet, row === null ? (drawn.current?.firstRow ?? 0) : row - 1, column === null ? -1 : columnIndex(column)].join(":");
             },
+            cellsText: (name, rows, columns) => {
+              const sheet = sheets.find((sheet) => sheet.name === name) ?? sheets[activeRef.current];
+              return sheet ? cellsText(sheet, rows, columns) : "";
+            },
+            cut: sheets.some((sheet) => sheet.truncated),
             ahead: (item) => {
               const { sheet, row } = spotOf(item);
               return sheet > activeRef.current || (sheet === activeRef.current && row >= (drawn.current?.firstRow ?? 0));
@@ -505,7 +525,7 @@ function SheetView({
         onRest={report}
       />
       {(tabs || sheet.truncated) && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
+        <div data-annotate-ui="" className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
           {tabs &&
             sheets.map((item, index) => {
               const className = cn(
@@ -744,6 +764,7 @@ function SlideList({
   const text = useMemo(
     (): FileText => ({
       file: deck,
+      cut: deck.truncated,
       container: () => scrollElement,
       read: async (visit) => {
         for (const [index, slide] of deck.slides.entries()) visit(String(index), slideText(slide));
@@ -814,7 +835,7 @@ export default function OfficeView({
   }
   if (!parsed) return <Spinner className="m-auto size-6" />;
   const placed = { startAt, onPlace };
-  if (parsed.kind === "docx") return <DocxView html={parsed.html} truncated={parsed.truncated} scale={scale} {...placed} />;
+  if (parsed.kind === "docx") return <DocxView {...parsed} scale={scale} {...placed} />;
   if (parsed.kind === "slides") return <SlidesView deck={parsed.deck} scale={scale} {...placed} />;
   return (
     <SheetView

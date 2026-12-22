@@ -41,7 +41,6 @@ export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType
               entries.flatMap((entry) => (entry.kind === "file" ? [entry.name] : [])),
             );
         void load
-          // A missing folder is reported by the project page; here it only means no rows.
           .catch(() => [])
           .then((paths) => {
             if (!signal.aborted) setFound({ key, paths: paths.slice(0, MAX_FILE_ROWS) });
@@ -56,7 +55,6 @@ export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType
   }, [key, projectId, query]);
   const files = useMemo(() => {
     if (!key || !found || !found.key.startsWith(`${projectId}\n`)) return [];
-    // Keep old rows until new ones arrive, so Enter never picks a wrong file.
     return found.key === key ? found.paths : found.paths.filter((path) => pathMatches(path, query));
   }, [key, found, projectId, query]);
   useLayoutEffect(highlightFirst, [files, highlightFirst]);

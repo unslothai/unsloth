@@ -46,7 +46,6 @@ export function placeAt(list: List, offset: number): ListPlace | null {
   return item && item.size > 0 ? { index: item.index, into: (offset - item.start) / item.size } : null;
 }
 
-/** Negative `into` is the padding above the first item. */
 export function offsetOfPlace(place: ListPlace | null, start: number, sizeOf: (index: number) => number): number {
   if (!place) return 0;
   let offset = start;

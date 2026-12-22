@@ -40,7 +40,6 @@ export function ImageView({
 
   useLayoutEffect(() => {
     if (!scroller) return;
-    // The border box: scrollbars that come and go must not change the fit.
     const measure = () =>
       setRoom({
         width: Math.max(1, scroller.offsetWidth - 2 * PADDING),
@@ -160,7 +159,6 @@ export function ImageView({
           if (naturalWidth && naturalHeight) setNatural({ width: naturalWidth, height: naturalHeight });
         }}
         onDragStart={(event) => event.preventDefault()}
-        // Auto margins, unlike centred flex content, leave every edge reachable by scrolling.
         className={cn("m-auto shrink-0", size ? "max-w-none" : "max-h-full max-w-full object-contain")}
         style={size ?? undefined}
       />

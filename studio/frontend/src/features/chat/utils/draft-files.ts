@@ -6,7 +6,6 @@ import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
 
 type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
-/** `bytes` where the browser refuses to store a File, as in some private windows. */
 type SavedFile = { file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
 
 const MAX_BYTES = 200 * 1024 * 1024;

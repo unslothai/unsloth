@@ -43,6 +43,7 @@ import {
   canShowFile,
   filesOpenInPanel,
   openFileInBrowser,
+  rereadFileWith,
   openHtmlInBrowser,
   panelViewsAvailable,
   useBrowserStore,
@@ -268,6 +269,7 @@ export async function openChatFile(
   options: {
     view?: "preview" | "changes";
     load?: () => Promise<Blob>;
+    wanted?: () => boolean;
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
@@ -288,6 +290,10 @@ export async function openChatFile(
     blob = new Blob([file.text], { type: "text/plain" });
   } else {
     return false;
+  }
+  if (options.wanted?.() === false) return false;
+  if (options.load || file.sandbox) {
+    rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
   }
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {

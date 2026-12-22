@@ -711,7 +711,6 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
     const { text } = await reading;
-    // Settings can change after the attach check.
     const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
     if (error) throw new Error(error);
     return {
@@ -1046,7 +1045,6 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const pending = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    // A failed read throws, which gives the message back.
     const text = await pending;
     // Rechecked: without the python tool no original is kept, leaving the model only the placeholder.
     if (text === null && !pythonToolOpensAttachments()) {

@@ -42,9 +42,12 @@ import {
   hitIn,
   itemOf,
   locate,
+  locationNow,
+  pictured,
   readScene,
   rectsOf,
   sameHit,
+  surfaceOf,
 } from "./annotate-place";
 import { annotateScript } from "./api";
 import { screenshotPage } from "./capture";
@@ -78,7 +81,7 @@ const isTemporary = (tab: BrowserTab) => {
 
 type Pictures = { files: File[]; marks: Map<number, { number: number; picture: string }> };
 
-const placeKey = (anchor: MarkAnchor) => (anchor.kind === "area" ? JSON.stringify(anchor.on) : "");
+const placeKey = (anchor: MarkAnchor) => JSON.stringify(pictured(anchor)?.on ?? "");
 
 async function markedPictures(
   key: string,
@@ -87,15 +90,15 @@ async function markedPictures(
   scene: Scene | null,
 ): Promise<Pictures> {
   const pictures: Pictures = { files: [], marks: new Map() };
-  const areas = marks.filter(({ mark }) => mark.anchor.kind === "area");
+  const areas = marks.filter(({ mark }) => pictured(mark.anchor));
   const color = accentColor();
   for (const place of new Set(areas.map(({ mark }) => placeKey(mark.anchor)))) {
     if (pictures.files.length === MAX_PICTURES) break;
     const own = areas.filter(({ mark }) => placeKey(mark.anchor) === place);
     const first = own[0]!.mark;
-    const shown = scene ? locate(scene, first.anchor, new PlaceCache()) : "away";
-    const copy = (await keptPicture(key, place)) ?? (typeof shown === "object" && shown.kind === "area" ? await copyPicture(shown.surface).catch(() => null) : null);
-    const boxes = own.flatMap(({ mark, number }) => (mark.anchor.kind === "area" ? [{ number, box: mark.anchor.box }] : []));
+    const surface = scene && surfaceOf(scene, first.anchor);
+    const copy = (await keptPicture(key, place)) ?? (surface && (await copyPicture(surface).catch(() => null)));
+    const boxes = own.map(({ mark, number }) => ({ number, box: pictured(mark.anchor)!.box }));
     const drawn = copy && (await drawMarks(copy, boxes, color).catch(() => null));
     if (!drawn) continue;
     const plain = pictureName(file, first.location?.page);
@@ -133,12 +136,11 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
       const seen = pickedModelTakesPictures();
       const pictures = seen ? await markedPictures(key, about.file, outgoing, scene) : { files: [], marks: new Map<number, never>() };
       const files = [...pictures.files, ...(seen ? await annotationScreenshot(tab, page) : [])];
-      const items = outgoing.map(({ mark: { id, quote, request, location } }) => ({
-        quote,
-        request,
-        ...(location && { location }),
-        ...pictures.marks.get(id),
-      }));
+      const cache = new PlaceCache();
+      const items = outgoing.map(({ mark: { id, quote, request, location: saved, anchor } }) => {
+        const location = scene ? locationNow(locate(scene, anchor, cache), saved) : saved;
+        return { quote, request, ...(location && { location }), ...pictures.marks.get(id) };
+      });
       if (useBrowserStore.getState().chat !== chat) return [];
       if (!(await sendAnnotations({ ...about, items }, files))) return [];
       const sent = outgoing.map(({ mark }) => mark);
@@ -176,7 +178,6 @@ function useLayerFocus(layerRef: RefObject<HTMLDivElement | null>, inputRef: Ref
       inputRef.current?.focus();
       return;
     }
-    // Never out of the chat box: marks can return while someone types there.
     const { activeElement } = document;
     const panel = layerRef.current?.closest('[data-slot="browser-panel"]');
     if (activeElement === document.body || panel?.contains(activeElement)) layerRef.current?.focus({ preventScroll: true });
@@ -381,14 +382,15 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
   }, [zoom]);
 
   const begin = (scene: Scene, hit: Hit, drawn?: DOMRect) => {
-    const { anchor, quote, location, surface } = describe(scene, hit);
+    const { anchor, quote: shown, location, surface } = describe(scene, hit);
+    const quote = (anchor.kind === "cells" && fileTextIn(scene.root)?.cellsText?.(anchor.sheet, anchor.rows, anchor.columns)) || shown;
     if (!quote && hit.kind === "text") return;
     if (drawn && anchor.kind === "text") anchor.frame = dragFrame(hit, drawn);
     cache.remember(anchor, hit);
     if (surface) keepPicture(key, placeKey(anchor), copyPicture(surface));
     const image = surface instanceof HTMLImageElement;
     const alt = image && surface.alt !== fileName ? surface.alt : "";
-    const name = surface ? alt || t(image ? "browser.annotate.imageQuote" : "browser.annotate.areaQuote") : quote;
+    const name = surface && hit.kind === "area" ? alt || t(image ? "browser.annotate.imageQuote" : "browser.annotate.areaQuote") : quote;
     setPending({ id: null, tab, mark: { quote: name, anchor, ...(location && { location }) } });
     setDraft("");
   };
@@ -522,9 +524,12 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
   const drawn = (anchor: MarkAnchor) => {
     const hit = scene ? locate(scene, anchor, cache) : "away";
     const box = typeof hit === "string" ? null : markBoxOf(hit, anchor.kind === "text" ? anchor.frame : undefined, origin);
-    return { box, lost: hit === "missing" };
+    return { box, lost: hit === "missing", hit };
   };
-  const placed = marks.map((mark, index) => ({ mark, number: index + 1, ...drawn(mark.anchor) }));
+  const placed = marks.map((saved, index) => {
+    const { hit, ...place } = drawn(saved.anchor);
+    return { mark: { ...saved, location: locationNow(hit, saved.location) }, number: index + 1, ...place };
+  });
   const pendingBox = pending && (drawn(pending.mark.anchor).box ?? (pending.id === null ? null : offscreenBox(origin)));
   // A first comment still being typed can go too: Send commits it.
   const typed = pending?.id === null && draft.trim() !== "";
@@ -611,7 +616,8 @@ function bringIntoView(scene: Scene, anchor: MarkAnchor, read: () => Scene, cach
       return;
     }
     if (!scroller || !view || (content.top >= view.top + ROOM && content.bottom <= view.bottom - ROOM)) return;
-    scroller.scrollBy({ top: content.top - view.top - Math.max(ROOM, (view.height - content.height) / 3) });
+    // The scroller can carry the zoom itself, and then counts in its own pixels.
+    scroller.scrollBy({ top: (content.top - view.top - Math.max(ROOM, (view.height - content.height) / 3)) / cssZoomOf(scroller) });
     return;
   }
   if (hit !== "away" || tries === MAX_NUDGES || !nudge(scene, anchor, tab)) return;
@@ -960,7 +966,6 @@ export function WebAnnotateLayer({
         : event.area
           ? t("browser.annotate.areaQuote")
           : "");
-    // The page can post marks itself, so cap both counts.
     const full = !rects.has(event.id) && (rects.size >= MAX_MARKS || marks.length >= MAX_MARKS);
     if (!quote || full || marks.some((known) => webIdOf(known) === event.id)) {
       forget(event.id);

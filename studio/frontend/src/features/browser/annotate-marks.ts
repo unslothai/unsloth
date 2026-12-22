@@ -15,7 +15,7 @@ export type Place = ElementPlace | TextPlace;
 export type DragFrame = { left: number; top: number; width: number; height: number; zoom: number; item?: number };
 
 export type MarkAnchor =
-  | { kind: "text"; view: string; places: Place[]; frame?: DragFrame }
+  | { kind: "text"; view: string; places: Place[]; frame?: DragFrame; picture?: { on: ElementPlace; box: PercentBox } }
   | { kind: "lines"; view: string; first: number; last: number; text: string }
   | { kind: "cells"; view: string; sheet: string; rows: [number, number] | null; columns: [string, string] | null }
   | { kind: "area"; view: string; on: ElementPlace; box: PercentBox }
@@ -34,7 +34,6 @@ type MarkedDocument = {
   chat: string;
   document: string;
   marks: SavedMark[];
-  /** A temporary chat's: never stored. */
   temporary?: boolean;
 };
 

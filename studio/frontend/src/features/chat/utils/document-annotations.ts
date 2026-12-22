@@ -6,7 +6,6 @@ export type PercentBox = { left: number; top: number; width: number; height: num
 /** Line, page and slide numbers start at 1. */
 export type AnnotationLocation = {
   lines?: [first: number, last: number];
-  /** Line numbers of a diff's old file. */
   removed?: true;
   page?: number;
   slide?: number;
@@ -73,7 +72,6 @@ function publicValue(name: string, value: string): string {
   return /^https?:\/\//i.test(value) ? publicUrl(value) : value;
 }
 
-/** Without sign-in details or values that look like secrets. */
 export function publicUrl(address: string): string {
   let url: URL;
   try {

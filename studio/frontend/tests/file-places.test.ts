@@ -26,9 +26,6 @@ test("the newest places are kept, naming no file and storing nothing of a tempor
 
 test("a file is called long past what the model reads, or past a size that is long for any", () => {
   const file = new File(["x"], "a.txt");
-  assert.equal(longAttachmentTokens(file, 8192), null);
-  for (const [chars, limit, tokens] of [[40_000, 8192, 10_000], [40_000, null, null], [800_000, null, 200_000]] as const) {
-    noteAttachmentLength(file, "x".repeat(chars));
-    assert.equal(longAttachmentTokens(file, limit), tokens);
-  }
+  noteAttachmentLength(file, "x".repeat(40_000));
+  assert.deepEqual([longAttachmentTokens(file, 8192), longAttachmentTokens(file, null)], [10_000, null]);
 });

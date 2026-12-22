@@ -168,7 +168,7 @@ function TextFile({
     preview.truncated ? (
       <div className="flex size-full flex-col">
         <div className="min-h-0 flex-1">{content}</div>
-        <p className="shrink-0 border-t border-border px-4 py-1.5 text-center text-ui-12 text-muted-foreground">
+        <p data-file-cut="" className="shrink-0 border-t border-border px-4 py-1.5 text-center text-ui-12 text-muted-foreground">
           {t("library.preview.documentTruncated")}
         </p>
       </div>

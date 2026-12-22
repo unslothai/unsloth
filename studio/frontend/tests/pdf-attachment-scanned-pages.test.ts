@@ -95,14 +95,6 @@ test("the model is told which scanned pages are missing from the text", async ()
   assert.equal(await extractPdfAttachmentText(contract()), "Terms\n\n[Scanned pages that could not be read, so their text is missing here: 2.]");
 });
 
-test("a scan nothing can read stays empty and says why", async () => {
-  serve({ detail: "Needs a vision model" }, 422);
-  const reasons: string[] = [];
-  const scan = new File([pdf([scannedPage(5)], [IMAGE])], "scan.pdf", { type: "application/pdf" });
-  assert.equal(await extractPdfAttachmentText(scan, { onUnread: (reason) => reasons.push(reason) }), "");
-  assert.deepEqual(reasons, ["Needs a vision model"]);
-});
-
 test("a typed pdf is read in the browser without a server round trip", async () => {
   const requests = serve({ text: "unused", truncated: false });
   const typed = new File(

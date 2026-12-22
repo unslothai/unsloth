@@ -605,7 +605,7 @@ import { useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -4414,6 +4414,11 @@ const Composer: FC<{
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
   composerIdentityRef.current = composerIdentity;
+  // Asked of the runtime: a switched chat unmounts this composer, which freezes its refs.
+  const stillOnScreen = useCallback(
+    (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
+    [aui],
+  );
   const chatActive = useChatActive();
   // assistant-ui's Escape cancels the run and prevents the key, which would block declining a tool request.
   // Only when decline would take that Escape: its card is keyboard-ready on this screen (not parked in a
@@ -4670,10 +4675,13 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
     if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
+      // Turning Temporary off leaves its files behind as well: the saved draft would store them.
+      const leftTemporary = pasteKeyShownRef.current === null;
       const pasted = composer
         .getState()
         .attachments.filter(
           (attachment) =>
+            leftTemporary ||
             pastedTextOf((attachment as { file?: File }).file) !== undefined,
         );
       if (pasted.length > 0) {
@@ -5726,13 +5734,13 @@ const Composer: FC<{
   );
 
   const sendWithoutFailedFiles = useCallback(async () => {
-    const sameChat = () => composerIdentityRef.current === composerIdentity;
+    const sameChat = () => stillOnScreen(composerIdentity);
     if (!sameChat()) return;
     const composer = aui.composer();
     const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
     await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
     setTimeout(() => sameChat() && formRef.current?.requestSubmit());
-  }, [aui, composerIdentity]);
+  }, [aui, composerIdentity, stillOnScreen]);
 
   const parkIfWaitingOnAttachments = useCallback(() => {
     if (disabled || overlay || !hasSendableContent || isComposingRef.current) return;
@@ -5808,16 +5816,23 @@ const Composer: FC<{
     let reservationToken: symbol | null = null;
     // The runtime empties the composer before its files are ready, so keep what it held.
     const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
-    const unsentFrom = { composer: composerIdentity, draftKey: draftKeyRef.current };
+    const unsentFrom = {
+      composer: composerIdentity,
+      draftKey: draftKeyRef.current,
+      temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
+    };
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: () => {
         justSentRef.current = null;
-        if (composerIdentityRef.current !== unsentFrom.composer) {
-          if (unsentFrom.draftKey) writeComposerDraft(unsentFrom.draftKey, unsentText);
+        if (!stillOnScreen(unsentFrom.composer)) {
+          const { draftKey } = unsentFrom;
+          if (!draftKey || unsentFrom.temporary) return;
+          writeComposerDraft(draftKey, unsentText);
+          const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
+          if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
           return;
         }
         const composer = aui.composer();
-        // A file that fails at once is told before the emptied text shows.
         const text = composer.getState().text;
         const typed = text === unsentText ? "" : text;
         composer.setText([unsentText, typed].filter((part) => part.trim()).join("\n\n"));
@@ -5889,6 +5904,7 @@ const Composer: FC<{
     preStreamThreadIds,
     projectScope,
     referenceThreadId,
+    stillOnScreen,
     threadListItemId,
   ]);
 

@@ -4,6 +4,7 @@
 
 import type { AnnotationLocation, PercentBox } from "@/features/chat/utils/document-annotations";
 import type { ElementPlace, MarkAnchor, Place, TextPlace } from "./annotate-marks";
+import { drawsBeyondText } from "./annotate-picture.ts";
 
 export type ShownKind = "pdf" | "slides" | "sheet" | "code" | "other";
 
@@ -16,12 +17,11 @@ export type Scene = {
 };
 
 export type Hit =
-  | { kind: "text"; ranges: Range[] }
+  | { kind: "text"; ranges: Range[]; picture?: { surface: Element; box: PercentBox } }
   | { kind: "lines"; view: LineView; first: number; last: number }
   | { kind: "cells"; rows: [number, number] | null; columns: [string, string] | null; cells: HTMLElement[] }
   | { kind: "area"; surface: Element; box: PercentBox };
 
-const MAX_QUOTE_CHARS = 280;
 const MAX_LINES_CHARS = 4000;
 const MAX_PLACE_CHARS = 2000;
 const MAX_SECTION_CHARS = 120;
@@ -83,7 +83,6 @@ function textLines(node: Text): LineView {
   return {
     count: node.length === 0 ? 0 : starts.length,
     text: (line) => node.data.slice(starts[line], end(line)).replace(/\r?\n$/, ""),
-    // A blank line is only its newline.
     range: (first, last) => {
       const range = document.createRange();
       range.setStart(node, starts[first] ?? 0);
@@ -370,6 +369,58 @@ function blocksIn(root: Element, area: DOMRect): Range[] {
     .map(({ range }) => range);
 }
 
+const WORD = /[\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]|[^\s\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]+/g;
+
+function wordsIn(range: Range, inside: (rect: DOMRect) => boolean): { first: Range; last: Range } | null {
+  const root = range.commonAncestorContainer;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let first: Range | null = null;
+  let last: Range | null = null;
+  for (let node = root instanceof Text ? root : walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    for (const { index, 0: word } of (node as Text).data.matchAll(WORD)) {
+      const at = document.createRange();
+      at.setStart(node, index);
+      at.setEnd(node, index + word.length);
+      if (![...at.getClientRects()].some(inside)) continue;
+      first ??= at;
+      last = at;
+    }
+  }
+  return first && last ? { first, last } : null;
+}
+
+function draggedText(ranges: Range[], area: DOMRect): Range[] {
+  const centred = (rect: DOMRect) => {
+    const middle = rect.top + rect.height / 2;
+    return overlaps(rect, area) && middle >= area.top && middle <= area.bottom;
+  };
+  const whole = (range: Range) => selectedElement(range) !== null || codeOf([range]) !== null;
+  for (const inside of [centred, (rect: DOMRect) => overlaps(rect, area)]) {
+    const found = ranges.flatMap((range) => {
+      const words = whole(range) ? null : wordsIn(range, inside);
+      return words || whole(range) ? [{ range, words }] : [];
+    });
+    const texts = found.flatMap(({ range, words }) => (words ? [{ range, words }] : []));
+    const [first, last] = [texts[0], texts.at(-1)];
+    if (!first || !last) continue;
+    first.range.setStart(first.words.first.startContainer, first.words.first.startOffset);
+    last.range.setEnd(last.words.last.endContainer, last.words.last.endOffset);
+    return found.map(({ range }) => range);
+  }
+  return ranges;
+}
+
+function pictureUnder(scene: Scene, ranges: Range[], area: DOMRect): { surface: Element; box: PercentBox } | null {
+  const image = ranges.map(selectedElement).find((element) => element !== null);
+  if (image) return { surface: image, box: percentBox(area, image.getBoundingClientRect()) };
+  if (scene.kind !== "pdf") return null;
+  const page = areaOn(scene.root, scene.kind, area);
+  if (page?.kind !== "area" || !(page.surface instanceof HTMLCanvasElement)) return null;
+  const texts = [...(itemOf(page.surface)?.querySelectorAll(".textLayer span") ?? [])].map((span) => span.getBoundingClientRect());
+  return drawsBeyondText(page.surface, area, texts) ? page : null;
+}
+
 export function hitIn(scene: Scene, area: DOMRect): Hit | null {
   const { root, kind, lines } = scene;
   if (lines) {
@@ -380,7 +431,11 @@ export function hitIn(scene: Scene, area: DOMRect): Hit | null {
   const cells = kind === "sheet" ? cellsUnder(root, area) : null;
   if (cells) return cells;
   const ranges = blocksIn(root, area).filter((range) => range.toString().trim() || selectedElement(range));
-  if (ranges.some((range) => range.toString().trim())) return { kind: "text", ranges };
+  if (ranges.some((range) => range.toString().trim())) {
+    const picture = pictureUnder(scene, ranges, area);
+    const text = draggedText(ranges, area).filter((range) => !selectedElement(range));
+    return { kind: "text", ranges: text, ...(picture && { picture }) };
+  }
   const image = ranges[0] && selectedElement(ranges[0]);
   if (image) return { kind: "area", surface: image, box: percentBox(area, image.getBoundingClientRect()) };
   return areaOn(root, kind, area);
@@ -437,7 +492,7 @@ function quoteOf(ranges: Range[]): string {
   const code = codeOf(ranges);
   if (code !== null) return clip(code, MAX_LINES_CHARS);
   const text = ranges.map((range) => range.toString()).join(" ").replace(/\s+/g, " ").trim();
-  return clip(text, MAX_QUOTE_CHARS);
+  return clip(text, MAX_LINES_CHARS);
 }
 
 function sectionOf(root: Element, node: Node): string | undefined {
@@ -494,11 +549,18 @@ export function describe(scene: Scene, hit: Hit): Described {
       };
     }
     default: {
-      const location = pagePlace(scene, hit.ranges[0]!.startContainer);
+      const { ranges, picture } = hit;
+      const location = { ...pagePlace(scene, ranges[0]!.startContainer), ...(picture && { box: picture.box }) };
       return {
-        anchor: { kind: "text", view, places: hit.ranges.map((range) => placeOf(scene, range)) },
-        quote: quoteOf(hit.ranges),
+        anchor: {
+          kind: "text",
+          view,
+          places: ranges.map((range) => placeOf(scene, range)),
+          ...(picture && { picture: { on: elementPlace(scene, picture.surface), box: picture.box } }),
+        },
+        quote: quoteOf(ranges),
         ...(Object.keys(location).length > 0 && { location }),
+        ...(picture && { surface: picture.surface }),
       };
     }
   }
@@ -653,7 +715,6 @@ const startsAs = (range: Range, place: TextPlace) => {
   return text.length === place.end - place.start && text.startsWith(place.text);
 };
 
-/** Removed nodes collapse a range onto what is left. */
 function holds(range: Range, place: Place): boolean {
   if (!("path" in place)) return startsAs(range, place);
   return selectedElement(range)?.tagName === place.tag && range.startContainer.isConnected;
@@ -694,6 +755,21 @@ export class PlaceCache {
   remember(anchor: MarkAnchor, hit: Hit): void {
     if (hit.kind === "text") this.found.set(anchor, hit.ranges);
   }
+}
+
+export function pictured(anchor: MarkAnchor): { on: ElementPlace; box: PercentBox } | null {
+  return anchor.kind === "area" ? anchor : anchor.kind === "text" ? (anchor.picture ?? null) : null;
+}
+
+export function surfaceOf(scene: Scene, anchor: MarkAnchor): Element | null {
+  const place = pictured(anchor);
+  const surface = place && anchor.kind !== "web" && anchor.view === scene.view ? findElement(scene, place.on) : null;
+  return surface instanceof Element ? surface : null;
+}
+
+export function locationNow(hit: Found, saved: AnnotationLocation | undefined): AnnotationLocation | undefined {
+  if (typeof hit === "string" || hit.kind !== "lines") return saved;
+  return hit.view.place(hit.first, hit.last) ?? saved;
 }
 
 export function locate(scene: Scene, anchor: MarkAnchor, cache: PlaceCache): Found {

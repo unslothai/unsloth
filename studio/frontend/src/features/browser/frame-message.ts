@@ -100,7 +100,6 @@ export type AnnotateEvent =
       box?: PercentBox;
       anchor?: WebAnchor;
     }
-  /** `true`: not found since the page loaded. */
   | { kind: "rects"; rects: Array<[id: number, rect: AnnotateRect | null, lost?: true]> };
 
 // Same limits as the fetch endpoint.
@@ -110,7 +109,7 @@ const MAX_BODY_CHARS = 1024 * 1024;
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
 const MAX_TITLE_CHARS = 1024;
 const SHORTCUT_KEYS = new Set(["l", "t", "w", "r", "f", "d"]);
-const MAX_QUOTE_CHARS = 300;
+const MAX_QUOTE_CHARS = 4000;
 export const MAX_MARKS = 500;
 // Far past any screen, so a page can't make the panel draw something huge.
 const MAX_COORD = 1_000_000;

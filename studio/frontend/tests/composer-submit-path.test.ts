@@ -463,6 +463,8 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       referenceThreadId: "chat",
       composerIdentity: "chat",
       draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: "draft:chat" },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -480,11 +482,11 @@ test("main cancels an audio upload only after a normal send reservation succeeds
 
 test("a message whose file fails while sending comes back, above what was typed since", () => {
   const file = new File(["x"], "report.pdf");
-  const run = (openChat: string, typedSince: string) => {
+  const run = (openChat: string, typedSince: string, scope = "draft:chat") => {
     let failed = () => {};
     let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
     const added: File[] = [];
-    const stored: string[][] = [];
+    const stored: unknown[][] = [];
     const nothing = () => undefined;
     createCallback(reservedSendCallback, {
       aui: {
@@ -512,8 +514,13 @@ test("a message whose file fails while sending comes back, above what was typed 
       armJustSent: nothing,
       justSentRef: { current: {} },
       composerIdentity: "chat",
-      composerIdentityRef: { current: openChat },
+      stillOnScreen: (identity: string) => identity === openChat,
       draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: scope },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
+      pastedTextOf: () => undefined,
+      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
+      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
       writeComposerDraft: (...entry: string[]) => stored.push(entry),
     })();
     draft = { ...draft, text: typedSince };
@@ -521,8 +528,8 @@ test("a message whose file fails while sending comes back, above what was typed 
     return [draft.text, added, stored];
   };
   assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
-  assert.deepEqual(run("chat", "Sent"), ["Sent", [file], []]);
-  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent"]]]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent"], ["draft", [file]]]]);
+  assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

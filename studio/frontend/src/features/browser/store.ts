@@ -51,7 +51,7 @@ export type DeviceMode = "off" | "mobile" | "tablet";
 
 export type ChatDock = "minimized" | "composer" | "expanded";
 
-export type RequestEdits = (prompt: string) => void;
+export type RequestEdits = (prompt: string, file?: File) => void;
 
 /** false keeps marks when the composer rejects them and explains why; `files` carries the annotation screenshot. */
 export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[]) => Promise<boolean>;
@@ -130,6 +130,18 @@ export type OpenFileInput = {
 
 // Blobs live outside the store; documents can be 50 MB.
 const files = new Map<string, Blob>();
+
+export type RereadFile = (wanted: () => boolean) => Promise<unknown>;
+
+const MAX_REREADS = 200;
+const rereads = new Map<string, RereadFile>();
+
+export function rereadFileWith(key: string, reread: RereadFile): void {
+  rereads.delete(key);
+  rereads.set(key, reread);
+  const [oldest] = rereads.keys();
+  if (rereads.size > MAX_REREADS && oldest !== undefined) rereads.delete(oldest);
+}
 
 export function browserFile(fileId: string): Blob | undefined {
   return files.get(fileId);
@@ -937,6 +949,13 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     reload: (tabId) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       if (tab) pageCache.delete(currentEntry(tab));
+      const reread = tab?.openKey && currentEntry(tab).kind === "file" ? rereads.get(tab.openKey.slice("file:".length)) : undefined;
+      if (reread) {
+        const mode = get().fileViews[tabId]?.mode;
+        void reread(() => get().open && get().activeTabId === tabId)
+          .then(() => mode && get().setFileView(tabId, { mode }))
+          .catch(() => undefined);
+      }
       set((state) => ({
         tabs: patchTab(state.tabs, tabId, (tab) => {
           const moved = routerEntry(tab);

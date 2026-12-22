@@ -34,7 +34,7 @@ export function PdfPasswordForm({
     <Input
       type="password"
       autoComplete="off"
-      autoFocus={!compact}
+      autoFocus={!compact || wrong}
       value={password}
       onChange={(event) => setPassword(event.target.value)}
       onKeyDown={(event) => {
@@ -51,7 +51,9 @@ export function PdfPasswordForm({
   if (compact) {
     return (
       <div className={cn("flex w-full flex-col gap-1.5", className)}>
-        <span id={messageId}>{message}</span>
+        <span id={messageId} role={wrong ? "alert" : undefined}>
+          {message}
+        </span>
         {field}
       </div>
     );

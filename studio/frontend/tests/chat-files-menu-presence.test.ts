@@ -196,6 +196,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       filesOpenInPanel: () => panel,
       canShowFile: (name: string) => /\.\w+$/.test(name),
       openHtmlInBrowser: (page: unknown) => pages.push(page),
+      rereadFileWith: () => undefined,
       openFileInBrowser: (input: {
         blob: Blob;
         name: string;

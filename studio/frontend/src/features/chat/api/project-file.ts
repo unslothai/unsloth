@@ -14,7 +14,6 @@ async function projectFile(projectId: string, path: string): Promise<File> {
 
 export const useProjectFilesLoading = create(() => ({ loading: 0, failed: 0 }));
 
-/** `attach` resolves false when the message could not take the file. */
 export async function attachProjectFile(
   projectId: string,
   path: string,

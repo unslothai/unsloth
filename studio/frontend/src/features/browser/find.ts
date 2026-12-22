@@ -50,7 +50,7 @@ function searchFile(tab: BrowserTab | undefined): void {
 }
 
 function setResult(next: FindTargetResult): void {
-  if (next.count === result.count && next.active === result.active && next.capped === result.capped) return;
+  if (next.count === result.count && next.active === result.active && next.capped === result.capped && next.truncated === result.truncated) return;
   result = next;
   notifyFindTargets();
 }
@@ -89,7 +89,6 @@ export function pageLoadedForFind(tabId: string): void {
 }
 
 export function registerBrowserFind(panel: () => HTMLElement | null): () => void {
-  // Text takes no focus, so the last press says where the reader is.
   let here = false;
   const onPress = (event: PointerEvent) => {
     here = event.target instanceof Node && panel()?.contains(event.target) === true;

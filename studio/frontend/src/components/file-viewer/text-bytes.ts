@@ -36,11 +36,18 @@ function olderEncoding(bytes: Uint8Array): string {
   return "windows-1252";
 }
 
+// A stray byte, or a log cut inside a letter, is still UTF-8; older encodings hardly ever spell its sequences.
+function mostlyUtf8(bytes: Uint8Array): string | null {
+  const text = new TextDecoder().decode(bytes);
+  const letters = countOf(text, /[^\0-\x7f\ufffd]/g);
+  return letters > countOf(text, /\ufffd/g) ? text : null;
+}
+
 export function decodeFileText(bytes: Uint8Array, name = "", truncated = false): string {
   try {
     return decodeTextAttachmentBytes(bytes, name, truncated);
   } catch {
-    return new TextDecoder(olderEncoding(bytes)).decode(bytes);
+    return mostlyUtf8(bytes) ?? new TextDecoder(olderEncoding(bytes)).decode(bytes);
   }
 }
 

@@ -1663,7 +1663,7 @@ export function repackDocxPreviewArchive(
   bytes: Uint8Array,
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
-): { archive: Uint8Array; truncated: boolean } {
+): { archive: Uint8Array; truncated: boolean; header: string; footer: string } {
   const archive = unpackDocxEntries(filename, bytes, true, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
@@ -1672,7 +1672,26 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
-  return { archive: zipSync(archive.entries, { level: 0 }), truncated: cut !== null };
+  const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
+  return {
+    archive: zipSync(archive.entries, { level: 0 }),
+    truncated: cut !== null,
+    header: margin("header"),
+    footer: margin("footer"),
+  };
+}
+
+function docxMarginText({ entries }: DocxArchive, mainDocument: string, main: string, kind: "header" | "footer"): string {
+  const tags = main.match(new RegExp(`<(?:[\\w.-]+:)?${kind}Reference\\b[^>]*>`, "g")) ?? [];
+  const id = /:id="([^"]+)"/.exec(tags.find((tag) => /type="default"/.test(tag)) ?? tags[0] ?? "")?.[1];
+  const base = mainDocument.slice(0, Math.max(0, mainDocument.lastIndexOf("/")));
+  const path = id && docxRelationships(entries[docxRelationshipsPath(mainDocument)], base).find((rel) => rel.id === id)?.path;
+  const xml = path ? entries[path] : undefined;
+  if (!xml) return "";
+  const root = new DOMParser().parseFromString(strFromU8(xml), "application/xml").documentElement;
+  const ns = root?.namespaceURI ?? "";
+  if (!WORDPROCESSINGML_NAMESPACES.has(ns)) return "";
+  return Array.from(root.getElementsByTagNameNS(ns, "p"), (paragraph) => docxNoteText(paragraph, ns).trim()).filter(Boolean).join("\n");
 }
 
 // Element tags only, skipping any ">" inside an attribute value.
@@ -1825,7 +1844,6 @@ export function getPdfAttachmentTextError(
 }
 
 const PDF_HIDDEN = 2;
-// Popup repeats its parent's text; a link's or a field's is a tooltip.
 const PDF_NOTE_SKIP = new Set(["Popup", "Link", "Widget"]);
 
 function pdfNoteLines(
@@ -1844,6 +1862,24 @@ function pdfNoteLines(
     if (!note || annotationFlags & PDF_HIDDEN || PDF_NOTE_SKIP.has(subtype ?? "")) return [];
     return [commentLine(`Note on page ${page}`, oneLine(titleObj?.str), oneLine(overlaidText), note)];
   });
+}
+
+// PDF.js AnnotationType: all but Link (2), Popup (16) and Widget (20).
+const PDF_NOTE_TYPES = new Set(Array.from({ length: 26 }, (_, index) => index + 1).filter((type) => ![2, 16, 20].includes(type)));
+
+/** Pages holding notes; `getAnnotations` on every page re-reads the text under each link. */
+async function pdfNotePages(
+  pdf: { getAnnotationsByType?: (types: Set<number>, skip: Set<number>) => Promise<object[]> },
+  count: number,
+): Promise<number[]> {
+  const every = Array.from({ length: count }, (_, index) => index);
+  try {
+    const found = (await pdf.getAnnotationsByType!(PDF_NOTE_TYPES, new Set())) as { pageIndex?: number }[];
+    if (found.some(({ pageIndex }) => pageIndex === undefined)) return every;
+    return [...new Set(found.map(({ pageIndex }) => pageIndex!))].sort((a, b) => a - b);
+  } catch {
+    return every;
+  }
 }
 
 const MAX_COMMENTED_CHARS = 200;
@@ -2264,7 +2300,7 @@ export async function extractPdfAttachmentText(
     }
     notes = (
       await Promise.all(
-        items.map((_, index) =>
+        (await pdfNotePages(pdf, items.length)).map((index) =>
           pdf
             .getPage(index + 1)
             .then((page) => page.getAnnotations())

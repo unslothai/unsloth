@@ -11,8 +11,9 @@ export type FileText = {
   drawn: () => [item: string, element: Element][];
   show: (item: string) => void;
   ahead: (item: string) => boolean;
-  /** A sheet's cell as an item; `row` from 1, null where the mark is a whole row or column. */
   cell?: (sheet: string, row: number | null, column: string | null) => string;
+  cellsText?: (sheet: string, rows: [number, number] | null, columns: [string, string] | null) => string;
+  cut?: boolean;
   index?: (element: Element) => FindTextIndex;
 };
 
@@ -23,7 +24,7 @@ export function useFileText(text: FileText | null): void {
   useEffect(() => {
     if (!text) return;
     texts.add(text);
-    for (const listener of listeners) listener();
+    fileTextChanged();
     return () => {
       texts.delete(text);
     };
@@ -35,6 +36,10 @@ export const fileTextIn = (root: Element): FileText | undefined =>
     const container = text.container();
     return container !== null && root.contains(container);
   });
+
+export function fileTextChanged(): void {
+  for (const listener of listeners) listener();
+}
 
 export function onFileText(listener: () => void): () => void {
   listeners.add(listener);

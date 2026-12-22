@@ -13,10 +13,8 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
-  // Until this scope's files are back, the box looks emptier than the draft.
   const restored = useRef<string | null>(null);
   const restoring = useRef<{ scope: string } | null>(null);
-  // A .zip is turned away until a model with tools loads.
   const refused = useRef<File[]>([]);
   const shown = useCallback(
     () =>
@@ -28,6 +26,13 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
           return file && pastedTextOf(file) === undefined ? [file] : [];
         }),
     [aui],
+  );
+  // A switched chat unmounts this, and its composer then answers for the chat on screen.
+  useEffect(
+    () => () => {
+      restoring.current = null;
+    },
+    [],
   );
   const save = useCallback(
     (key: string) => void keepDraftFiles(key, unsentFiles(key, shown(), refused.current)),
