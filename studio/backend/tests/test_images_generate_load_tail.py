@@ -56,7 +56,6 @@ def test_generate_in_a_published_loads_tail_waits_and_runs(client, monkeypatch):
 
 
 def test_a_load_that_ends_between_the_two_reads_is_not_refused(client, monkeypatch):
-    """In flight when the wait looks, over when it asks for the tail: nothing is pending, so the run goes ahead."""
     calls = _arm(monkeypatch, tail = False, polls_until_ready = 2)
     resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
     assert resp.status_code == 200, resp.text
