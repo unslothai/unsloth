@@ -909,6 +909,18 @@ def test_a_clip_reserves_the_tokens_the_server_counts_for_it(
     assert reserved == charged
 
 
+def test_a_clip_is_not_counted_when_admission_goes_by_slots(monkeypatch):
+    backend = _VideoGguf()
+    counted = []
+    monkeypatch.setattr(backend, "video_tokens", counted.append, raising = False)
+    monkeypatch.setattr(
+        inference_route, "_openai_llama_admission_server_parks", lambda _backend: True
+    )
+    request = _part_body("data:video/mp4;base64," + "A" * 40)
+    assert _client(monkeypatch, backend).post("/v1/chat/completions", json = request).is_success
+    assert len(backend.dispatched) == 1 and not counted
+
+
 def test_the_legacy_field_is_not_charged_twice_during_recosting():
     """_inject_video_part splices in the legacy clip; the field too would charge it twice."""
     from models.inference import ChatCompletionRequest

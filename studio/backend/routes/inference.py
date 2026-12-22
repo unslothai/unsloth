@@ -32665,6 +32665,9 @@ def _translate_video_parts(messages: list[dict]) -> None:
 
 
 async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+    config = _llama_admission_config_for(llama_backend)
+    if not (config.enabled and config.kv_budget):
+        return  # Only the KV budget reads the price, and counting decodes the whole clip.
     for msg in messages:
         content = msg.get("content")
         if not isinstance(content, list):
