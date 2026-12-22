@@ -1497,8 +1497,9 @@ export async function searchProjectFiles(
   projectId: string,
   q: string,
   signal?: AbortSignal,
+  limit?: number,
 ): Promise<ProjectFileSearch> {
-  const query = new URLSearchParams({ q });
+  const query = new URLSearchParams({ q, ...(limit ? { limit: String(limit) } : {}) });
   const response = await authFetch(
     `${projectFilesUrl(projectId, "files/search")}?${query}`,
     { signal },

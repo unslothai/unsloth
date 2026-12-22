@@ -81,3 +81,16 @@ export function plusSearchMatches(
     return true;
   return abbreviates(typed.join(""), label);
 }
+
+/** The backend's file search: every word of the query is somewhere in the path. */
+export function pathMatches(path: string, query: string): boolean {
+  const hay = path.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => hay.includes(word));
+}
+
+/** A query that begins a file's name, or its path once a slash is typed, asks for that file. */
+export function pathStartsWith(path: string, query: string): boolean {
+  const typed = query.toLowerCase();
+  const hay = path.toLowerCase();
+  return hay.startsWith(typed) || hay.slice(hay.lastIndexOf("/") + 1).startsWith(typed);
+}

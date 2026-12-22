@@ -10,6 +10,7 @@ import {
   isBinaryOfficeTemplate,
   isTextAttachmentName,
 } from "./text-attachment-accept";
+import { readableText } from "./readable-text";
 
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
@@ -26,6 +27,7 @@ import {
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import { readRtfAttachmentContent } from "./rtf";
+import { pdfDataOptions } from "../../lib/pdf-data";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -1822,6 +1824,36 @@ export function getPdfAttachmentTextError(
     : `PDF has no readable text: ${fileName}. Scanned pages can't be read.`;
 }
 
+const PDF_HIDDEN = 2;
+// Popup repeats its parent's text, and a link's or a field's is a tooltip.
+const PDF_NOTE_SKIP = new Set(["Popup", "Link", "Widget"]);
+
+/** What readers wrote on a page: sticky notes, text boxes, and remarks on marked text. Not in the page's own text. */
+function pdfNoteLines(
+  annotations: {
+    subtype?: string;
+    contentsObj?: { str?: string };
+    titleObj?: { str?: string };
+    overlaidText?: string;
+    annotationFlags?: number;
+  }[],
+  page: number,
+): string[] {
+  const oneLine = (value: string | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+  return annotations.flatMap(({ subtype, contentsObj, titleObj, overlaidText, annotationFlags = 0 }) => {
+    const note = oneLine(contentsObj?.str);
+    if (!note || annotationFlags & PDF_HIDDEN || PDF_NOTE_SKIP.has(subtype ?? "")) return [];
+    return [commentLine(`Note on page ${page}`, oneLine(titleObj?.str), oneLine(overlaidText), note)];
+  });
+}
+
+const MAX_COMMENTED_CHARS = 200;
+
+function commentLine(kind: string, author: string, on: string, text: string): string {
+  const quote = on.length > MAX_COMMENTED_CHARS ? `${on.slice(0, MAX_COMMENTED_CHARS)}…` : on;
+  return `[${kind}${author && ` by ${author}`}${quote && ` on "${quote}"`}: ${text}]`;
+}
+
 function pdfFormFieldLines(
   annotations: {
     fieldType?: string;
@@ -2135,16 +2167,25 @@ async function pdfPageText(
   return text.join("");
 }
 
-export async function extractPdfAttachmentText(file: File): Promise<string> {
+/** Text a scan was meant to add, named so the model does not take the rest for the whole file. */
+const UNREAD_SCANS_NOTE = "[Some scanned pages could not be read, so their text is missing here.]";
+
+/** Rejects with PDF.js's PasswordException for a locked file. `onUnread` says why scanned pages were left out. */
+export async function extractPdfAttachmentText(
+  file: File,
+  { password, onUnread }: { password?: string; onUnread?: (reason: string) => void } = {},
+): Promise<string> {
   assertDocumentAttachmentSize(file, "PDF");
   const [{ getDocumentProxy, getResolvedPDFJS }, buffer] = await Promise.all([
     import("unpdf"),
     file.arrayBuffer().then((bytes) => new Uint8Array(bytes)),
   ]);
-  const pdf = await getDocumentProxy(buffer);
+  const { cMapUrl, cMapPacked } = pdfDataOptions();
+  const pdf = await getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...(password ? { password } : {}) });
   let pages: string[];
   let tabled: string[] = [];
   const rows: string[] = [];
+  let notes: string[] = [];
   let hasScannedPage = false;
   try {
     // Keep the text matrix: a 180° baseline still has dir="ltr", but its columns run toward decreasing x.
@@ -2224,20 +2265,38 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
       }
       tabled = withFields(marked);
     }
+    notes = (
+      await Promise.all(
+        items.map((_, index) =>
+          pdf
+            .getPage(index + 1)
+            .then((page) => page.getAnnotations())
+            .then((annotations) => pdfNoteLines(annotations, index + 1))
+            .catch(() => []),
+        ),
+      )
+    ).flat();
   } finally {
     await pdf.destroy();
   }
+  const withNotes = (body: string) => [body, notes.join("\n")].filter(Boolean).join("\n\n");
+  let unreadScans = false;
   if (hasScannedPage) {
-    const scanned = await import("./server-document")
-      .then((m) => m.extractServerDocumentText(file))
-      .catch(() => null);
-    if (scanned !== null) return scanned;
+    try {
+      const { extractServerDocumentText } = await import("./server-document");
+      return withNotes(await extractServerDocumentText(file));
+    } catch (cause) {
+      onUnread?.((cause as Error).message);
+      unreadScans = true;
+    }
   }
   const parts = rows.length ? normalizeExtractedText(tabled.join("\n\n")).split(PDF_ROW_MARK) : [];
   // A NUL of the file's own would shift every row after it, so such a file keeps the plain join.
-  return parts.length === rows.length + 1
-    ? parts.map((part, index) => part + (rows[index] ?? "")).join("")
-    : normalizeExtractedText(pages.join("\n\n"));
+  const text =
+    parts.length === rows.length + 1
+      ? parts.map((part, index) => part + (rows[index] ?? "")).join("")
+      : normalizeExtractedText(pages.join("\n\n"));
+  return withNotes(unreadScans && text ? `${text}\n\n${UNREAD_SCANS_NOTE}` : text);
 }
 
 // A text attachment's limit, in UTF-8 bytes. Cells are not capped, so the total must be.
@@ -2324,6 +2383,38 @@ export async function extractOfficeAttachmentText(
   return parts.join("\n\n");
 }
 
+const DOCX_COMMENT_EDGE_RE = /<(?:[\w.-]+:)?commentRange(Start|End)\b[^>]*?\bid\s*=\s*["'](\d+)["'][^>]*>/g;
+const DOCX_TEXT_RE = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([^<]*)<|<\/(?:[\w.-]+:)?p>/g;
+
+/** Reviewers' comments, each with the words it is on. The text reader leaves them out. */
+function docxCommentLines(entries: Record<string, Uint8Array>): string[] {
+  const comments = entries["word/comments.xml"];
+  if (!comments) return [];
+  const doc = new DOMParser().parseFromString(strFromU8(comments), "application/xml");
+  const ns = doc.documentElement?.namespaceURI ?? "";
+  if (!WORDPROCESSINGML_NAMESPACES.has(ns)) return [];
+  const main = entries[DOCX_MAIN_DOCUMENT_FALLBACK];
+  const xml = main ? strFromU8(main) : "";
+  const ranges = new Map<string, { from: number; to: number }>();
+  for (const edge of xml.matchAll(DOCX_COMMENT_EDGE_RE)) {
+    const [tag, side, id] = edge as unknown as [string, string, string];
+    if (side === "Start") ranges.set(id, { from: edge.index + tag.length, to: 0 });
+    else if (ranges.has(id)) ranges.get(id)!.to = edge.index;
+  }
+  return Array.from(doc.getElementsByTagNameNS(ns, "comment")).flatMap((comment) => {
+    const text = docxNoteText(comment, ns).replace(/\s+/g, " ").trim();
+    if (!text) return [];
+    const { from, to } = ranges.get(comment.getAttributeNS(ns, "id") ?? "") ?? { from: 0, to: 0 };
+    let on = "";
+    for (const [, words] of xml.slice(from, Math.max(from, to)).matchAll(DOCX_TEXT_RE)) {
+      on += words ?? " ";
+      if (on.length > MAX_COMMENTED_CHARS) break;
+    }
+    const quote = decodeXmlEntities(on).replace(/\s+/g, " ").trim();
+    return [commentLine("Comment", comment.getAttributeNS(ns, "author")?.trim() ?? "", quote, text)];
+  });
+}
+
 export async function extractDocxAttachmentText(file: File): Promise<string> {
   assertDocumentAttachmentSize(file, "DOCX");
   const [{ mammoth, writeDocxSymbolParts, writeDocxSymbols }, buffer] = await Promise.all([
@@ -2332,6 +2423,9 @@ export async function extractDocxAttachmentText(file: File): Promise<string> {
   ]);
   const unpacked = unpackDocxEntries(file.name, new Uint8Array(buffer));
   assertDocxPartSizes(file.name, unpacked);
+  const comments = docxCommentLines(unpacked.entries);
+  const withComments = (text: string) =>
+    comments.length > 0 ? `${text.trimEnd()}\n\nComments\n${comments.join("\n")}` : text;
   let parts: Record<string, Uint8Array> | null = repackedDocxParts(unpacked.entries);
   if (!parts) {
     const repacked = zipSync(unpacked.entries, { level: 0 });
@@ -2339,7 +2433,7 @@ export async function extractDocxAttachmentText(file: File): Promise<string> {
     const { value } = await mammoth.extractRawText({
       arrayBuffer: toArrayBuffer(writeDocxTableRows(writeDocxBreaksAndCheckboxes(writeDocxListNumbers(marked.archive)))),
     });
-    return marked.label(value);
+    return withComments(marked.label(value));
   }
   // Each rewrite reads the parts the one before it left, as it would from the rezipped archive.
   const select: DocxPartSelect = (keep) => {
@@ -2364,7 +2458,7 @@ export async function extractDocxAttachmentText(file: File): Promise<string> {
   const { value } = await mammoth.extractRawText({
     arrayBuffer: toArrayBuffer(zipSync(parts, { level: 0 })),
   });
-  return marked.label(value);
+  return withComments(marked.label(value));
 }
 
 const HTML_PRESCAN_BYTES = 1024;
@@ -2704,10 +2798,8 @@ async function readBoundedText(
     truncated && DECLARES_ITS_CHARSET_RE.test(file.name)
       ? new Uint8Array(await file.arrayBuffer())
       : bytes;
-  return {
-    text: decodeTextAttachmentBytes(bytes, file.name, truncated, whole),
-    truncated,
-  };
+  const text = decodeTextAttachmentBytes(bytes, file.name, truncated, whole);
+  return { text: truncated ? text : readableText(file.name, text), truncated };
 }
 
 async function readBoundedHtml(

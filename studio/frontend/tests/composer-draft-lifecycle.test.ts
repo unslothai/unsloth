@@ -124,6 +124,8 @@ async function harness(
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
     pastedTextOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
+    keepDraftFiles: () => Promise.resolve(),
+    useDraftFiles: () => {},
     aui: {
       composer: () => composer,
       threadListItem: () => ({

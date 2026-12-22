@@ -172,3 +172,25 @@ test("a start that finds no code is not resent until the code is in", async () =
     await settle();
   }
 });
+
+test("a reloaded page gets its marks with the code, as the app's own commands carry only pairs", async () => {
+  calls.length = 0;
+  const channel = startNativeAnnotate("t9", () => {});
+  const saved = { parts: [{ path: [1, 0], tag: "p", text: "Hi" }] };
+  try {
+    channel.send({
+      command: "annotateInstall",
+      code: "const seen = []; return { number: (numbers) => seen.push(...numbers), seen };",
+      numbers: [[4, 1, saved]],
+    });
+    channel.send({ command: "annotateNumbers", numbers: [[4, 1, saved]] });
+    await settle();
+    const { code } = calls[0]?.command as { code: string };
+    assert.deepEqual(new Function("post", code)(() => {}).seen, [[4, 1, saved]]);
+    calls[0]?.answer({ installed: true, events: [] });
+    await settle();
+    assert.deepEqual(calls[1]?.command, { command: "number", numbers: [[4, 1]] });
+  } finally {
+    channel.stop();
+  }
+});

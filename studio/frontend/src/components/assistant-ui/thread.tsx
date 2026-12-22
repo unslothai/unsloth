@@ -134,6 +134,7 @@ import {
 } from "@/components/assistant-ui/tool-ui-image-generation";
 import { KnowledgeBaseToolUI } from "@/components/assistant-ui/tool-ui-knowledge-base";
 import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
+import { PlusFileRows, pickProjectFile, usePlusProjectFiles } from "@/components/assistant-ui/plus-menu-files";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
   ChatSkillsDialog,
@@ -169,7 +170,9 @@ import {
   type ComposerSubmitIntent,
   type ComposerFollowUpBehavior,
   type ContextTruncation,
+  attachmentFailure,
   attachmentsPastedText,
+  firstFailedFile,
   hasPendingPromptQueueStart,
   isCompactCommand,
   isThreadIncognito,
@@ -597,7 +600,11 @@ import {
   clearTemporaryQueryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
-import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
+import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
+import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
+import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -2548,6 +2555,9 @@ export const Thread: FC<{
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
     e.preventDefault();
+    attachDropped(files);
+  };
+  const attachDropped = (files: File[]) => {
     for (const file of files) {
       aui
         .composer()
@@ -2557,6 +2567,14 @@ export const Thread: FC<{
         });
     }
   };
+  // The panel, the sidebar and the header have no use for a file, so the message box takes it.
+  const detached = useInDetachedChat();
+  const chatActive = useChatActive();
+  const windowDragging = useWindowFileDrop(
+    chatActive && !hideComposer && !detached,
+    () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR),
+    attachDropped,
+  );
 
   const watchWidthSteps = useCallback(
     (root: HTMLDivElement | null) =>
@@ -2566,7 +2584,7 @@ export const Thread: FC<{
 
   return (
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
-      <PageDragContext.Provider value={pageDragging}>
+      <PageDragContext.Provider value={pageDragging || windowDragging}>
       <IntentAwareScrollProvider value={autoScrollContext}>
         <ThreadPrimitive.Viewport
           autoScroll={false}
@@ -3446,11 +3464,13 @@ const Composer: FC<{
   // Read by both writers that could put sent text back; armed by every path that clears the composer.
   const justSentRef = useRef<SentTextGuard | null>(null);
   const draftKeyRef = useRef<string | null>(null);
+  const recallMessageKey = useMessageRecall(!overlay);
   const { inputProps, isComposing, isComposingRef, imeSessionOpenRef } =
     useImeComposerInputHandlers({
       submitOnEnter: true,
       sendShortcut,
       onSubmitKey: submitOnKey,
+      onOtherKey: recallMessageKey,
       justSentRef,
       draftKeyRef,
     });
@@ -3681,6 +3701,8 @@ const Composer: FC<{
   const hasAttachments = useAuiState(
     ({ composer }) => composer.attachments.length > 0,
   );
+  // Kept in the composer, marked, until the user removes or retries it; nothing is sent meanwhile.
+  const failedFile = useAuiState(({ composer }) => firstFailedFile(composer.attachments));
   const failedImageId = useAuiState(({ composer }) =>
     composer.attachments.find(
       (attachment) =>
@@ -3694,7 +3716,8 @@ const Composer: FC<{
       (attachment) => attachment.status.type === "running",
     ),
   );
-  const hasPendingAttachments = hasRunningAttachments || failedImageId !== undefined;
+  const hasPendingAttachments =
+    hasRunningAttachments || failedImageId !== undefined || failedFile !== undefined;
   const attachmentsAreQueueableText = useAuiState(
     ({ composer }) =>
       composer.attachments.length > 0 &&
@@ -4581,6 +4604,7 @@ const Composer: FC<{
       }
       writeComposerDraft(previousKey, "");
       writePasteDraft(previousPasteKey, []);
+      void keepDraftFiles(previousKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       // A side chat's composer outlives its view, so remounting the view keeps the text it holds.
@@ -4723,6 +4747,8 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
+  // A `?q=` link's chat lives in this tab alone, and its files with it.
+  useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -4805,6 +4831,7 @@ const Composer: FC<{
     if (shareDraftRef.current) publishDraft("", draftSource);
     if (draftKeyRef.current) writeComposerDraft(draftKeyRef.current, "");
     writePasteDraft(pasteDraftKeyRef.current, []);
+    if (draftKeyRef.current) void keepDraftFiles(draftKeyRef.current, []);
   }, [draftSource]);
   // react-textarea-autosize re-measures only on value change or window resize,
   // not on the width swap from expanding, so it keeps the taller height and
@@ -5630,9 +5657,15 @@ const Composer: FC<{
     void composer.attachment({ id: failedImageId }).remove();
   }, [aui, cancelQueuedSend, failedImageId]);
 
+  // A send held for a file that then fails is dropped; the file's card says why.
+  useEffect(() => {
+    if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
+  }, [cancelQueuedSend, failedFile]);
+
   const enqueueSend = useCallback(
     (
       waitingOn:
+        | "files"
         | "indexing"
         | "images"
         | "audio"
@@ -5646,6 +5679,8 @@ const Composer: FC<{
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
+          : waitingOn === "files"
+            ? translate("chatComposer.waitingForDocuments")
           : waitingOn === "images"
             ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
@@ -5684,17 +5719,39 @@ const Composer: FC<{
     [aui, preStreamThreadIds],
   );
 
-  // A materializing image or clip parks the send; both gates share this to agree.
+  /** Take the files nothing could read out of the message, and send the rest. */
+  const sendWithoutFailedFiles = useCallback(async () => {
+    const composer = aui.composer();
+    const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
+    await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
+    // After the render that sees them gone.
+    setTimeout(() => formRef.current?.requestSubmit());
+  }, [aui]);
+
+  // A file still being read, or a materializing image or clip, parks the send; both gates share this to agree.
   const parkIfWaitingOnAttachments = useCallback(() => {
+    if (disabled || overlay || !hasSendableContent || isComposingRef.current) return;
+    if (failedFile) {
+      const reason = attachmentFailure(failedFile)?.message;
+      toast.error(reason || translate("chatComposer.attachment.unreadable", { name: failedFile.name }), {
+        id: "composer-failed-file",
+        description: translate("chatComposer.toast.removeOrRetryFile"),
+        action: {
+          label: translate("chatComposer.toast.sendWithoutFile"),
+          onClick: () => void sendWithoutFailedFiles(),
+        },
+      });
+      return;
+    }
+    if (hasRunningAttachments) {
+      enqueueSend("files");
+      return;
+    }
     if (
-      disabled ||
-      overlay ||
+      hasPendingAttachments ||
       (!hasMaterializingImageAttachments &&
         !hasMaterializingAudioAttachments &&
-        !hasMaterializingVideoAttachments) ||
-      !hasSendableContent ||
-      isComposingRef.current ||
-      hasPendingAttachments
+        !hasMaterializingVideoAttachments)
     ) {
       return;
     }
@@ -5714,6 +5771,9 @@ const Composer: FC<{
     hasMaterializingVideoAttachments,
     hasSendableContent,
     hasPendingAttachments,
+    hasRunningAttachments,
+    failedFile,
+    sendWithoutFailedFiles,
     isComposingRef,
     enqueueSend,
   ]);
@@ -5741,7 +5801,26 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    // The runtime empties the composer before its files are ready, so keep what it held.
+    const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
+    const unsentFrom = { composer: composerIdentity, draftKey: draftKeyRef.current };
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
+      failed: () => {
+        justSentRef.current = null;
+        if (composerIdentityRef.current !== unsentFrom.composer) {
+          if (unsentFrom.draftKey) writeComposerDraft(unsentFrom.draftKey, unsentText);
+          return;
+        }
+        const composer = aui.composer();
+        // Whatever was typed since goes under it. A file that fails at once is told before the emptied text shows.
+        const text = composer.getState().text;
+        const typed = text === unsentText ? "" : text;
+        composer.setText([unsentText, typed].filter((part) => part.trim()).join("\n\n"));
+        for (const { file } of unsentFiles) {
+          // Its own toast says why, should a file fail again.
+          if (file) void composer.addAttachment(file).catch(() => undefined);
+        }
+      },
       usesLocalModel:
         parseExternalModelId(
           useChatRuntimeStore.getState().params.checkpoint,
@@ -5802,6 +5881,7 @@ const Composer: FC<{
     aui,
     armJustSent,
     cancelAudioUpload,
+    composerIdentity,
     preStreamThreadIds,
     projectScope,
     referenceThreadId,
@@ -6660,7 +6740,6 @@ const Composer: FC<{
     disabled ||
     !hasSendableContent ||
     isComposing ||
-    hasPendingAttachments ||
     enhanceRunning;
   // disableQueue makes running threads show Stop instead of Queue.
   const rightControlsQueueDisabled =
@@ -6966,6 +7045,7 @@ function useImeComposerInputHandlers({
   submitOnEnter = false,
   skipEnterRef,
   onSubmitKey,
+  onOtherKey,
   sendShortcut = "enter",
   justSentRef,
   draftKeyRef,
@@ -6977,6 +7057,8 @@ function useImeComposerInputHandlers({
     event: KeyboardEvent<HTMLTextAreaElement>,
     intent: ComposerSubmitIntent,
   ) => void;
+  /** A key no composition takes and that does not send. */
+  onOtherKey?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   sendShortcut?: ComposerSendShortcut;
   // Guard armed by the last send or queue. See setComposerText below.
   justSentRef?: RefObject<SentTextGuard | null>;
@@ -7142,11 +7224,14 @@ function useImeComposerInputHandlers({
           e.preventDefault();
           if (onSubmitKey) onSubmitKey(e, intent);
           else e.currentTarget.form?.requestSubmit();
+          return;
         }
       }
+      if (!imeKey) onOtherKey?.(e);
     },
     [
       justSentRef,
+      onOtherKey,
       onSubmitKey,
       sendShortcut,
       refreshStuckTimer,
@@ -8049,6 +8134,17 @@ const ComposerToolsMenu: FC<{
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
+  const projectFiles = usePlusProjectFiles(search);
+  const projectFileRows =
+    projectFiles.files.length > 0 ? (
+      <PlusMenuGroup>
+        {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
+        <PlusFileRows
+          files={projectFiles.files}
+          onPick={(path) => void pickProjectFile(path, inputRef, setPlusText, (file) => aui.composer().addAttachment(file).catch(() => undefined))}
+        />
+      </PlusMenuGroup>
+    ) : null;
   const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
@@ -8068,7 +8164,7 @@ const ComposerToolsMenu: FC<{
         ) : null}
       </>
     );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown;
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown && !projectFileRows && !projectFiles.pending;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
@@ -8138,6 +8234,7 @@ const ComposerToolsMenu: FC<{
       >
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
+        {projectFiles.first ? projectFileRows : null}
         {groups.map((group, index) => {
           const segments = plusRowSegments(group.rows);
           const headingAt = segments.findIndex((segment) => !segment.section);
@@ -8162,6 +8259,7 @@ const ComposerToolsMenu: FC<{
             </Fragment>
           );
         })}
+        {projectFiles.first ? null : projectFileRows}
         </PlusMenuQueryContext.Provider>
         )}
         {imagePickerOpen ? null : <PlusMenuFooter />}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { readGenerationProgress } from "./lib/generation-progress";
 import { NewChatNonceContext } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -105,7 +106,12 @@ import {
   savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
+import { type AttachmentFailure, failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
+import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
+import { noteAttachmentLength } from "./attachment-length";
+import { readableText } from "./readable-text";
+import { toolOnlyPlaceholder } from "./sandbox-attachments";
 import { DraftScopedAttachmentAdapter } from "./draft-attachment-adapter";
 import {
   isBinaryPropertyList,
@@ -303,6 +309,7 @@ import { completeTextAttachment } from "./utils/queued-text-attachments";
 import {
   adoptPreStreamRunReservation,
   claimPreStreamRunReservation,
+  failPreStreamRunReservation,
   findPreStreamRunReservation,
   isPreStreamRunReservationCancelled,
   preStreamRunThreadIdsForRuntime,
@@ -425,10 +432,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         pythonToolRunsInStudio(),
       );
     } catch (error) {
-      if (
-        reservationToken &&
-        releasePreStreamRunReservation(reservationToken)
-      ) {
+      toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+      if (reservationToken && failPreStreamRunReservation(reservationToken)) {
         notifyPromptQueueRunFailed(threadIds.find(Boolean) ?? null);
       }
       throw error;
@@ -611,7 +618,6 @@ class VisionImageAdapter implements AttachmentAdapter {
         current === null
           ? MCP_LOOKUP_FAILED
           : "MCP image settings changed since this image was attached. Remove it and attach it again.";
-      toast.error(reason);
       throw new Error(reason);
     }
     // Also flagged on the part so modelVisibleMessage drops it.
@@ -633,9 +639,22 @@ class VisionImageAdapter implements AttachmentAdapter {
   }
 }
 
+type PdfText = { text: string; unread?: string };
+
 class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
-  private readonly texts = new Map<string, Promise<string | null>>();
+  private readonly texts = new Map<string, Promise<PdfText>>();
+
+  private async read(file: File): Promise<PdfText> {
+    let unread: string | undefined;
+    const text = await extractPdfAttachmentText(file, {
+      password: await pdfPassword(file),
+      onUnread: (reason) => {
+        unread = reason;
+      },
+    });
+    return { text, unread };
+  }
 
   // Refused here, not at send: the composer clears before send(), losing the message.
   async *add({
@@ -657,16 +676,31 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       status: { type: "running", reason: "uploading", progress: 0 },
     } satisfies PendingAttachment;
     yield attachment;
-    const text = extractPdfAttachmentText(file).catch(() => null);
-    this.texts.set(attachment.id, text);
-    const error = pdfAttachmentError(file.name, await text);
+    const reading = this.read(file);
+    this.texts.set(attachment.id, reading);
+    let failure: AttachmentFailure | null = null;
+    let warning: string | undefined;
+    try {
+      const { text, unread } = await reading;
+      noteAttachmentLength(file, text);
+      const message = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      if (message) failure = { message: unread ?? message };
+      else warning = unread ?? (text ? undefined : translate("chatComposer.attachment.toolOnly", { name: file.name }));
+    } catch (cause) {
+      const password = pdfPasswordNeeded(cause);
+      failure = password
+        ? { message: translate("chatComposer.attachment.locked", { name: file.name }), password }
+        : { message: `PDF file could not be read: ${file.name}` };
+    }
     // Removed or sent while reading: yielding again would put the chip back.
-    if (this.texts.get(attachment.id) !== text) return;
-    if (error) {
-      toast.error(error);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
+    if (this.texts.get(attachment.id) !== reading) return;
+    if (failure) {
+      // The card asks for the password itself.
+      if (!failure.password) toast.error(failure.message);
+      yield failedAttachment(attachment, failure);
       return;
     }
+    if (warning) toast.warning(warning);
     yield {
       ...attachment,
       status: { type: "requires-action", reason: "composer-send" },
@@ -674,15 +708,12 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const pending = this.texts.get(attachment.id);
+    const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    const text = await (pending ??
-      extractPdfAttachmentText(attachment.file).catch(() => null));
-    // Rechecked: settings can change after the attach check passed.
-    const textError = pdfAttachmentError(attachment.name, text);
-    if (textError && attachment.status.type !== "incomplete") {
-      toast.error(textError);
-    }
+    const { text } = await reading;
+    // Rechecked: settings can change after the attach check passed. Thrown, so the message comes back.
+    const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
+    if (error) throw new Error(error);
     return {
       id: attachment.id,
       type: "document",
@@ -691,7 +722,9 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       content: [
         {
           type: "text",
-          text: `[PDF: ${attachment.name}]\n${textError ?? text}`,
+          text: text
+            ? `[PDF: ${attachment.name}]\n${text}`
+            : toolOnlyPlaceholder(attachment.name),
         },
       ],
       status: { type: "complete" },
@@ -748,7 +781,7 @@ class TextAttachmentAdapter implements AttachmentAdapter {
       throw new Error(reason);
     }
     try {
-      await readTextAttachmentOnce(file, pastedTextOf(file));
+      noteAttachmentLength(file, await readTextAttachmentOnce(file, pastedTextOf(file), readableText));
     } catch (error) {
       if (error instanceof UndecodableTextError) {
         toast.error(error.message);
@@ -769,7 +802,7 @@ class TextAttachmentAdapter implements AttachmentAdapter {
     const annotations = annotationsOfFile(attachment.file);
     const text = annotations
       ? ""
-      : await readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file));
+      : await readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file), readableText);
     return completeTextAttachment(attachment, text);
   }
 
@@ -810,20 +843,40 @@ class HtmlAttachmentAdapter implements AttachmentAdapter {
   }
 }
 
+/** A locked file fails like a damaged one, so say which it is. */
+async function officeFileError(file: File, reason: string): Promise<string> {
+  const locked = await isLockedOfficeFile(file).catch(() => false);
+  return locked ? translate("chatComposer.attachment.locked", { name: file.name }) : reason;
+}
+
 class DocxAttachmentAdapter implements AttachmentAdapter {
   // The extension too: a .docx can arrive with an empty MIME type.
   accept =
     ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+  // Read at add: the composer drops the typed message before send().
+  private readonly texts = new Map<string, string>();
+
   // Check archive parts too: a small .docx can inflate past the cap.
   async add({ file }: { file: File }): Promise<PendingAttachment> {
-    const error = await getDocxAttachmentError(file);
-    if (error) {
+    const refuse = async (reason: string): Promise<never> => {
+      const error = await officeFileError(file, reason);
       toast.error(error);
       throw new Error(error);
+    };
+    const error = await getDocxAttachmentError(file);
+    if (error) return refuse(error);
+    let text: string;
+    try {
+      text = await extractDocxAttachmentText(file);
+      noteAttachmentLength(file, text);
+    } catch {
+      return refuse(`DOCX file could not be read: ${file.name}`);
     }
+    const id = crypto.randomUUID();
+    this.texts.set(id, text);
     return {
-      id: crypto.randomUUID(),
+      id,
       type: "document",
       name: file.name,
       contentType: file.type,
@@ -833,7 +886,8 @@ class DocxAttachmentAdapter implements AttachmentAdapter {
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const text = await extractDocxAttachmentText(attachment.file);
+    const text = this.texts.get(attachment.id) ?? (await extractDocxAttachmentText(attachment.file));
+    this.texts.delete(attachment.id);
     return {
       id: attachment.id,
       type: "document",
@@ -844,7 +898,8 @@ class DocxAttachmentAdapter implements AttachmentAdapter {
     };
   }
 
-  remove(): Promise<void> {
+  remove(attachment: Attachment): Promise<void> {
+    this.texts.delete(attachment.id);
     return Promise.resolve();
   }
 }
@@ -877,13 +932,14 @@ class OfficeAttachmentAdapter implements AttachmentAdapter {
     let text: string;
     try {
       text = await extractOfficeAttachmentText(file, label);
+      noteAttachmentLength(file, text);
     } catch (cause) {
       const message = (cause as Error | undefined)?.message;
       const tooLarge = `${label} file is too large: ${file.name}`;
       const error =
         message === tooLarge || message === "File is too large to preview."
           ? tooLarge
-          : `${label} file could not be read: ${file.name}`;
+          : await officeFileError(file, `${label} file could not be read: ${file.name}`);
       toast.error(error);
       throw new Error(error);
     }
@@ -1008,7 +1064,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     yield attachment;
     let error: string | null = null;
     try {
-      await text;
+      noteAttachmentLength(file, await text);
     } catch (cause) {
       error = (cause as Error).message;
     }
@@ -1016,7 +1072,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     if (this.texts.get(attachment.id) !== text) return;
     if (error) {
       toast.error(error);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
+      yield failedAttachment(attachment, { message: error });
       return;
     }
     yield {
@@ -1028,19 +1084,11 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const pending = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    let text: string | null;
-    try {
-      text = await pending;
-    } catch (cause) {
-      // Thrown, not sent as text: PreStreamAwareAttachmentAdapter then cancels the run.
-      toast.error((cause as Error).message);
-      throw cause;
-    }
+    // A failed read throws: PreStreamAwareAttachmentAdapter then cancels the run and gives the message back.
+    const text = await pending;
     // Rechecked: without the python tool no original is kept, leaving the model only the placeholder.
     if (text === null && !pythonToolOpensAttachments()) {
-      const error = `${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`;
-      toast.error(error);
-      throw new Error(error);
+      throw new Error(`${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`);
     }
     return {
       id: attachment.id,
@@ -1052,7 +1100,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
           type: "text",
           text:
             text === null
-              ? `[${attachment.name}: only the python tool can read this file]`
+              ? toolOnlyPlaceholder(attachment.name)
               : attachmentContentText(attachment.name, text, false),
         },
       ],
@@ -1174,14 +1222,12 @@ class OpenDocumentAttachmentAdapter implements AttachmentAdapter {
         };
       }
     } catch {
-      this.active.delete(id);
+      const removed = !this.active.delete(id);
       this.content.delete(id);
-      if (!this.sending.has(id)) {
-        yield {
-          ...attachment,
-          status: { type: "incomplete", reason: "error" },
-        };
-      }
+      if (removed || this.sending.has(id)) return;
+      const message = translate("chatComposer.attachment.unreadable", { name: file.name });
+      toast.error(message);
+      yield failedAttachment(attachment, { message });
     }
   }
 
@@ -1313,12 +1359,6 @@ function pythonToolOpensAttachments(): boolean {
   return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
 }
 
-function pdfAttachmentError(name: string, text: string | null): string | null {
-  return text === null
-    ? `PDF file could not be read: ${name}`
-    : getPdfAttachmentTextError(name, text, pythonToolOpensAttachments());
-}
-
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
   private readonly alwaysTemporary: boolean;
@@ -1367,8 +1407,9 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
     if (this.uploads.get(attachment.id) !== upload) return;
     if (!original) {
       this.uploads.delete(attachment.id);
-      toast.error(`Could not upload ${file.name}`);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
+      const message = `Could not upload ${file.name}`;
+      toast.error(message);
+      yield failedAttachment(attachment, { message });
       return;
     }
     yield {
@@ -1385,7 +1426,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
     this.uploads.delete(attachment.id);
     this.uploadedAt.delete(attachment.id);
     const text = original
-      ? `[${attachment.name}: only the python tool can read this file]`
+      ? toolOnlyPlaceholder(attachment.name)
       : `[${attachment.name} could not be uploaded, so it cannot be read]`;
     const complete: CompleteAttachment = {
       id: attachment.id,

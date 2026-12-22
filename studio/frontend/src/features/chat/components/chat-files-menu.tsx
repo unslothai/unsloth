@@ -22,6 +22,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
+import { looksLikeText } from "@/components/file-viewer";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
@@ -39,6 +40,7 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  canShowFile,
   filesOpenInPanel,
   openFileInBrowser,
   openHtmlInBrowser,
@@ -104,6 +106,7 @@ import {
   settledMessageCount,
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
+import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
@@ -291,14 +294,16 @@ export async function openChatFile(
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
-      code: await blob.text(),
+      code: decodeHtmlAttachmentBytes(new Uint8Array(await blob.arrayBuffer())),
       diff,
       view: diff ? (options.view ?? "changes") : "preview",
     });
     return true;
   }
-  const contentType =
-    blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
+  const opaque = !blob.type || blob.type === "application/octet-stream";
+  // A Makefile or a LICENSE is known by its bytes only.
+  const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
+  const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {

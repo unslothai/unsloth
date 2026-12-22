@@ -10,6 +10,7 @@ import {
   rankMentionSkills,
   replaceMentionToken,
   skillMentionText,
+  withWord,
 } from "../src/components/assistant-ui/skill-mention-token.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -164,4 +165,10 @@ test("tapState updates require flushResourcesSync before a synchronous skillMent
   } finally {
     root.unmount();
   }
+});
+
+test("a picked project file reads as the next word of the draft", () => {
+  assert.equal(withWord("", "a.py"), "a.py ");
+  assert.equal(withWord("Compare", "src/a.py"), "Compare src/a.py ");
+  assert.equal(withWord("Compare ", "src/a.py"), "Compare src/a.py ");
 });

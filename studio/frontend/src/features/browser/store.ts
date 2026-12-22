@@ -6,6 +6,7 @@ import { onChatThreadsDeleted } from "@/features/chat/utils/chat-thread-tombston
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { create } from "zustand";
 import { localOriginOf, unwrapRedirect } from "./address";
+import { followTabs, forgetMarks, markCount } from "./annotate-marks";
 import type { BrowserPage } from "./api";
 import { PageCache, cacheLimits, reportedDeviceMemory } from "./page-cache";
 import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
@@ -14,6 +15,7 @@ import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store"
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { type SurfaceEntry, type SurfaceTarget, surfaceOpenKey } from "./surfaces";
+import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -365,6 +367,8 @@ type BrowserState = {
   sendAnnotations: SendAnnotations | null;
   attachToChat: AttachToChat | null;
   annotateTabId: string | null;
+  /** Tabs left while annotating: with marks to come back to, they come back annotating. */
+  annotatingTabs: readonly string[];
   setAnnotating: (tabId: string | null) => void;
   fileViews: Record<string, FileViewState>;
   setFileView: (tabId: string, patch: Partial<FileViewState>) => void;
@@ -441,6 +445,9 @@ type BrowserState = {
   floatForAgent: () => void;
 };
 
+const maxZoom = (entry: BrowserEntry): number =>
+  entry.kind === "file" && !entry.plainText ? maxZoomFor(entry.name, entry.contentType) : maxZoomFor("", "");
+
 const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) => BrowserTab) =>
   tabs.map((tab) => (tab.id === tabId ? update(tab) : tab));
 
@@ -451,15 +458,17 @@ const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) =
 function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): number {
   const from = tab.history[tab.index];
   if (!from) return tab.zoom;
+  // A picture zooms further than a page may.
+  const carried = Math.min(tab.zoom, maxZoom(entry));
   const preferred = defaultZoom();
   const at = (zoom: number) => Math.abs(tab.zoom - zoom) < 0.001;
   if (entry.kind === "web") {
     const unzoomedFile = from.kind === "file" && at(1);
     const blank = !traversal && (from.kind === "newtab" || from.kind === "internal");
-    return blank || unzoomedFile ? preferred : tab.zoom;
+    return blank || unzoomedFile ? preferred : carried;
   }
   if (entry.kind === "file" && from.kind === "web" && at(preferred)) return 1;
-  return tab.zoom;
+  return carried;
 }
 
 /** The same-origin address the page's router moved to, for Reload and Back; null if unmoved or a POST. */
@@ -670,6 +679,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return { chats, closed };
       });
       releaseFiles([...get().tabs, ...get().closed.map((item) => item.tab)]);
+      forgetMarks((marked) => marked.chat === chat);
     },
     openSequence: 0,
     focusAddressSequence: 0,
@@ -683,7 +693,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     sendAnnotations: null,
     attachToChat: null,
     annotateTabId: null,
-    setAnnotating: (annotateTabId) => set({ annotateTabId }),
+    annotatingTabs: [],
+    setAnnotating: (annotateTabId) =>
+      set((state) => {
+        const others = state.annotatingTabs.filter((id) => id !== (annotateTabId ?? state.annotateTabId));
+        return { annotateTabId, annotatingTabs: annotateTabId === null ? others : [...others, annotateTabId] };
+      }),
     fileViews: {},
     setFileView: (tabId, patch) =>
       set((state) => {
@@ -969,6 +984,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (get().closed.length === 0) return;
       set({ closed: [] });
       releaseFiles(get().tabs);
+      const live = new Set(get().tabs.map((tab) => tab.id));
+      forgetMarks((marked) => !live.has(marked.tabId));
     },
     closeTab: (tabId, forget = false) => {
       const { tabs, activeTabId, chat } = get();
@@ -1042,7 +1059,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     },
     setZoom: (tabId, zoom) =>
       set((state) => ({
-        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, zoom: Math.min(5, Math.max(0.25, zoom)) })),
+        tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, zoom: Math.min(maxZoom(currentEntry(tab)), Math.max(0.25, zoom)) })),
       })),
     setDevice: (device) => set({ device }),
     setFullView: (fullView) =>
@@ -1076,6 +1093,13 @@ useBrowserStore.subscribe((state) => setShownBrowserChat(state.chat));
 const SESSION_FIELDS = ["tabs", "chat", "chats", "open", "activeTabId", "fullView", "floating", "floatedForAgent"] as const;
 useBrowserStore.subscribe((state, previous) => {
   if (SESSION_FIELDS.some((field) => state[field] !== previous[field])) saveTabSession(state);
+});
+
+useBrowserStore.subscribe((state, previous) => {
+  if (state.tabs !== previous.tabs) followTabs(state.tabs, previous.tabs);
+  const shown = state.open && !state.floating ? state.activeTabId : null;
+  if (shown === null || state.annotateTabId === shown || !state.annotatingTabs.includes(shown)) return;
+  if (markCount(state.tabs.find((tab) => tab.id === shown)) > 0) useBrowserStore.setState({ annotateTabId: shown });
 });
 
 const adoptListeners = new Set<(from: string, to: string) => void>();

@@ -541,7 +541,16 @@ export const nl = {
     annotate: {
       countOne: "1 annotatie",
       countMany: "{count} annotaties",
-      cancel: "Annuleren",
+      clear: "Wissen",
+      cleared: "Annotaties gewist",
+      removed: "Annotatie verwijderd",
+      undo: "Ongedaan maken",
+      remove: "Annotatie verwijderen",
+      lost: "Hier niet gevonden, wordt niet verzonden",
+      line: "Regel {line}",
+      lines: "Regels {from}–{to}",
+      pageNumber: "Pagina {page}",
+      slide: "Dia {slide}",
       send: "Versturen",
       move: "Verplaatsen",
       placeholder: "Beschrijf een wijziging of stel een vraag",
@@ -7415,6 +7424,10 @@ export const nl = {
       emptyDocument: "Dit bestand is leeg.",
       cannotPreview:
         "Van dit bestand kan hier geen voorbeeld worden getoond. Download het om het te openen.",
+      locked: "Dit bestand is beveiligd met een wachtwoord.",
+      password: "Wachtwoord",
+      unlock: "Openen",
+      wrongPassword: "Onjuist wachtwoord. Probeer het opnieuw.",
       noPreview: "Geen voorbeeld voor dit bestandstype.",
       tooLargeToPreview:
         "Dit bestand is te groot om hier een voorbeeld van te tonen. Download het om het te openen.",
@@ -7428,6 +7441,8 @@ export const nl = {
         "Dit bestand is geen geldige UTF-16-tekst en wordt hier daarom alleen-lezen geopend.",
       readOnlyNotUtf8:
         "Dit bestand is geen UTF-8-tekst en wordt hier daarom alleen-lezen geopend. Sommige tekens worden mogelijk niet correct weergegeven.",
+      goToPage: "Naar pagina",
+      cellOutput: "Celuitvoer",
     },
     viewer: {
       scale: "Schaal",
@@ -8247,6 +8262,16 @@ export const nl = {
     stopResearch: "Onderzoek stoppen",
     stoppingResearch: "Onderzoek wordt gestopt",
     waitingForDocuments: "Wachten op documenten…",
+    attachment: {
+      reading: "Lezen…",
+      failed: "Kan dit bestand niet lezen",
+      retry: "Opnieuw proberen",
+      locked: "{name} is beveiligd met een wachtwoord.",
+      toolOnly: "{name} bevat geen leesbare tekst. Alleen de python-tool kan het openen.",
+      unreadable: "{name} kan niet worden gelezen.",
+      long: "Erg lang: ongeveer {tokens} tokens",
+      longerThanModel: "Langer dan de {limit} tokens die dit model leest",
+    },
     enhanceNeedsModel: "Herschrijft je bericht met het geladen model. Laad eerst een model.",
     enhanceNeedsText:
       "Herschrijft je bericht met het geladen model: verbetert spelling en formulering, of maakt er een duidelijkere prompt van. Typ eerst een bericht.",
@@ -8320,6 +8345,8 @@ export const nl = {
       droppedDocumentFailed: "Kan neergezet document niet toevoegen",
       audioReadFailed: "Kan dat audiobestand niet lezen.",
       prepareAttachmentsFailed: "Kan bijlagen niet voorbereiden",
+      removeOrRetryFile: "Verwijder het of probeer het opnieuw en verstuur dan je bericht.",
+      sendWithoutFile: "Zonder bestand verzenden",
       retrySend: "Probeer opnieuw te versturen.",
       waitingForResponse: "Wachten tot het huidige antwoord klaar is",
       waitingForImages: "Wachten op neergezette afbeeldingen",
@@ -8340,6 +8367,7 @@ export const nl = {
         "Open de oorspronkelijke chat en probeer de bewerking opnieuw.",
       nothingToExport: "Nog geen gesprek om te exporteren.",
     },
+    projectFiles: "Projectbestanden",
   },
   chatCompare: {
     unavailable: "Vergelijken niet beschikbaar",

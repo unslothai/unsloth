@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import Dexie, { type EntityTable } from "dexie";
+import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
+import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
+
+/** An unsent message's files, by the key of its text. Files are too big for the storage the text is in. */
+type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
+/** `bytes` where the browser refuses to store a File, as some do in a private window. */
+type SavedFile = { file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
+
+const MAX_BYTES = 200 * 1024 * 1024;
+const MAX_DRAFTS = 20;
+
+type Database = Dexie & { drafts: EntityTable<SavedFiles, "key"> };
+let database: Database | undefined;
+
+function drafts(): Database["drafts"] {
+  if (!database) {
+    database = new Dexie(DRAFT_FILES_DATABASE) as Database;
+    database.version(1).stores({ drafts: "key, savedAt" });
+  }
+  return database.drafts;
+}
+
+// This tab's own, as with the text: another window's draft shows here only after a reload.
+const kept = new Map<string, readonly File[]>();
+let writes: Promise<unknown> = Promise.resolve();
+
+export async function draftFiles(key: string): Promise<readonly File[]> {
+  const mine = kept.get(key);
+  if (mine) return mine;
+  let files: File[] = [];
+  try {
+    const saved = await drafts().get(key);
+    files = (saved?.files ?? []).map(({ file, bytes, name, type, lastModified, annotations }) => {
+      if (annotations) return createAnnotationsFile(annotations);
+      return file ?? new File([bytes ?? ""], name, { type, lastModified });
+    });
+  } catch {
+    // Storage blocked, or a browser that keeps no files: the draft is its text, as before.
+  }
+  if (!kept.has(key)) kept.set(key, files);
+  return kept.get(key)!;
+}
+
+export function keepDraftFiles(key: string, files: readonly File[]): Promise<void> {
+  const before = kept.get(key);
+  if (before?.length === files.length && files.every((file, index) => sameFile(file, before[index]!))) return writes as Promise<void>;
+  kept.set(key, files);
+  let bytes = 0;
+  const fitting = files.filter((file) => (bytes += file.size) <= MAX_BYTES);
+  const write = writes.then(async () => {
+    // Typed over meanwhile: the newer write is queued behind this one.
+    if (kept.get(key) !== files) return;
+    const table = drafts();
+    if (fitting.length === 0) return table.delete(key);
+    const put = async (body: (file: File) => Promise<Pick<SavedFile, "file" | "bytes">>) =>
+      table.put({
+        key,
+        savedAt: Date.now(),
+        files: await Promise.all(
+          fitting.map(async (file) => {
+            const { name, type, lastModified } = file;
+            return { name, type, lastModified, annotations: annotationsOfFile(file), ...(await body(file)) };
+          }),
+        ),
+      });
+    await put(async (file) => ({ file })).catch(() => put(async (file) => ({ bytes: await file.arrayBuffer() })));
+    const old = await table.orderBy("savedAt").reverse().offset(MAX_DRAFTS).primaryKeys();
+    if (old.length > 0) await table.bulkDelete(old);
+  });
+  writes = write.catch(() => undefined);
+  return writes as Promise<void>;
+}
+
+/** The same picked file. Reading one back from storage makes a new object of it. */
+export function sameFile(a: File, b: File): boolean {
+  if (a === b) return true;
+  const marks = annotationsOfFile(a);
+  if (marks || annotationsOfFile(b)) return JSON.stringify(marks) === JSON.stringify(annotationsOfFile(b));
+  return a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+}

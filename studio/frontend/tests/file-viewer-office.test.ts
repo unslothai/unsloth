@@ -7,7 +7,7 @@ import test from "node:test";
 import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 
-import { formatNumber, readDelimited, readPptx, readXlsx } from "../src/components/file-viewer/office.ts";
+import { formatNumber, readDelimited, readPptx, readXlsx, withDelimiter } from "../src/components/file-viewer/office.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -571,4 +571,15 @@ test("thumbnails render no nested controls: sheet tabs as labels, Word links wit
   assert.match(view, /sanitizeDocxHtml\(value, THUMBNAIL_DOCX_ELEMENTS, \{ links: false \}\)/);
   assert.match(view, /attr\.name === "href" && \(!links \|\|/);
   assert.match(view, /thumbnail=\{thumbnail\}\n\s*\/>/);
+});
+
+test("a .csv is split by what its own rows use", () => {
+  const by = (text: string) => withDelimiter(text).delimiter;
+  assert.equal(by("a,b\n1;2,3\n"), ",");
+  assert.equal(by("Name;Betrag;Stadt\nA;1.234,50;K\nB;99,00;Z\n"), ";");
+  assert.equal(by("a\tb\n1\t2\n"), "\t");
+  assert.equal(by("a|b|c\n1|2|3\n"), "|");
+  assert.equal(by('"x;y",1\n"p;q",2\n'), ",");
+  assert.equal(by("one column\nno separator\n"), ",");
+  assert.deepEqual(withDelimiter("sep=;\r\na;b\n"), { delimiter: ";", text: "a;b\n" });
 });

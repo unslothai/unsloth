@@ -118,6 +118,10 @@
 		}
 	}
 
+	/* A frame would take a file dragged over it for its own page (use-window-file-drop.ts). */
+	:root[data-file-drag] iframe {
+		pointer-events: none;
+	}
 	/* The custom Windows/Linux titlebar stays above modal backdrops so native
 	   window actions remain usable. Repeat the standard backdrop over the surface
 	   and page navigation. Window controls paint above it, keeping their glyphs

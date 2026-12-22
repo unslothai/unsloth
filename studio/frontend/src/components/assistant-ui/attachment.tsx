@@ -3,6 +3,7 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 // Avatar removed — caused circular crop on image thumbnails
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
@@ -10,7 +11,10 @@ import {
   attachmentPreview,
 } from "@/components/assistant-ui/attachment-card-preview";
 import { AttachmentPreviewDialog } from "@/components/assistant-ui/attachment-preview";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
+import { longAttachmentTokens } from "@/features/chat/attachment-length";
+import { isExternalModelId } from "@/features/chat/external-providers";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -33,7 +37,9 @@ import {
   type AttachmentFileKind,
   type SentAttachmentLayout,
   type DocumentAnnotations,
+  annotationPlace,
   annotationsOfFile,
+  attachmentFailure,
   isAnnotationsContent,
   isPastedTextContent,
   isPastedTextFile,
@@ -77,6 +83,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { PdfPasswordForm } from "@/components/file-viewer/pdf-password-form";
+import { Spinner } from "@/components/ui/spinner";
 import { ScrollPane } from "./scroll-pane";
 
 export const CARD_SLOT =
@@ -158,7 +166,9 @@ const CardImageOrBody: FC<{
   src: string | undefined;
   /** Width over height, once the image has decoded. */
   onRatio?: (ratio: number) => void;
-}> = ({ name, kind, src, onRatio }) => {
+  busy?: boolean;
+  failed?: boolean;
+}> = ({ name, kind, src, onRatio, busy = false, failed = false }) => {
   const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
   if (src) {
     return (
@@ -173,11 +183,12 @@ const CardImageOrBody: FC<{
       />
     );
   }
-  const preview = attachmentPreview(file, kind);
+  const preview = failed ? null : attachmentPreview(file, kind);
   return (
     <FileCardBody
       name={name}
       kind={kind}
+      icon={busy ? <Spinner className="size-3.25 shrink-0 text-muted-foreground" /> : undefined}
       preview={
         file && preview ? (
           <AttachmentCardPreview file={file} preview={preview} fallback={<CardCenter />} />
@@ -282,7 +293,9 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                     {annotations.file}
                   </span>
                 </span>
-                <span className="truncate text-ui-13 text-muted-foreground">{item.quote}</span>
+                <span className="truncate text-ui-13 text-muted-foreground">
+                  {[annotationPlace(item.location, t), item.quote].filter(Boolean).join(": ")}
+                </span>
                 {/* Add to chat may leave a passage without a comment. */}
                 {item.request ? (
                   <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
@@ -506,7 +519,94 @@ const AttachmentCardRemove: FC = () => {
   );
 };
 
+// A quick read never shows a spinner.
+const READING_DELAY_MS = 250;
+
+function useReadingFile(): boolean {
+  const reading = useAuiState(({ attachment }) => attachment.status.type === "running");
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!reading) return;
+    const timer = setTimeout(() => setShown(true), READING_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      setShown(false);
+    };
+  }, [reading]);
+  return reading && shown;
+}
+
+/** Covers the card of a file that could not be read: why, and the way out. */
+const FailedFile: FC = () => {
+  const t = useT();
+  const aui = useAui();
+  const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
+  const failure = useAuiState(({ attachment }) => attachmentFailure(attachment));
+  if (!failure) return null;
+  const readAgain = async () => {
+    if (!file) return;
+    const composer = aui.composer();
+    await aui.attachment().remove();
+    // Its own toast says why, should it fail again.
+    await composer.addAttachment(file).catch(() => undefined);
+  };
+  return (
+    <div className="pointer-events-none absolute inset-x-px top-px bottom-7.5 flex flex-col items-center justify-center gap-1.5 rounded-t-[13px] bg-background px-2 text-center text-ui-11 leading-tight text-muted-foreground">
+      {failure.password && file ? (
+        <PdfPasswordForm
+          file={file}
+          wrong={failure.password === "wrong"}
+          onSubmit={() => void readAgain()}
+          compact={true}
+          className="pointer-events-auto"
+        />
+      ) : (
+        <>
+          <span title={failure.message || undefined}>{t("chatComposer.attachment.failed")}</span>
+          {file ? (
+            <button
+              type="button"
+              onClick={() => void readAgain()}
+              className="pointer-events-auto rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("chatComposer.attachment.retry")}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+};
+
+/** Says before sending that a file is more than the model can read, or very long. */
+const LongFile: FC = () => {
+  const t = useT();
+  const locale = useLocale();
+  const file = useAuiState(({ attachment }) => (attachment as { file?: File }).file);
+  const limit = useChatRuntimeStore((s) =>
+    s.params.checkpoint && !isExternalModelId(s.params.checkpoint) ? s.loadedContextLength : null,
+  );
+  // Read anew when the file has been: its length is noted then.
+  const waiting = useAuiState(({ attachment }) => attachment.status.type === "requires-action");
+  const tokens = waiting ? longAttachmentTokens(file, limit) : null;
+  if (tokens === null) return null;
+  const short = (count: number) =>
+    new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 0 }).format(count);
+  const label = t("chatComposer.attachment.long", { tokens: short(tokens) });
+  return (
+    <p
+      title={label}
+      className="absolute inset-x-px bottom-6 bg-amber-100 px-2 py-1 text-center text-ui-11 leading-tight text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+    >
+      {limit !== null && tokens > limit ? t("chatComposer.attachment.longerThanModel", { limit: short(limit) }) : label}
+    </p>
+  );
+};
+
 const ComposerAttachmentCard: FC = () => {
+  const t = useT();
+  const reading = useReadingFile();
+  const failed = useAuiState(({ attachment }) => attachmentFailure(attachment) !== null);
   const pastedText = usePastedTextAttachment();
   const annotations = useAnnotationsAttachment();
   const src = useAttachmentImageSrc();
@@ -561,10 +661,15 @@ const ComposerAttachmentCard: FC = () => {
           type="button"
           title={name}
           aria-label={name ? `${label} attachment: ${name}` : `${label} attachment`}
+          aria-busy={reading}
         >
-          <CardImageOrBody name={name} kind={kind} src={src} onRatio={setRatio} />
+          <CardImageOrBody name={name} kind={kind} src={src} onRatio={setRatio} busy={reading} failed={failed} />
         </button>
       </AttachmentPreviewDialog>
+      {failed ? <FailedFile /> : <LongFile />}
+      <span role="status" className="sr-only">
+        {reading ? `${name}: ${t("chatComposer.attachment.reading")}` : ""}
+      </span>
       <AttachmentCardRemove />
     </AttachmentPrimitive.Root>
   );

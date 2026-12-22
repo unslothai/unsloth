@@ -2300,7 +2300,7 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
     FIND_DOM,
     /export function rangeTop\(range: Range\): number \| null/,
   );
-  assert.match(USE_FIND_IN_PAGE, /const top = rangeTop\(range\);/);
+  assert.match(FIND_DOM, /const top = rangeTop\(range\);/);
   assert.equal(
     /range\.getBoundingClientRect\(\)/.test(USE_FIND_IN_PAGE),
     false,
@@ -2308,8 +2308,8 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
 });
 
 test("a fresh query starts from the scroll container's top, not the window's", async () => {
-  assert.match(USE_FIND_IN_PAGE, /top >= scrollViewportTop\(range\)/);
-  assert.equal(/top >= 0/.test(USE_FIND_IN_PAGE), false);
+  assert.match(FIND_DOM, /top >= scrollViewportTop\(range\)/);
+  assert.equal(/top >= 0/.test(FIND_DOM), false);
 });
 
 test("a pending query clears the previous highlight before the next paint", async () => {

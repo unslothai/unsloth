@@ -73,7 +73,6 @@ export const TEXT_ATTACHMENT_EXTENSIONS = [
   ".xlf",
   ".ics",
   ".vcf",
-  ".eml",
   ".mbox",
   ".m3u8",
   ".pls",
@@ -1201,13 +1200,15 @@ export async function readTextAttachmentOnce(
   file: File,
   // A paste is already a string: decoding its bytes would honour a pasted XML charset.
   pasted?: string,
+  /** What the model reads in place of the file's own text. */
+  readable: (name: string, text: string) => string = (_name, text) => text,
 ): Promise<string> {
   const cached = decodedOnce.get(file);
   if (cached !== undefined) {
     return cached;
   }
   const text =
-    pasted === undefined ? await readTextAttachment(file) : utf8RoundTrip(pasted);
+    pasted === undefined ? readable(file.name, await readTextAttachment(file)) : utf8RoundTrip(pasted);
   decodedOnce.set(file, text);
   return text;
 }

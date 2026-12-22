@@ -540,7 +540,16 @@ export const cs = {
     annotate: {
       countOne: "1 anotace",
       countMany: "Anotace: {count}",
-      cancel: "Zrušit",
+      clear: "Vymazat",
+      cleared: "Poznámky vymazány",
+      removed: "Poznámka odebrána",
+      undo: "Zpět",
+      remove: "Odebrat poznámku",
+      lost: "Zde nenalezeno, neodešle se",
+      line: "Řádek {line}",
+      lines: "Řádky {from}–{to}",
+      pageNumber: "Strana {page}",
+      slide: "Snímek {slide}",
       send: "Odeslat",
       move: "Přesunout",
       placeholder: "Popište změnu nebo položte otázku",
@@ -7383,6 +7392,10 @@ export const cs = {
       emptyDocument: "Tento soubor je prázdný.",
       cannotPreview:
         "Náhled tohoto souboru zde nelze zobrazit. Chcete-li ho otevřít, stáhněte si ho.",
+      locked: "Tento soubor je chráněný heslem.",
+      password: "Heslo",
+      unlock: "Otevřít",
+      wrongPassword: "Nesprávné heslo. Zkuste to znovu.",
       noPreview: "Pro tento typ souboru není k dispozici náhled.",
       tooLargeToPreview:
         "Tento soubor je příliš velký na zobrazení náhledu. Chcete-li ho otevřít, stáhněte si ho.",
@@ -7396,6 +7409,8 @@ export const cs = {
         "Tento soubor není platný text UTF-16, proto se zde otevře jen pro čtení.",
       readOnlyNotUtf8:
         "Tento soubor není text UTF-8, proto se zde otevře jen pro čtení. Některé znaky se nemusí zobrazit správně.",
+      goToPage: "Přejít na stranu",
+      cellOutput: "Výstup buňky",
     },
     viewer: {
       scale: "Měřítko",
@@ -8210,6 +8225,16 @@ export const cs = {
     stopResearch: "Zastavit výzkum",
     stoppingResearch: "Zastavování výzkumu",
     waitingForDocuments: "Čeká se na dokumenty…",
+    attachment: {
+      reading: "Čtení…",
+      failed: "Soubor se nepodařilo přečíst",
+      retry: "Zkusit znovu",
+      locked: "Soubor {name} je chráněný heslem.",
+      toolOnly: "Soubor {name} nemá čitelný text. Otevřít ho dokáže jen nástroj python.",
+      unreadable: "Soubor {name} se nepodařilo přečíst.",
+      long: "Velmi dlouhé: asi {tokens} tokenů",
+      longerThanModel: "Delší než {limit} tokenů, které tento model přečte",
+    },
     enhanceNeedsModel: "Přepíše vaši zprávu pomocí načteného modelu. Nejprve načtěte model.",
     enhanceNeedsText:
       "Přepíše vaši zprávu pomocí načteného modelu: opraví pravopis a formulace nebo z ní udělá srozumitelnější prompt. Nejprve napište zprávu.",
@@ -8277,6 +8302,8 @@ export const cs = {
       droppedDocumentFailed: "Přetažený dokument se nepodařilo připojit",
       audioReadFailed: "Tento zvukový soubor se nepodařilo přečíst.",
       prepareAttachmentsFailed: "Přílohy se nepodařilo připravit",
+      removeOrRetryFile: "Odeberte ho nebo to zkuste znovu a pak zprávu odešlete.",
+      sendWithoutFile: "Odeslat bez něj",
       retrySend: "Zkuste odeslání znovu.",
       waitingForResponse: "Čeká se na dokončení aktuální odpovědi",
       waitingForImages: "Čeká se na přetažené obrázky",
@@ -8295,6 +8322,7 @@ export const cs = {
       imageEditOtherChatDescription: "Otevřete původní chat a úpravu zopakujte.",
       nothingToExport: "Zatím tu není žádná konverzace k exportu.",
     },
+    projectFiles: "Soubory projektu",
   },
   chatCompare: {
     unavailable: "Porovnání není dostupné",

@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
+import { useBrowserStore } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -45,6 +46,7 @@ import {
   listProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
+import { projectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
 import {
   CHANGE_STATUS_LABELS,
@@ -451,10 +453,20 @@ export function ProjectFilesPanel({
     });
   }, []);
 
-  const addToChat = useCallback((path: string) => {
-    useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
-    toast.success("Added to the message");
-  }, []);
+  const addToChat = useCallback(
+    async (path: string) => {
+      const { attachToChat } = useBrowserStore.getState();
+      try {
+        // No message box here to hold a file: its path goes into the next one.
+        if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
+        else if (!(await attachToChat(await projectFile(projectId, path)))) return;
+        toast.success("Added to the message");
+      } catch (error) {
+        toast.error(errorMessage(error));
+      }
+    },
+    [projectId],
+  );
 
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
   const rootState = dirs[""];

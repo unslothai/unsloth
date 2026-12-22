@@ -25,6 +25,7 @@ import {
 } from "react";
 import { Streamdown } from "streamdown";
 import { INERT_MARKDOWN_COMPONENTS } from "./inert-components";
+import { dollarMath, withDollarMath } from "./dollar-math";
 import "katex/dist/katex.min.css";
 
 type MarkdownPlugins = NonNullable<
@@ -61,24 +62,30 @@ type MarkdownPreviewProps = {
   inert?: boolean;
   /** Parse on the next idle callback so the UI stays interactive for large documents. */
   defer?: boolean;
+  /** Read `$x$` as maths, as notebooks do. */
+  inlineMath?: boolean;
 };
 
 function MarkdownPreviewImpl({
-  markdown,
+  markdown: written,
   className,
   plain = false,
   inert = false,
   defer = false,
+  inlineMath = false,
 }: MarkdownPreviewProps): ReactElement {
+  const dollars = inlineMath && written.includes("$");
+  const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
   // Skip plugins with nothing to do or too costly on very long documents.
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
     const next: MarkdownPlugins = {};
     if (needs.code) next.code = codePlugin;
-    if (needs.math) next.math = math;
+    if (dollars) next.math = dollarMath;
+    else if (needs.math) next.math = math;
     if (needs.mermaid) next.mermaid = mermaid;
     return next;
-  }, [markdown]);
+  }, [markdown, dollars]);
   // Derived during render: resetting from an effect is one commit late and parses twice.
   const [readyMarkdown, setReadyMarkdown] = useState<string | null>(null);
   const ready = !defer || readyMarkdown === markdown;

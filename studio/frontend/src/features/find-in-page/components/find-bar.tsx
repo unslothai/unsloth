@@ -77,6 +77,7 @@ function useTargetFind(target: FindTarget | undefined, query: string) {
   return {
     count: result.count,
     active: result.active,
+    capped: result.capped === true,
     next: () => target?.step(1),
     previous: () => target?.step(-1),
   };
@@ -110,7 +111,7 @@ export default function FindBar({
   // A target that can only step (a native page) reports no count; its walk stays open.
   const pageCount = page.count ?? (settledQuery ? 1 : 0);
   const { count, active, capped, truncated, next, previous } = target
-    ? { ...page, count: pageCount, capped: false, truncated: false }
+    ? { ...page, count: pageCount, truncated: false }
     : chat;
   const uncounted = target !== undefined && page.count === null;
 

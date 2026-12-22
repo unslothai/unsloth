@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { plusSearchMatches } from "../src/components/assistant-ui/plus-search-match.ts";
+import { pathMatches, pathStartsWith, plusSearchMatches } from "../src/components/assistant-ui/plus-search-match.ts";
 import { rankMentionSkills } from "../src/components/assistant-ui/skill-mention-token.ts";
 
 // Each row's searchable text: its label, English name and keywords, as matchesPlusQuery joins them.
@@ -85,4 +85,12 @@ test("skill names match with their hyphens left out", () => {
     ranked.map((s) => s.name),
     ["release-notes"],
   );
+});
+
+test("a project file is found by any part of its path, and asked for by the start of its name", () => {
+  assert.ok(pathMatches("src/App/Main.tsx", "app main"));
+  assert.ok(!pathMatches("src/App/Main.tsx", "app test"));
+  assert.ok(pathStartsWith("src/App/Main.tsx", "ma"));
+  assert.ok(pathStartsWith("src/App/Main.tsx", "src/a"));
+  assert.ok(!pathStartsWith("src/App/Main.tsx", "app"));
 });

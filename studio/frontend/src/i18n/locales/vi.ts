@@ -540,7 +540,16 @@ export const vi = {
     annotate: {
       countOne: "1 chú thích",
       countMany: "{count} chú thích",
-      cancel: "Hủy",
+      clear: "Xóa hết",
+      cleared: "Đã xóa hết chú thích",
+      removed: "Đã xóa chú thích",
+      undo: "Hoàn tác",
+      remove: "Xóa chú thích",
+      lost: "Không tìm thấy ở đây, sẽ không được gửi",
+      line: "Dòng {line}",
+      lines: "Dòng {from}–{to}",
+      pageNumber: "Trang {page}",
+      slide: "Trang chiếu {slide}",
       send: "Gửi",
       move: "Di chuyển",
       placeholder: "Mô tả thay đổi hoặc đặt câu hỏi",
@@ -7355,6 +7364,10 @@ export const vi = {
       emptyDocument: "Tệp này trống.",
       cannotPreview:
         "Không thể xem trước tệp này tại đây. Hãy tải xuống để mở.",
+      locked: "Tệp này được bảo vệ bằng mật khẩu.",
+      password: "Mật khẩu",
+      unlock: "Mở",
+      wrongPassword: "Sai mật khẩu. Hãy thử lại.",
       noPreview: "Không có bản xem trước cho loại tệp này.",
       tooLargeToPreview:
         "Tệp này quá lớn để xem trước tại đây. Hãy tải xuống để mở.",
@@ -7368,6 +7381,8 @@ export const vi = {
         "Tệp này không phải văn bản UTF-16 hợp lệ, nên được mở ở chế độ chỉ đọc tại đây.",
       readOnlyNotUtf8:
         "Tệp này không phải văn bản UTF-8, nên được mở ở chế độ chỉ đọc tại đây. Một số ký tự có thể không hiển thị đúng.",
+      goToPage: "Đi tới trang",
+      cellOutput: "Kết quả của ô",
     },
     viewer: {
       scale: "Tỷ lệ",
@@ -8187,6 +8202,16 @@ export const vi = {
     stopResearch: "Dừng nghiên cứu",
     stoppingResearch: "Đang dừng nghiên cứu",
     waitingForDocuments: "Đang chờ tài liệu…",
+    attachment: {
+      reading: "Đang đọc…",
+      failed: "Không đọc được tệp này",
+      retry: "Thử lại",
+      locked: "{name} được bảo vệ bằng mật khẩu.",
+      toolOnly: "{name} không có văn bản đọc được. Chỉ công cụ python mới mở được tệp này.",
+      unreadable: "Không đọc được {name}.",
+      long: "Rất dài: khoảng {tokens} token",
+      longerThanModel: "Dài hơn {limit} token mà mô hình này đọc",
+    },
     enhanceNeedsModel: "Viết lại tin nhắn của bạn bằng mô hình đã nạp. Hãy nạp một mô hình trước.",
     enhanceNeedsText:
       "Viết lại tin nhắn của bạn bằng mô hình đã nạp: sửa chính tả và cách diễn đạt, hoặc biến nó thành lời nhắc rõ ràng hơn. Hãy nhập tin nhắn trước.",
@@ -8256,6 +8281,8 @@ export const vi = {
       droppedDocumentFailed: "Không thể đính kèm tài liệu đã thả",
       audioReadFailed: "Không thể đọc tệp âm thanh đó.",
       prepareAttachmentsFailed: "Không thể chuẩn bị tệp đính kèm",
+      removeOrRetryFile: "Hãy gỡ tệp hoặc thử lại, rồi gửi tin nhắn.",
+      sendWithoutFile: "Gửi không kèm tệp",
       retrySend: "Vui lòng thử gửi lại.",
       waitingForResponse: "Đang chờ phản hồi hiện tại hoàn tất",
       waitingForImages: "Đang chờ hình ảnh đã thả",
@@ -8274,6 +8301,7 @@ export const vi = {
       imageEditOtherChatDescription: "Hãy mở cuộc trò chuyện gốc rồi thử chỉnh sửa lại.",
       nothingToExport: "Chưa có cuộc trò chuyện nào để xuất.",
     },
+    projectFiles: "Tệp dự án",
   },
   chatCompare: {
     unavailable: "Không thể so sánh",
