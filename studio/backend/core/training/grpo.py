@@ -496,12 +496,11 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
-# The names datasets give an assistant's reasoning.
 _REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
 
 
 def _reasoning(message: dict, content: str) -> Optional[str]:
-    """The turn's reasoning, or None when its content already holds the same text inline."""
+    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
     for key in _REASONING_KEYS:
         text = message.get(key)
         if text and isinstance(text, str):
