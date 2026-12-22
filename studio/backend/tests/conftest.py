@@ -236,8 +236,7 @@ def _dspark_auto_build_gate_open(request):
 
 @pytest.fixture(autouse = True)
 def _no_leaked_missing_patch_helpers():
-    """Studio looks unsloth_zoo's patch helpers up once per process. Under a test's fake torch that import fails, and
-    the remembered miss would turn Studio's patches off for every later test in the process."""
+    """Forget a patch-helper miss recorded under a fake torch, so it cannot disable patches for later tests."""
     yield
     module = sys.modules.get("core.inference.diffusion_patch_backend")
     if getattr(module, "_HELPERS", None) == {}:
@@ -246,9 +245,7 @@ def _no_leaked_missing_patch_helpers():
 
 @pytest.fixture
 def safe_torch_swap():
-    """For a fixture that puts a fake torch into sys.modules and loads a model. The real torch is imported first, so
-    taking the fake out puts it back instead of leaving a gap, and no compile warm-up thread starts: one that imports
-    torch across a swap leaves a half-imported torch to every later test in the process."""
+    """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
     try:
         import torch  # noqa: F401
     except Exception:  # noqa: BLE001 - the backend shards run without torch
