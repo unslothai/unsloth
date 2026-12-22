@@ -31977,7 +31977,7 @@ def _decode_audio_mono_with_av(
             joined = grown
         joined[sample_count - len(block) : sample_count] = block
 
-    with _av_open(av, io.BytesIO(raw), options = NO_PROTOCOLS) as container:
+    with _av_open(av, io.BytesIO(raw), container_options = NO_PROTOCOLS) as container:
         if not container.streams.audio:
             raise ValueError("audio container has no audio stream")
         for frame in container.decode(default_audio_stream(container)):

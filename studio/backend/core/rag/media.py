@@ -104,7 +104,7 @@ def _open_video(av, path: str):
         demuxers = demuxers[::-1]
     for i, demuxer in enumerate(demuxers):
         try:
-            return av.open(path, format = demuxer, options = {"protocol_whitelist": "file"})
+            return av.open(path, format = demuxer, container_options = {"protocol_whitelist": "file"})
         except av.error.InvalidDataError:
             if i == len(demuxers) - 1:
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
