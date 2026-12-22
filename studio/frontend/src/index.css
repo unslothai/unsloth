@@ -8241,13 +8241,15 @@ html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper
    settings is docked, and under a lens, which is drawn on the frame. */
 html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked]) {
   --glass-cut: round(up, calc(var(--sidebar-width) + var(--radius-md) + var(--glass-blur) * 2), 4px);
+  --glass-sheet: calc(var(--glass-cut) + var(--glass-blur) * 1.5);
 }
-html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked])::before {
-  width: calc(var(--glass-cut) + var(--glass-blur) * 1.5);
+/* Transparent has no blur, so its sheet stays whole and only trades the mask for clip-path. */
+html.tauri.render-linux:not(.webkit-legacy-compositor):is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked])::before {
+  width: var(--glass-sheet, 100vw);
   mask: none;
   clip-path: shape(
     from 0 0,
-    hline to var(--glass-cut),
+    hline to var(--glass-cut, 100%),
     vline to var(--studio-custom-titlebar-height),
     hline to calc(var(--sidebar-width) + var(--radius-md)),
     arc to var(--sidebar-width) calc(var(--studio-custom-titlebar-height) + var(--radius-md)) of var(--radius-md) ccw,

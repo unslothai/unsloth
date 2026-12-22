@@ -17,31 +17,53 @@ const ENABLED =
 
 const observers = new WeakMap<Element, IntersectionObserver>();
 
-export function updateParkedScrollers(entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]): void {
+const parkedWidths = new WeakMap<Element, number>();
+
+/** Borders stand in for the scrollbars, so no line or row moves. */
+function park(bodies: HTMLElement[]): void {
   // Read every body before writing to any: one layout for the batch.
-  const changes = entries.flatMap(({ target, isIntersecting }) => {
+  const boxes = bodies.map((body) => ({
+    body,
+    width: body.offsetWidth,
+    right: body.offsetWidth - body.clientWidth,
+    bottom: body.offsetHeight - body.clientHeight,
+  }));
+  for (const { body, width, right, bottom } of boxes) {
+    body.style.setProperty("--parked-scrollbar-right", `${right}px`);
+    body.style.setProperty("--parked-scrollbar-bottom", `${bottom}px`);
+    body.setAttribute(SCROLLER_PARKED_ATTR, "");
+    parkedWidths.set(body, width);
+  }
+}
+
+/** A column that changes width can add or drop a scrollbar, which only a live scroller shows. */
+export function resizeParkedScrollers(entries: Pick<ResizeObserverEntry, "target">[]): void {
+  const bodies = entries
+    .map(({ target }) => target as HTMLElement)
+    .filter((body) => body.offsetWidth > 0 && body.offsetWidth !== parkedWidths.get(body));
+  for (const body of bodies) body.removeAttribute(SCROLLER_PARKED_ATTR);
+  park(bodies);
+}
+
+const resizes = ENABLED && typeof ResizeObserver !== "undefined" ? new ResizeObserver(resizeParkedScrollers) : null;
+
+export function updateParkedScrollers(entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]): void {
+  const leaving: HTMLElement[] = [];
+  const arriving: HTMLElement[] = [];
+  for (const { target, isIntersecting } of entries) {
     const body = target as HTMLElement;
-    if (isIntersecting === !body.hasAttribute(SCROLLER_PARKED_ATTR)) return [];
+    if (isIntersecting === !body.hasAttribute(SCROLLER_PARKED_ATTR)) continue;
+    if (isIntersecting) arriving.push(body);
     // A detached row (message-window-controller) has no box to measure.
-    if (!isIntersecting && body.offsetWidth === 0) return [];
-    return [{
-      body,
-      near: isIntersecting,
-      right: body.offsetWidth - body.clientWidth,
-      bottom: body.offsetHeight - body.clientHeight,
-    }];
-  });
-  for (const { body, near, right, bottom } of changes) {
-    if (near) {
-      body.removeAttribute(SCROLLER_PARKED_ATTR);
-      body.style.removeProperty("--parked-scrollbar-right");
-      body.style.removeProperty("--parked-scrollbar-bottom");
-    } else {
-      // Borders stand in for the scrollbars, so no line or row moves.
-      body.style.setProperty("--parked-scrollbar-right", `${right}px`);
-      body.style.setProperty("--parked-scrollbar-bottom", `${bottom}px`);
-      body.setAttribute(SCROLLER_PARKED_ATTR, "");
-    }
+    else if (body.offsetWidth > 0) leaving.push(body);
+  }
+  park(leaving);
+  for (const body of leaving) resizes?.observe(body);
+  for (const body of arriving) {
+    resizes?.unobserve(body);
+    body.removeAttribute(SCROLLER_PARKED_ATTR);
+    body.style.removeProperty("--parked-scrollbar-right");
+    body.style.removeProperty("--parked-scrollbar-bottom");
   }
 }
 
@@ -55,7 +77,10 @@ export function parkOffscreenScroller(body: HTMLElement | null): (() => void) | 
     observers.set(viewport, observer);
   }
   observer.observe(body);
-  return () => observer.unobserve(body);
+  return () => {
+    observer.unobserve(body);
+    resizes?.unobserve(body);
+  };
 }
 
 /** The same for a body held in a ref, which exists only while `mounted`. */

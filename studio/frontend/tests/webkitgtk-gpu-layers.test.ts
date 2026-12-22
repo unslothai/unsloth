@@ -11,7 +11,7 @@ import postcss from "postcss";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { SCROLLER_PARKED_ATTR, updateParkedScrollers } = await import(
+const { SCROLLER_PARKED_ATTR, resizeParkedScrollers, updateParkedScrollers } = await import(
   "../src/components/assistant-ui/offscreen-code-scroller.ts"
 );
 
@@ -30,16 +30,17 @@ function rule(match: (selector: string) => boolean): { selector: string; decls: 
   return { selector: found[0].selector, decls, rule: found[0] };
 }
 
-const SPLIT = "html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass]";
+const LINUX = "html.tauri.render-linux:not(.webkit-legacy-compositor)";
+const SPLIT = `${LINUX}[data-glass]`;
 
 test("WebKitGTK's glass sheet is cut into a column box and a caption box that meet at the cut", () => {
   const cut = rule((s) => s.startsWith(SPLIT) && s.endsWith("[data-run-settings-docked])")).decls.get("--glass-cut") ?? "";
   // Whole device pixels at the usual scales, and past the blur's reach from the panel's left edge.
   assert.match(cut, /^round\(up, calc\(var\(--sidebar-width\) \+ var\(--radius-md\) \+ var\(--glass-blur\) \* 2\), 4px\)$/);
-  const column = rule((s) => s.startsWith(SPLIT) && s.endsWith("::before")).decls;
-  assert.equal(column.get("width"), "calc(var(--glass-cut) + var(--glass-blur) * 1.5)");
+  const column = rule((s) => s.startsWith(`${LINUX}:is([data-glass], [data-glass-clear])`) && s.endsWith("::before")).decls;
+  assert.equal(column.get("width"), "var(--glass-sheet, 100vw)");
   assert.equal(column.get("mask"), "none", "a mask holds a surface of its own");
-  assert.match(column.get("clip-path") ?? "", /^shape\(\s*from 0 0,\s*hline to var\(--glass-cut\),/);
+  assert.match(column.get("clip-path") ?? "", /^shape\(\s*from 0 0,\s*hline to var\(--glass-cut, 100%\),/, "Transparent sets no cut");
   const caption = rule((s) => s.startsWith(SPLIT) && s.endsWith("::after")).decls;
   assert.equal(caption.get("inset"), "0 auto auto var(--glass-cut)");
   assert.match(caption.get("height") ?? "", /^calc\(var\(--studio-custom-titlebar-height\)/);
@@ -67,7 +68,7 @@ test("docked Run settings and a lens keep the one shared sheet", () => {
   assert.match(sheet, /frame\?\.setAttribute\("data-run-settings-docked", ""\);/);
   assert.equal(sheet.match(/removeAttribute\("data-run-settings-docked"\)/g)?.length, 2, "a moved frame and a closed panel");
   css.walkRules((r) => {
-    if (!r.selector.startsWith(SPLIT)) return;
+    if (!r.selector.startsWith(LINUX) || !r.selector.includes("[data-windows-glass-frame]")) return;
     assert.ok(r.selector.includes(':not([data-glass-lens-host], [data-run-settings-docked])'), r.selector);
   });
 });
@@ -116,6 +117,21 @@ test("out of reach it parks with borders the size of its scrollbars, and back in
   seen(el, true);
   assert.equal(el.attrs.size, 0);
   assert.equal(el.vars.size, 0);
+});
+
+test("a parked body follows a column that adds or drops its horizontal scrollbar", () => {
+  const el = body(722);
+  seen(el, false);
+  const resize = (width: number, scrollbar: number) => {
+    Object.assign(el, { offsetWidth: width, clientWidth: width, clientHeight: 480 - scrollbar });
+    resizeParkedScrollers([{ target: el as unknown as Element }]);
+    assert.ok(el.attrs.has(SCROLLER_PARKED_ATTR));
+    return el.vars.get("--parked-scrollbar-bottom");
+  };
+  assert.equal(resize(900, 0), "0px");
+  assert.equal(resize(400, 6), "6px");
+  // Parked, it shows no scrollbar: only a new width is worth measuring again.
+  assert.equal(resize(400, 0), "6px");
 });
 
 test("a body in a detached row is left alone", () => {
