@@ -1500,20 +1500,26 @@ def load_needs_host_tables(device_map, model_name, **plan_kwargs):
 
 def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
     """True when the model fits its card only with the token tables in host RAM: with a training step's reserve, or at
-    least its weights (then training may still need offload_layers = "auto"). False leaves the load as it was."""
+    least its weights (then training may still need offload_layers = "auto"). False leaves the load as it was, without
+    a word when the planner cannot size the model at all (a missing package, a config it cannot rebuild)."""
+
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible
 
     def plan(**extra):
         try:
             return plan_block_swap(
                 model_name, max_memory = max_memory, seq_len = seq_len, **{**options, **extra}
             )
-        except Exception:  # DeviceMapInfeasible, or a config the planner cannot rebuild
+        except DeviceMapInfeasible:
             return None
 
-    full = plan()
+    try:
+        full = plan()
+        weights = None if full is not None and not full.layers else plan(reserve_bytes = 0)
+    except Exception:
+        return False
     if full is not None and not full.layers:
         return bool(full.offload_embedding)
-    weights = plan(reserve_bytes = 0)
     fits = weights is not None and not weights.layers
     if fits and not weights.offload_embedding:
         return False

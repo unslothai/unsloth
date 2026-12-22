@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from unsloth.models import loader_utils as lu
+from unsloth_zoo.device_map_planner import DeviceMapInfeasible
 
 GIB = 1 << 30
 
@@ -73,6 +74,14 @@ def test_nothing_changes_elsewhere(card, monkeypatch):
     assert not _asks()
 
 
+def test_a_planner_that_cannot_size_the_model_says_nothing(capsys):
+    def plan(*args, **options):
+        raise ImportError("TimmWrapperModel requires the timm library")
+
+    assert lu._plan_host_tables(plan, "m", {0: GIB}, 1024, {}) is False
+    assert not capsys.readouterr().out
+
+
 def _planner(room):
     """plan_block_swap for 5 GiB of weights beside a 5.25 GiB table on a card with `room` GiB, reserve 1.5 GiB."""
 
@@ -88,7 +97,7 @@ def _planner(room):
             if (5 + (0 if tables else 5.25)) * GIB + reserve_bytes <= max_memory[0]:
                 return types.SimpleNamespace(layers = 0, offload_embedding = tables)
         if max_memory[0] < 2 * GIB:
-            raise RuntimeError("infeasible")
+            raise DeviceMapInfeasible("infeasible")
         return types.SimpleNamespace(layers = 9, offload_embedding = True)
 
     return lu._plan_host_tables(plan, "m", {0: room * GIB}, 1024, {"offload_embedding": True})
