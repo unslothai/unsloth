@@ -422,7 +422,11 @@ def _changed(root, scope = "uncommitted"):
     return [tuple(c.get(k) for k in keys) for c in changes]
 
 
-def _diff(root, path, scope = "uncommitted"):
+def _diff(
+    root,
+    path,
+    scope = "uncommitted",
+):
     return project_files.git_file_diff(str(root), path, scope = scope)["diff"].replace("\r\n", "\n")
 
 
@@ -848,7 +852,16 @@ def _read(root, path, **kwargs):
 def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
     _tree(tmp_path, ["a/b/c/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
     assert _read(tmp_path, "./a\\b/c/deep.txt") == (b"x", 1)
-    for path in ("", "../x", "/etc/passwd", "a/b", "missing", ".ssh/id_rsa", ".git/config", "top.txt"):
+    for path in (
+        "",
+        "../x",
+        "/etc/passwd",
+        "a/b",
+        "missing",
+        ".ssh/id_rsa",
+        ".git/config",
+        "top.txt",
+    ):
         _refused(_read, tmp_path, path, skip_names = frozenset({"top.txt"}))
 
 
