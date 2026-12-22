@@ -14597,6 +14597,44 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
+# llama.cpp's fit leaves out what an expert-cache launch takes later: prompt groups, CUDA graphs, the outputs' buffer and,
+# with a lent KV tail, its growth. Lowest free VRAM measured at the planned target: 126 to 240 MiB for Gemma 4 with
+# lending on 12 and 16 GB (266 to 278 without), 149 MiB for NemoChonk with lending on 24 GB, 126 MiB for Qwen4 with MTP
+# at 512. 160 MiB more leaves at least 256.
+_MOE_CACHE_BORROW_MARKER = b"to the compute buffer, %d slots"
+_CACHE_FIT_TARGET_EXTRA_MIB = 160
+
+
+def _cache_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], binary: str, arch: Optional[str]
+) -> Optional[list[str]]:
+    """``cmd`` with ``--fit-target`` raised for a lending launch, or for Qwen4 MTP at the smallest target, else None.
+    Older builds do not lend and keep the target they were measured with."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    lends = str(env.get("LLAMA_KV_LEND") or "0").strip() != "0"
+    qwen4_mtp = (
+        arch in _QWEN4_ARCHS
+        and have <= _VRAM_FLOOR_RESERVE_MIB
+        and "draft-mtp" in _accumulated_spec_types(cmd, env)
+    )
+    want = min(have + _CACHE_FIT_TARGET_EXTRA_MIB, int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
+    if (
+        not 0 < have < want
+        or not (lends or qwen4_mtp)
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+        or not _lib_has_bytes(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_BORROW_MARKER)
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(want)
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -54134,6 +54172,23 @@ class LlamaCppBackend:
                         )
                         if _fp4_env is not None:
                             _attempt_env = _fp4_env
+                        if (
+                            not _spawn_cpu_only
+                            and fit_target_margin_in(extra_args or (), os.environ) is None
+                            and len(_child_gpu_physical_ids or _detected_gpus or ()) == 1
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and (
+                                _raised := _cache_fit_target_argv(
+                                    _spawn_argv, _attempt_env, binary, self._architecture
+                                )
+                            )
+                        ):
+                            _spawn_argv = _raised
+                            logger.info(
+                                "--fit-target raised by up to %d MiB: beside the expert cache this launch "
+                                "needs more free memory than llama.cpp's fit counts.",
+                                _CACHE_FIT_TARGET_EXTRA_MIB,
+                            )
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
