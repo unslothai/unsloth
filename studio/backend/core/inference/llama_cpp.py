@@ -665,6 +665,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -8958,17 +8959,17 @@ def _mmproj_q8_mode(mode: str) -> bool:
 
 def _mmproj_drafter_kind(
     *,
-    auto_drafter: bool,
+    studio_drafter: bool,
     effective: Optional[str],
     draft_file: bool,
     embedded_mtp: bool,
     mla: bool,
     fast_mla: bool,
 ) -> Optional[str]:
-    """The Auto drafter the projector may give way to, named as the planner's drop rule names it:
+    """The drafter the projector may give way to:
     a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
-    only for a small context trim. None: no Auto drafter (or an MLA head Auto does not keep)."""
-    if not auto_drafter:
+    only for a small context trim."""
+    if not studio_drafter:
         return None
     if effective == "dspark":
         return "DSpark drafter"
@@ -17607,6 +17608,7 @@ class LlamaCppBackend:
         self._mmproj_projector_type: Optional[str] = None
         # Image tokens per (width, height) as llama-server counts them; None once it can't say.
         self._image_token_counts: Optional[dict] = {}
+        self._clip_token_counts: dict = {}
         # clip.has_vision_encoder, set at load; True keeps an undeclared projector capable.
         self._mmproj_accepts_image: bool = True
         # Set in _kill_process (monotonic); load_model reads it to decide whether to wait for VRAM reclaim.
@@ -17860,6 +17862,21 @@ class LlamaCppBackend:
         return counts[(width, height)]
 
     def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        return self._clip_tokens(
+            {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        )
+
+    def video_tokens(self, video_b64: str) -> Optional[int]:
+        return self._clip_tokens({"type": "input_video", "input_video": {"data": video_b64}})
+
+    def _clip_tokens(self, clip: dict) -> Optional[int]:
+        """Cached per load: counting decodes the whole clip, and each turn resends it."""
+        counts = self._clip_token_counts
+        media = clip[clip["type"]]
+        key = (media.get("format"), hashlib.sha256(media["data"].encode()).digest())
+        if key in counts:
+            return counts[key]
+
         def tokens(client, content) -> Optional[int]:
             reply = client.post(
                 f"{self.base_url}/v1/chat/completions/input_tokens",
@@ -17868,8 +17885,7 @@ class LlamaCppBackend:
             count = reply.json().get("input_tokens") if reply.status_code == 200 else None
             return count if type(count) is int else None
 
-        text = {"type": "text", "text": "audio"}
-        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        text = {"type": "text", "text": "clip"}
         try:
             with httpx.Client(
                 timeout = 30,
@@ -17880,9 +17896,12 @@ class LlamaCppBackend:
                 base = tokens(client, [text])
                 count = tokens(client, [text, clip]) if base is not None else None
         except Exception as exc:  # noqa: BLE001
-            logger.debug("audio token count failed: %s", exc)
+            logger.debug("%s token count failed: %s", clip["type"], exc)
             return None
-        return None if count is None or count <= base else count - base
+        if count is None or count <= base:
+            return None
+        counts[key] = count - base
+        return counts[key]
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
@@ -18390,12 +18409,19 @@ class LlamaCppBackend:
     def reasoning_always_on(self) -> bool:
         return self._reasoning_always_on
 
-    def _answer_stops(self, stop, enable_thinking) -> Optional[AnswerStops]:
+    def _answer_stops(self, stop, enable_thinking, reasoning_kw) -> Optional[AnswerStops]:
         """Stops this reply applies to its answer itself: llama-server would also match them in reasoning."""
         if not stop or not self._supports_reasoning:
             return None
         if enable_thinking is False and not self._reasoning_always_on:
-            return None
+            # gpt-oss renders an effort of "none" and still thinks: off needs a level the template names.
+            if self._reasoning_style != "reasoning_effort" or (
+                reasoning_effort_is_off((reasoning_kw or {}).get("reasoning_effort"))
+                and _extract_reasoning_effort_levels(
+                    _rendered_chat_template(self) or "", ("none", *_TEMPLATE_OFF_EFFORT_ALIASES)
+                )
+            ):
+                return None
         return AnswerStops(stop)
 
     @property
@@ -39671,8 +39697,7 @@ class LlamaCppBackend:
                                 )
                         # Never for a user --mmproj.
                         _mm_drafter_floor_fetch = bool(
-                            _spec_canon == "auto"
-                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
+                            (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                         )
@@ -39720,7 +39745,6 @@ class LlamaCppBackend:
                             is_vision
                             and mmproj_path
                             and model_path
-                            and _spec_canon == "auto"
                             and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and not extra_args_disable_mmproj(extra_args)
@@ -42453,14 +42477,9 @@ class LlamaCppBackend:
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                        # Drafter floor: move the projector only when that turns a dropped Auto drafter into a kept one.
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
-                            auto_drafter = bool(
-                                _mm_mtp_on_gpu
-                                and _auto_studio_mtp
-                                and _spec_canon_requested == "auto"
-                            ),
+                            studio_drafter = bool(_mm_mtp_on_gpu and _auto_studio_mtp),
                             effective = _mtp_effective,
                             draft_file = bool(mtp_draft_path),
                             embedded_mtp = bool(_engaged_is_mtp and self._nextn_predict_layers),
@@ -42540,9 +42559,7 @@ class LlamaCppBackend:
                                         hi = mid - 1
                                 return lo * 256
 
-                            # The planner also keeps a drafter by dropping default slots at the
-                            # lightest KV step type (_slot_ctx_reach); mirror it, else the projector
-                            # moves for a drafter the stock plan already keeps.
+                            # Mirror _slot_ctx_reach's lightest-KV slot rescue, else the projector moves for a drafter the stock plan keeps.
                             _mm_step_type = (
                                 _KV_STEP_TYPES[-1]
                                 if (
@@ -42556,7 +42573,8 @@ class LlamaCppBackend:
                                 else None
                             )
                             _mm_slots_reducible = (
-                                n_parallel > 1
+                                _spec_canon_requested == "auto"
+                                and n_parallel > 1
                                 and intent.n_parallel_from_default
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             )
@@ -42608,7 +42626,7 @@ class LlamaCppBackend:
                                     logger.info(
                                         "Auto: using the smaller vision projector %s (%.1f GB) instead "
                                         "of %s (%.1f GB) so the %s fits beside it (%s=0 keeps the "
-                                        "stock projector and drops the drafter).",
+                                        "stock projector).",
                                         Path(_mm_q8).name,
                                         _mm_q8_bytes / 1e9,
                                         Path(launch_mmproj_path).name,
@@ -42619,7 +42637,7 @@ class LlamaCppBackend:
                                     model_size += _mm_q8_bytes - mmproj_size
                                     mmproj_size = _mm_q8_bytes
                                     launch_mmproj_path = _mm_q8
-                                else:
+                                elif _spec_canon_requested == "auto":
                                     logger.info(
                                         "Auto: the vision projector leaves no room for the %s; "
                                         "running the projector on the CPU instead to keep the "
@@ -42717,7 +42735,8 @@ class LlamaCppBackend:
                                             _cb = self._mmproj_vram_bytes(_cand)
                                             if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
                                                 return (_cand, "gpu")
-                                        return (_orig or _p, "cpu")
+                                        if _spec_canon_requested == "auto":
+                                            return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
                                 # A helper the plan without the chain never built: not comparable.
@@ -49788,6 +49807,7 @@ class LlamaCppBackend:
                 )
                 self._mmproj_projector_type = None
                 self._image_token_counts = {}
+                self._clip_token_counts = {}
                 if launch_mmproj_path or os.path.isfile(_mmproj_probe):
                     try:
                         from utils.models.gguf_metadata import (
@@ -62072,7 +62092,7 @@ class LlamaCppBackend:
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
-        answer_stops = self._answer_stops(stop, enable_thinking)
+        answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
         if answer_stops is not None:
             # Live timings price the reply if the stop closes the stream before the usage chunk.
             payload["timings_per_token"] = True
@@ -63759,7 +63779,7 @@ class LlamaCppBackend:
             if _continuation_max_tokens is not None:
                 payload["max_tokens"] = _continuation_max_tokens
                 _continuation_max_tokens = None
-            answer_stops = self._answer_stops(stop, enable_thinking)
+            answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
             if answer_stops is not None:
                 payload["timings_per_token"] = True
             elif stop:
@@ -65582,6 +65602,8 @@ class LlamaCppBackend:
                     start_event = decision.tool_start_event()
                     start_event["approval_id"] = approval_id
                     start_event["awaiting_confirmation"] = needs_confirm
+                    if connection:
+                        start_event["mcp_connection"] = connection_token(connection)
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
                     if needs_confirm:
@@ -66845,7 +66867,7 @@ class LlamaCppBackend:
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
         stream_payload["max_tokens"] = _final_max_tokens
-        answer_stops = self._answer_stops(stop, enable_thinking)
+        answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
         if answer_stops is not None:
             stream_payload["timings_per_token"] = True
         elif stop:

@@ -36,6 +36,7 @@ from hub.utils.hf_tokens import HfTokenArg
 from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
+    CachedLoraAdaptersResponse,
     CachedModelsResponse,
     CheckpointUpdateResponse,
     DeleteCachedModelResponse,
@@ -333,6 +334,18 @@ async def list_cached_gguf(
 ):
     return redact_host_paths(
         await cache_inventory.list_cached_gguf_response(hf_token), via_api_key = via_api_key
+    )
+
+
+@router.get("/cached-lora-adapters", response_model = CachedLoraAdaptersResponse)
+async def list_cached_lora_adapters(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    # Owner only, like the --lora flag these paths are for.
+    account_access.require_installation_owner()
+    return redact_inventory_host_paths(
+        await cache_inventory.list_cached_lora_adapters_response(), via_api_key = via_api_key
     )
 
 
