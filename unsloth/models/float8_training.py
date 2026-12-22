@@ -1433,6 +1433,20 @@ def _nf4_int8_part(model, bases, reserve):
     return part
 
 
+def _int8_recompiles_flex_kernels(model):
+    """flex_attention at a large head size on an sm86 / sm89 card: a new graph compiles its backward kernels again.
+    Gemma 3 4B on an RTX 3070 spent 217 s on the first int8 run, 109 s in 4-bit: about 150 steps to win back."""
+    from ._utils import _flex_small_smem_device_ok, _flex_small_smem_kernel_options
+
+    config = getattr(model, "config", None)
+    text = getattr(config, "text_config", None) or config
+    if getattr(text, "_attn_implementation", None) != "flex_attention":
+        return False
+    hidden, heads = (getattr(text, k, None) for k in ("hidden_size", "num_attention_heads"))
+    head_dim = getattr(text, "head_dim", None) or (hidden // heads if hidden and heads else None)
+    return _flex_small_smem_kernel_options(head_dim, _flex_small_smem_device_ok()) is not None
+
+
 def _longest_int8_reserve(model, inputs):
     """The step memory of the longest batch note_longest_int8_batch saw, None when unknown or switched off."""
     longest = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_longest")
@@ -1482,6 +1496,8 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay("this step's memory cannot be estimated")
     fits, why = _nf4_int8_fits(model, bases, reserve)
     if not fits:
+        if _int8_recompiles_flex_kernels(model):
+            return _stay(why)
         reserve = _longest_int8_reserve(model, inputs)
         part = None if reserve is None else _nf4_int8_part(model, bases, reserve)
         if not part:

@@ -126,6 +126,29 @@ def test_what_a_16bit_layer_gives_back(card, monkeypatch):
     assert f8t._nf4_int8_16bit_shrink(model) == 0
 
 
+@pytest.mark.parametrize(
+    "attention, head_dim, small, switched",
+    [
+        ("flex_attention", 256, True, False),
+        ("flex_attention", 256, False, True),
+        ("flex_attention", 128, True, True),
+        ("sdpa", 256, True, True),
+    ],
+)
+def test_no_part_where_flex_kernels_compile_again(
+    card, monkeypatch, attention, head_dim, small, switched
+):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(_utils, "_flex_small_smem_device_ok", lambda: small)
+    config = card.model.config
+    config.text_config = types.SimpleNamespace(
+        hidden_size = 4096, _attn_implementation = attention, head_dim = head_dim
+    )
+    assert _settle(card) == (f8t.INT8_LORA_NF4_ON if switched else f8t.INT8_LORA_NF4_OFF)
+    assert bool(card.enabled) is switched
+
+
 def test_a_larger_card_keeps_a_larger_margin(card):
     card.total = 24 * GIB
     assert _settle(card) == f8t.INT8_LORA_NF4_ON
