@@ -850,7 +850,6 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             (root / name).mkdir()
             (root / name / "config.json").write_text("{}")
             _sparse(root / name / f"{stem}.safetensors", mib)
-        # The download keeps text_encoder/ configs and tokenizer but skips its dense shards.
         (root / "text_encoder").mkdir()
         for asset in (
             "config.json",
@@ -893,9 +892,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertLess(need.weights_mib, 6000 + 100 + 4000 + 8000)
 
     def test_a_flux3_partial_folder_shard_does_not_widen_the_root_encoder_price(self):
-        # A stray incomplete text_encoder/ shard beside the cached root checkpoint prices at the
-        # root file's own size, not through the declared-size factors that would double it (the
-        # ideogram-4 fp8 base halves companion bytes, so a declared root file counts twice).
+        # The ideogram-4 fp8 base halves companion bytes, so a declared root file would count twice.
         fam = self._flux3_snapshot(text_encoder_weights = False)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
         _sparse(root / "text_encoder" / "model.safetensors", 128)
@@ -921,8 +918,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         ):
             need = self._need(text_encoder_quant = "int8")
         self.assertIsNotNone(need)
-        # Transformer at load width through the base factor, VAE doubled as a companion, root
-        # checkpoint once at its own size: 12000 + 200 + 4000, with no stray-shard widening.
+        # 12000 + 200 widened by the base factor, the root checkpoint once at its own 4000.
         self.assertGreaterEqual(need.weights_mib, 16000)
         self.assertLess(need.weights_mib, 18000, need.weights_mib)
 
@@ -1593,8 +1589,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(pinned, [1])
 
     def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
-        # A cached root encoder substitutes the weights, not the config the loader
-        # still reads from text_encoder/: without it the cache cannot assemble.
+        # The loader still reads the config from text_encoder/.
         (self.root / "scheduler").mkdir()
         (self.root / "scheduler" / "scheduler_config.json").write_text("{}")
         (self.root / "tokenizer").mkdir()
@@ -1626,8 +1621,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "auto"))
 
     def test_a_flux3_fp8_only_root_cache_does_not_price_an_int8_source(self):
-        # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped),
-        # so a cache holding only the fp8 root checkpoint is not the encoder this request loads.
+        # An automatic int8 pick drops the fp8 fallbacks.
         fam = self._flux3_snapshot(text_encoder_weights = False)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
         (root / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors").rename(
@@ -1672,8 +1666,6 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             self.assertIsNone(self._need(text_encoder_quant = "none"))
 
     def test_root_encoder_resolution_stays_cache_only_while_pricing(self):
-        # Admission pricing reads only what is cached; resolving root encoder sources inside
-        # its scope must not confirm a pending hosted file against the Hub.
         fam = self._flux3_snapshot(text_encoder_weights = False)
         seen = []
 

@@ -260,15 +260,11 @@ def _pipeline_complete(
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
     excluded = ("transformer",) if without_transformer else ()
-    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download
-    # skips, and only when the request will actually load one: a candidate file of its resolved
-    # source must be cached, at the root or at its resolved copy. A dense request loads the
-    # folder shards instead.
+    # Pricing only: a cached pre-cast encoder this request loads stands in for the text_encoder/ shards.
     fixed = _fixed_component_folders(fam)
     if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
         if fixed is None:
-            # The standard-manifest branch skips an excluded component entirely, but the
-            # substituted encoder still loads its config from the folder: validate it here.
+            # The check below skips an excluded component entirely, but its config is still read.
             import json
             from pathlib import Path
 
@@ -450,7 +446,7 @@ def _auto_te_may_keep_bf16(
         )
         from core.inference.diffusion_memory import snapshot_device_memory
 
-        # The memory read follows the current CUDA device, so pin the selected card like the loader does.
+        # The memory read follows the current CUDA device.
         with diffusion_device_scope(gpu_ordinal):
             target = (
                 resolve_diffusion_device_target(ordinal = gpu_ordinal)
