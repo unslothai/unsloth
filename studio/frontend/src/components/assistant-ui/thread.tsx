@@ -4763,15 +4763,17 @@ const Composer: FC<{
     }
     pendingDraftRef.current = null;
   }, [draftScope]);
+  const draftThreadIdRef = useRef(draftThreadId);
   const draftScopeRef = useRef(draftScope);
   const pasteDraftKeyRef = useRef(pasteDraftKey);
   const shareDraftRef = useRef(shareDraft);
   useEffect(() => {
     draftKeyRef.current = draftKey;
+    draftThreadIdRef.current = draftThreadId;
     draftScopeRef.current = draftScope;
     pasteDraftKeyRef.current = pasteDraftKey;
     shareDraftRef.current = shareDraft;
-  }, [draftKey, draftScope, pasteDraftKey, shareDraft]);
+  }, [draftKey, draftThreadId, draftScope, pasteDraftKey, shareDraft]);
   // Call wherever the composer is emptied because its text left as a message.
   const armJustSent = useCallback((...texts: string[]) => {
     justSentRef.current = armSentTextGuard(
@@ -6075,7 +6077,7 @@ const Composer: FC<{
     if (!chatActive) return;
     returnToDictation(
       composerIdentity,
-      draftKeyRef.current === composerDraftKey(NEW_CHAT_DRAFT_ID),
+      draftThreadIdRef.current === NEW_CHAT_DRAFT_ID,
     );
     return () => {
       const session = dictationFor(composerIdentity);
@@ -9558,10 +9560,40 @@ const useThreadResearchActive = (): boolean => {
   });
 };
 
-const StopReadingOnScreen: FC = () => {
+const MessageStopReading: FC = () => {
+  const t = useT();
   const active = useChatActive();
-  useEffect(() => (active ? registerStopReadingButton() : undefined), [active]);
-  return null;
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!active || !ref.current) return;
+    let unregister: (() => void) | null = registerStopReadingButton();
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.at(-1)?.isIntersecting === true;
+      if (visible) {
+        unregister ??= registerStopReadingButton();
+      } else {
+        unregister?.();
+        unregister = null;
+      }
+    });
+    observer.observe(ref.current);
+    return () => {
+      observer.disconnect();
+      unregister?.();
+    };
+  }, [active]);
+  return (
+    <ActionBarPrimitive.StopSpeaking asChild={true}>
+      <TooltipIconButton
+        ref={ref}
+        tooltip={t("messageActions.stopReading")}
+        aria-label={t("messageActions.stopReading")}
+        className="text-destructive"
+      >
+        <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
+      </TooltipIconButton>
+    </ActionBarPrimitive.StopSpeaking>
+  );
 };
 
 function useDeleteMessage() {
@@ -9885,16 +9917,7 @@ const AssistantActionBar: FC = () => {
         )}
         {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
         <MessagePrimitive.If speaking={true}>
-          <StopReadingOnScreen />
-          <ActionBarPrimitive.StopSpeaking asChild={true}>
-            <TooltipIconButton
-              tooltip={t("messageActions.stopReading")}
-              aria-label={t("messageActions.stopReading")}
-              className="text-destructive"
-            >
-              <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.StopSpeaking>
+          <MessageStopReading />
         </MessagePrimitive.If>
         <ForkCountBadge />
         <ForkMessageButton />
