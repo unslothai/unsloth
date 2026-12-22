@@ -109,7 +109,7 @@ _MAX_TRANSCRIPT_TOKENS = 16384
 _AUTO_CONTEXT_MIN = 4096
 _MAX_CONTEXT_LENGTH = 65536
 _CONTEXT_MARGIN = 64
-# Dictation cuts at 28 s; a long file that is mostly silence must not be judged by one answer.
+# One answer must not judge a long file that is mostly silence.
 _NO_SPEECH_CHECK_SECONDS = 30.0
 _NO_SPEECH_CHECK_TOKENS = 4
 _NO_SPEECH_ANSWER = "language None"
@@ -1389,9 +1389,7 @@ class MtmdSttSidecar:
         cancel_event: Optional[threading.Event],
         api_key: Optional[str],
     ) -> bool:
-        """Qwen3-ASR answers "language None" to silence and noise, but only while free to pick the
-        language: given one, it makes up words or repeats its context. The transcription after this
-        reuses the encoded audio from the prompt cache. Anything unclear counts as speech."""
+        """Given a language, Qwen3-ASR invents words for silence; left open it says "language None"."""
         probe = {
             key: value
             for key, value in payload.items()

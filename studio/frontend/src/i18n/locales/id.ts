@@ -1268,6 +1268,7 @@ export const id = {
       returnToChats: "Kembali ke {count} Chat",
       chatGenerating: "Membuat",
       chatAwaitingApproval: "Menunggu persetujuan",
+      chatRecording: "Merekam di obrolan ini",
       chatUnread: "Belum dibaca",
       compare: "Bandingkan",
       search: "Cari",
@@ -2477,8 +2478,7 @@ export const id = {
         noSpeech:
           "Tidak ada ucapan yang terdengar. Pastikan mikrofon yang benar sudah dipilih.",
         micDisconnected: "Mikrofon terputus. Perekaman dihentikan.",
-        leftChat:
-          "Perekaman dihentikan. Teksnya akan ada di obrolan tempat Anda memulai.",
+        pausedAway: "Perekaman dijeda. Berlanjut saat Anda kembali ke obrolan.",
         audioUploadFailed: "Rekaman tidak dapat ditranskripsikan.",
         audioUploadCancel: "Batalkan transkripsi",
         audioUploadTranscribing: "Mentranskripsikan audio…",

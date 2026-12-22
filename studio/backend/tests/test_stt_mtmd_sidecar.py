@@ -1338,7 +1338,6 @@ def test_requested_language_reaches_the_decoder(
 
     assert result["text"] == "Hello world"
     *checks, payload = sent
-    # A forced language is preceded by one short request that leaves the language open.
     assert len(checks) == (1 if expected_language else 0)
     for check in checks:
         assert [m["role"] for m in check["messages"]] == ["user"]
@@ -1420,5 +1419,5 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     finally:
         sidecar.unload()
     assert result["text"] == expected
-    # Same turns as the transcription up to the audio, or the cached encoding is not reused.
+    # Any other turns would miss the prompt cache.
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]

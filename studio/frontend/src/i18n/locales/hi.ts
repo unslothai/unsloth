@@ -1170,6 +1170,7 @@ export const hi = {
       returnToChats: "{count} चैट पर लौटें",
       chatGenerating: "जनरेट हो रहा है",
       chatAwaitingApproval: "अनुमति की प्रतीक्षा में",
+      chatRecording: "इस चैट में रिकॉर्डिंग हो रही है",
       chatUnread: "अपठित",
       compare: "तुलना करें",
       search: "खोजें",
@@ -2313,8 +2314,8 @@ export const hi = {
         noSpeech:
           "कोई आवाज़ नहीं सुनाई दी। जांचें कि सही माइक्रोफ़ोन चुना गया है।",
         micDisconnected: "माइक्रोफ़ोन डिस्कनेक्ट हो गया। रिकॉर्डिंग रुक गई।",
-        leftChat:
-          "रिकॉर्डिंग रुक गई। टेक्स्ट उसी चैट में मिलेगा जहां आपने शुरू किया था।",
+        pausedAway:
+          "रिकॉर्डिंग रुकी हुई है। चैट में वापस जाने पर यह जारी रहेगी।",
         audioUploadFailed: "रिकॉर्डिंग को टेक्स्ट में नहीं बदला जा सका।",
         audioUploadCancel: "ट्रांसक्रिप्शन रद्द करें",
         audioUploadTranscribing: "ऑडियो को टेक्स्ट में बदला जा रहा है…",

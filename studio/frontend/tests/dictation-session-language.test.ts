@@ -77,7 +77,6 @@ const { StudioDictationAdapter } = loadWithStubs<{
     "../voice/active-speech": { stopActiveSpeech() {} },
     "./pcm-recorder": { PcmRecorder: { isSupported: () => true } },
     "./studio-audio-clip-adapter": {
-      discardClipOnRelease() {},
       discardClipWhenModelChanges() {},
       listenForAudioClip() {},
     },

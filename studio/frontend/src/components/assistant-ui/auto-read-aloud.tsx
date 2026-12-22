@@ -46,7 +46,6 @@ export const AutoReadAloud: FC = () => {
     if (decision.kind !== "speak" || !active) return;
     if (!autoReads()) return;
     if (lastSpokenRef.current === decision.messageId) return;
-    // The reply would be recorded into what the user is dictating.
     if (dictationRecording()) return;
     lastSpokenRef.current = decision.messageId;
     try {

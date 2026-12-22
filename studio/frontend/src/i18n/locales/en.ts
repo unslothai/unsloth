@@ -1171,6 +1171,7 @@ export const en = {
       returnToChats: "Return to {count} Chats",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",
+      chatRecording: "Recording in this chat",
       chatUnread: "Unread",
       compare: "Compare",
       search: "Search",
@@ -2317,8 +2318,8 @@ export const en = {
         noSpeech:
           "No speech was heard. Check that the right microphone is selected.",
         micDisconnected: "The microphone was disconnected. Recording stopped.",
-        leftChat:
-          "Recording stopped. The text will be in the chat you started in.",
+        pausedAway:
+          "Recording paused. It continues when you go back to the chat.",
         audioUploadFailed: "The recording could not be transcribed.",
         audioUploadCancel: "Cancel transcription",
         audioUploadTranscribing: "Transcribing audio…",

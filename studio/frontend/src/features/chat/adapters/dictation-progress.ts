@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** "failed" keeps the recording: the session stays open until it is retried or discarded. */
-export type DictationPhase = "recording" | "transcribing" | "failed" | "ended";
+export type DictationPhase =
+  | "recording"
+  | "paused"
+  | "transcribing"
+  | "failed"
+  | "ended";
 
 export interface DictationProgressState {
   phase: DictationPhase;
-  /** null until the microphone is granted. */
   startedAt: number | null;
   stoppedAt: number | null;
 }
@@ -15,6 +18,7 @@ export interface DictationProgress {
   get: () => DictationProgressState;
   subscribe: (listener: () => void) => () => void;
   start: () => void;
+  resume: () => void;
   setPhase: (phase: Exclude<DictationPhase, "recording">) => void;
 }
 
@@ -44,7 +48,16 @@ export function createDictationProgress(
       return () => listeners.delete(listener);
     },
     start: () => {
-      if (state.phase === "recording") update({ startedAt: now() });
+      if (state.phase !== "recording") return;
+      const { startedAt, stoppedAt } = state;
+      const recorded =
+        startedAt !== null && stoppedAt !== null ? stoppedAt - startedAt : 0;
+      update({ startedAt: now() - recorded, stoppedAt: null });
+    },
+    resume: () => {
+      if (state.phase !== "paused") return;
+      recording.add(progress);
+      update({ phase: "recording" });
     },
     setPhase: (phase) => {
       if (state.phase === "ended" || state.phase === phase) return;

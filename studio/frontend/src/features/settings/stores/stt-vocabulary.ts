@@ -2,10 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const STT_VOCABULARY_HEADER = "X-Unsloth-Vocabulary";
-// Encoded length, since proxies cap the whole header block at about 8 KB.
+// Proxies cap the whole header block at about 8 KB.
 const MAX_ENCODED_VOCABULARY = 3000;
 
-/** The dictation dictionary as words to listen for. A header, so they stay out of URLs and logs. */
+// A header keeps the words out of URLs and logs.
 export function sttVocabularyHeader(
   entries: readonly string[] | undefined,
 ): Record<string, string> {

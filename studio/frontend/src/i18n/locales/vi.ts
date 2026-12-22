@@ -1267,6 +1267,7 @@ export const vi = {
       returnToChats: "Quay lại {count} cuộc trò chuyện",
       chatGenerating: "Đang tạo",
       chatAwaitingApproval: "Đang chờ phê duyệt",
+      chatRecording: "Đang ghi âm trong cuộc trò chuyện này",
       chatUnread: "Chưa đọc",
       compare: "So sánh",
       search: "Tìm kiếm",
@@ -2482,8 +2483,8 @@ export const vi = {
         noSpeech:
           "Không nghe thấy giọng nói. Hãy kiểm tra xem đã chọn đúng micrô chưa.",
         micDisconnected: "Micrô đã bị ngắt kết nối. Đã dừng ghi âm.",
-        leftChat:
-          "Đã dừng ghi âm. Văn bản sẽ nằm trong cuộc trò chuyện bạn đã bắt đầu.",
+        pausedAway:
+          "Đã tạm dừng ghi âm. Sẽ tiếp tục khi bạn quay lại cuộc trò chuyện.",
         audioUploadFailed: "Không thể chép lời bản ghi âm.",
         audioUploadCancel: "Hủy chép lời",
         audioUploadTranscribing: "Đang chép lời âm thanh…",

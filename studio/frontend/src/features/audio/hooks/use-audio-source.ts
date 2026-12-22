@@ -329,7 +329,6 @@ export function useAudioSource({
     });
     recorderRef.current = recorder;
     discardRecording.current = false;
-    // The PCM recorder would go on recording silence.
     onMicrophoneLost(stream, () => {
       if (recorder.state !== "inactive") recorder.stop();
     });

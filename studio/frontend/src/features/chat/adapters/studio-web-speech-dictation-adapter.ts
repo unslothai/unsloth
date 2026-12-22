@@ -16,6 +16,7 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { startDictationLevelMeter } from "./dictation-level";
 import {
   beginDictationSession,
+  focusDictationOutcome,
   markDictationFailed,
   markDictationTranscript,
 } from "./dictation-outcome";
@@ -44,7 +45,31 @@ export type StudioDictationSession = DictationAdapter.Session & {
   onEnd?: (callback: () => void) => () => void;
   progress?: DictationProgress;
   retry?: () => void;
+  pause?: () => void;
+  resume?: () => void;
 };
+
+export async function openDictationMicrophone(
+  wanted: () => boolean,
+): Promise<MediaStream> {
+  const { micDeviceId } = useVoiceSettingsStore.getState();
+  const audio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  if (!micDeviceId || micDeviceId === "default") {
+    return navigator.mediaDevices.getUserMedia({ audio });
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { ...audio, deviceId: { exact: micDeviceId } },
+    });
+  } catch (error) {
+    // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
+    if (!isMissingDeviceError(error) || !wanted()) throw error;
+    return navigator.mediaDevices.getUserMedia({ audio });
+  }
+}
 
 /** Fires when the device goes away; our own track.stop() does not. */
 export function onMicrophoneLost(stream: MediaStream, lost: () => void): void {
@@ -174,6 +199,11 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     let ended = false;
     let started = false;
     let stopping = false;
+    let paused = false;
+    // The recognizer can only start again after its "end" event.
+    let listening = false;
+    let restarting = false;
+    let opening = 0;
     let stopRequestedAt = 0;
     let stopFallbackTimer = 0;
     let stopLevelMeter = () => {
@@ -204,6 +234,27 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
           finish("stopped");
         }
         await endedPromise;
+      },
+
+      pause: () => {
+        if (ended || stopping || paused) return;
+        paused = true;
+        restarting = false;
+        opening += 1;
+        progress.setPhase("paused");
+        stopLevelMeter();
+        if (listening) recognition.stop();
+        stopStream(stream);
+        stream = null;
+      },
+
+      resume: () => {
+        if (ended || !paused) return;
+        paused = false;
+        focusDictationOutcome(outcome);
+        progress.resume();
+        if (listening) restarting = true;
+        else void begin();
       },
 
       cancel: () => {
@@ -351,7 +402,14 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     });
 
     recognition.addEventListener("end", () => {
+      listening = false;
       if (ended) {
+        return;
+      }
+      if ((paused || restarting) && !stopping) {
+        promoteInterim();
+        if (restarting) void begin();
+        restarting = false;
         return;
       }
       promoteInterim();
@@ -361,6 +419,13 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     recognition.addEventListener("error", (event) => {
       if (ended) return;
       const errorEvent = event as SpeechRecognitionErrorEvent;
+      if (
+        (paused || restarting) &&
+        !stopping &&
+        (errorEvent.error === "aborted" || errorEvent.error === "no-speech")
+      ) {
+        return;
+      }
       if (errorEvent.error === "aborted") {
         if (stopping) {
           promoteInterim();
@@ -399,35 +464,18 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       finish("error");
     });
 
-    void (async () => {
+    const begin = async () => {
+      opening += 1;
+      const attempt = opening;
       try {
-        const { micDeviceId } = useVoiceSettingsStore.getState();
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio:
-              micDeviceId && micDeviceId !== "default"
-                ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-                : baseAudio,
-          });
-        } catch (error) {
-          // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
-          if (micDeviceId !== "default" && isMissingDeviceError(error)) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: baseAudio,
-            });
-          } else {
-            throw error;
-          }
-        }
-        if (ended) {
-          stopStream(stream);
-          stream = null;
+        const opened = await openDictationMicrophone(
+          () => !ended && attempt === opening,
+        );
+        if (ended || attempt !== opening) {
+          stopStream(opened);
           return;
         }
+        stream = opened;
         const audioTrack = stream.getAudioTracks()[0];
         if (!audioTrack || audioTrack.readyState !== "live") {
           throw new DOMException(
@@ -455,14 +503,17 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
           recognition.start();
         }
         started = true;
+        listening = true;
         progress.start();
       } catch (error) {
+        if (ended || attempt !== opening) return;
         const description = describeMediaError(error);
         console.error("Dictation microphone error:", error);
         toast.error(description);
-        finish("error");
+        finish(finalTranscript ? "stopped" : "error");
       }
-    })();
+    };
+    void begin();
 
     return session;
   }

@@ -1170,6 +1170,7 @@ export const ru = {
       returnToChats: "Вернуться к чатам ({count})",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
+      chatRecording: "Идёт запись в этом чате",
       chatUnread: "Непрочитанное",
       compare: "Сравнить",
       search: "Поиск",
@@ -2312,7 +2313,8 @@ export const ru = {
         audioUploadNoSpeech: "Модель не обнаружила речь в этой записи.",
         noSpeech: "Речь не обнаружена. Проверьте, что выбран нужный микрофон.",
         micDisconnected: "Микрофон отключён. Запись остановлена.",
-        leftChat: "Запись остановлена. Текст появится в чате, где вы начали.",
+        pausedAway:
+          "Запись приостановлена. Она продолжится, когда вы вернётесь в чат.",
         audioUploadFailed: "Не удалось расшифровать запись.",
         audioUploadCancel: "Отменить расшифровку",
         audioUploadTranscribing: "Расшифровка аудио…",

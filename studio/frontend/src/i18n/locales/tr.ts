@@ -1262,6 +1262,7 @@ export const tr = {
       returnToChats: "{count} sohbete dön",
       chatGenerating: "Oluşturuluyor",
       chatAwaitingApproval: "Onay bekleniyor",
+      chatRecording: "Bu sohbette kayıt yapılıyor",
       chatUnread: "Okunmadı",
       compare: "Karşılaştır",
       search: "Ara",
@@ -2473,7 +2474,7 @@ export const tr = {
         noSpeech:
           "Konuşma duyulmadı. Doğru mikrofonun seçili olduğunu kontrol edin.",
         micDisconnected: "Mikrofonun bağlantısı kesildi. Kayıt durdu.",
-        leftChat: "Kayıt durdu. Metin, başladığınız sohbette olacak.",
+        pausedAway: "Kayıt duraklatıldı. Sohbete döndüğünüzde devam eder.",
         audioUploadFailed: "Kayıt metne dönüştürülemedi.",
         audioUploadCancel: "Metne dönüştürmeyi iptal et",
         audioUploadTranscribing: "Ses metne dönüştürülüyor…",

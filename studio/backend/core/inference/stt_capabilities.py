@@ -109,7 +109,6 @@ _VOCABULARY_STRIP = re.compile(r"<\|.*?\|>|<\||\|>|[\x00-\x1f]")
 
 
 def vocabulary_prompt(header: Optional[str]) -> Optional[str]:
-    """The percent-encoded words of ``STT_VOCABULARY_HEADER`` as Qwen3-ASR's biasing context."""
     words = " ".join(_VOCABULARY_STRIP.sub(" ", unquote(header or "")).split())
     return f"Vocabulary: {words}." if words else None
 

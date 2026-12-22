@@ -3,7 +3,6 @@
 
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 
-// Each chat's runtime only knows its own playback, which goes on after the user leaves that chat.
 let active: SpeechSynthesisAdapter.Utterance | null = null;
 let stopButtons = 0;
 const listeners = new Set<() => void>();
@@ -24,7 +23,7 @@ export function trackedSpeechAdapter(
 ): SpeechSynthesisAdapter {
   return {
     speak: (text) => {
-      // Before the new one starts: system voices share a synthesizer, so cancelling later stops both.
+      // Before the next starts: system voices share a synthesizer, so a later cancel stops both.
       stopActiveSpeech();
       const utterance = adapter.speak(text);
       if (utterance.status.type === "ended") return utterance;

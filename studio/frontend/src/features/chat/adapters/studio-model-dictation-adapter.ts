@@ -48,14 +48,15 @@ export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
   clearDictationFailed,
+  focusDictationOutcome,
   markDictationFailed,
   markDictationTranscript,
 } from "./dictation-outcome";
 import {
   type StudioDictationSession,
   describeMediaError,
-  isMissingDeviceError,
   onMicrophoneLost,
+  openDictationMicrophone,
   resolveDictationChatId,
 } from "./studio-web-speech-dictation-adapter";
 
@@ -150,7 +151,6 @@ export async function transcribeAudioBlob(
     /** package-folder quant; defaults to the saved quant when `model` is also omitted */
     ggufVariant?: string | null;
     providerId?: string;
-    /** Words Qwen3-ASR should expect; other engines take none. */
     vocabulary?: readonly string[];
     signal?: AbortSignal;
     /** Asks for segment timings; called only when the engine reports them. */
@@ -618,7 +618,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
-    // Only the single chat has a recording bar to retry from; the other surfaces get a toast.
     const hasRecordingBar = this.chatId !== null;
     const sessionVocabulary = settings.dictionary;
     const progress = createDictationProgress();
@@ -636,6 +635,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     let ended = false;
     let cancelled = false;
     let finalizing = false;
+    // Bumped by a pause, so a microphone granted late is released.
+    let opening = 0;
     const abortController = new AbortController();
     const mimeType = pickMimeType();
     let stopLevelMeter = () => {
@@ -683,7 +684,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         error instanceof SttModelNotDownloadedError
       ) {
         requestSttDownload(sessionModel, { ggufVariant: sessionVariant });
-        // The preload answers as recording starts, so nothing was said yet.
         if (stage === "preload") finishSession("cancelled");
         else void session.stop();
         return;
@@ -698,7 +698,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           onClick: () => useSettingsDialogStore.getState().openDialog("voice"),
         },
       });
-      // The model will not load, so stop recording; what was said is transcribed or kept for a retry.
       if (stage === "preload") void session.stop();
     };
 
@@ -917,6 +916,24 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       status: { type: "starting" },
       progress,
       retry: retryFailedSegments,
+      pause: () => {
+        if (ended || finalizing || progress.get().phase !== "recording") return;
+        opening += 1;
+        progress.setPhase("paused");
+        stopLevelMeter();
+        const seg = currentSeg;
+        currentSeg = null;
+        lastFrameAt = 0;
+        if (seg && seg.recorder.state !== "inactive") seg.recorder.stop();
+        stopStream(stream);
+        stream = null;
+      },
+      resume: () => {
+        if (ended || finalizing || progress.get().phase !== "paused") return;
+        focusDictationOutcome(outcome);
+        progress.resume();
+        void begin();
+      },
       stop: async () => {
         if (!ended && !finalizing) {
           finalizing = true;
@@ -951,7 +968,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       },
       cancel: () => {
         if (ended) return;
-        // Discarding what failed must not take the part that did transcribe with it.
         if (progress.get().phase === "failed") {
           finishSession("stopped", buildTranscript());
           return;
@@ -987,35 +1003,18 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       },
     };
 
-    void (async () => {
+    const begin = async () => {
+      opening += 1;
+      const attempt = opening;
       try {
-        const { micDeviceId } = useVoiceSettingsStore.getState();
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio:
-              micDeviceId && micDeviceId !== "default"
-                ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-                : baseAudio,
-          });
-        } catch (error) {
-          // Saved mic may be unplugged; fall back to the default.
-          if (micDeviceId !== "default" && isMissingDeviceError(error)) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: baseAudio,
-            });
-          } else {
-            throw error;
-          }
-        }
-        if (ended || cancelled) {
-          stopStream(stream);
-          stream = null;
+        const opened = await openDictationMicrophone(
+          () => !ended && !finalizing && attempt === opening,
+        );
+        if (ended || finalizing || attempt !== opening) {
+          stopStream(opened);
           return;
         }
+        stream = opened;
         onMicrophoneLost(stream, () => {
           if (ended || finalizing) return;
           toast.warning(translate("settings.voice.dictation.micDisconnected"));
@@ -1041,11 +1040,14 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         progress.start();
         for (const callback of speechStartCallbacks) callback();
       } catch (error) {
+        if (ended || attempt !== opening) return;
         console.error("STT microphone error:", error);
         toast.error(describeMediaError(error));
-        finishSession("error");
+        if (segCounter > 0) void session.stop();
+        else finishSession("error");
       }
-    })();
+    };
+    void begin();
 
     return session;
   }

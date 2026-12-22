@@ -464,10 +464,12 @@ import {
   shouldSubmitDictation,
 } from "@/features/chat/utils/dictation-send";
 import {
+  NEW_CHAT_KEY,
   appendTranscript,
   bindDictation,
   dictationFor,
   leaveDictation,
+  returnToDictation,
   setDictationComposer,
 } from "@/features/chat/utils/composer-dictation";
 import { registerStopReadingButton } from "@/features/chat/voice/active-speech";
@@ -6030,11 +6032,17 @@ const Composer: FC<{
     try {
       aui.composer().startDictation();
       const session = activeStudioDictation();
-      if (session) bindDictation(composerIdentity, session);
+      if (session) {
+        bindDictation(
+          composerIdentity,
+          session,
+          threadListItemRemoteId ?? NEW_CHAT_KEY,
+        );
+      }
     } catch {
       notifyStudioDictationUnavailable();
     }
-  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled]);
+  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
   useEffect(
     () =>
       setMicAudioClipTarget({
@@ -6047,7 +6055,6 @@ const Composer: FC<{
               attachment.file ? [attachment.file] : [],
             ),
       }),
-    // Per chat: the old chat's unregister discards its unfinished clip.
     [aui, composerIdentity],
   );
   useEffect(
@@ -6064,26 +6071,35 @@ const Composer: FC<{
       }),
     [aui, composerIdentity],
   );
-  // Leaving takes the bar off screen; a recording left running would hold a microphone nobody sees.
   useEffect(() => {
     if (!chatActive) return;
+    returnToDictation(
+      composerIdentity,
+      draftKeyRef.current === composerDraftKey(NEW_CHAT_DRAFT_ID),
+    );
     return () => {
       const session = dictationFor(composerIdentity);
       const phase = session?.progress?.get().phase;
       const draftKeyLeft = draftKeyRef.current;
       if (!session || phase === "ended") return;
-      // A temporary chat keeps no draft to put the text in.
-      if (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || !draftKeyLeft) {
+      // A temporary chat has no draft to come back to.
+      if (
+        !draftKeyLeft ||
+        (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE &&
+          composerIdentityRef.current !== composerIdentity)
+      ) {
         session.cancel();
         return;
       }
-      leaveDictation(session, {
-        composerId: composerIdentity,
-        draftKey: draftKeyLeft,
-      });
+      if (draftScopeRef.current !== INCOGNITO_DRAFT_SCOPE) {
+        leaveDictation(session, {
+          composerId: composerIdentity,
+          draftKey: draftKeyLeft,
+        });
+      }
       if (phase !== "recording") return;
-      toast.info(translate("settings.voice.dictation.leftChat"));
-      void session.stop();
+      session.pause?.();
+      toast.info(translate("settings.voice.dictation.pausedAway"));
     };
   }, [chatActive, composerIdentity]);
   const sendAfterDictation = useCallback(() => {
@@ -6775,7 +6791,7 @@ const Composer: FC<{
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {toolsMenu}
+          {!isDictating ? toolsMenu : null}
           {!isDictating ? pills : null}
         </div>
         {isDictating ? (
@@ -9540,7 +9556,6 @@ const useThreadResearchActive = (): boolean => {
 };
 
 const StopReadingOnScreen: FC = () => {
-  // False for the single chat kept mounted behind Compare.
   const active = useChatActive();
   useEffect(() => (active ? registerStopReadingButton() : undefined), [active]);
   return null;

@@ -1172,6 +1172,7 @@ export const fr = {
       returnToChats: "Retour à {count} discussions",
       chatGenerating: "Génération en cours",
       chatAwaitingApproval: "En attente d’approbation",
+      chatRecording: "Enregistrement dans cette discussion",
       chatUnread: "Non lu",
       compare: "Comparer",
       search: "Rechercher",
@@ -2321,8 +2322,8 @@ export const fr = {
           "Aucune parole n’a été détectée. Vérifiez que le bon microphone est sélectionné.",
         micDisconnected:
           "Le microphone a été déconnecté. L’enregistrement s’est arrêté.",
-        leftChat:
-          "Enregistrement arrêté. Le texte sera dans la discussion où vous avez commencé.",
+        pausedAway:
+          "Enregistrement en pause. Il reprend quand vous revenez dans la discussion.",
         audioUploadFailed: "Impossible de transcrire l'enregistrement.",
         audioUploadCancel: "Annuler la transcription",
         audioUploadTranscribing: "Transcription audio en cours…",

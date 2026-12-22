@@ -48,6 +48,10 @@ function formatElapsed(ms: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
+// Neutral grey: --secondary is brand green on light and too close to --card on dark.
+const ROUND_BUTTON =
+  "size-9 rounded-full bg-accent text-foreground hover:bg-accent/70 dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))]";
+
 const NOT_STARTED: DictationProgressState = {
   phase: "recording",
   startedAt: null,
@@ -67,9 +71,8 @@ function useDictationProgress(
   );
 }
 
-/** Recording UI in place of the composer input. Escape discards, like the button. */
 export const ChatDictationBar: FC<{
-  /** Read rather than local state: the bar remounts when the user leaves and reopens the chat. */
+  // Not local state: the bar remounts when the user returns to the chat.
   session?: StudioDictationSession;
   onSend?: () => void;
   sendDisabled?: boolean;
@@ -221,20 +224,28 @@ export const ChatDictationBar: FC<{
 
   return (
     <fieldset
-      // order-2 places the bar in the input's slot after the left "+" tools.
       className="unsloth-dictation-bar order-2 m-0 flex min-w-0 flex-1 items-center gap-0 border-0 p-0"
-      // The bar's min-content floor would push a long Retry label past the surface.
       style={failed ? { minWidth: 0 } : undefined}
       aria-label={t("settings.voice.dictation.sectionTitle")}
     >
       <output aria-live="polite" className="sr-only">
         {transcribing ? t("settings.voice.dictation.audioUploadTranscribing") : ""}
       </output>
+      <TooltipIconButton
+        type="button"
+        tooltip={discardLabel}
+        aria-label={discardLabel}
+        variant="ghost"
+        onClick={() => session?.cancel()}
+        className={cn("unsloth-dictation-discard shrink-0", ROUND_BUTTON)}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-icon" />
+      </TooltipIconButton>
       <div
         ref={rowRef}
         aria-hidden="true"
         className={cn(
-          "unsloth-dictation-wave grid h-10 min-w-0 flex-1 items-center overflow-hidden pl-4 pr-2 [mask-image:linear-gradient(to_right,transparent,#000_28%)]",
+          "unsloth-dictation-wave grid h-10 min-w-0 flex-1 items-center overflow-hidden px-3 [mask-image:linear-gradient(to_right,transparent,#000_8%,#000_92%,transparent)]",
           failed && "hidden",
         )}
         style={{
@@ -277,16 +288,6 @@ export const ChatDictationBar: FC<{
           failed ? "min-w-0" : "shrink-0",
         )}
       >
-        <TooltipIconButton
-          type="button"
-          tooltip={discardLabel}
-          aria-label={discardLabel}
-          variant="ghost"
-          onClick={() => session?.cancel()}
-          className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-        >
-          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-icon" />
-        </TooltipIconButton>
         {failed ? (
           <Button
             type="button"
@@ -308,8 +309,7 @@ export const ChatDictationBar: FC<{
               variant="ghost"
               onClick={stop}
               disabled={transcribing}
-              // Neutral grey: --secondary is brand green on light and too close to --card on dark.
-              className="size-9 rounded-full bg-accent text-foreground hover:bg-accent/70 dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))]"
+              className={ROUND_BUTTON}
             >
               {transcribing && !sending ? (
                 <Spinner className="size-3.5" />

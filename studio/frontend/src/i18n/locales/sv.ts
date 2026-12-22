@@ -1220,6 +1220,7 @@ export const sv = {
       returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
+      chatRecording: "Spelar in i den här chatten",
       chatUnread: "Oläst",
       compare: "Jämför",
       search: "Sök",
@@ -2415,8 +2416,8 @@ export const sv = {
         audioUploadNoSpeech: "Modellen hörde inget tal i inspelningen.",
         noSpeech: "Inget tal hördes. Kontrollera att rätt mikrofon är vald.",
         micDisconnected: "Mikrofonen kopplades från. Inspelningen stoppades.",
-        leftChat:
-          "Inspelningen stoppades. Texten hamnar i chatten där du började.",
+        pausedAway:
+          "Inspelningen är pausad. Den fortsätter när du går tillbaka till chatten.",
         audioUploadFailed: "Inspelningen kunde inte transkriberas.",
         audioUploadCancel: "Avbryt transkribering",
         audioUploadTranscribing: "Transkriberar ljud…",

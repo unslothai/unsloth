@@ -9,7 +9,6 @@ import { Suspense, lazy, useSyncExternalStore } from "react";
 
 const StopReadingButton = lazy(() => import("./stop-reading-button"));
 
-/** Reading goes on after the user leaves the chat, whose message holds the only other Stop. */
 export function FloatingStopReading() {
   const needed = useSyncExternalStore(
     subscribeActiveSpeech,

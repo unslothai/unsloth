@@ -72,6 +72,8 @@ const { StudioWebSpeechDictationAdapter } = loadWithStubs<{
   StudioWebSpeechDictationAdapter: new () => {
     listen(): {
       stop(): Promise<void>;
+      pause(): void;
+      resume(): void;
       onSpeech(callback: (result: { transcript: string }) => void): void;
     };
   };
@@ -106,6 +108,7 @@ const { StudioWebSpeechDictationAdapter } = loadWithStubs<{
     "./dictation-level": { startDictationLevelMeter: () => () => {} },
     "./dictation-outcome": {
       beginDictationSession() {},
+      focusDictationOutcome() {},
       markDictationFailed() {},
       markDictationTranscript() {},
     },
@@ -185,11 +188,25 @@ test("silence is explained rather than reported as a failure", async () => {
   toasts.length = 0;
   const session = new StudioWebSpeechDictationAdapter().listen();
   await new Promise((resolve) => setImmediate(resolve));
-  const silence = Object.assign(new Event("error"), {
-    error: "no-speech",
-    message: "",
-  });
-  FakeRecognition.last?.dispatchEvent(silence);
+  FakeRecognition.last?.dispatchEvent(
+    Object.assign(new Event("error"), { error: "no-speech" }),
+  );
   await session.stop();
   assert.deepEqual(toasts, ["settings.voice.dictation.noSpeech"]);
+});
+
+test("a pause does not end the session, and text from both sides is kept", async () => {
+  recent.length = 0;
+  const session = new StudioWebSpeechDictationAdapter().listen();
+  const wait = () => new Promise((resolve) => setImmediate(resolve));
+  await wait();
+  FakeRecognition.last?.emit(0, [["before", false]]);
+  session.pause();
+  await wait();
+  assert.deepEqual(recent, []);
+  session.resume();
+  await wait();
+  FakeRecognition.last?.emit(0, [["after", true]]);
+  await session.stop();
+  assert.deepEqual(recent, ["before after"]);
 });

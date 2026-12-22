@@ -37,6 +37,13 @@ class FakeRecorder {
   start() {
     this.state = "recording";
   }
+  recordedSeconds = 0;
+  pause() {
+    this.state = "paused";
+  }
+  resume() {
+    this.state = "recording";
+  }
   stopCalls = 0;
   discarded = false;
   discard() {
@@ -67,15 +74,31 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
-const { discardClipOnRelease, discardClipWhenModelChanges, listenForAudioClip } =
+const { openDictationMicrophone } = loadWithStubs<
+  typeof import("../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts")
+>(
+  new URL("../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts", import.meta.url),
+  {
+    "@/features/settings/stores/settings-dialog-store": {},
+    "@/features/settings/stores/voice-settings-store": {
+      useVoiceSettingsStore: { getState: () => ({ micDeviceId }) },
+    },
+    "@/i18n": {},
+    "@/lib/api-base": { isTauri: false },
+    sonner: {},
+    "../stores/chat-runtime-store": {},
+    "./dictation-level": {},
+    "./dictation-outcome": {},
+    "./dictation-progress": {},
+  },
+);
+
+const { discardClipWhenModelChanges, listenForAudioClip } =
   loadWithStubs<
   typeof import("../src/features/chat/adapters/studio-audio-clip-adapter.ts")
 >(
   new URL("../src/features/chat/adapters/studio-audio-clip-adapter.ts", import.meta.url),
   {
-    "@/features/settings/stores/voice-settings-store": {
-      useVoiceSettingsStore: { getState: () => ({ micDeviceId }) },
-    },
     "@/lib/audio-utils": { MAX_AUDIO_SIZE: MAX, MAX_AUDIO_SIZE_LABEL: "25MB" },
     sonner: {
       toast: {
@@ -92,8 +115,7 @@ const { discardClipOnRelease, discardClipWhenModelChanges, listenForAudioClip } 
     "./mic-clip-state": micClipState,
     "./pcm-recorder": { PcmRecorder: FakeRecorder },
     "./studio-web-speech-dictation-adapter": {
-      isMissingDeviceError: (error: unknown) =>
-        (error as Error)?.name === "NotFoundError",
+      openDictationMicrophone,
       describeMediaError: (error: unknown) => (error as Error).message,
       onMicrophoneLost: (_stream: unknown, lost: () => void) => {
         loseMicrophone = lost;
@@ -388,34 +410,22 @@ test("the same room is enough at 16 kHz", async () => {
   session.cancel();
 });
 
-test("switching chats mid-recording discards the clip instead of attaching it elsewhere", async () => {
-  toasts.length = 0;
+test("a pause lets the mic go and keeps the clip; resuming adds to it", async () => {
   const clips: File[] = [];
-  const onRelease = new Set<() => void>();
   const session = listenForAudioClip((file) => clips.push(file));
-  discardClipOnRelease(session, onRelease);
   await flush();
-  assert.equal(session.status.type, "running");
-  for (const listener of [...onRelease]) listener();
+  const recorder = lastRecorder;
+  const opens = micOpens;
+  session.pause?.();
+  assert.equal(recorder?.state, "paused");
+  assert.equal(micClipState.micClipRecording(), false);
+  session.resume?.();
   await flush();
-  assert.deepEqual(session.status, { type: "ended", reason: "cancelled" });
-  assert.equal(lastRecorder?.discarded, true);
-  assert.equal(clips.length, 0);
-  assert.deepEqual(toasts, ["Recording discarded because the chat changed."]);
-  assert.equal(onRelease.size, 0);
-});
-
-test("a finished recording is not discarded by a later chat switch", async () => {
-  toasts.length = 0;
-  const clips: File[] = [];
-  const onRelease = new Set<() => void>();
-  const session = listenForAudioClip((file) => clips.push(file));
-  discardClipOnRelease(session, onRelease);
-  await flush();
+  assert.equal(micOpens, opens + 1);
+  assert.equal(lastRecorder, recorder);
+  assert.equal(recorder?.state, "recording");
   await session.stop();
   assert.equal(clips.length, 1);
-  assert.equal(onRelease.size, 0);
-  assert.deepEqual(toasts, []);
 });
 
 test("a clip is kept when the microphone is unplugged mid-recording", async () => {

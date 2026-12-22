@@ -1269,6 +1269,7 @@ export const cs = {
       returnToChats: "Zpět k chatům ({count})",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",
+      chatRecording: "Nahrává se v tomto chatu",
       chatUnread: "Nepřečteno",
       compare: "Porovnat",
       search: "Hledat",
@@ -2481,8 +2482,7 @@ export const cs = {
         noSpeech:
           "Nebyla zachycena žádná řeč. Zkontrolujte, zda je vybrán správný mikrofon.",
         micDisconnected: "Mikrofon byl odpojen. Nahrávání se zastavilo.",
-        leftChat:
-          "Nahrávání se zastavilo. Text najdete v chatu, ve kterém jste začali.",
+        pausedAway: "Nahrávání je pozastaveno. Pokračuje po návratu do chatu.",
         audioUploadFailed: "Nahrávku se nepodařilo přepsat.",
         audioUploadCancel: "Zrušit přepis",
         audioUploadTranscribing: "Přepisování zvuku…",

@@ -26,7 +26,6 @@ import {
 import { stopActiveSpeech } from "../voice/active-speech";
 import { PcmRecorder } from "./pcm-recorder";
 import {
-  discardClipOnRelease,
   discardClipWhenModelChanges,
   listenForAudioClip,
 } from "./studio-audio-clip-adapter";
@@ -35,14 +34,13 @@ import {
   StudioWebSpeechDictationAdapter,
 } from "./studio-web-speech-dictation-adapter";
 
-// assistant-ui only exposes stop, which transcribes; the newest session is kept so it can be cancelled.
+// assistant-ui only exposes stop, which transcribes.
 let activeSession: StudioDictationSession | null = null;
 
 export function activeStudioDictation(): StudioDictationSession | null {
   return activeSession;
 }
 
-/** Only a session still recording: one transcribing for a chat the user left keeps its words. */
 function cancelActiveRecording(): void {
   const session = activeSession;
   activeSession = null;
@@ -54,16 +52,13 @@ type AudioClipTarget = {
   add: (file: File) => Promise<unknown> | unknown;
   attached: () => readonly { name: string; type: string; size: number }[];
 };
-type RegisteredClipTarget = AudioClipTarget & { onRelease: Set<() => void> };
 // Compare registers none, so it keeps transcribing.
-let audioClipTarget: RegisteredClipTarget | null = null;
+let audioClipTarget: AudioClipTarget | null = null;
 
 export function setMicAudioClipTarget(target: AudioClipTarget): () => void {
-  const entry: RegisteredClipTarget = { ...target, onRelease: new Set() };
-  audioClipTarget = entry;
+  audioClipTarget = target;
   return () => {
-    if (audioClipTarget === entry) audioClipTarget = null;
-    for (const listener of [...entry.onRelease]) listener();
+    if (audioClipTarget === target) audioClipTarget = null;
   };
 }
 
@@ -128,7 +123,6 @@ export class StudioDictationAdapter implements DictationAdapter {
   listen(): StudioDictationSession {
     const session = this.createSession();
     cancelActiveRecording();
-    // The mic would record a reply being read aloud.
     stopActiveSpeech();
     activeSession = session;
     const clear = () => {
@@ -159,7 +153,6 @@ export class StudioDictationAdapter implements DictationAdapter {
       );
       const session = listenForAudioClip(clipTarget.add, room);
       discardClipWhenModelChanges(session, useChatRuntimeStore);
-      discardClipOnRelease(session, clipTarget.onRelease);
       return session;
     }
     const { dictationEngine } = useVoiceSettingsStore.getState();

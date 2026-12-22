@@ -1275,6 +1275,7 @@ export const pl = {
       returnToChats: "Wróć do czatów ({count})",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",
+      chatRecording: "Nagrywanie w tym czacie",
       chatUnread: "Nieprzeczytane",
       compare: "Porównaj",
       search: "Szukaj",
@@ -2493,8 +2494,8 @@ export const pl = {
         audioUploadNoSpeech: "Model nie usłyszał mowy w tym nagraniu.",
         noSpeech: "Nie wykryto mowy. Sprawdź, czy wybrano właściwy mikrofon.",
         micDisconnected: "Mikrofon został odłączony. Nagrywanie zatrzymano.",
-        leftChat:
-          "Nagrywanie zatrzymano. Tekst znajdziesz w czacie, w którym zaczęto.",
+        pausedAway:
+          "Nagrywanie wstrzymane. Zostanie wznowione po powrocie do czatu.",
         audioUploadFailed: "Nie udało się przetranskrybować nagrania.",
         audioUploadCancel: "Anuluj transkrypcję",
         audioUploadTranscribing: "Transkrybowanie dźwięku…",

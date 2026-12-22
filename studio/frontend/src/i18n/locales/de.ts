@@ -1172,6 +1172,7 @@ export const de = {
       returnToChats: "Zurück zu {count} Chats",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
+      chatRecording: "Aufnahme in diesem Chat",
       chatUnread: "Ungelesen",
       compare: "Vergleichen",
       search: "Suchen",
@@ -2320,8 +2321,8 @@ export const de = {
           "Es wurde keine Sprache erkannt. Prüfen Sie, ob das richtige Mikrofon ausgewählt ist.",
         micDisconnected:
           "Das Mikrofon wurde getrennt. Die Aufnahme wurde beendet.",
-        leftChat:
-          "Aufnahme beendet. Der Text erscheint in dem Chat, in dem Sie begonnen haben.",
+        pausedAway:
+          "Aufnahme pausiert. Sie wird fortgesetzt, wenn Sie zum Chat zurückkehren.",
         audioUploadFailed: "Die Aufnahme konnte nicht transkribiert werden.",
         audioUploadCancel: "Transkription abbrechen",
         audioUploadTranscribing: "Audio wird transkribiert…",

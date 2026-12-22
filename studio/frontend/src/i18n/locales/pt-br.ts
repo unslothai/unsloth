@@ -1170,6 +1170,7 @@ export const ptBR = {
       returnToChats: "Voltar aos {count} chats",
       chatGenerating: "Gerando",
       chatAwaitingApproval: "Aguardando aprovação",
+      chatRecording: "Gravando neste chat",
       chatUnread: "Não lida",
       compare: "Comparar",
       search: "Buscar",
@@ -2314,8 +2315,8 @@ export const ptBR = {
           "Nenhuma fala foi ouvida. Verifique se o microfone correto está selecionado.",
         micDisconnected:
           "O microfone foi desconectado. A gravação foi interrompida.",
-        leftChat:
-          "Gravação interrompida. O texto estará no chat em que você começou.",
+        pausedAway:
+          "Gravação pausada. Ela continua quando você voltar ao chat.",
         audioUploadFailed: "Não foi possível transcrever a gravação.",
         audioUploadCancel: "Cancelar transcrição",
         audioUploadTranscribing: "Transcrevendo áudio…",

@@ -1171,6 +1171,7 @@ export const es = {
       returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
+      chatRecording: "Grabando en este chat",
       chatUnread: "No leído",
       compare: "Comparar",
       search: "Buscar",
@@ -2317,8 +2318,7 @@ export const es = {
           "No se ha oído ninguna voz. Comprueba que esté seleccionado el micrófono correcto.",
         micDisconnected:
           "El micrófono se ha desconectado. La grabación se ha detenido.",
-        leftChat:
-          "La grabación se ha detenido. El texto estará en el chat donde empezaste.",
+        pausedAway: "Grabación en pausa. Continúa cuando vuelvas al chat.",
         audioUploadFailed: "No se pudo transcribir la grabación.",
         audioUploadCancel: "Cancelar transcripción",
         audioUploadTranscribing: "Transcribiendo audio…",

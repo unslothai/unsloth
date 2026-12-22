@@ -9,70 +9,52 @@ import * as progress from "../src/features/chat/adapters/dictation-progress.ts";
 import { sttVocabularyHeader } from "../src/features/settings/stores/stt-vocabulary.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const toasts: { kind: string; message: string; options?: ToastOptions }[] = [];
 type ToastOptions = {
-  action?: { label: string; onClick: () => void };
+  action?: { onClick: () => void };
   onDismiss?: () => void;
 };
-const recents: string[] = [];
-const downloads: string[] = [];
+const toasts: { message: string; options?: ToastOptions }[] = [];
 const uploads: { size: number; vocabulary: string | undefined }[] = [];
 let transcribe: (n: number) => Response = () => reply("hello");
-let load: () => Response = () => new Response("{}");
-let onFrame: (rms: number, now: number) => void = () => {};
+let load = () => new Response("{}");
+let onFrame: (rms: number, now: number) => void;
 let openMicrophone: () => Promise<unknown>;
-let lost: (() => void)[] = [];
+let unplug: () => void;
+let released = 0;
 
 const reply = (text: string) => new Response(JSON.stringify({ text }));
-const refuse = (status: number, detail: string) =>
-  new Response(JSON.stringify({ detail }), { status });
+const refuse = (detail: string) =>
+  new Response(JSON.stringify({ detail }), { status: 500 });
+const microphone = async () => ({
+  getTracks: () => [{ stop: () => released++ }],
+});
+const blocked = async () => {
+  throw new DOMException("no", "NotAllowedError");
+};
 
-class FakeRecorder {
+class FakeRecorder extends EventTarget {
   state = "inactive";
   mimeType = "audio/webm";
-  private listeners: Record<string, ((event: unknown) => void)[]> = {};
-  addEventListener(type: string, listener: (event: unknown) => void) {
-    this.listeners[type] = [...(this.listeners[type] ?? []), listener];
-  }
   start() {
     this.state = "recording";
   }
   stop() {
     this.state = "inactive";
-    for (const listener of this.listeners.dataavailable ?? [])
-      listener({ data: new Blob(["audio"]) });
-    for (const listener of this.listeners.stop ?? [])
-      listener(new Event("stop"));
+    const data = new Blob(["audio"]);
+    this.dispatchEvent(Object.assign(new Event("dataavailable"), { data }));
+    this.dispatchEvent(new Event("stop"));
   }
 }
 
-const microphone = async () => ({
-  getTracks: () => [
-    {
-      stop() {},
-      addEventListener: (_type: string, listener: () => void) =>
-        lost.push(listener),
-    },
-  ],
-});
+for (const [name, value] of Object.entries({
+  window: { isSecureContext: true },
+  MediaRecorder: { isTypeSupported: () => true },
+  navigator: { mediaDevices: { getUserMedia() {} } },
+}))
+  Object.defineProperty(globalThis, name, { value, configurable: true });
 
-Object.defineProperty(globalThis, "window", {
-  value: { isSecureContext: true },
-  configurable: true,
-});
-Object.defineProperty(globalThis, "MediaRecorder", {
-  value: { isTypeSupported: () => true },
-  configurable: true,
-});
-Object.defineProperty(globalThis, "navigator", {
-  value: { mediaDevices: { getUserMedia: () => openMicrophone() } },
-  configurable: true,
-});
-
-const show = (kind: string) => (message: string, options?: ToastOptions) => {
-  toasts.push({ kind, message, options });
-  return toasts.length;
-};
+const show = (message: string, options?: ToastOptions) =>
+  toasts.push({ message, options });
 
 const { StudioModelDictationAdapter } = loadWithStubs<{
   StudioModelDictationAdapter: new (options?: { chatId?: string | null }) => {
@@ -82,6 +64,8 @@ const { StudioModelDictationAdapter } = loadWithStubs<{
       stop(): Promise<void>;
       cancel(): void;
       retry(): void;
+      pause(): void;
+      resume(): void;
       onSpeech(callback: (result: { transcript: string }) => void): void;
     };
   };
@@ -119,7 +103,7 @@ const { StudioModelDictationAdapter } = loadWithStubs<{
       useSettingsDialogStore: { getState: () => ({ openDialog() {} }) },
     },
     "@/features/settings/stores/stt-download-prompt-store": {
-      requestSttDownload: (model: string) => downloads.push(model),
+      requestSttDownload() {},
     },
     "@/features/settings/stores/voice-settings-store": {
       AUDIO_CPP_STT_MODELS: new Set(),
@@ -127,7 +111,7 @@ const { StudioModelDictationAdapter } = loadWithStubs<{
       applyDictationDictionary: (text: string) => text,
       isCuratedSttModel: () => true,
       isModelDictationLanguage: () => true,
-      recordRecentDictation: (text: string) => recents.push(text),
+      recordRecentDictation() {},
       resolveModelDictationLanguage: () => "en",
       sttContextBody: () => ({}),
       sttModelVariant: () => null,
@@ -145,12 +129,7 @@ const { StudioModelDictationAdapter } = loadWithStubs<{
     },
     "@/i18n": { translate: (key: string) => key.split(".").at(-1) },
     sonner: {
-      toast: {
-        error: show("error"),
-        info: show("info"),
-        warning: show("warning"),
-        dismiss() {},
-      },
+      toast: { error: show, info: show, warning: show, dismiss() {} },
     },
     "../../hub/lib/abort-signals": {},
     "../api/providers-api": {},
@@ -171,15 +150,10 @@ const { StudioModelDictationAdapter } = loadWithStubs<{
     },
     "./studio-web-speech-dictation-adapter": {
       describeMediaError: (error: Error) => `described: ${error.name}`,
-      isMissingDeviceError: () => false,
-      onMicrophoneLost: (
-        stream: {
-          getTracks: () => {
-            addEventListener: (t: string, l: () => void) => void;
-          }[];
-        },
-        listener: () => void,
-      ) => stream.getTracks()[0].addEventListener("ended", listener),
+      openDictationMicrophone: () => openMicrophone(),
+      onMicrophoneLost: (_stream: unknown, listener: () => void) => {
+        unplug = listener;
+      },
       resolveDictationChatId: () => "chat-1",
     },
   },
@@ -191,8 +165,6 @@ const flush = async () => {
 };
 
 async function record(chatId?: null) {
-  for (const list of [toasts, recents, downloads, uploads, lost])
-    list.length = 0;
   const session = new StudioModelDictationAdapter({ chatId }).listen();
   const spoken: string[] = [];
   session.onSpeech(({ transcript }) => spoken.push(transcript));
@@ -201,97 +173,118 @@ async function record(chatId?: null) {
 }
 
 test.beforeEach(() => {
+  toasts.length = 0;
+  uploads.length = 0;
+  released = 0;
   transcribe = () => reply("hello");
   load = () => new Response("{}");
   openMicrophone = microphone;
-  lost = [];
 });
 
-test("a failed recording is kept, and a retry sends the same audio", async () => {
-  transcribe = (n) => (n === 1 ? refuse(500, "server gone") : reply("hello"));
-  const { session, spoken } = await record();
-  void session.stop();
-  await flush();
-  assert.equal(session.progress.get().phase, "failed");
-  assert.equal(session.status.type, "running");
-  assert.equal(outcome.dictationFailed(), true);
-  assert.deepEqual(spoken, []);
-  session.retry();
-  await flush();
-  assert.deepEqual(spoken, ["hello"]);
-  assert.equal(uploads[0].size, uploads[1].size);
-  assert.equal(outcome.dictationFailed(), false);
-  assert.equal(progress.dictationRecording(), false);
-});
+for (const chatId of [undefined, null]) {
+  test(`a failed recording is retried from the ${chatId === null ? "toast" : "bar"} with the same audio`, async () => {
+    transcribe = (n) => (n === 1 ? refuse("server gone") : reply("hello"));
+    const { session, spoken } = await record(chatId);
+    void session.stop();
+    await flush();
+    assert.equal(session.progress.get().phase, "failed");
+    assert.equal(outcome.dictationFailed(), true);
+    assert.deepEqual(spoken, []);
+    if (chatId === null) {
+      const { options } = toasts.at(-1) ?? {};
+      options?.action?.onClick();
+      options?.onDismiss?.();
+    } else session.retry();
+    await flush();
+    assert.deepEqual(spoken, ["hello"]);
+    assert.equal(uploads[0].size, uploads[1].size);
+    assert.equal(outcome.dictationFailed(), false);
+  });
+}
 
 test("discarding a failure keeps the part that was transcribed", async () => {
-  transcribe = (n) =>
-    n === 1 ? reply("first part") : refuse(500, "server gone");
+  transcribe = (n) => (n === 1 ? reply("first part") : refuse("server gone"));
   const { session, spoken } = await record();
   onFrame(0.2, performance.now());
   onFrame(0.2, performance.now() + 60_000);
   await flush();
   void session.stop();
   await flush();
-  assert.equal(session.progress.get().phase, "failed");
   session.cancel();
   assert.deepEqual(spoken, ["first part"]);
   assert.equal(session.status.type, "ended");
 });
 
-test("a surface without a recording bar gets Retry on the toast", async () => {
-  transcribe = (n) => (n === 1 ? refuse(500, "server gone") : reply("hello"));
-  const { session, spoken } = await record(null);
-  void session.stop();
-  await flush();
-  const retry = toasts.find(
-    (entry) => entry.options?.action?.label === "audioUploadRetry",
-  );
-  retry?.options?.action?.onClick();
-  retry?.options?.onDismiss?.();
-  await flush();
-  assert.deepEqual(spoken, ["hello"]);
-});
-
-test("a model that will not load stops the recording but not its audio", async () => {
-  load = () => refuse(500, "out of memory");
-  const { session, spoken } = await record();
-  await flush();
-  assert.equal(session.status.type, "ended");
-  assert.deepEqual(spoken, ["hello"]);
-  assert.deepEqual(
-    toasts.map(({ message }) => message),
-    ["out of memory"],
-  );
-});
-
-test("an unplugged microphone ends the recording and transcribes it", async () => {
-  const { session, spoken } = await record();
-  for (const listener of lost) listener();
-  await flush();
-  assert.deepEqual(spoken, ["hello"]);
-  assert.equal(session.status.type, "ended");
-  assert.equal(toasts[0].message, "micDisconnected");
-});
+for (const [name, message, interrupt] of [
+  ["an unplugged microphone", "micDisconnected", () => unplug()],
+  [
+    "a microphone refused on return",
+    "described: NotAllowedError",
+    async (session: { pause(): void; resume(): void }) => {
+      session.pause();
+      await flush();
+      openMicrophone = blocked;
+      session.resume();
+    },
+  ],
+  ["a model that will not load", "out of memory", null],
+] as const) {
+  test(`${name} ends the recording but keeps what was said`, async () => {
+    if (!interrupt) load = () => refuse(message);
+    const { session, spoken } = await record();
+    await interrupt?.(session);
+    await flush();
+    assert.deepEqual(spoken, ["hello"]);
+    assert.equal(session.status.type, "ended");
+    assert.deepEqual(
+      toasts.map((toast) => toast.message),
+      [message],
+    );
+  });
+}
 
 test("silence says so, and custom spellings reach the model", async () => {
   transcribe = () => reply("");
   const { session, spoken } = await record();
   await session.stop();
   assert.deepEqual(spoken, []);
-  assert.deepEqual(recents, []);
-  assert.deepEqual(
-    toasts.map(({ kind, message }) => [kind, message]),
-    [["info", "noSpeech"]],
-  );
+  assert.equal(toasts[0].message, "noSpeech");
   assert.equal(uploads[0].vocabulary, "Unsloth");
 });
 
 test("a blocked microphone is described and releases the recording state", async () => {
-  openMicrophone = async () => {
-    throw new DOMException("no", "NotAllowedError");
-  };
+  openMicrophone = blocked;
   await record();
   assert.equal(toasts[0].message, "described: NotAllowedError");
   assert.equal(progress.dictationRecording(), false);
+});
+
+test("a pause releases the microphone, and resuming adds to what was said", async () => {
+  transcribe = (n) => reply(n === 1 ? "before" : "after");
+  const { session, spoken } = await record();
+  session.pause();
+  await flush();
+  assert.equal(released, 1);
+  assert.equal(progress.dictationRecording(), false);
+  assert.deepEqual(spoken, []);
+  session.resume();
+  await flush();
+  assert.equal(progress.dictationRecording(), true);
+  await session.stop();
+  assert.deepEqual(spoken, ["before after"]);
+});
+
+test("a microphone granted after the user left is let go", async () => {
+  let grant: (stream: unknown) => void = () => {};
+  openMicrophone = () =>
+    new Promise((resolve) => {
+      grant = resolve;
+    });
+  const { session } = await record();
+  session.pause();
+  grant(await microphone());
+  await flush();
+  assert.equal(released, 1);
+  assert.equal(session.progress.get().startedAt, null);
+  session.cancel();
 });

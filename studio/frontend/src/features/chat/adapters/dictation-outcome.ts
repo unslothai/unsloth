@@ -8,12 +8,15 @@ export interface DictationOutcome {
   failed: boolean;
 }
 
-// Readers see the newest session; one still transcribing for a chat the user left marks its own.
 let current: DictationOutcome = { transcript: false, clip: null, failed: false };
 
 export function beginDictationSession(): DictationOutcome {
   current = { transcript: false, clip: null, failed: false };
   return current;
+}
+
+export function focusDictationOutcome(outcome: DictationOutcome): void {
+  current = outcome;
 }
 
 export function markDictationClip(file: File, outcome = current): void {

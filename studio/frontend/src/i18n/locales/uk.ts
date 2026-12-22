@@ -1274,6 +1274,7 @@ export const uk = {
       returnToChats: "Повернутися до чатів ({count})",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
+      chatRecording: "Триває запис у цьому чаті",
       chatUnread: "Непрочитане",
       compare: "Порівняти",
       search: "Пошук",
@@ -2487,7 +2488,8 @@ export const uk = {
         noSpeech:
           "Мовлення не виявлено. Перевірте, чи вибрано правильний мікрофон.",
         micDisconnected: "Мікрофон від’єднано. Запис зупинено.",
-        leftChat: "Запис зупинено. Текст буде в чаті, де ви почали.",
+        pausedAway:
+          "Запис призупинено. Він продовжиться, коли ви повернетеся до чату.",
         audioUploadFailed: "Не вдалося транскрибувати запис.",
         audioUploadCancel: "Скасувати транскрибування",
         audioUploadTranscribing: "Транскрибування аудіо…",

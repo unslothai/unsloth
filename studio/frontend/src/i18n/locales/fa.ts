@@ -1260,6 +1260,7 @@ export const fa = {
       returnToChats: "بازگشت به {count} گفتگو",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
+      chatRecording: "در حال ضبط در این گفتگو",
       chatUnread: "خوانده‌نشده",
       compare: "مقایسه",
       search: "جستجو",
@@ -2464,7 +2465,7 @@ export const fa = {
         noSpeech:
           "گفتاری شنیده نشد. بررسی کنید که میکروفون درست انتخاب شده باشد.",
         micDisconnected: "اتصال میکروفون قطع شد. ضبط متوقف شد.",
-        leftChat: "ضبط متوقف شد. متن در گفتگویی که شروع کردید قرار می‌گیرد.",
+        pausedAway: "ضبط مکث شد. با بازگشت به گفتگو ادامه می‌یابد.",
         audioUploadFailed: "ضبط رونویسی نشد.",
         audioUploadCancel: "لغو رونویسی",
         audioUploadTranscribing: "در حال رونویسی صدا…",
