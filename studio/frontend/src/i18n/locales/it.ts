@@ -4250,6 +4250,11 @@ export const it = {
         label: "Segnala l'uso dei token",
         description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
       },
+      remoteToolsOnly: {
+        label: "Non eseguire mai strumenti su questo computer",
+        description:
+          "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
+      },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",
         description: "Quanto può attendere questa connessione il primo token. Il limite delle impostazioni usa il limite di attesa generale dell'app definito nelle Impostazioni.",

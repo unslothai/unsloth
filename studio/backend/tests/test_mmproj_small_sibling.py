@@ -23,6 +23,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("mmproj_small_sibling")
+
 SWITCH = "UNSLOTH_MMPROJ_SMALL_SIBLING"
 BF16 = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
 Q8 = "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"
