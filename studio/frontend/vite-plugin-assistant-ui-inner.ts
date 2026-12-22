@@ -10,7 +10,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const slashes = (file: string) => file.replaceAll("\\", "/");
 const PACKAGES = slashes(realpathSync(path.resolve(HERE, "node_modules/@assistant-ui")));
 
-/** assistant-ui files that its other files import by relative path, and what replaces them. */
 export const ASSISTANT_UI_INNER: ReadonlyMap<string, string> = new Map(
   [
     ["tap/dist/hooks/tap-memo.js", "assistant-ui-tap-cells.ts"],

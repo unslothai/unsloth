@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The message client with part clients made on request, against assistant-ui's own on the same message:
-// the same states, the same identities kept and dropped, the same calls reaching the runtime.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -78,7 +75,6 @@ const tool = (id: string, result?: unknown): Part => ({
   type: "tool-call", toolCallId: id, toolName: "python", args: { code: id }, argsText: id, ...(result === undefined ? {} : { result }),
 });
 
-/** Which entries of `now` are the same object as in `before`. */
 const kept = (before: unknown[], now: unknown[]) => now.map((v, i) => before.includes(v) && before.indexOf(v) === i);
 
 test("states, kept identities and part clients match assistant-ui's through a random agent reply", () => {
@@ -116,7 +112,6 @@ test("states, kept identities and part clients match assistant-ui's through a ra
       assert.deepEqual(kept(before[1].parts, sb.parts), kept(before[0].parts, sa.parts), "the same part states are kept");
       const [ca, cb] = [a, b].map((m) => m.state().parts.map((_: unknown, k: number) => m.proxy().part({ index: k })) as any[]);
       assert.deepEqual(kept(before[1].clients, cb), kept(before[0].clients, ca), "the same part clients are kept");
-      // A client held from before the update, its part maybe gone, answers as upstream's does.
       before[0].clients.forEach((old, k) => assert.deepEqual(before[1].clients[k].getState(), old.getState()));
       sa.parts.forEach((state: Part, k: number) => {
         assert.equal(getClientState(cb[k]), sb.parts[k]);

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * tap's resource fibers with arrays cut to size. V8 gives an array 17 slots on its first push, and every
- * fiber keeps two for as long as its message is in the chat: its hook cells and its last effects.
- */
+/* Upstream's resource fibers with their arrays cut to size: V8 gives a first push 17 slots, and each fiber lives as long as its message. */
 
 import { renderResourceFiber as upstreamRender } from "../../node_modules/@assistant-ui/tap/dist/core/ResourceFiber.js";
 

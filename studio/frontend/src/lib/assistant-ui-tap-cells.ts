@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * tap's memo, ref and const hooks without the parts of a reducer they never use. Upstream 0.5.10 builds
- * all three on `tapReducer`, so each one allocates a dispatch closure, two scopes and a Set for updates
- * that can never arrive. assistant-ui runs about 18 of them per message part, mounted or not: 137,000 in
- * a 600-turn chat. Commit, rollback and strict-mode double calls follow upstream.
- */
+/* Upstream 0.5.10's tapMemo, tapRef and tapConst without the reducer they never use; commit, rollback and strict-mode double calls match upstream. */
 
 import { isDevelopment } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/env.js";
 import { getCurrentResourceFiber } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/execution-context.js";
@@ -20,7 +15,6 @@ type Memoized = { value: unknown; deps: readonly unknown[] };
 /** Shared by every cell: these hooks never queue an update, and root.js only clears the queue. */
 const NO_UPDATES: ReadonlySet<never> & { clear: () => void } = new Set<never>();
 
-/** The fields root.js commits and rolls back. */
 class Cell {
   type = "reducer" as const;
   queue = NO_UPDATES;

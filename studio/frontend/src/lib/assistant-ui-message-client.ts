@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * assistant-ui's MessageClient with part clients made on request. Upstream mounts four nested resources
- * and a store subscription for every part of every message, but only the rows near the reader are on
- * screen, so a long agent chat held thousands of clients nobody asked for: most of its memory, and most
- * of the freeze on opening it. A part has no state of its own, so its state is derived from the message
- * here, and its client is built the first time `part()` asks. The rest follows @assistant-ui/core 0.1.17
- * (dist/store/runtime-clients/message-runtime-client.js).
- */
+/* Upstream's MessageClient with part clients made on request; the rest follows @assistant-ui/core 0.1.17 (dist/store/runtime-clients/message-runtime-client.js). */
 
 import { tapClientLookup, tapClientResource } from "@assistant-ui/store";
 import { resource, tapEffect, tapMemo, tapResource, tapState, withKey } from "@assistant-ui/tap";
@@ -27,7 +20,6 @@ import {
 type Runtime = any;
 type PartState = Record<string, unknown>;
 
-/** The store's private "current output" symbol: the one property getClientState reads. */
 const SYMBOL_GET_OUTPUT: symbol = (() => {
   let seen: string | symbol | undefined;
   getClientState(
@@ -69,7 +61,6 @@ function deriveParts(message: any, previous: Parts): Parts {
     keys.push(key);
     const at = previous.keys[i] === key ? i : previous.index.get(key);
     const last = at === undefined ? undefined : previous.states[at];
-    // A streamed token replaces one part: the others are the same objects.
     const kept =
       last !== undefined &&
       content[i] === previous.content[at as number] &&
@@ -82,7 +73,6 @@ function deriveParts(message: any, previous: Parts): Parts {
   return same ? previous : { content, keys, index, states };
 }
 
-/** What `part()` returns: upstream's client proxy surface over one part. */
 function createPartClient(message: Runtime, state: PartState, partIndex: number, clientIndex: number) {
   const committed = { state, partIndex };
   let runtime: Runtime;
