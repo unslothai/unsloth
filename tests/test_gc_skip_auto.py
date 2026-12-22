@@ -30,6 +30,7 @@ NAMES = (
     "_mark_checkpoint_skips",
     "_mark_layer_kept",
     "checkpoint_skip_pending",
+    "_retry_step_on_oom",
     "_pipeline_stand_in",
     "_stores_shared_kv",
     "_fsdp2_sharded",
@@ -73,6 +74,7 @@ def _load():
     ns = {
         "torch": torch,
         "os": os,
+        "functools": functools,
         "math": __import__("math"),
         "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
@@ -551,6 +553,188 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
 
     assert len(planner.kept) == 3
     monkeypatch.undo()
+
+
+class _HybridLayer(_FakeLayer):
+    """One class for two mixers. Keeps its activations only while its checkpointing is off."""
+
+    def __init__(self, cost, memory, kind, names_kind):
+        super().__init__(cost, memory)
+        if names_kind == "submodule":
+            self.add_module("linear_attn" if kind else "self_attn", torch.nn.Identity())
+        else:
+            setattr(self, names_kind, "linear_attention" if kind else "full_attention")
+
+    def forward(self, hidden):
+        if not self.gradient_checkpointing:
+            self.memory["allocated"] += self.cost
+        return hidden
+
+
+@pytest.mark.parametrize("names_kind", ["attention_type", "layer_type", "block_type", "submodule"])
+def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
+    """transformers >= 5.23 runs the layer hooks outside the checkpoint, so only the layers left unchecked in the first
+    forward are measured, one of each kind. Qwen3.5 names its kinds block_type: only its last layer, a cheap attention
+    one, was measured, the plan kept every gated delta layer, and the second step ran out of memory."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    model = _FakeModel([0], memory)
+    kinds = [1, 1, 1, 0] * 2
+    model.model.layers = torch.nn.ModuleList(
+        _HybridLayer(gib if kind else gib // 8, memory, kind, names_kind) for kind in kinds
+    )
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    assert planner.non_reentrant and memory["allocated"] == gib + gib // 8  # one layer of each kind
+    model(hidden)
+    # 0.75 * (10 - 1.125 GiB for the step) - 1 GiB of margin = 5.66 GiB: five of the dear layers, not all eight.
+    assert planner.layer_bytes == gib and len(planner.kept) == 5
+    monkeypatch.undo()
+
+
+class _OomTrainer:
+    """Runs out of memory at layer 2 while any layer keeps its activations (`always`: also after the retry)."""
+
+    def __init__(
+        self,
+        model,
+        where,
+        always = False,
+    ):
+        self.model, self.where, self.always, self.steps = model, where, always, 0
+        self.layer = model.model.layers[2]
+
+    def _full(self, *_):
+        if self.always or not all(_checkpointed(self.model)):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    def training_step(self, ids):
+        self.steps += 1
+        if self.where == "forward":
+            handle = self.layer.register_forward_pre_hook(self._full)
+        else:
+            handle = self.layer.input_layernorm.weight.register_hook(self._full)
+        try:
+            loss = self.model(input_ids = ids, labels = ids).loss
+            loss.backward()
+        finally:
+            handle.remove()
+        return loss.detach()
+
+
+def _oom_case(
+    ns,
+    where,
+    name = "SFTTrainer",
+    kept = 6,
+    always = False,
+):
+    model = _model()
+    planner = ns["_AutoCheckpointSkip"](model, model.model.layers, model.model.layers[-1])
+    model._unsloth_auto_skip = planner
+    planner._apply(kept)
+    trainer = type(name, (_OomTrainer,), {})(model, where, always)
+    return (
+        model,
+        planner,
+        trainer,
+        functools.partial(ns["_retry_step_on_oom"](type(trainer).training_step), trainer),
+    )
+
+
+def _reference_grads(ids, micro_batches = 1):
+    model = _model()
+    for _ in range(micro_batches):
+        loss = model(input_ids = ids, labels = ids).loss
+        loss.backward()
+    return loss.detach(), {n: p.grad for n, p in model.named_parameters()}
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
+    monkeypatch, capsys, where
+):
+    import sys, types
+
+    ns, found = _load()
+    zoo_gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    zoo_gc.CURRENT_GC_INDEX, zoo_gc.BACKWARD_PASS = 3, False  # a forward that stopped half way
+    zoo_gc.FIRST_PASS, zoo_gc.LAST_GC_INDEX = False, 6
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
+    if "unsloth_zoo" in sys.modules:
+        monkeypatch.setattr(
+            sys.modules["unsloth_zoo"], "gradient_checkpointing", zoo_gc, raising = False
+        )
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, where)
+    loss = step(ids)
+    assert trainer.steps == 2 and _checkpointed(model) == [True] * 6 and planner.kept == []
+    assert capsys.readouterr().out.count("Unsloth: Out of memory") == 1
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}), _reference_grads(ids)
+    )
+    assert (zoo_gc.CURRENT_GC_INDEX, zoo_gc.BACKWARD_PASS) == (0, True)
+    model.zero_grad(set_to_none = True)
+    step(ids)
+    assert trainer.steps == 3 and capsys.readouterr().out == ""
+
+
+def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "forward")
+    model(input_ids = ids, labels = ids).loss.backward()
+    loss = step(ids)
+    assert trainer.steps == 2
+    grads = {n: p.grad for n, p in model.named_parameters()}
+    _assert_same_step((loss, grads), _reference_grads(ids, 2))
+    # A backward that already added part of the micro-batch to held gradients cannot be undone.
+    model, planner, trainer, step = _oom_case(ns, "backward")
+    model(input_ids = ids, labels = ids).loss.backward()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == 1
+
+
+@pytest.mark.parametrize(
+    "case, steps", [("none_kept", 1), ("grpo", 1), ("no_planner", 1), ("does_not_help", 2)]
+)
+def test_oom_that_a_retry_cannot_help_is_raised(case, steps):
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(
+        ns,
+        "forward",
+        name = "GRPOTrainer" if case == "grpo" else "SFTTrainer",
+        kept = 0 if case == "none_kept" else 6,
+        always = True,
+    )
+    if case == "no_planner":
+        del model._unsloth_auto_skip
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == steps
+
+
+def test_oom_in_the_first_step_gives_the_measured_layers_back():
+    ns, found = _load()
+    model, planner, trainer, step = _oom_case(ns, "forward", kept = 0)
+    planner.kept, planner.non_reentrant = None, True
+    planner._uncheck_probes(after = 0)
+    assert not all(_checkpointed(model))
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    step(ids)
+    assert trainer.steps == 2 and _checkpointed(model) == [True] * 6
+    assert not hasattr(model, "_unsloth_auto_skip")
+
+
+def test_every_trainer_gets_the_oom_retry():
+    source = open(UTILS, encoding = "utf-8").read()
+    assert "Trainer.training_step = _retry_step_on_oom(Trainer.training_step)" in source
 
 
 def _plan_with_inputs(

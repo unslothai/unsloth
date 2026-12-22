@@ -7943,6 +7943,10 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
 
+    if not getattr(Trainer, "_unsloth_retries_oom_step", False):
+        Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
+        Trainer._unsloth_retries_oom_step = True
+
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__
@@ -13974,7 +13978,13 @@ class _AutoCheckpointSkip:
         for i in self._eligible():
             if i > after:
                 layer = self.layers[i]
-                kinds[(type(layer).__name__, getattr(layer, "attention_type", None))] = i
+                # Hybrid decoders use one layer class for every mixer (Qwen3.5: gated delta or attention), named by
+                # layer_type / block_type or by the submodules only. One kind missed here is a kind never measured.
+                names = (
+                    getattr(layer, n, None) for n in ("attention_type", "layer_type", "block_type")
+                )
+                parts = (f"{n}:{type(m).__name__}" for n, m in layer.named_children())
+                kinds[(type(layer).__name__, *map(str, names), *parts)] = i
         self.unchecked = set(kinds.values())
         for i in self.unchecked:
             layer = self.layers[i]
@@ -14491,6 +14501,55 @@ class _AutoCheckpointSkip:
         self._apply(count)
         self._recount_offload()
 
+    def grad_marks(self):
+        """Every trainable weight's gradient before a micro-batch ({id: (grad, version)}), None when no kept layer
+        could be given back. The weight list is read once; checkpoint_all_after_oom refuses a weight not in it."""
+        if self.sizing is None and self.kept is not None and not self.kept:
+            return None
+        params = self.__dict__.get("_trainable")
+        if params is None:
+            params = self._trainable = [p for p in self.model.parameters() if p.requires_grad]
+        return {
+            id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
+        }
+
+    def checkpoint_all_after_oom(self, marks):
+        """The micro-batch that started at `marks` ran out of memory: recompute every layer from now on, as the
+        first step did. False (nothing changed) when no layer kept its activations, with several processes, or when
+        a gradient held before the micro-batch already has part of it added, so it cannot run again."""
+        if (
+            not (self.kept or (self.kept is None and self.non_reentrant))
+            or not self._single_process()
+        ):
+            return False
+        partial = []
+        for p in self.model.parameters():
+            if not p.requires_grad or p.grad is None:
+                continue
+            if id(p) not in marks:
+                return False
+            grad, version = marks[id(p)]
+            if grad is None:
+                partial.append(p)
+            elif p.grad is not grad or grad._version != version:
+                return False
+        for p in partial:
+            p.grad = None
+        import sys
+
+        zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+        if zoo_gc is not None:
+            # The aborted graph is gone: the next checkpointed layer is the first of a new one.
+            zoo_gc.CURRENT_GC_INDEX = 0
+            zoo_gc.BACKWARD_PASS = True
+        if self.kept is None:
+            self._recheck_probes()
+            self.remove()
+            self._recount_offload()
+        else:
+            self._stop_resizing(0)
+        return True
+
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
         swapped = set(getattr(swapper, "indices", None) or ())
@@ -14939,6 +14998,41 @@ class _AutoCheckpointSkip:
             # Smart offloading counts the checkpointed calls of a forward: recount when that changes.
             self.forward_count = count
             self._recount_offload()
+
+
+def _retry_step_on_oom(training_step):
+    """A training step that runs out of memory while "auto" keeps decoder layers' activations runs once more with
+    every layer recomputed, instead of ending the run."""
+
+    @functools.wraps(training_step)
+    def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
+        planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
+        marks = None
+        # GRPO and its family generate inside the step: running it twice is not the same step.
+        if isinstance(planner, _AutoCheckpointSkip) and not any(
+            c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(self).__mro__
+        ):
+            marks = planner.grad_marks()
+        if marks is None:
+            return training_step(self, *args, **kwargs)
+        try:
+            return training_step(self, *args, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            if not planner.checkpoint_all_after_oom(marks):
+                raise
+        # Outside the handler: the traceback, and with it the aborted graph, is gone.
+        del marks
+        import gc
+
+        gc.collect()
+        torch.cuda.empty_cache()
+        print(
+            "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
+            "step with every layer recomputed, and training on that way. UNSLOTH_GC_KEEP_LAYERS = 0 starts like this."
+        )
+        return training_step(self, *args, **kwargs)
+
+    return _unsloth_training_step_retrying_oom
 
 
 def checkpoint_skip_pending():
