@@ -16665,11 +16665,21 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
+    # A packed GGUF head priced at load that is no longer packed has since been densified.
+    head_decoded = any(
+        (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
+        for m in _wrapper_chain(model)
+    ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
     if optim_only and not (
         _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        return getattr(model, "_unsloth_block_swap", None)
+        if not head_decoded:
+            return getattr(model, "_unsloth_block_swap", None)
+        # Make room for the head only: never plan for a larger batch than the load did.
+        planned_len = getattr(model, "max_seq_length", None) or 2048
+        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
+            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
@@ -16697,7 +16707,7 @@ def replan_auto_offload_for_trainer(trainer):
                     home = home,
                     max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
                 )
-                if optim_only
+                if optim_only or head_decoded
                 else None
             )
             budget = (
