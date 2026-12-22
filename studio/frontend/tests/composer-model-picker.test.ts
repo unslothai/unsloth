@@ -486,7 +486,7 @@ test("the list and its quants load before the picker is first opened", () => {
   );
 });
 
-test("quants are read once per refresh of their list, and each open refreshes a stale one", () => {
+test("each open refreshes a stale list", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
@@ -494,27 +494,14 @@ test("quants are read once per refresh of their list, and each open refreshes a 
     picker,
     /if \(open\) \{\s+setEverOpened\(true\);\s+void refreshInventoryIfOlderThan\(INVENTORY_FRESHNESS_WINDOW_MS\);\s+\}\s+\}, \[open, refreshInventoryIfOlderThan\]\);/,
   );
-  assert.match(
-    picker,
-    /row\.kind === "localGguf" \? loraModels : cachedRefresh;/,
-  );
-  // A failed read is due again on the next open, ahead of the effect that reads.
-  assert.match(
-    picker,
-    /if \(open\) \{\s+for \(const key of quantsFailed\.current\) \{\s+quantsReadFor\.current\.delete\(key\);[\s\S]{0,400}?\}, \[open\]\);\s+useEffect\(\(\) => \{\s+if \(!\(open \|\| prefetch\)\)/,
-  );
-  assert.match(picker, /if \(!read\) \{\s+quantsFailed\.current\.add\(row\.key\);/);
-  // A read a later refresh replaced must not land over it.
-  assert.match(picker, /\} else if \(isCurrent\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
-  assert.match(picker, /\}, \[open, prefetch, rows, cachedRefresh, loraModels\]\);/);
 });
 
-test("a reopened picker rereads local GGUF quants its host never refreshed", async (t) => {
+test("quants are read once per refresh, reread on reopen when stale or failed, and the newest read wins", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  const from = picker.indexOf("  const quantsReadFor = useRef");
+  const from = picker.indexOf("  const quantReads = useRef");
   const end = "  }, [open, prefetch, rows, cachedRefresh, loraModels]);";
   const to = picker.indexOf(end, from);
   assert.ok(from > 0 && to > from);
@@ -527,6 +514,7 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
   let shown = new Map<string, string[]>();
   let answer: string[] | null = ["Q4"];
   let landStalled = (_quants: string[]) => {};
+  let failStalled = () => {};
   const refs: { current: unknown }[] = [];
   const seen: unknown[][] = [];
   const loraModels: unknown[] = [];
@@ -569,8 +557,9 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
         partials: [],
       }),
       rowQuants: () =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           landStalled = (quants) => resolve({ quants, partials: [] });
+          failStalled = () => reject(new Error("unreadable"));
         }),
       readBounded,
       useHfTokenStore: { getState: () => ({ token: "" }) },
@@ -607,6 +596,18 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
   landStalled(["Q4"]);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(shown.get("export"), ["Q8"]);
+
+  // A failed read keeps the quants shown and is due on the next open, however soon.
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = null;
+  await show(true);
+  failStalled();
+  await show(false);
+  assert.deepEqual(shown.get("export"), ["Q8"]);
+  answer = ["Q6"];
+  await show(true);
+  assert.deepEqual(shown.get("export"), ["Q6"]);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {

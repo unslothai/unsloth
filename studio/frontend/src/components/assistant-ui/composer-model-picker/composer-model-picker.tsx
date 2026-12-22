@@ -587,6 +587,14 @@ function quantTarget(row: Row): QuantTarget | null {
   return null;
 }
 
+interface QuantRead {
+  /** The refresh of the row's list that this read belongs to. */
+  list: unknown;
+  local: boolean;
+  at: number;
+  failed: boolean;
+}
+
 /** A row's key, quants and interrupted downloads; null where the read failed. */
 type DiskQuantsRead = readonly [
   string,
@@ -2949,25 +2957,19 @@ export function ComposerModelPicker({
       live = false;
     };
   }, [online, everOpened, rows, scanVersion, cachedModelById]);
-  // A row's quants are read once per refresh of the list it came from, whoever asked for that.
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
-  const quantsReadFor = useRef(
-    new Map<string, { refresh: unknown; queue: Row[] }>(),
-  );
-  const quantsFailed = useRef(new Set<string>());
-  // Not every host of this picker refreshes loraModels on open, so local rows also age out.
-  const localQuantsReadAt = useRef(new Map<string, number>());
-  // Rows whose read failed are read again on the next open, not on every render meanwhile.
+  // One read per row for each refresh of its list; a later read of the row replaces an earlier one.
+  const quantReads = useRef(new Map<string, QuantRead>());
   useEffect(() => {
-    if (open) {
-      for (const key of quantsFailed.current) {
-        quantsReadFor.current.delete(key);
-      }
-      quantsFailed.current.clear();
-      for (const [key, at] of localQuantsReadAt.current) {
-        if (Date.now() - at >= INVENTORY_FRESHNESS_WINDOW_MS) {
-          quantsReadFor.current.delete(key);
-        }
+    if (!open) {
+      return;
+    }
+    for (const [key, read] of quantReads.current) {
+      // Not every host refreshes loraModels on open, so local rows also age out.
+      const aged =
+        read.local && Date.now() - read.at >= INVENTORY_FRESHNESS_WINDOW_MS;
+      if (read.failed || aged) {
+        quantReads.current.delete(key);
       }
     }
   }, [open]);
@@ -2975,27 +2977,23 @@ export function ComposerModelPicker({
     if (!(open || prefetch)) {
       return;
     }
-    const refreshOf = (row: Row) =>
-      row.kind === "localGguf" ? loraModels : cachedRefresh;
-    const queue = rows.filter(
-      (row) =>
-        (row.kind === "gguf" || row.kind === "localGguf") &&
-        !row.partial &&
-        !(
-          quantsReadFor.current.has(row.key) &&
-          quantsReadFor.current.get(row.key)?.refresh === refreshOf(row)
-        ),
-    );
-    // False once a later read has asked for the row again: that read replaces this one.
-    const isCurrent = (row: Row) =>
-      quantsReadFor.current.get(row.key)?.queue === queue;
-    for (const row of queue) {
-      quantsReadFor.current.set(row.key, { refresh: refreshOf(row), queue });
-      quantsFailed.current.delete(row.key);
-      if (row.kind === "localGguf") {
-        localQuantsReadAt.current.set(row.key, Date.now());
+    const queue = rows.flatMap((row) => {
+      const target = row.partial ? null : quantTarget(row);
+      const local = row.kind === "localGguf";
+      if (!target || !(local || row.kind === "gguf")) {
+        return [];
       }
-    }
+      const list = local ? loraModels : cachedRefresh;
+      const last = quantReads.current.get(row.key);
+      if (last && last.list === list) {
+        return [];
+      }
+      const read: QuantRead = { list, local, at: Date.now(), failed: false };
+      quantReads.current.set(row.key, read);
+      return [{ key: row.key, target, read }];
+    });
+    const isCurrent = ({ key, read }: (typeof queue)[number]) =>
+      quantReads.current.get(key) === read;
     const land = (found: DiskQuantsRead[]) => {
       if (found.length === 0) {
         return;
@@ -3024,40 +3022,36 @@ export function ComposerModelPicker({
       });
     };
     void (async () => {
-      const missed: { row: Row; target: QuantTarget }[] = [];
+      const missed: typeof queue = [];
       for (let at = 0; at < queue.length; at += QUANT_READ_CHUNK) {
-        const wanted = queue.slice(at, at + QUANT_READ_CHUNK).flatMap((row) => {
-          const target = isCurrent(row) ? quantTarget(row) : null;
-          return target ? [{ row, target }] : [];
-        });
+        const wanted = queue.slice(at, at + QUANT_READ_CHUNK).filter(isCurrent);
+        if (wanted.length === 0) {
+          continue;
+        }
         const listed = await listLocalGgufVariants(
           wanted.map(({ target }) => target),
           useHfTokenStore.getState().token || undefined,
         );
         const found: DiskQuantsRead[] = [];
-        wanted.forEach(({ row, target }, i) => {
+        wanted.forEach((item, i) => {
           const res = listed[i];
           if (!res) {
-            missed.push({ row, target });
-          } else if (isCurrent(row)) {
-            const { quants, partials } = parseQuants(target, res);
-            found.push([row.key, quants, partials]);
+            missed.push(item);
+          } else if (isCurrent(item)) {
+            const { quants, partials } = parseQuants(item.target, res);
+            found.push([item.key, quants, partials]);
           }
         });
         land(found);
       }
       await readBounded(
-        missed,
+        missed.filter(isCurrent),
         QUANT_READ_WORKERS,
-        async ({ row, target }) => {
-          const read = isCurrent(row)
-            ? await rowQuants(target).catch(() => null)
-            : null;
-          if (isCurrent(row)) {
-            if (!read) {
-              quantsFailed.current.add(row.key);
-            }
-            land([[row.key, read?.quants ?? null, read?.partials ?? null]]);
+        async (item) => {
+          const listed = await rowQuants(item.target).catch(() => null);
+          if (isCurrent(item)) {
+            item.read.failed = listed === null;
+            land([[item.key, listed?.quants ?? null, listed?.partials ?? null]]);
           }
         },
         () => undefined,
