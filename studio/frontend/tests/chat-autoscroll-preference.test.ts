@@ -132,7 +132,7 @@ test("turning auto-scroll on mid-run releases a park", () => {
   assert.match(HOOK, /unsubscribePreferences\(\);/);
 });
 
-test("a run Studio starts by itself leaves a reader who scrolled up in place", () => {
+test("a run Unsloth starts by itself leaves a reader who scrolled up in place", () => {
   const at = HOOK.indexOf('useAuiEvent("thread.runStart"');
   const runStart = HOOK.slice(at, HOOK.indexOf("\n  });", at));
   assert.match(
@@ -141,7 +141,7 @@ test("a run Studio starts by itself leaves a reader who scrolled up in place", (
   );
 });
 
-test("queued prompts, auto-continue and group speakers count as started by Studio", () => {
+test("queued prompts, auto-continue and group speakers count as started by Unsloth", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
