@@ -86,9 +86,9 @@ def _row(cells: list[str]) -> str:
 
 def _shown(value: float) -> float:
     # Excel shows at most 15 significant digits; the rest of a stored double is binary noise
-    # (=0.1+0.2 is saved as 0.30000000000000004 and shown as 0.3).
-    shown = float(f"{value:.15g}")
-    return shown if math.isfinite(shown) else value
+    # (=0.1+0.2 is saved as 0.30000000000000004 and shown as 0.3). Whole numbers stay as stored, as in
+    # the preview: the last digit of a 16-digit ID is not noise.
+    return value if value % 1 == 0 else float(f"{value:.15g}")
 
 
 def _number(value: float) -> str:
