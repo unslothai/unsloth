@@ -15,13 +15,12 @@ import urllib.request
 
 import pytest
 
-# URLError, a timeout and a reset connection are all OSErrors; a body cut short (IncompleteRead) is not.
+# IncompleteRead (a body cut short) is not an OSError, hence the HTTPException.
 NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
 def read_url(request, timeout: float) -> bytes:
-    """The whole body. A dropped connection, a body cut short or a 5xx is downloaded again, twice at most;
-    a timeout or an unreachable host is not, so an outage costs one wait per file."""
+    """Timeouts and unreachable hosts are not retried, so an outage costs one wait per file."""
     for attempt in range(3):
         try:
             with urllib.request.urlopen(request, timeout = timeout) as r:

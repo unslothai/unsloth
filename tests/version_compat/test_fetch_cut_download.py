@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""A download the server cuts short is fetched again; the error used to escape the network handling and fail the test."""
 
 import http.server
 import threading
@@ -16,8 +15,6 @@ BODY = b"class Trainer:\n" * 4096
 
 @pytest.fixture
 def server(monkeypatch):
-    """Answers with `replies` in order ("cut", "drop" or a status), then with the whole body."""
-
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.server.requests += 1
