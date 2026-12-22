@@ -288,6 +288,21 @@ def test_export_refuses_to_overwrite_the_database(tmp_path, suffix):
     assert _rows(home) == SOURCE_ROWS
 
 
+def test_export_refuses_to_overwrite_a_symlinked_database_with_capitals(tmp_path):
+    home, data = tmp_path / "studio", tmp_path / "data"
+    _seed(home, SOURCE_ROWS)
+    data.mkdir()
+    (home / "studio.db").rename(data / "Studio.db")
+    try:
+        (home / "studio.db").symlink_to(data / "Studio.db")
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    for output in (data / "Studio.db", data / "Studio.db-wal", home / "studio.db"):
+        result = runner.invoke(app, ["export", "-o", str(output), "--studio-home", str(home)])
+        assert result.exit_code == 1 and "own database" in result.output
+    assert _rows(home) == SOURCE_ROWS
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -589,4 +604,19 @@ def test_a_kept_alias_never_points_at_an_imported_alias_name(tmp_path, monkeypat
     dest = {"openai_api_model_aliases": [{"name": "home", "model": "weights"}]}
     assert _transfer(tmp_path, {"openai_api_model_aliases": [imported]}, dest) == {
         "openai_api_model_aliases": [imported]
+    }
+
+
+def test_including_machine_settings_keeps_the_other_client_preferences(tmp_path):
+    custom = {"modelId": "custom", "customModel": {"id": "/models/translate"}}
+    source = {"client_preferences": {"translate": custom, "updatedAt": 9}}
+    dest = {"client_preferences": {"interfaceScale": 110, "chat": {"a": True}, "updatedAt": 5}}
+    assert _transfer(tmp_path, source, dest) == dest
+    assert _transfer(tmp_path, source, dest, "--include-machine") == {
+        "client_preferences": {
+            "interfaceScale": 110,
+            "chat": {"a": True},
+            "translate": custom,
+            "updatedAt": 9,
+        }
     }

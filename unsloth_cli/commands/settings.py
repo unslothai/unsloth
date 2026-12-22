@@ -471,6 +471,8 @@ def plan_import(
         else value
         for key, value in sections.get("portable", {}).items()
     }
+    if include_machine:
+        incoming.update(sections.get("machine_specific", {}))
     preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
     if isinstance(preferences, dict) and isinstance(stored, dict):
         # Group by group, as Studio updates them: a group the file lacks keeps its value.
@@ -479,8 +481,6 @@ def plan_import(
         if isinstance(translate, dict) and isinstance(own, dict) and own.get("customModel"):
             merged["translate"] = {"customModel": own["customModel"], **translate}
         incoming["client_preferences"] = merged
-    if include_machine:
-        incoming.update(sections.get("machine_specific", {}))
     if "rag_embedding_model" in incoming:
         # A stored resolution wins over the legacy rows, so none may outlive the model it was for.
         for key in _RAG_MODEL_KEYS:
@@ -554,7 +554,7 @@ def _fail(message: Any) -> typer.Exit:
 def _is_database_file(output: Path, home: Path) -> bool:
     database = (home / "studio.db").resolve()
     target = output.resolve()
-    names = {database.name + suffix for suffix in ("", "-wal", "-shm", "-journal")}
+    names = {database.name.lower() + suffix for suffix in ("", "-wal", "-shm", "-journal")}
     return target.parent == database.parent and target.name.lower() in names
 
 
