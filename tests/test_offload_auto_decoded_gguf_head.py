@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = "auto" prices an untied GGUF output head at its GGUF size. Once a trainer other than SFT, or a trained
-or resized lm_head, has decoded it to 16-bit, the trainer re-plans before step 0. A real tiny GGUF, its generated decode
-and real PEFT adapters on CPU; free GPU memory and BlockSwap are faked."""
-
 import os
 import sys
 import textwrap
@@ -44,7 +40,6 @@ def gguf_model(tmp_path, monkeypatch):
 
 
 def _decode_for(model, trainer_file):
-    """What the generated trainer runs before it builds the TRL trainer."""
     from unsloth.models import rl
 
     check = rl._densify_packed_head_check(trainer_file, trainer_file, ("model", "args"))
@@ -58,8 +53,7 @@ def _loaded(
     free_over_reserve = 0.0,
     layer_n = 1.0,
 ):
-    """A load that left the step's reserve (plus `free_over_reserve` heads) free with LOAD_SWAPPED layers in host RAM.
-    A layer is `layer_n` 16-bit heads."""
+    """`free_over_reserve` and `layer_n` are multiples of `dense`, one fp32 head's bytes."""
     from peft import LoraConfig, get_peft_model
 
     head = hf_model.lm_head
@@ -134,7 +128,6 @@ def test_only_the_head_is_made_up_for_not_a_larger_batch(gguf_model):
     _decode_for(model, "grpo_trainer")
     state.free -= dense
     assert _start(ns, model, batch_size = 16) is loaded and not state.removed
-    # A smaller batch than the load priced is priced as it is.
     assert _start(ns, model, batch_size = 1) is loaded and priced[-1] <= 64
 
 

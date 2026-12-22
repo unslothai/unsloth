@@ -16664,8 +16664,7 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
-    # The load priced a packed GGUF output head at its GGUF size; since then a trainer that reads lm_head.weight, or a
-    # trained or resized head, decoded it to 16-bit.
+    # A packed GGUF head priced at load that is no longer packed has since been densified.
     head_decoded = any(
         (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
         for m in _wrapper_chain(model)
