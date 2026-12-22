@@ -827,6 +827,10 @@ function handleQueuedPromptAppendFailure(
   }
   item.dispatched = false;
   promptQueueActiveRunIds.delete(run.id);
+  if (dropTakenOverPrompts(run)) {
+    item.target.complete();
+    return;
+  }
   syncPromptQueueUI();
   item.dispatchRetries += 1;
   if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES) {
@@ -5372,6 +5376,9 @@ const Composer: FC<{
             !pendingSettingsIds.has(settingsId)
           ) {
             return;
+          }
+          if (isPromptQueueTakenOver(remoteId)) {
+            throw new Error("Another tab took this prompt queue");
           }
           if (automatic) markAutomaticRunStart(state.id);
           const appendResult = thread.append(

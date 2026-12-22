@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { strFromU8, strToU8 } from "fflate";
 import {
   cachedTextAttachment,
-  readTextAttachmentOnce,
+  nonUtf8AttachmentBytes,
+  rememberTextAttachment,
 } from "../text-attachment-accept.ts";
 import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
-type StoredFile = { name: string; type: string; text: string };
+type StoredFile = { name: string; type: string; text: string; base64?: string };
 
 // account-transition.ts clears "unsloth" keys on an account switch.
 const KEY_PREFIX = "unsloth_prompt_queue:";
@@ -98,17 +100,21 @@ export function isPromptQueueTakenOver(threadId: string): boolean {
 }
 
 function serializeFiles(files: File[] | undefined): StoredFile[] | undefined {
-  return files?.map((file) => ({
-    name: file.name,
-    type: file.type,
-    text: cachedTextAttachment(file) ?? "",
-  }));
+  return files?.map((file) => {
+    const bytes = nonUtf8AttachmentBytes(file);
+    return {
+      name: file.name,
+      type: file.type,
+      text: cachedTextAttachment(file) ?? "",
+      ...(bytes && { base64: btoa(strFromU8(bytes, true)) }),
+    };
+  });
 }
 
-function restoreFile({ name, type, text }: StoredFile): File {
-  const file = new File([text], name, { type });
-  // Caches the text, so the restored queue can be saved again.
-  void readTextAttachmentOnce(file, text);
+function restoreFile({ name, type, text, base64 }: StoredFile): File {
+  const bytes = base64 === undefined ? undefined : new Uint8Array(strToU8(atob(base64), true));
+  const file = new File([bytes ?? text], name, { type });
+  rememberTextAttachment(file, text, bytes);
   return file;
 }
 

@@ -77,6 +77,22 @@ test("reloads keep the queue, attached files included, and share repeat claims",
   }
 });
 
+test("a file that is not UTF-8 comes back byte for byte after two reloads", async () => {
+  const xml = '<?xml version="1.0" encoding="ISO-8859-1"?><a>caf\u00e9</a>';
+  const bytes = Uint8Array.from(xml, (char) => char.charCodeAt(0));
+  let file = new File([bytes], "menu.xml", { type: "text/xml" });
+  assert.equal(await readTextAttachmentOnce(file), xml);
+  for (const _reload of [1, 2]) {
+    (await openTab()).savePromptQueues(
+      new Map([["chat", [{ id: "1", prompt: "read it", attachments: [], attachmentFiles: [file] }]]]),
+    );
+    channels.clear();
+    [file] = (await restore(await openTab(), "chat"))[0].attachmentFiles!;
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
+    assert.equal(await readTextAttachmentOnce(file), xml);
+  }
+});
+
 test("two tabs queueing in one chat keep their own prompts", async () => {
   const [first, second] = [await openTab(), await openTab()];
   first.savePromptQueues(queue("chat", "one"));

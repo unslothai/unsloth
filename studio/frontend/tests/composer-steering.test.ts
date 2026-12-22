@@ -279,6 +279,13 @@ test("prompts another tab took over are dropped, not sent twice", async () => {
   assert.deepEqual([w.appended, w.runs.size], [[], 0]);
 
   w.setTakenOver(false);
+  w.startPromptQueue(["taken while its file uploads", "next"], target);
+  w.run().items[0].dispatched = true;
+  w.setTakenOver(true);
+  w.handleQueuedPromptAppendFailure(w.run(), w.run().items[0], new Error("taken"));
+  assert.deepEqual([w.runs.size, w.dispatchRetries()], [0, 0]);
+
+  w.setTakenOver(false);
   w.startPromptQueue(["active", "taken C"], target);
   w.run().items[0].dispatched = true;
   w.setTakenOver(true);
