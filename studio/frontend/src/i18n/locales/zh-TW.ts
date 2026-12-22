@@ -4416,6 +4416,11 @@ export const zhTW = {
         label: "回報 token 用量",
         description: "向端點請求精確的 token 數，讓上下文列顯示實際用量。如果端點拒絕請求，請關閉此項。",
       },
+      remoteToolsOnly: {
+        label: "絕不在這部電腦上執行工具",
+        description:
+          "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
+      },
       firstTokenWait: {
         useSettings: "依照設定",
         description: "此連線等待首個 token 的最長時間。「依照設定」使用設定中適用於整個應用程式的等待上限。",
