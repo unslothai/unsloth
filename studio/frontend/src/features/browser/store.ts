@@ -61,6 +61,8 @@ export type FileViewMode = "preview" | "source" | "changes";
 
 export type FileViewState = {
   mode: FileViewMode;
+  /** Explicit view selections only. Dropping an invalid diff does not select a view on the user's behalf. */
+  modeRevision: number;
   consoleOpen: boolean;
   errorCount: number;
   wrap: boolean;
@@ -70,6 +72,7 @@ export type FileViewState = {
 
 export const DEFAULT_FILE_VIEW: FileViewState = {
   mode: "preview",
+  modeRevision: 0,
   consoleOpen: false,
   errorCount: 0,
   wrap: false,
@@ -854,6 +857,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       set((state) => {
         const current = state.fileViews[tabId] ?? DEFAULT_FILE_VIEW;
         const next = { ...current, ...patch };
+        if (patch.mode !== undefined) next.modeRevision = current.modeRevision + 1;
         if ((Object.keys(next) as (keyof FileViewState)[]).every((key) => next[key] === current[key])) return state;
         return { fileViews: { ...state.fileViews, [tabId]: next } };
       }),
@@ -1057,16 +1061,15 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     runFilePreview: async (tabId) => {
       // Preview mounts the page and runs its scripts. Wait for Reload to finish
       // replacing the entry or restarting an unchanged preview before showing it.
-      const mode = get().fileViews[tabId]?.mode ?? "preview";
+      const { mode, modeRevision } = get().fileViews[tabId] ?? DEFAULT_FILE_VIEW;
       const loaded = await get().reload(tabId);
       const state = get();
       if (!loaded || mode === "preview" || !state.open || state.activeTabId !== tabId) return;
       const current = state.tabs.find((tab) => tab.id === tabId);
       const entry = current && currentEntry(current);
       if (entry?.kind !== "file") return;
-      const selected = state.fileViews[tabId]?.mode;
-      // Invalidating a stale diff moves Changes to Source. Respect other view switches.
-      if (selected !== mode && !(mode === "changes" && selected === "source" && !entry.diff)) return;
+      // Respect later choices, including reselecting Source while the read was pending.
+      if (state.fileViews[tabId]?.modeRevision !== modeRevision) return;
       state.setFileView(tabId, { mode: "preview" });
     },
     reload: async (tabId) => {

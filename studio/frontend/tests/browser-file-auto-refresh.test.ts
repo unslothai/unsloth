@@ -227,6 +227,31 @@ for (const mode of ["source", "changes"] as const) {
   }
 }
 
+for (const choice of ["source", "reselect", "round trip", "wrap"] as const) {
+  test("Run again respects the latest selection during a read: " + choice, async () => {
+    const state = useBrowserStore.getState;
+    const key = "html:sandbox:select-" + choice + ":page.html";
+    let finish!: (blob: Blob) => void;
+    const request = new Promise<Blob>((resolve) => { finish = resolve; });
+    state().openFile({
+      key, name: "page.html", blob: new Blob(["v1"]), refetch: () => request,
+      diff: "@@ -1 +1 @@\n-v0\n+v1",
+    });
+    const tab = tabFor("file:" + key)!;
+    const id = tab.id;
+    state().setFileView(id, { mode: choice === "reselect" || choice === "round trip" ? "source" : "changes" });
+    const run = state().runFilePreview(id);
+    if (choice === "round trip") state().setFileView(id, { mode: "changes" });
+    if (choice === "wrap") state().setFileView(id, { wrap: true });
+    else state().setFileView(id, { mode: "source" });
+    finish(new Blob(["v2"]));
+    await run;
+    assert.equal(await shownText(id), "v2");
+    assert.equal(state().fileViews[id].mode, choice === "wrap" ? "preview" : "source");
+    assert.equal(state().fileViews[id].wrap, choice === "wrap");
+  });
+}
+
 for (const via of ["Reload", "tool"] as const) {
   test(via + " drops a stale diff only when the tracked file changes", async () => {
     const key = "sandbox:tracked-" + via + ":log.md";
