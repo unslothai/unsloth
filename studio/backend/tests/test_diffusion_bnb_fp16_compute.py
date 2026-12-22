@@ -99,7 +99,7 @@ def test_a_studio_load_keeps_the_stored_dtype(fake_runtime, monkeypatch, tmp_pat
 def bnb():
     module = pytest.importorskip("bitsandbytes")
     if not hasattr(getattr(module, "nn", None), "Params4bit"):
-        pytest.skip("bitsandbytes is stubbed here")
+        pytest.skip(reason = "bitsandbytes is stubbed by a neighbouring test, no real 4-bit layer")
     return module
 
 
@@ -414,3 +414,40 @@ def test_group_offload_keeps_the_float16_matmuls(bnb, turing, matmuls):
     outs = [model(x) for _ in range(2)]
     assert matmuls == [torch.float16] * 4
     assert all(_distance(out, exact) < 2e-3 for out in outs)
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_a_row_does_not_depend_on_the_rows_beside_it(bnb, turing, bias):
+    """One divisor per call would flush a small picture's values beside a large one's."""
+    import torch
+
+    torch.manual_seed(0)
+    model = _four_bit(bnb, torch.nn.Sequential(torch.nn.Linear(64, 64, bias = bias)), torch.float32)
+    x = torch.randn(4, 7, 64) * torch.tensor([1e-3, 1.0, 1e3, 1e7]).view(4, 1, 1)
+    _compute(bnb, model, torch.float32)
+    exact = model(x)
+    _compute(bnb, model, torch.bfloat16)
+    _install(model)
+    batch = model(x)
+    alone = torch.cat([model(row[None]) for row in x])
+    for row in range(4):
+        assert _distance(batch[row], exact[row]) < 2e-3
+        assert _distance(batch[row], alone[row]) < 1e-6
+
+
+def test_a_merged_lora_gets_a_new_bound(bnb, turing):
+    """Merging requantizes the weight: the bound of the old one would let the product overflow."""
+    import torch
+
+    torch.manual_seed(0)
+    model = _four_bit(bnb, torch.nn.Sequential(torch.nn.Linear(64, 64, bias = False)), torch.float32)
+    _install(model)
+    layer, x = model[0], torch.full((1, 3, 64), 100.0)
+    assert torch.isfinite(model(x)).all()
+    # as PEFT's Linear4bit.merge does on a GPU
+    merged = bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state) + 50.0
+    fields = {**layer.weight.__dict__, "bnb_quantized": False, "requires_grad": False}
+    layer.weight = bnb.nn.Params4bit(merged, **fields).to("cpu")
+    want = x @ bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state).float().T
+    assert want.abs().max() > 4 * 65504
+    assert _distance(model(x), want) < 2e-3

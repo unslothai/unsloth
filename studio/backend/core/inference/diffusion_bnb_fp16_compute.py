@@ -35,12 +35,14 @@ def _forward(self: Any, x: Any) -> Any:
     if x.dtype == torch.float16 or self.compute_dtype != torch.float16 or x.numel() == 0:
         return stock(self, x)
 
+    # a weight that lost its quant state in a move takes the layer's, as the stock forward does
+    state = getattr(self.weight, "quant_state", None) or self.quant_state
+
     def dense() -> Any:
-        # a weight that lost its quant state in a move takes the layer's, as the stock forward does
-        state = getattr(self.weight, "quant_state", None) or self.quant_state
         return sys.modules["bitsandbytes"].functional.dequantize_4bit(self.weight.data, state)
 
-    return scaled_matmul(self, x, lambda half: stock(self, half), dense)
+    # A move keeps the quant state object; requantizing (a LoRA merged or unmerged) makes a new one.
+    return scaled_matmul(self, x, lambda half: stock(self, half), dense, version = state)
 
 
 def install_bnb_fp16_compute(
