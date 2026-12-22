@@ -13279,9 +13279,13 @@ def auto_plan_depth(prefetch_depth):
     return 1 if hasattr(BlockSwap, "stats") else 2
 
 
-def planned_prefetch_depth(device_map_planner_kwargs):
+def planned_prefetch_depth(device_map_planner_kwargs, auto = False):
     # The depth "auto" sized the slot pool with; the swapper must allocate the same pool.
-    depth = (device_map_planner_kwargs or {}).get("prefetch_depth", 2)
+    depth = (device_map_planner_kwargs or {}).get("prefetch_depth")
+    if depth is None and auto:
+        from .loader_utils import auto_block_swap_last_depth
+        depth = auto_block_swap_last_depth()
+    depth = 2 if depth is None else depth
     return depth if depth == "auto" else int(depth)
 
 
