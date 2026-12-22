@@ -144,9 +144,8 @@ test("only a default-engine resident hydrates the switch, and an unload resets 1
     applier.indexOf("return {", start),
     applier.indexOf("\n}\n", start),
   );
-  const hydrate = new Function("status", body) as (
-    status: Record<string, unknown>,
-  ) => Record<string, unknown>;
+  const run = new Function("engineParamsFrom", "status", body);
+  const hydrate = (status: Record<string, unknown>) => run(() => ({}), status);
   assert.equal(hydrate({ load_in_4bit: false }).loadIn4bit, false);
   assert.equal(hydrate({ load_in_4bit: true }).loadIn4bit, true);
   // A managed engine leaves the default-engine choice as the user left it.

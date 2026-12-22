@@ -204,6 +204,7 @@ import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button"
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import {
   committedReasoningBudget,
+  engineParamsFrom,
   loadedModelState,
   reasoningCapsFromLoad,
 } from "./lib/apply-inference-status-to-store";
@@ -2029,6 +2030,9 @@ export function SharedComposer({
               ? effectiveMaxSeqLength
               : null),
         );
+        // Before the checkpoint, which New chat saves with this path; the previous model's path would
+        // also make Apply reload that model.
+        useChatRuntimeStore.setState({ activeLoadId: resp.model === sel.id ? null : sel.id });
         store.setCheckpoint(
           resp.model,
           resp.is_gguf ? (sel.ggufVariant ?? undefined) : null,
@@ -2068,6 +2072,7 @@ export function SharedComposer({
               loadedContextLength: loadedContextFields(resp).loadedContextLength,
             }),
             ...paneQwenParams,
+            ...engineParamsFrom(resp),
             ...(targetIsGguf
               ? {}
               : {
@@ -2134,8 +2139,6 @@ export function SharedComposer({
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
           customContextLength: keepCustomCtx,
           loadedCustomContextLength: keepCustomCtx,
-          // The previous model's load path would make Apply reload that model.
-          activeLoadId: resp.model === sel.id ? null : sel.id,
           // Compare loads carry no native lease; clear any stale token/expiry.
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,

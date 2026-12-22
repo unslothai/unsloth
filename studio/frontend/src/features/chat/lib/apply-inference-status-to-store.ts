@@ -229,17 +229,24 @@ export type ApplyInferenceStatusOptions = {
   adoptingExistingServerModel?: boolean;
 };
 
+/** The engine settings a load or status response reports, in the params shape Run settings reads. */
+export function engineParamsFrom(resp: LoadModelResponse | InferenceStatusResponse) {
+  return {
+    engine: resp.engine ?? "auto",
+    enginePrecision: resp.engine_precision ?? "auto",
+    engineParallelism: resp.engine_parallelism ?? "tensor",
+    engineKvCacheDtype: resp.engine_kv_cache_dtype ?? "auto",
+    engineSeed: resp.engine_seed ?? null,
+    engineGpuMemoryUtilization: resp.engine_gpu_memory_utilization ?? null,
+    engineMtp: resp.engine_mtp ?? "auto",
+    engineParallelRequests: resp.engine_parallel_requests ?? null,
+  };
+}
+
 /** The resident engine launch settings, in the store's params shape. */
 function residentEngineParams(status: InferenceStatusResponse) {
   return {
-    engine: status.engine ?? "auto",
-    enginePrecision: status.engine_precision ?? "auto",
-    engineParallelism: status.engine_parallelism ?? "tensor",
-    engineKvCacheDtype: status.engine_kv_cache_dtype ?? "auto",
-    engineSeed: status.engine_seed ?? null,
-    engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
-    engineMtp: status.engine_mtp ?? "auto",
-    engineParallelRequests: status.engine_parallel_requests ?? null,
+    ...engineParamsFrom(status),
     // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
     // record false because they take engine_precision instead, so they leave the choice alone.
     ...((status.engine ?? "auto") === "auto"
