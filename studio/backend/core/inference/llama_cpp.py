@@ -17332,7 +17332,6 @@ class LlamaCppBackend:
         self._offload_overridden: bool = False
         # Studio saw a GPU for this load but llama.cpp's device table did not.
         self._gpu_backend_unavailable: bool = False
-        # Why, from the child's log or the loader itself, when that could be established.
         self._gpu_backend_error: Optional[str] = None
         # Diffusion only: the split the running child was asked for.
         self._diffusion_requested_ngl: Optional[int] = None
@@ -18093,7 +18092,6 @@ class LlamaCppBackend:
 
     @property
     def gpu_backend_error(self) -> Optional[str]:
-        """The concrete reason behind gpu_backend_unavailable, if known."""
         return self._gpu_backend_error
 
     @property
@@ -36016,13 +36014,11 @@ class LlamaCppBackend:
             LlamaCppBackend._BUNDLED_LIB_PREFIXES
         )
 
-    # binary dir -> why its CUDA backend crashed on the system runtime; it then keeps the old order.
     _native_cuda_crashes: dict[str, str] = {}
 
     @classmethod
     def _leave_native_cuda_runtime(cls, binary: str, env: dict[str, str], output: str) -> bool:
-        """Undo cuda_search_path_without_wheels when the backend it let load needs a newer driver:
-        without it such a build ran on the CPU, which beats a load that fails."""
+        """Revert to the wheel runtime for a build that needs a newer driver: a CPU run beats a crash."""
         match = re.search(r"CUDA error: ([^\n]*unsupported toolchain[^\n]*)", output or "")
         binary_dir = str(_llama_lib_dir(binary))
         if not match or binary_dir in cls._native_cuda_crashes:
@@ -36043,8 +36039,6 @@ class LlamaCppBackend:
     def _explain_gpu_backend_failure(
         binary: str, env: Mapping[str, str], lines: Iterable[str]
     ) -> Optional[str]:
-        """The child's own init error, else the loader's (llama.cpp does not log that one), else a
-        CPU-only build; None when none of them explains it."""
         from utils.llama_cpp_freshness import read_install_marker
 
         for line in list(lines):

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A custom llama.cpp built for a newer CUDA than torch's wheels must still reach the GPU (#24867).
-
-The libraries here are real ELF files, so the real loader decides, as it does for llama-server."""
-
 from __future__ import annotations
 
 import os
@@ -46,7 +42,6 @@ def _cudart(directory: Path, *, new: bool) -> Path:
 
 @pytest.fixture(params = ["settings", "environment"])
 def host(request, tmp_path, monkeypatch):
-    """A Python environment with the older runtime and a llama.cpp folder linked to the newer."""
     prefix = tmp_path / "venv"
     wheels = prefix / "lib" / "python3.13" / "site-packages" / "nvidia" / "cu13" / "lib"
     _cudart(wheels, new = False)
@@ -70,7 +65,6 @@ def host(request, tmp_path, monkeypatch):
     if request.param == "settings":
         monkeypatch.setattr(path_settings, "custom_llama_cpp_path_source", lambda: "studio")
     else:
-        # Studio counts such a folder as managed, and it needs the same runtime.
         monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", str(custom))
     return {"server": str(server), "wheels": str(wheels), "system": system, "custom": custom}
 
@@ -83,7 +77,7 @@ def _loads(library: Path, env: dict) -> bool:
 
 def test_custom_build_keeps_the_newer_system_cuda_runtime(host):
     library = host["custom"] / "libggml-cuda.so"
-    assert _loads(library, dict(os.environ))  # the plain shell start
+    assert _loads(library, dict(os.environ))
 
     env = LlamaCppBackend._llama_server_env_for_binary(host["server"])
 
@@ -150,7 +144,6 @@ def test_a_driver_too_old_for_the_build_falls_back_to_the_previous_order(host):
     assert not LlamaCppBackend._leave_native_cuda_runtime(host["server"], env, "out of memory")
     assert LlamaCppBackend._leave_native_cuda_runtime(host["server"], env, _PTX)
     assert host["wheels"] in env["LD_LIBRARY_PATH"].split(":")
-    # Later launches and probes agree, a second crash is not retried, and the reason is kept.
     assert (
         LlamaCppBackend._llama_server_env_for_binary(host["server"])["LD_LIBRARY_PATH"]
         == (env["LD_LIBRARY_PATH"])

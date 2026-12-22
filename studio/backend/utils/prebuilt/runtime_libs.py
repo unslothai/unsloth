@@ -108,15 +108,13 @@ def _loader_resolves_sonames(sonames: tuple[str, ...]) -> bool:
     return result.returncode == 0
 
 
-# (library, stamp, search path, preload) -> (loads, loader error).
 _library_load_cache: dict[tuple, tuple[bool, str]] = {}
 _wheel_runtime_warned: set[tuple[str, str]] = set()
 _WHEEL_LIB_DIR_RE = re.compile(r"/site-packages/(?:nvidia/[^/]+|torch)/lib/*$")
 
 
 def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tuple[bool, str]]:
-    """(loads, the loader's error) for a shared library under env; None when the check itself failed.
-    llama.cpp release builds skip a GPU backend that does not load without logging a line."""
+    """(loads, loader error); None if the check failed. llama.cpp silently skips failing GPU backends."""
     try:
         stat = os.stat(library)
     except OSError:
@@ -131,7 +129,7 @@ def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tup
     )
     if key in _library_load_cache:
         return _library_load_cache[key]
-    # RTLD_NOW as ggml does; in a child process, so CUDA never loads into Studio.
+    # RTLD_NOW as ggml does; in a child, so CUDA never loads into Studio.
     script = (
         "import ctypes, os, sys\n"
         "try: ctypes.CDLL(sys.argv[1], os.RTLD_NOW)\n"
@@ -167,18 +165,12 @@ def cuda_search_path_without_wheels(
     inherited: str = "",
     system_dirs: Iterable[str] = (),
 ) -> Optional[str]:
-    """LD_LIBRARY_PATH without the Python wheels' CUDA runtime, only when the CUDA backend in
-    binary_dir fails to load with it and is proven to load without; else None.
-
-    The wheels' libcudart.so.13 can be older than the one a llama.cpp build needs, and
-    LD_LIBRARY_PATH outranks ld.so.cache, so it hides a newer system runtime (#24867)."""
+    """Search path without the wheels' libcudart, if it hides a newer system one (#24867); else None."""
     library = os.path.join(binary_dir, "libggml-cuda.so")
-    # run.py re-execs with the wheel dirs in front of the user's own LD_LIBRARY_PATH.
     inherited = ":".join(d for d in inherited.split(":") if d and not _WHEEL_LIB_DIR_RE.search(d))
     default = check_library_load(library, env)
     if default is None or default[0]:
         return None
-    # What the user's own shell resolves first, then the known CUDA toolkit dirs as well.
     for dirs in ([binary_dir, inherited], [binary_dir, inherited, *system_dirs]):
         path = ":".join(d for d in dirs if d)
         verdict = check_library_load(library, {**env, "LD_LIBRARY_PATH": path})
