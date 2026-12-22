@@ -1167,8 +1167,6 @@ export const en = {
     },
     navigation: {
       newChat: "New chat",
-      returnToChat: "Return to Chat",
-      returnToChats: "Return to {count} Chats",
       chatGenerating: "Generating",
       chatAwaitingApproval: "Waiting for approval",
       chatUnread: "Unread",
@@ -4349,6 +4347,11 @@ export const en = {
       requestUsage: {
         label: "Report token usage",
         description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
+      },
+      remoteToolsOnly: {
+        label: "Never run tools on this computer",
+        description:
+          "If the remote Unsloth can't run a tool, your message isn't sent.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",

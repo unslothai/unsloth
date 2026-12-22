@@ -1270,8 +1270,6 @@ export const uk = {
     },
     navigation: {
       newChat: "Новий чат",
-      returnToChat: "Повернутися до чату",
-      returnToChats: "Повернутися до чатів ({count})",
       chatGenerating: "Генерування",
       chatAwaitingApproval: "Очікує схвалення",
       chatUnread: "Непрочитане",
@@ -4635,6 +4633,11 @@ export const uk = {
       requestUsage: {
         label: "Повідомляти про використання токенів",
         description: "Запитує в ендпоінта точну кількість токенів, щоб панель контексту показувала реальне використання. Вимкніть, якщо ендпоінт відхиляє запити.",
+      },
+      remoteToolsOnly: {
+        label: "Ніколи не запускати інструменти на цьому комп’ютері",
+        description:
+          "Якщо віддалений Unsloth не може запустити інструмент, повідомлення не надсилається.",
       },
       firstTokenWait: {
         useSettings: "Ліміт із налаштувань",

@@ -1166,8 +1166,6 @@ export const ru = {
     },
     navigation: {
       newChat: "Новый чат",
-      returnToChat: "Вернуться к чату",
-      returnToChats: "Вернуться к чатам ({count})",
       chatGenerating: "Генерация",
       chatAwaitingApproval: "Ожидает подтверждения",
       chatUnread: "Непрочитанное",
@@ -4429,6 +4427,11 @@ export const ru = {
       requestUsage: {
         label: "Сообщать об использовании токенов",
         description: "Запрашивает у эндпоинта точное число токенов, чтобы панель контекста показывала реальное использование. Отключите, если эндпоинт отклоняет запросы.",
+      },
+      remoteToolsOnly: {
+        label: "Никогда не запускать инструменты на этом компьютере",
+        description:
+          "Если удалённый Unsloth не может запустить инструмент, сообщение не отправляется.",
       },
       firstTokenWait: {
         useSettings: "Лимит из настроек",

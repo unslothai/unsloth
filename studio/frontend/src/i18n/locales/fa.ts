@@ -1256,8 +1256,6 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
-      returnToChat: "بازگشت به گفتگو",
-      returnToChats: "بازگشت به {count} گفتگو",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
       chatUnread: "خوانده‌نشده",
@@ -4590,6 +4588,11 @@ export const fa = {
       requestUsage: {
         label: "گزارش مصرف توکن",
         description: "تعداد دقیق توکن‌ها را از نقطهٔ پایانی می‌خواهد تا نوار زمینه مصرف واقعی را نشان دهد. اگر نقطهٔ پایانی درخواست‌ها را رد کرد، آن را خاموش کنید.",
+      },
+      remoteToolsOnly: {
+        label: "ابزارها هرگز روی این رایانه اجرا نشوند",
+        description:
+          "اگر Unsloth راه دور نتواند ابزاری را اجرا کند، پیام شما ارسال نمی‌شود.",
       },
       firstTokenWait: {
         useSettings: "محدودیت تنظیمات",

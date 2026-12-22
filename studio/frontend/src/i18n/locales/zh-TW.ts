@@ -1207,8 +1207,6 @@ export const zhTW = {
     },
     navigation: {
       newChat: "新聊天",
-      returnToChat: "返回聊天",
-      returnToChats: "返回 {count} 個聊天",
       chatGenerating: "產生中",
       chatAwaitingApproval: "等候核准",
       chatUnread: "未讀",
@@ -4406,6 +4404,11 @@ export const zhTW = {
       requestUsage: {
         label: "回報 token 用量",
         description: "向端點請求精確的 token 數，讓上下文列顯示實際用量。如果端點拒絕請求，請關閉此項。",
+      },
+      remoteToolsOnly: {
+        label: "絕不在這部電腦上執行工具",
+        description:
+          "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
       },
       firstTokenWait: {
         useSettings: "依照設定",

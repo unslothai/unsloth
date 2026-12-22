@@ -1265,8 +1265,6 @@ export const cs = {
     },
     navigation: {
       newChat: "Nový chat",
-      returnToChat: "Zpět do chatu",
-      returnToChats: "Zpět k chatům ({count})",
       chatGenerating: "Generování",
       chatAwaitingApproval: "Čeká na schválení",
       chatUnread: "Nepřečteno",
@@ -4622,6 +4620,11 @@ export const cs = {
       requestUsage: {
         label: "Hlásit využití tokenů",
         description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
+      remoteToolsOnly: {
+        label: "Nikdy nespouštět nástroje na tomto počítači",
+        description:
+          "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
       },
       firstTokenWait: {
         useSettings: "Limit z nastavení",

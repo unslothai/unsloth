@@ -1270,8 +1270,6 @@ export const es419 = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",
@@ -4664,6 +4662,11 @@ export const es419 = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
+      remoteToolsOnly: {
+        label: "Nunca ejecutar herramientas en esta computadora",
+        description:
+          "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",

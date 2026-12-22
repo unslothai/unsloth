@@ -1168,8 +1168,6 @@ export const de = {
     },
     navigation: {
       newChat: "Neuer Chat",
-      returnToChat: "Zurück zum Chat",
-      returnToChats: "Zurück zu {count} Chats",
       chatGenerating: "Wird generiert",
       chatAwaitingApproval: "Wartet auf Freigabe",
       chatUnread: "Ungelesen",
@@ -4467,6 +4465,11 @@ export const de = {
       requestUsage: {
         label: "Token-Verbrauch melden",
         description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
+      },
+      remoteToolsOnly: {
+        label: "Tools nie auf diesem Computer ausführen",
+        description:
+          "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",

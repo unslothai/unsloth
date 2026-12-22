@@ -1258,8 +1258,6 @@ export const tr = {
     },
     navigation: {
       newChat: "Yeni sohbet",
-      returnToChat: "Sohbete dön",
-      returnToChats: "{count} sohbete dön",
       chatGenerating: "Oluşturuluyor",
       chatAwaitingApproval: "Onay bekleniyor",
       chatUnread: "Okunmadı",
@@ -4604,6 +4602,11 @@ export const tr = {
       requestUsage: {
         label: "Token kullanımını bildir",
         description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
+      remoteToolsOnly: {
+        label: "Araçları bu bilgisayarda asla çalıştırma",
+        description:
+          "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",

@@ -1275,8 +1275,6 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
-      returnToChat: "Terug naar chat",
-      returnToChats: "Terug naar {count} chats",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatUnread: "Ongelezen",
@@ -4648,6 +4646,11 @@ export const nl = {
       requestUsage: {
         label: "Tokengebruik rapporteren",
         description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
+      remoteToolsOnly: {
+        label: "Tools nooit op deze computer uitvoeren",
+        description:
+          "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
