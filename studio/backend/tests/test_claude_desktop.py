@@ -254,6 +254,10 @@ def client(library, monkeypatch):
         return True
 
     monkeypatch.setattr(route.storage, "revoke_matching_api_key", revoke_matching)
+    calls["valid"] = True
+    monkeypatch.setattr(
+        route.storage, "validate_api_key_account", lambda key, touch: calls["valid"] or None
+    )
     return TestClient(app, base_url = BASE), calls
 
 
@@ -410,13 +414,9 @@ def test_studio_quitting_leaves_a_switch_it_does_not_hold(client):
     assert calls["revoked"] == []
 
 
-@pytest.mark.parametrize("operation", ["shutdown", "recover"])
-def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch, operation):
-    http, calls = client
-    if operation == "shutdown":
-        http.post("/claude-desktop/connect")
-    else:
-        desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
+def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
     calls["running"] = [4242]
     monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
     spawned = []
@@ -427,13 +427,64 @@ def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypat
         spawned.append(command)
 
     monkeypatch.setattr(desktop.subprocess, "Popen", spawn)
-    getattr(route, operation)()
+    route.recover()
     assert desktop.connected()
     assert len(spawned) == 1
     assert spawned[0][1:3] == ["-I", desktop.__file__]
     monkeypatch.setattr(desktop.time, "sleep", lambda _: calls["running"].clear())
     desktop._wait_for_close(spawned[0][-1])
     assert not desktop.connected()
+
+
+def _stop_studio_with_claude_open(client, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["running"] = [4242]
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **_: spawned.append(command))
+    route.shutdown()
+    assert calls["revoked"] == [] and desktop.connected()
+    assert spawned[0][1:4] == ["-I", desktop.__file__, "--keep-key"]
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    monkeypatch.setattr(route, "_this_studio", lambda: {"pid": 77, "started": 2.0})
+    return calls, spawned
+
+
+@pytest.mark.parametrize("port", [8888, None])
+def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch, port):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+
+    route.recover(port)
+
+    assert calls["revoked"] == [] and desktop.connected()
+    assert desktop.profile_key() == "sk-unsloth-new"
+    assert desktop.state()["studio"]["pid"] == 77
+    calls["running"].clear()
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+    assert desktop.connected()
+
+
+def test_claude_closed_while_studio_is_down_goes_back_and_its_key_is_revoked(client, monkeypatch):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["running"].clear()
+
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+
+    assert not desktop.connected() and not desktop._paths()[0].exists()
+    assert calls["revoked"] == []
+    route.recover(8888)
+    assert calls["revoked"] == [9] and not desktop.state()
+
+
+@pytest.mark.parametrize("change", ["port", "key"])
+def test_a_restart_that_cannot_serve_claude_cleans_up(client, monkeypatch, change):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["valid"] = change != "key"
+
+    route.recover(8890 if change == "port" else 8888)
+
+    assert calls["revoked"] == [9]
+    assert "--keep-key" not in spawned[-1]
 
 
 def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkeypatch):

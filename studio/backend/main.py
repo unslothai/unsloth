@@ -1211,15 +1211,18 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
-    def _claude_desktop(step: str) -> None:
+    def _claude_desktop(step: str, *args) -> None:
         try:
             from routes import claude_desktop
-            getattr(claude_desktop, step)()
+            getattr(claude_desktop, step)(*args)
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
     threading.Thread(
-        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
     ).start()
 
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.

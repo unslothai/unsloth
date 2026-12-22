@@ -6,6 +6,7 @@ import contextlib
 import os
 import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -139,11 +140,27 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def recover() -> None:
+def _still_serves(record: dict, port: Optional[int]) -> bool:
+    if not (record.get("studio") and desktop.connected() and _running()):
+        return False
+    key = desktop.profile_key(record)
+    return bool(
+        key
+        and port in (None, urlsplit(record.get("base", "")).port)
+        and storage.validate_api_key_account(key, touch = False)
+    )
+
+
+def recover(port: Optional[int] = None) -> None:
     with _lock:
         record = desktop.state()
         holder = record.get("studio") or record.get("owner")
-        if not holder or _alive(holder) or not _revoke(record):
+        if not holder or _alive(holder):
+            return
+        # An open app reads its key only at launch, so it keeps this one across a Studio restart.
+        if _still_serves(record, port) and desktop.adopt(record, _this_studio()):
+            return
+        if not _revoke(record):
             return
         if desktop.restore_when_closed(record):
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
@@ -155,7 +172,9 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
-        if _revoke(record):
+        if _running():
+            desktop.restore_when_closed(record, keep_key = True)
+        elif _revoke(record):
             desktop.restore_when_closed(record)
 
 
