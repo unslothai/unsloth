@@ -341,8 +341,7 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
 
 
 def _limit_first_line(monkeypatch) -> None:
-    """For a summary that stalls. The limit also covers delivering the request, so a tight one can
-    expire on a busy machine before the fake provider has recorded the call."""
+    """Keep 3 s: the limit also covers delivering the request, so a tighter one flakes on a busy machine."""
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 3.0)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
 
