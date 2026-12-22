@@ -3,7 +3,7 @@
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { listProjectFiles, searchProjectFiles } from "@/features/chat/api/chat-api";
-import { projectFile } from "@/features/chat/api/project-file";
+import { attachProjectFile } from "@/features/chat/api/project-file";
 import { ChatFileIcon } from "@/features/chat/components/chat-file-icon";
 import { splitProjectPath } from "@/features/chat/utils/project-files";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -71,7 +71,7 @@ export async function pickProjectFile(
   path: string,
   inputRef: RefObject<HTMLTextAreaElement | null>,
   setText: (text: string) => void,
-  attach: (file: File) => unknown,
+  attach: (file: File) => Promise<boolean>,
   sameChat: () => boolean,
 ): Promise<void> {
   const { activeProjectId: projectId } = useChatRuntimeStore.getState();
@@ -84,8 +84,7 @@ export async function pickProjectFile(
     input?.setSelectionRange(next.length, next.length);
   });
   try {
-    const file = await projectFile(projectId, path);
-    if (sameChat() && useChatRuntimeStore.getState().activeProjectId === projectId) await attach(file);
+    await attachProjectFile(projectId, path, async (file) => (sameChat() ? attach(file) : undefined));
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
   }

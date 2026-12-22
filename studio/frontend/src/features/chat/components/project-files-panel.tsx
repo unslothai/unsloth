@@ -46,7 +46,7 @@ import {
   listProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
-import { projectFile } from "../api/project-file";
+import { attachProjectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
 import {
   CHANGE_STATUS_LABELS,
@@ -459,8 +459,8 @@ export function ProjectFilesPanel({
       try {
         if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
         else {
-          const file = await projectFile(projectId, path);
-          if (useBrowserStore.getState().chat !== chat || !(await attachToChat(file))) return;
+          const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
+          if (!(await attachProjectFile(projectId, path, attach))) return;
         }
         toast.success("Added to the message");
       } catch (error) {

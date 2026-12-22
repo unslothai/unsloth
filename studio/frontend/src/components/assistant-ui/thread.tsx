@@ -601,6 +601,7 @@ import {
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
 import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import { useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
@@ -3709,11 +3710,13 @@ const Composer: FC<{
         attachment.status.reason === "error",
     )?.id,
   );
+  const projectFilesLoading = useProjectFilesLoading((state) => state.loading > 0);
+  const projectFilesFailed = useProjectFilesLoading((state) => state.failed);
   const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
-  );
+  ) || projectFilesLoading;
   const hasPendingAttachments =
     hasRunningAttachments || failedImageId !== undefined || failedFile !== undefined;
   const attachmentsAreQueueableText = useAuiState(
@@ -5657,6 +5660,12 @@ const Composer: FC<{
   useEffect(() => {
     if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
   }, [cancelQueuedSend, failedFile]);
+  const failuresSeenRef = useRef(projectFilesFailed);
+  useEffect(() => {
+    if (failuresSeenRef.current === projectFilesFailed) return;
+    failuresSeenRef.current = projectFilesFailed;
+    if (pendingSendRef.current || sendAfterDictationRef.current) cancelQueuedSend();
+  }, [cancelQueuedSend, projectFilesFailed]);
 
   const enqueueSend = useCallback(
     (
@@ -8136,7 +8145,7 @@ const ComposerToolsMenu: FC<{
           files={projectFiles.files}
           onPick={(path) => {
             const chat = aui.threadListItem().getState().id;
-            const attach = (file: File) => aui.composer().addAttachment(file).catch(() => undefined);
+            const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
             void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
           }}
         />
