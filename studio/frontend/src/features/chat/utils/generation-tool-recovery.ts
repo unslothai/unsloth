@@ -4,6 +4,7 @@
 import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  changedSandboxFiles,
   editedSandboxReceiptPath,
   extractCreatedFiles,
 } from "@/components/assistant-ui/sandbox-files";
@@ -61,10 +62,14 @@ function mcpImages(
   }
 }
 
+type RefreshFile = (sessionId: string, file: string) => void;
+
 function recoveredToolResult(
   event: Record<string, unknown>,
   toolName: unknown,
   sessionId: string,
+  args: unknown,
+  refreshFile?: RefreshFile,
 ): unknown {
   if (toolName === "image_generation" && typeof event.image_b64 === "string") {
     return {
@@ -88,6 +93,11 @@ function recoveredToolResult(
     withUi,
     typeof toolName === "string" ? toolName : "",
   );
+  if (refreshFile && sandbox) {
+    for (const file of changedSandboxFiles(toolName, args, text, files)) {
+      refreshFile(sessionId || "_default", file);
+    }
+  }
   if (ui) {
     const images = mcpImages(text);
     return images
@@ -149,6 +159,7 @@ export function createGenerationToolRecovery(
   runId: string,
   snapshotSeq = 0,
   toolConfirmations?: RecoveredToolConfirmations,
+  refreshFile?: RefreshFile,
 ) {
   const pending = new Map<string, CarriedPart>();
   /** The store is shared with other cards on screen, so only resolve the ones armed here. */
@@ -540,7 +551,7 @@ export function createGenerationToolRecovery(
         args,
         Object.keys(nextArgs ?? {}),
       ),
-      result: recoveredToolResult(event, part.toolName, sessionId),
+      result: recoveredToolResult(event, part.toolName, sessionId, args, refreshFile),
       ...(record(event.provenance)
         ? {
             provenance: {

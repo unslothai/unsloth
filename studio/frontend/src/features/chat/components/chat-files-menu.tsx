@@ -23,7 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
-import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { loadSandboxFile } from "@/components/assistant-ui/sandbox-file-load";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -40,6 +40,8 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  type FileViewMode,
+  borrowedNewerFile,
   filesOpenInPanel,
   openFileInBrowser,
   openHtmlInBrowser,
@@ -269,6 +271,7 @@ export async function openChatFile(
   options: {
     view?: "preview" | "changes";
     load?: () => Promise<Blob>;
+    deleted?: boolean;
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
@@ -278,11 +281,23 @@ export async function openChatFile(
     : `chat-file:${file.id}`;
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
+  const sandboxTarget = file.sandbox;
+  const refetch = options.load ?? (sandboxTarget
+    ? () => loadSandboxFile(sandboxTarget.sessionId, sandboxTarget.name)
+    : undefined);
+  let diff = file.edits?.length ? file.edits.join("\n") : undefined;
+  let view: FileViewMode | undefined = diff ? (options.view ?? "changes") : undefined;
   let blob: Blob;
-  if (options.load) {
-    blob = await options.load();
-  } else if (file.sandbox) {
-    blob = await loadSandboxFile(file.sandbox.sessionId, file.sandbox.name);
+  if (options.deleted) {
+    blob = new Blob([""], { type: "text/plain" });
+  } else if (refetch) {
+    const request = refetch();
+    blob = await request;
+    if (diff && borrowedNewerFile(request, blob)) {
+      diff = undefined;
+      // A Changes click should reveal the new source without executing HTML.
+      if (view === "changes") view = "source";
+    }
   } else if (file.dataUrl) {
     blob = dataUrlBlob(file.dataUrl);
   } else if (file.text != null) {
@@ -290,24 +305,24 @@ export async function openChatFile(
   } else {
     return false;
   }
-  const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
-      sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
+      sandbox: sandboxTarget && { sessionId: sandboxTarget.sessionId, file: sandboxTarget.name },
       key,
       name: file.name,
-      code: await blob.text(),
+      code: blob,
       diff,
-      view: diff ? (options.view ?? "changes") : "preview",
+      refetch,
+      view: view ?? "preview",
     });
     return true;
   }
   const contentType =
     blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, refetch });
   const tabId = useBrowserStore.getState().activeTabId;
-  if (diff && tabId) {
-    useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });
+  if (view && tabId) {
+    useBrowserStore.getState().setFileView(tabId, { mode: view, ...(view === "changes" ? { wrap: true } : {}) });
   }
   return true;
 }
@@ -1102,7 +1117,7 @@ export function readEditedFile(
   path: string,
 ): Promise<Blob> {
   return projectId
-    ? readProjectFile(projectId, path)
+    ? loadSandboxFile(sessionId, path, () => readProjectFile(projectId, path))
     : loadSandboxFile(sessionId, path);
 }
 
@@ -1144,6 +1159,7 @@ export async function openProjectChange(
   const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
+  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
   return openChatFile(
     {
       id: `change:${path}`,
@@ -1151,15 +1167,13 @@ export async function openProjectChange(
       kind: "file",
       messageId: null,
       prompt: null,
-      sandbox: { sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", name: path },
+      sandbox: { sessionId, name: path },
       edits: diff ? [diff] : undefined,
     },
     {
       view: "changes",
-      load: () =>
-        deleted
-          ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-          : readProjectFile(projectId, path),
+      deleted,
+      load: () => readEditedFile(projectId, sessionId, path),
     },
   );
 }
@@ -1173,7 +1187,7 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
     messageId: null,
     prompt: null,
     sandbox: { sessionId, name: path },
-  }, { load: () => readProjectFile(projectId, path) });
+  }, { load: () => readEditedFile(projectId, sessionId, path) });
 }
 
 function rereadProject(): void {

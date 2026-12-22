@@ -351,17 +351,27 @@ function showTab(tab: BrowserTab, context: Run): void {
   if (context.session.chat !== store.chat || browserPanelAvailable()) store.revealIn(context.session.chat, tab.id);
 }
 
-async function waitForLoad(tabId: string, signal?: AbortSignal): Promise<BrowserTab | null> {
+async function waitForLoad(tabId: string, signal?: AbortSignal, reload?: Promise<boolean>): Promise<BrowserTab | null> {
   const started = Date.now();
+  // File reads do not set tab.loading. Wait for the bytes under the same deadline and Stop signal.
+  let reloaded: boolean | undefined;
+  if (reload) {
+    void reload.then(
+      (ok) => { reloaded = ok; },
+      () => { reloaded = false; },
+    );
+  }
   // A navigation marks the tab loading at once; a native one may report a beat later.
   await sleep(150);
   while (Date.now() - started < LOAD_TIMEOUT_MS) {
     if (signal?.aborted) return null;
     const tab = findTab(tabId);
     if (!tab) return null;
-    if (!tab.loading) return tab;
+    if (reloaded === false) throw new Error("The tab changed or the file could not be reloaded.");
+    if (!tab.loading && (!reload || reloaded)) return tab;
     await sleep(100);
   }
+  if (reload && !reloaded) throw new Error("The file reload timed out.");
   return findTab(tabId) ?? null;
 }
 
@@ -904,12 +914,13 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     const since = Date.now();
     // A native move starts when the view reports it; loading from now, so the wait below sees it.
     if ((nativeMove || (native && action.op === "reload")) && hasNativeView(tab.id)) store.updateTab(tab.id, { loading: true });
+    let reload: Promise<boolean> | undefined;
     if (nativeMove) nativeAction(tab.id, action.op as "back" | "forward");
     else if (native && action.op === "reload") nativeAction(tab.id, "reload");
     else if (action.op === "back") store.goBack(tab.id);
     else if (action.op === "forward") store.goForward(tab.id);
-    else store.reload(tab.id);
-    const loaded = await waitForLoad(tab.id, signal);
+    else reload = store.reload(tab.id);
+    const loaded = await waitForLoad(tab.id, signal, reload);
     return loaded ? arrive(loaded, before, action, context, since) : { ok: false, error: "the browser tab closed." };
   }
 

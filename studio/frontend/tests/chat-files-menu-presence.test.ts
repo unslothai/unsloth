@@ -7,6 +7,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 
+import { borrowedNewerFile, readFileBlob } from "../src/features/browser/file-read-order.ts";
 import { MAX_CHAT_IMAGE_BYTES } from "../src/features/chat/image-normalize.ts";
 import {
   type ChatFile,
@@ -143,6 +144,7 @@ test("new inventories only build file groups and rows while the popover content 
       },
       "@/features/browser": { browserPanelAvailable: () => false },
       "@/components/assistant-ui/link-context-menu": {},
+      "@/components/assistant-ui/sandbox-file-load": {},
       "./chat-header-menu": {},
       "./folder-chooser": {},
     },
@@ -175,7 +177,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
   const { openChatFile, dataUrlBlob } = loadWithStubs<{
-    openChatFile: (file: ChatFile) => Promise<boolean>;
+    openChatFile: (
+      file: ChatFile,
+      options?: { load: () => Promise<Blob>; view: "preview" | "changes"; deleted?: boolean },
+    ) => Promise<boolean>;
     dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
     ...common,
@@ -188,6 +193,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             views.push([tab, patch]),
         }),
       },
+      borrowedNewerFile,
       filesOpenInPanel: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
       openFileInBrowser: (input: {
@@ -206,7 +212,8 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
           }),
         ),
     },
-    "@/components/assistant-ui/link-context-menu": {
+    "@/components/assistant-ui/link-context-menu": {},
+    "@/components/assistant-ui/sandbox-file-load": {
       loadSandboxFile: async () =>
         new Blob(["<p>hi</p>"], { type: "text/html" }),
     },
@@ -257,16 +264,49 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   page.name = "game.html";
   page.sandbox = { sessionId: "s", name: "game.html" };
   assert.equal(await openChatFile(page), true);
-  assert.deepEqual(pages, [
+  assert.equal(pages.length, 1);
+  // A sandbox file must carry a working refetch so the tab's Reload re-reads instead of
+  // re-showing this snapshot. The closure is fresh per open, so assert the rest by shape and
+  // the refetch by behavior.
+  const htmlPage = pages[0] as { refetch?: () => Promise<Blob> } & Record<string, unknown>;
+  assert.equal(typeof htmlPage.refetch, "function");
+  const refetch = htmlPage.refetch as () => Promise<Blob>;
+  delete htmlPage.refetch;
+  assert.ok(htmlPage.code instanceof Blob);
+  assert.equal(await htmlPage.code.text(), "<p>hi</p>");
+  assert.deepEqual([...pages], [
     {
       key: "sandbox:s:game.html",
       sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
-      code: "<p>hi</p>",
+      code: htmlPage.code,
       diff: undefined,
       view: "preview",
     },
   ]);
+  assert.equal(await (await refetch()).text(), "<p>hi</p>");
+
+  let projectReads = 0;
+  const editedPage = { ...page, edits: ["-before\n+after"] };
+  await openChatFile(editedPage, {
+    view: "preview",
+    load: async () => new Blob([String(++projectReads)]),
+  });
+  const project = pages[1] as { view: string; code: Blob; refetch: () => Promise<Blob> };
+  assert.equal(project.view, "preview");
+  assert.equal(await project.code.text(), "1");
+  assert.equal(await (await project.refetch()).text(), "2");
+
+  await openChatFile(editedPage, {
+    deleted: true,
+    view: "changes",
+    load: async () => new Blob([String(++projectReads)]),
+  });
+  const deleted = pages[2] as typeof project;
+  assert.equal(deleted.view, "changes");
+  assert.equal(deleted.code.size, 0);
+  assert.equal(projectReads, 2);
+  assert.equal(await (await deleted.refetch()).text(), "3");
 
   const snippet = file(2);
   snippet.name = "snippet.py";
@@ -304,6 +344,38 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     diff: "@@ -1 +1 @@\n-a\n+b",
   });
   assert.deepEqual(views, [["tab", { mode: "changes", wrap: true }]]);
+
+  // A menu open can finish after a tool refresh and borrow its response.
+  // The old diff must not be reattached, even when the file is already open.
+  for (const kind of ["markdown", "html", "preview"] as const) {
+    const target = kind === "markdown" ? edited : editedPage;
+    const path = "sandbox/" + target.name;
+    let release!: (blob: Blob) => void;
+    const earlier = openChatFile(target, {
+      view: kind === "preview" ? "preview" : "changes",
+      load: () => readFileBlob(() => new Promise<Blob>((resolve) => { release = resolve; }), path),
+    });
+    const latest = await readFileBlob(async () => new Blob(["c"]), path);
+    release(new Blob(["b"]));
+    assert.equal(await earlier, true);
+    if (kind === "markdown") {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(opened.at(-1), { name: "notes.md", key: "chat-file:4", type: "", text: "c" });
+      assert.deepEqual(views.at(-1), ["tab", { mode: "source" }]);
+    } else {
+      const page = pages.at(-1) as { code: Blob; diff?: string; view: string };
+      assert.equal(page.code, latest);
+      assert.equal(page.diff, undefined);
+      assert.equal(page.view, kind === "preview" ? "preview" : "source");
+    }
+  }
+
+  const current = { ...editedPage, edits: ["@@ -1 +1 @@\n-b\n+c"] };
+  await openChatFile(current, {
+    view: "changes",
+    load: () => readFileBlob(async () => new Blob(["c"]), "sandbox/game.html"),
+  });
+  assert.equal((pages.at(-1) as { diff: string }).diff, current.edits[0]);
 
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");

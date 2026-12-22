@@ -2100,8 +2100,8 @@ function BrowserFileToolbar({
     });
   };
   const runAgain = () => {
-    if (kind === "html") setView({ mode: "preview" });
-    useBrowserStore.getState().reload(tab.id);
+    const store = useBrowserStore.getState();
+    return kind === "html" ? store.runFilePreview(tab.id) : store.reload(tab.id);
   };
   const toggleConsole = () =>
     htmlPreview
