@@ -84,6 +84,32 @@ def hdr_transfer(stream: Any) -> int:
     return transfer if transfer in (_PQ, _HLG) and primaries in (2, 9) else 0
 
 
+def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
+    """A filter graph that already holds the table: (graph, frame input, output). Keep all three referenced."""
+    from fractions import Fraction
+
+    import av
+    import av.filter
+
+    graph = av.filter.Graph()
+    mapped, sink = graph.add("haldclut", "clut=first"), graph.add("buffersink")
+    mapped.link_to(sink)
+    sources = []
+    for index, (w, h, name) in enumerate(((width, height, "rgb24"), (512, 512, "rgb48le"))):
+        source = graph.add_buffer(width = w, height = h, format = name, time_base = Fraction(1, 24))
+        source.link_to(mapped, 0, index)
+        sources.append(source)
+    graph.configure()
+    table = av.VideoFrame.from_ndarray(_hdr_table(transfer), format = "rgb48le")
+    table.pts, table.time_base = 0, Fraction(1, 24)
+    sources[1].push(table)
+    sources[1].push(None)
+    return graph, sources[0], sink
+
+
+_idle_graph: dict = {}  # the last graph used, for the next frame of the clip
+
+
 def sdr_image(image: Any, stream: Any) -> Any:
     """An RGB frame of an HLG or PQ clip as SDR; any other clip's frame is returned as is. Cheapest after a downscale."""
     transfer = hdr_transfer(stream)
@@ -92,31 +118,17 @@ def sdr_image(image: Any, stream: Any) -> Any:
     from fractions import Fraction
 
     import av
-    import av.filter
 
-    frames = (
-        av.VideoFrame.from_image(image.convert("RGB")),
-        av.VideoFrame.from_ndarray(_hdr_table(transfer), format = "rgb48le"),
-    )
-    graph = av.filter.Graph()
-    mapped, sink = graph.add("haldclut"), graph.add("buffersink")
-    mapped.link_to(sink)
-    sources = []
-    for index, frame in enumerate(frames):
-        frame.pts, frame.time_base = 0, Fraction(1, 24)
-        source = graph.add_buffer(
-            width = frame.width,
-            height = frame.height,
-            format = frame.format.name,
-            time_base = frame.time_base,
-        )
-        source.link_to(mapped, 0, index)
-        sources.append(source)
-    graph.configure()
-    for source, frame in zip(sources, frames):
-        source.push(frame)
-        source.push(None)
-    return sink.pull().to_image()
+    # Taken out while in use, so another thread builds its own and a graph that failed is dropped.
+    key = (os.getpid(), transfer, *image.size)
+    held, count = _idle_graph.pop(key, None) or (_hdr_graph(*key[1:]), 0)
+    frame = av.VideoFrame.from_image(image.convert("RGB"))
+    frame.pts, frame.time_base = count, Fraction(1, 24)
+    held[1].push(frame)
+    converted = held[2].pull().to_image()
+    _idle_graph.clear()
+    _idle_graph[key] = held, count + 1
+    return converted
 
 
 def copy_color_tags(source: Any, target: Any) -> None:

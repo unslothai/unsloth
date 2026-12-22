@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ np = pytest.importorskip("numpy")
 av = pytest.importorskip("av")
 Image = pytest.importorskip("PIL.Image")
 
-from core.inference import video_gallery, video_restyle  # noqa: E402
+from core.inference import video_color, video_gallery, video_restyle  # noqa: E402
 from core.inference import video_minimax_h3 as VM  # noqa: E402
 from core.inference.video_color import HDR_TO_SDR_ENV, sdr_image  # noqa: E402
 from core.inference.video_cosmos3 import decode_continuation_clip  # noqa: E402
@@ -170,13 +171,33 @@ def test_cached_training_latents_follow_the_conversion(tmp_path, monkeypatch):
     assert now and now == flat
 
 
+def _stream(transfer):
+    return SimpleNamespace(codec_context = SimpleNamespace(color_trc = transfer, color_primaries = 9))
+
+
 @pytest.mark.parametrize("transfer", [HLG, PQ])
 def test_grey_ramps_stay_grey_and_never_step_back(transfer):
     ramp = np.arange(256, dtype = np.uint8)[None, :, None].repeat(40, 0).repeat(3, 2)
-    stream = SimpleNamespace(codec_context = SimpleNamespace(color_trc = transfer, color_primaries = 9))
-    out = _pixels(sdr_image(Image.fromarray(ramp), stream))
+    out = _pixels(sdr_image(Image.fromarray(ramp), _stream(transfer)))
     assert np.ptp(out, axis = 2).max() == 0 and (out == out[:1]).all()
     assert np.diff(out[0, :, 0]).min() >= 0 and out[0, 0, 0] == 0 and out[0, -1, 0] == 255
+
+
+def test_mixed_clips_and_threads_get_the_same_pixels_as_one_frame_alone():
+    rng = np.random.default_rng(0)
+    jobs = []
+    for index in range(24):
+        size = ((96, 64), (64, 96))[index // 4 % 2]
+        image = Image.fromarray(rng.integers(0, 256, (*size, 3), dtype = "uint8"))
+        jobs.append((image, _stream((HLG, PQ)[index // 2 % 2])))
+    alone = []
+    for job in jobs:
+        video_color._idle_graph.clear()
+        alone.append(sdr_image(*job).tobytes())
+    assert [sdr_image(*job).tobytes() for job in jobs] == alone
+    assert len(video_color._idle_graph) == 1
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda job: sdr_image(*job).tobytes(), jobs * 4)) == alone * 4
 
 
 def test_a_stream_without_tags_is_left_alone():
