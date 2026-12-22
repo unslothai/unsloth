@@ -36029,7 +36029,6 @@ class LlamaCppBackend:
 
     @classmethod
     def _leave_native_cuda_runtime(cls, binary: str, env: dict[str, str], output: str) -> bool:
-        """Revert to the wheel runtime for a build that needs a newer driver: a CPU run beats a crash."""
         match = re.search(r"CUDA error: ([^\n]*unsupported toolchain[^\n]*)", output or "")
         key = cls._cuda_backend_key(binary)
         if not match or key in cls._native_cuda_crashes:
