@@ -90,7 +90,7 @@ PROFILES = {
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
-    # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
+    # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
@@ -517,10 +517,18 @@ def cells(full = None):
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
     add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")
-    for vram, profile in ((12, "pin_oi_lib_ot"), (12, "pin_oi_lib"), (24, "pin_oi_lib")):
+    for vram, profile in (
+        (12, "pin_oi_lib_ot"),
+        (12, "pin_oi_lib"),
+        (16, "pin_oi_lib"),
+        (24, "pin_oi_lib"),
+    ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -1825,6 +1833,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             }
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no
+    # drafter reserve to --fit-target.
+    if os.environ.get("LAUNCH_PLAN_FIT_LADDER") == "1":
+        _ladder_real = L._fitter_has_marker
+        L._fitter_has_marker = lambda b, m: m == L._FIT_LADDER_MARKERS or _ladder_real(b, m)
     # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
     if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
         _flip_real, _flip_calls = B._preempt_ram_for_launch, []
@@ -2074,6 +2087,7 @@ _HARNESS_ENV = (
     "LAUNCH_PLAN_TEXTONLY_RETRY",
     "LAUNCH_PLAN_KVRES_STUB",
     "LAUNCH_PLAN_PREEMPT_FLIP",
+    "LAUNCH_PLAN_FIT_LADDER",
     "LAUNCH_PLAN_LOG_LEVEL",
 )
 

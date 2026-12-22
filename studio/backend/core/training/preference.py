@@ -182,9 +182,9 @@ def _shared_prefix_row(
     }
 
 
-def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]:
-    """A response next to an explicit prompt column. A conversation that repeats the prompt keeps every
-    turn after it, so multi-turn completions are not cut down to their last reply."""
+def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
+    """A response next to an explicit prompt column. A conversation that repeats one of `prompts` keeps
+    every turn after it, so multi-turn completions are not cut down to their last reply."""
     messages = _messages(value)
     if messages is None:
         text = _content_text(value)
@@ -195,24 +195,43 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
     if not messages[-1]["content"].strip():
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
-    limit = min(len(prompt_turns), len(messages) - 1)
     shared = 0
-    while shared < limit and messages[shared] == prompt_turns[shared]:
-        shared += 1
+    for prompt_turns in prompts:
+        limit, matched = min(len(prompt_turns), len(messages) - 1), 0
+        while matched < limit and messages[matched] == prompt_turns[matched]:
+            matched += 1
+        shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":
         return messages[shared:]
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 
 
+def _prompt_cell(example: dict, cols: dict) -> Any:
+    value, context = example[cols["prompt"]], example.get(cols.get("context"))
+    if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
+        return f"{(value or '').strip()}\n\n{context.strip()}".strip()
+    return value
+
+
+def _prompt_prefixes(example: dict, cols: dict, raw: Any) -> list[list[dict]]:
+    """Prompt turns a response conversation may repeat: the training prompt, or the instruction alone
+    when an Alpaca input was joined to it."""
+    prefixes = [_prompt_messages(raw, None)]
+    value = example[cols["prompt"]]
+    if value != raw and isinstance(value, str) and value.strip():
+        prefixes.append(_prompt_messages(value, None))
+    return prefixes
+
+
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
-        raw = example[cols["prompt"]]
-        prompt_turns = _prompt_messages(raw, None)
+        raw = _prompt_cell(example, cols)
+        prompts = _prompt_prefixes(example, cols, raw)
         return {
             "prompt": _prompt_messages(raw, system_prompt),
-            "chosen": _completion_after_prompt(example[cols["chosen"]], prompt_turns),
-            "rejected": _completion_after_prompt(example[cols["rejected"]], prompt_turns),
+            "chosen": _completion_after_prompt(example[cols["chosen"]], prompts),
+            "rejected": _completion_after_prompt(example[cols["rejected"]], prompts),
         }
     chosen_messages = _messages(example[cols["chosen"]])
     rejected_messages = _messages(example[cols["rejected"]])
@@ -271,6 +290,15 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings)
+    if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
+        # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
+        context = next((c for c in columns if c.lower() == "input"), None)
+        first_row = dataset[0] if len(dataset) else {}
+        text_pair = all(
+            isinstance(first_row.get(c), (str, type(None))) for c in (cols["prompt"], context)
+        )
+        if context is not None and context not in cols.values() and text_pair:
+            cols["context"] = context
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
@@ -290,11 +318,11 @@ def build_preference_dataset(
 
         def _kto_row(example):
             if cols.get("prompt") is not None:
-                raw = example[cols["prompt"]]
+                raw = _prompt_cell(example, cols)
                 return {
                     "prompt": _prompt_messages(raw, _system(example)),
                     "completion": _completion_after_prompt(
-                        example[cols["completion"]], _prompt_messages(raw, None)
+                        example[cols["completion"]], _prompt_prefixes(example, cols, raw)
                     ),
                     "label": label_value(example[cols["label"]]),
                 }

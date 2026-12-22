@@ -55,6 +55,8 @@ H3_TEXT_ENCODER_BF16_GB = 66.7
 H3_TRANSFORMER_BF16_GB = 66.3
 # Video + audio VAE (bf16_components_gb), a floor so a tiny conditioner can't claim an unfit base.
 H3_VAE_RESIDENT_GB = 11.1
+# Both VAEs as this loader builds them (video bf16, audio fp32; measured), against the released fp32 files above.
+H3_VAE_BUILT_GB = 6.2
 # Streamed denoiser's device footprint (running + prefetched group + top-level modules); below the VAE term.
 H3_TRANSFORMER_STREAMED_GB = 3.0
 
@@ -1000,7 +1002,7 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     # No protocols: a probed concat or HLS playlist would otherwise open the files it names.
     import io
-    return av.open(io.BytesIO(blob), options = {"protocol_whitelist": "none"})
+    return av.open(io.BytesIO(blob), container_options = {"protocol_whitelist": "none"})
 
 
 # The queue may stop this request before the backend has a generation event it can signal.
@@ -1120,10 +1122,13 @@ def _seek_media(container: Any, stream: Any, absolute_seconds: float, *, label: 
 def _fit_h3_video_frame(
     frame: Any,
     fitted_size: Optional[tuple[int, int]],
+    stream: Any,
     *,
     alignment: Optional[dict] = None,
 ) -> tuple[Any, tuple[int, int]]:
     from PIL import Image
+
+    from .video_color import sdr_image
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
     image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
@@ -1131,7 +1136,7 @@ def _fit_h3_video_frame(
         fitted_size = h3_reference_frame_size(*image.size)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
-    return image, fitted_size
+    return sdr_image(image, stream), fitted_size
 
 
 def _h3_video_track(container: Any) -> int:
@@ -1167,7 +1172,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
             target_source = int(next_target * source_fps / H3_FPS)
             if target_source > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while int(next_target * source_fps / H3_FPS) <= source_index:
                 frames.append(image)
                 next_target += 1
@@ -1274,7 +1279,9 @@ def _read_h3_video_timestamps(
                 wanted = min(wanted, frame_limit)
             if wanted <= len(frames):
                 return
-            image, fitted_size = _fit_h3_video_frame(candidate, fitted_size, alignment = alignment)
+            image, fitted_size = _fit_h3_video_frame(
+                candidate, fitted_size, stream, alignment = alignment
+            )
             frames.extend([image] * (wanted - len(frames)))
 
         for decoded_count, frame in enumerate(container.decode(video = track), 1):
@@ -1376,7 +1383,7 @@ def _decode_h3_video_trim_by_ordinal(
                 break
             if _source_frame(next_target) > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while len(frames) < target_count and _source_frame(next_target) <= source_index:
                 frames.append(image)
                 next_target += 1

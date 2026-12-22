@@ -53,6 +53,17 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
+def _answer_text(value: Any) -> str:
+    """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(value, dict) and "content" not in value:
+        value = value.get("value", value.get("text"))
+    if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
+        value = next((v for v in value if v is not None and str(v).strip()), None)
+    if value is None:
+        return ""
+    return str(value) if isinstance(value, (int, float)) else _completion_text(value)
+
+
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -463,6 +474,9 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
+    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
+    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
+        answer = "expected_answer"
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -531,6 +545,7 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 
 _ALPACA_PROMPT = ("instruction", "input")
+_CONTEXT_QA = ("context", "question")
 
 
 def build_prompt_dataset(
@@ -545,19 +560,23 @@ def build_prompt_dataset(
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
-    alpaca = prompt_column == _ALPACA_PROMPT
+    pair = prompt_column if prompt_column in (_ALPACA_PROMPT, _CONTEXT_QA) else None
     prompt_col, answer_col = resolve_columns(
-        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
+        columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
     )
-    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
-        text_pair = "instruction" in columns and all(
-            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
-        )
-        if alpaca and not text_pair:
+    if not prompt_column:
+        if prompt_col == "input" and answer_col == "output":
+            pair = _ALPACA_PROMPT
+        elif prompt_col == "question" and answer_col == "answer":
+            pair = _CONTEXT_QA
+    if pair and not all(
+        key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
+    ):
+        if prompt_column:
             raise GRPOConfigError(
-                "Expected text instruction and input columns in the eval dataset."
+                f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
-        alpaca = text_pair
+        pair = None
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -568,27 +587,21 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        if alpaca:
-            instruction = _content_text(example["instruction"]).strip()
-            context = _content_text(prompt).strip()
-            prompt = f"{instruction}\n\n{context}".strip()
+        if pair:
+            prefix = _content_text(example[pair[0]]).strip()
+            body = _content_text(prompt).strip()
+            if body or pair == _ALPACA_PROMPT:
+                prompt = f"{prefix}\n\n{body}".strip()
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            value = example[answer_col]
-            out["answer"] = (
-                ""
-                if value is None
-                else _completion_text(value)
-                if not isinstance(value, (int, float))
-                else str(value)
-            )
+            out["answer"] = _answer_text(example[answer_col])
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
     mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
-    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    selector = pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 
