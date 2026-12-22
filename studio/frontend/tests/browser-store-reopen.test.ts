@@ -531,3 +531,36 @@ test("refreshing a file keeps the older bytes a closed copy still needs", async 
   const entry = currentEntry(state().tabs.find((tab) => tab.id === state().activeTabId) ?? state().tabs[0]);
   assert.equal(entry.kind === "file" && (await browserFile(entry.fileId)?.text()), "old");
 });
+
+test("a reopened file tab is still that file after Back, unless it opened elsewhere since", () => {
+  const open = () => state().openFile({ blob: new Blob(["x"]), name: "k.txt", key: "chat/keyed" });
+  const reopen = (between?: () => void) => {
+    startWith();
+    open();
+    state().navigate(state().activeTabId ?? "", { url: "https://a.example/" });
+    closeActive();
+    between?.();
+    state().reopenTab();
+    state().goBack(state().activeTabId ?? "");
+    const tabs = state().tabs.length;
+    open();
+    return state().tabs.length - tabs;
+  };
+  assert.equal(reopen(), 0);
+  assert.equal(reopen(open), 0);
+  assert.equal(state().tabs.filter((tab) => tab.openKey === "file:chat/keyed").length, 1);
+});
+
+test("a pinned page's tab reopens as its pin, never as a second one", () => {
+  startWith();
+  const pin = () => state().openPinned("pin-1", "https://pinned.example/", "Pinned");
+  const pins = () => state().tabs.filter((tab) => tab.pinnedId === "pin-1").length;
+  pin();
+  closeActive();
+  state().reopenTab();
+  assert.equal(pins(), 1);
+  closeActive();
+  pin();
+  state().reopenTab();
+  assert.equal(pins(), 1);
+});

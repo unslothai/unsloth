@@ -116,7 +116,9 @@ export function pinTab(tab: BrowserTab, title: string): void {
 export function unpinPage(pinnedId: string): void {
   usePinnedPagesStore.getState().unpin(pinnedId);
   const store = useBrowserStore.getState();
-  for (const tab of store.tabs) if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  for (const tab of [...store.tabs, ...store.closed.map((item) => item.tab)]) {
+    if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  }
 }
 
 export function renameTabTo(tab: BrowserTab | undefined, pinned: PinnedPage | undefined, title: string): void {
