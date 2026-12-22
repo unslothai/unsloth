@@ -932,7 +932,7 @@ def _remember_server_metadata(auth, store) -> None:
             return
         context.oauth_metadata = metadata
         if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
-            # fastmcp>=4.2.11 refreshes only at a known issuer, else asks the MCP server, which disagrees with the Google endpoints Studio pins.
+            # fastmcp>=4.2.11 refreshes only at a known issuer; asking the MCP server drops Google's token.
             if context.token_issuer is None:
                 context.token_issuer = context.current_issuer()
             else:
