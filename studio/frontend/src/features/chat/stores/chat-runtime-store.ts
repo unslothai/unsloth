@@ -3250,7 +3250,7 @@ type ChatRuntimeStore = {
   /** Whether the bypass warning dialog is open. Lifted out of the composer menu so confirming
    *  it does not leave the menu frozen. */
   bypassConfirmOpen: boolean;
-  /** Per chat: each always-allowed tool and the app connection it was allowed on ("" for other tools). */
+  /** Tool name -> app connection it was allowed on ("" for non-app tools). */
   alwaysAllowToolsBySession: Map<string, Map<string, string>>;
   /** Calls paused for allow/deny, keyed by scoped frontend tool-call id. Each carries the
    *  backend `approvalId` and the run's `sessionId` so the exact call resolves;
