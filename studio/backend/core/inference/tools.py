@@ -17115,6 +17115,7 @@ def build_conversation_recall(
     if not found:
         return None
     text, sources = found
+    text = _STALE_READ_ON_RE.sub(_READ_ENDED, text)
 
     if style == "inline":
         return {
@@ -19667,6 +19668,9 @@ def _dense_char_limit(
 
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
 _PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+# A recalled page read ends on the position to read on from, which later reads have passed.
+_STALE_READ_ON_RE = re.compile(_PAGE_READ_ON_RE.pattern.removesuffix(r"\Z"))
+_READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
 def _truncate_page_text(

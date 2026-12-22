@@ -4002,6 +4002,93 @@ def test_recall_searches_the_users_question_not_the_loops_own_notices(monkeypatc
     assert queries and set(queries) == {question}
 
 
+def _recalling_loop(
+    monkeypatch,
+    streams,
+    *,
+    result_chars = 5000,
+    context_policy = "checkpoint",
+):
+    """A saved chat whose resets each recall one numbered passage."""
+    from core.rag import conversation_archive
+
+    payloads: list[dict] = []
+    backend = _make_backend(monkeypatch, streams, payloads)
+    monkeypatch.setattr(type(backend), "supports_tools", property(lambda self: True))
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_args, **_kwargs: sum(
+            20 + len(str(message.get("content") or "")) // 4 for message in candidate
+        ),
+    )
+    _record_tool_calls(monkeypatch, "R" * result_chars)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(conversation_archive, "archive_turns", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(conversation_archive, "note_branch", lambda *_args, **_kwargs: None)
+    recalls: list[str] = []
+
+    def fake_recall(_thread_id, query, **_kwargs):
+        recalls.append(query)
+        return f"PASSAGE-{len(recalls)}", [{"text": "p"}]
+
+    monkeypatch.setattr(conversation_archive, "recall", fake_recall)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "read every page and report"}],
+        [_web_search_tool(), {"type": "function", "function": {"name": "search_conversation"}}],
+        max_tool_iterations = 12,
+        max_tokens = 400,
+        context_overflow = "truncate_oldest",
+        context_policy = context_policy,
+        thread_id = "recall-epochs",
+    )
+    shown = [
+        [
+            message["content"]
+            for message in payload["messages"]
+            if str(message.get("tool_call_id") or "").startswith("conv_recall_")
+        ]
+        for payload in payloads
+    ]
+    return events, shown, recalls
+
+
+def _page_reads(rounds):
+    return [
+        [
+            _tool_call_sse("web_search", {"query": f"page {index}"}, f"call_{index}"),
+            _finish("tool_calls"),
+            _done(),
+        ]
+        for index in range(rounds)
+    ]
+
+
+def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(monkeypatch):
+    """Only the first reset recalled, and its passages stayed in every later prompt."""
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, shown, recalls = _recalling_loop(monkeypatch, streams)
+
+    resets = [e for e in events if e.get("type") == "context_truncated" and e["checkpoint_started"]]
+    assert len(resets) >= 3 and len(recalls) == len(resets)
+    assert max(map(len, shown)) == 1
+    assert shown[-1] == [f"PASSAGE-{len(resets)}"]
+
+
+def test_a_rolling_request_still_recalls_once(monkeypatch):
+    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+
+    events, shown, recalls = _recalling_loop(monkeypatch, streams, context_policy = "rolling")
+
+    assert sum(event.get("type") == "context_truncated" for event in events) >= 2
+    assert len(recalls) == 1 and shown[-1] == ["PASSAGE-1"]
+
+
 def test_a_respawn_refit_that_misses_its_target_still_archives_and_reports(monkeypatch):
     """A rescued respawn refit archives its evictions and emits metadata."""
     # Captured once: the second pass would otherwise wrap the first pass's spy.

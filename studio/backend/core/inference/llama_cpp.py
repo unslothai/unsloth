@@ -338,6 +338,7 @@ def _fit_context(messages, **kwargs):
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
+    recalled_message_ids = kwargs.pop("recalled_message_ids", None)
     attachment_window = kwargs.pop("attachment_window", None) or (
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
@@ -411,6 +412,7 @@ def _fit_context(messages, **kwargs):
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
                 can_reset = lambda: not _is_degraded(),
+                recalled_message_ids = recalled_message_ids,
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
@@ -62729,8 +62731,10 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or each refit stacks more recalled turns.
+        # Recall once per request, or each refit stacks more recalled turns. A checkpoint reset
+        # drops what the last one recalled, so it may recall again.
         _conversation_recall_done = False
+        _epoch_recall_ids: set[int] = set()
         # Apply the sticky boundary once; refits run on already-fitted history.
         _sticky_boundary_applied = False
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
@@ -62755,6 +62759,25 @@ class LlamaCppBackend:
                     _live_branch_ids.add(id(message))
                     _live_branch.append(message)
             return _live_branch
+
+        def _keep_recalled(anchored: list[dict]) -> None:
+            nonlocal _conversation_recall_done
+            _conversation_recall_done = True
+            for message in anchored:
+                _rolling_anchor_ids.add(id(message))
+                # Inline recall rewrites the user's own turn, which no reset may drop.
+                if message.get("role") != "user":
+                    _epoch_recall_ids.add(id(message))
+
+        def _release_recalled(fitted: list[dict], truncation: Optional[dict]) -> None:
+            nonlocal _conversation_recall_done
+            if not (truncation and truncation.get("checkpoint_started") and _epoch_recall_ids):
+                return
+            gone = _epoch_recall_ids.difference(map(id, fitted))
+            if gone:
+                _epoch_recall_ids.difference_update(gone)
+                _rolling_anchor_ids.difference_update(gone)
+                _conversation_recall_done = False
 
         for message in reversed(conversation):
             if message.get("role") == "user":
@@ -63488,6 +63511,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -63516,6 +63540,7 @@ class LlamaCppBackend:
                         break
                     _sticky_boundary_applied = True
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
+                    _release_recalled(conversation, truncation)
                     _fit_recall_cap = float("inf")
                     if (
                         _retry_whole_document
@@ -63659,10 +63684,8 @@ class LlamaCppBackend:
                         conversation = _recalled["conversation"]
                         truncation = {**truncation, **_recalled["counts"]}
                         if _recalled["recalled"]:
-                            _conversation_recall_done = True
                             # Anchor exactly what the injection added, not the last two messages.
-                            for _message in _recalled["anchored"]:
-                                _rolling_anchor_ids.add(id(_message))
+                            _keep_recalled(_recalled["anchored"])
                             for _ev in _recalled["events"]:
                                 yield _ev
                     if (
@@ -63829,6 +63852,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -63851,6 +63875,7 @@ class LlamaCppBackend:
                         conversation = _before_respawn_fit
                         raise _RespawnNeedsFinalPass
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
+                    _release_recalled(conversation, truncation)
                     # Record here: the reopened stream raises before forwarding sees the refusal.
                     from core.inference import context_refusal  # noqa: PLC0415
 
@@ -65756,6 +65781,7 @@ class LlamaCppBackend:
                                         fitted, safe_tools, _reasoning_kw
                                     ),
                                     protected_message_ids = _rolling_anchor_ids,
+                                    recalled_message_ids = _epoch_recall_ids,
                                     can_reset = True,
                                     searchable = "search_conversation" in _enabled_tool_names,
                                     estimate_message = self._estimate_countable_message,
@@ -66752,6 +66778,7 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -66772,6 +66799,7 @@ class LlamaCppBackend:
                         _before_final_fit, **final_fit
                     )
                 _sticky_boundary_applied = True
+                _release_recalled(conversation, truncation)
                 if truncation:
                     _recalled = _archive_and_recall(
                         conversation,
@@ -66809,9 +66837,7 @@ class LlamaCppBackend:
                     conversation = _recalled["conversation"]
                     truncation = {**truncation, **_recalled["counts"]}
                     if _recalled["recalled"]:
-                        _conversation_recall_done = True
-                        for _message in _recalled["anchored"]:
-                            _rolling_anchor_ids.add(id(_message))
+                        _keep_recalled(_recalled["anchored"])
                         for _ev in _recalled["events"]:
                             yield _ev
                 if truncation and _records_boundary(truncation):
@@ -66935,6 +66961,7 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),

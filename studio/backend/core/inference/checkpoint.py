@@ -706,6 +706,8 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
+    # Passages an earlier reset recalled: protected until a new epoch, which recalls again.
+    recalled_message_ids: Optional[set[int]] = None,
     # Unused: the rolling fit's recall reserve. Recall here takes the room the reset leaves.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
@@ -989,14 +991,20 @@ def fit_checkpoint_context(
         if on_evict is not None:
             on_evict()
         restate = not force_reset
-        live = _live_turn_groups(messages)
+        recalled = recalled_message_ids or set()
+        anchored = (protected_message_ids or set()) - recalled
+        live = [
+            group
+            for group in _live_turn_groups(messages)
+            if not any(id(message) in recalled for message in group)
+        ]
         fallback = None
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
                 messages,
                 0.0,
-                protected_message_ids = (protected_message_ids or set()) | held,
+                protected_message_ids = anchored | held,
                 estimate_message = estimate_message,
             )
             if not reset_dropped:

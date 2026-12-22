@@ -1325,6 +1325,26 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
 
 
+@pytest.mark.parametrize("style", ["tool", "inline"])
+def test_a_recalled_page_read_does_not_say_where_to_read_on(archived, monkeypatch, style):
+    """Later reads have passed that position; following it reads the same part of the page again."""
+    page = "Winner: Amber Birch" + tools_mod._PAGE_READ_ON_NOTICE.format(30244, 10728)
+    sources = [{"text": page}]
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda *args, **kwargs: (f"<chunk>\n{page}\n</chunk>\n\n<chunk>\nnext\n</chunk>", sources),
+    )
+
+    recall = tools_mod.build_conversation_recall(_conversation(), THREAD, style = style)
+
+    shown = recall.get("prefix") or recall["messages"][-1]["content"]
+    assert "Winner: Amber Birch" in shown and "next" in shown
+    assert "10728" not in shown and '"start"' not in shown
+    assert "this earlier read ended here" in shown
+    assert sources[0]["text"] == page
+
+
 def test_an_over_budget_recall_is_retried_with_fewer_turns(archived, monkeypatch):
     """When a full top-K overshoots, retry with fewer turns rather than dropping all forced recall."""
     from core.inference import llama_cpp

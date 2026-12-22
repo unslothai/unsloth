@@ -710,6 +710,56 @@ def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     assert _fit(fitted + _exchange(3, "D" * 400))[1] is None
 
 
+def _page_read(
+    index,
+    chars,
+    call_id = None,
+):
+    call_id = call_id or f"call_{index}"
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": call_id}]},
+        {"role": "tool", "tool_call_id": call_id, "content": f"result {index} " + "r" * chars},
+    ]
+
+
+def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
+    """They stayed protected, so every later prompt of the request paid for them again."""
+    recalled = _page_read("old", 1200, "conv_recall_1")
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "read it all"},
+        *_page_read(0, 800),
+        *recalled,
+        *_page_read(1, 800),
+        *_page_read(2, 1200),
+    ]
+    ids = {id(message) for message in recalled}
+
+    pinned, _ = _fit(messages, protected_message_ids = ids)
+    fitted, truncation = _fit(messages, protected_message_ids = ids, recalled_message_ids = ids)
+
+    assert truncation["checkpoint_started"] and truncation["fits"]
+    assert ids <= {id(message) for message in pinned}
+    assert not ids & {id(message) for message in fitted}
+    # The room goes to the turn's own reads.
+    assert [m["tool_call_id"] for m in fitted if m["role"] == "tool"] == [
+        "call_0",
+        "call_1",
+        "call_2",
+    ]
+    assert "call_0" not in {m.get("tool_call_id") for m in pinned}
+
+
+def test_recalled_passages_stay_until_a_new_epoch_starts():
+    recalled = _page_read("old", 400, "conv_recall_1")
+    messages = [{"role": "user", "content": "read it"}, *recalled, *_page_read(1, 400)]
+    ids = {id(message) for message in recalled}
+
+    fitted, truncation = _fit(messages, protected_message_ids = ids, recalled_message_ids = ids)
+
+    assert truncation is None and fitted == messages
+
+
 def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_boundary():
     from core.inference import llama_cpp
 
