@@ -14281,6 +14281,22 @@ def _qwen4_vk_quant(model_path: Optional[str]) -> Optional[str]:
     return next((quant for tag, quant in _QWEN4_VK_QUANTS.items() if tag in name), None)
 
 
+def _vk_launch_card(cmd: Sequence[str], devices: Sequence[dict]) -> dict:
+    """The probed device a launch is pinned to with one ``--device Vulkan<i>``, or ``{}``. Integrated
+    GPUs may be listed beside it: the pin keeps the model off them. A second discrete card or a device
+    of unread type declines."""
+    main = _extra_args_main_device(cmd)
+    card = next((d for d in devices if f"Vulkan{d.get('index')}" == main), None)
+    if (
+        card is None
+        or card.get("is_igpu") is not False
+        or not all(d.get("type_known") for d in devices)
+        or any(d is not card and d.get("is_igpu") is not True for d in devices)
+    ):
+        return {}
+    return card
+
+
 def _vk_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -14290,21 +14306,16 @@ def _vk_pin_env(
     switch_env: Optional[Mapping[str, str]] = None,
     iq3: bool = False,
 ) -> Optional[dict]:
-    """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
+    """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700 (``_vk_launch_card``), or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
     build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
     measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
-    name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
+    name = str(_vk_launch_card(cmd, devices).get("name") or "").upper()
     if (
         _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
         or (iq3 and _moe_switch(_QWEN4_VK_IQ3_ENV, switch_env) == "off")
-        or len(devices) != 1
-        or devices[0].get("index") != 0
-        or not devices[0].get("type_known")
-        or devices[0].get("is_igpu") is not False
         or "R9700" not in name
         or "RADV GFX1201" not in name
-        or _extra_args_main_device(cmd) != "Vulkan0"
         or _extra_args_n_parallel(cmd, env) != 1
         or any(
             flag in cmd
@@ -23025,7 +23036,13 @@ class LlamaCppBackend:
             unified = LlamaCppBackend._rocm_unified_memory_gpu_ids()
             if gpu_indices is None:
                 return bool(unified)
-            return any(_i in unified for _i in gpu_indices)
+            matched = [_i for _i in gpu_indices if _i in unified]
+            # A Vulkan build numbers its own devices: a Ryzen iGPU can be Vulkan0 and ROCm 1, the
+            # Radeon card Vulkan1 and ROCm 0, so ask the Vulkan list before calling a card shared.
+            return bool(matched) and not (
+                LlamaCppBackend._is_vulkan_backend(None)
+                and LlamaCppBackend._vulkan_offload_is_discrete(None, matched)
+            )
         except Exception:
             return False
 
@@ -27329,11 +27346,13 @@ class LlamaCppBackend:
             # integrated CUDA rows are capped at commit on Windows. Probed
             # here even when uncached: this runs once, right before a model load.
             try:
-                unified = set(self._rocm_unified_memory_gpu_ids())
-                unified |= set(self._integrated_cuda_gpu_ids())
+                ids = [row[0] for row in gpus]
+                unified = self._amd_apu_wants_unified_memory(ids) or bool(
+                    set(ids) & set(self._integrated_cuda_gpu_ids())
+                )
             except Exception:  # noqa: BLE001 -- unknown is not unified
-                unified = set()
-            if {row[0] for row in gpus} & unified:
+                unified = False
+            if unified:
                 return None
             try:
                 lazy = self._lazy_read_host_bytes(
