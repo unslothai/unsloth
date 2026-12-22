@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A repeated load with every file on disk asks the Hub nothing; anything that changed goes online again."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import types
+
+import pytest
+
+huggingface_hub = pytest.importorskip("huggingface_hub")
+if getattr(huggingface_hub, "set_client_factory", None) is None:  # pragma: no cover
+    pytest.skip("needs huggingface_hub's httpx client", allow_module_level = True)
+from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
+from huggingface_hub.utils import _http as _hub_http  # noqa: E402
+
+from core.inference import hub_reachability, hub_replay  # noqa: E402
+from models.inference import DiffusionLoadRequest  # noqa: E402
+
+httpx = getattr(_hub_http, "httpx2", None) or getattr(_hub_http, "httpx")
+
+REPO, FILE = "org/model", "denoiser.safetensors"
+OLD, NEW = "a" * 40, "b" * 40
+
+
+@pytest.fixture
+def hub(monkeypatch, tmp_path):
+    """A Hub with one repo, a cache that holds its one file, and a log of what was asked."""
+    state = types.SimpleNamespace(
+        sha = OLD, etag = "e" * 64, status = 200, down = False, seen = [], cache = tmp_path / "hub"
+    )
+
+    def handler(request):
+        state.seen.append(f"{request.method} {request.url.path}")
+        if state.down:
+            raise httpx.ConnectError("name lookup failed", request = request)
+        if state.status != 200:
+            return httpx.Response(state.status, json = {}, request = request)
+        if request.method == "HEAD":
+            headers = {
+                "x-repo-commit": state.sha,
+                "etag": f'"{state.etag}"',
+                "content-length": "4",
+                "set-cookie": "session=1",
+            }
+            return httpx.Response(200, headers = headers, request = request)
+        body = {
+            "id": REPO,
+            "sha": state.sha,
+            "gated": False,
+            "siblings": [{"rfilename": FILE, "size": 4}],
+        }
+        return httpx.Response(200, json = body, request = request)
+
+    entry = state.cache / "models--org--model"
+    (entry / "refs").mkdir(parents = True)
+    (entry / "blobs").mkdir()
+    (entry / "refs" / "main").write_text(OLD)
+    (entry / "blobs" / state.etag).write_bytes(b"data")
+    state.file = entry / "snapshots" / OLD / FILE
+    state.file.parent.mkdir(parents = True)
+    state.file.write_bytes(b"data")
+    state.ref = entry / "refs" / "main"
+
+    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", hub_replay.ENV):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: None)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
+    monkeypatch.setattr(hub_replay, "_records_dir", lambda: tmp_path / "records")
+    monkeypatch.setattr(hub_replay, "_hub_cache", lambda: state.cache)
+    monkeypatch.setattr(hub_replay, "_active", None)
+    # The check has its own tests; here it would race the counts.
+    monkeypatch.setattr(hub_replay, "_check_later", lambda session: state.checks.append(session))
+    state.checks = []
+    hub_reachability._UNREACHABLE.clear()
+    huggingface_hub.set_client_factory(lambda: httpx.Client(transport = httpx.MockTransport(handler)))
+    try:
+        yield state
+    finally:
+        huggingface_hub.set_client_factory(_hub_http.default_client_factory)
+        hub_reachability._UNREACHABLE.clear()
+
+
+class _Backend:
+    """The state the real backends publish at the end of ``_run_load``."""
+
+    def __init__(
+        self,
+        cache,
+        fails = False,
+    ):
+        self._loading, self._state = object(), None
+        self.cache, self.fails, self.listing, self.path = cache, fails, None, None
+
+    @hub_replay.ends_with_load
+    def _run_load(self, **kwargs):
+        self.listing = hub_reachability.model_info(HfApi(), REPO, files_metadata = True, token = None)
+        self.path = hf_hub_download(REPO, FILE, cache_dir = str(self.cache))
+        if self.fails:
+            return  # the backends keep the error in _loading
+        self._loading, self._state = None, object()
+
+
+def _load(
+    hub,
+    fails = False,
+    **settings,
+):
+    request = DiffusionLoadRequest(**{"model_path": REPO, "model_kind": "pipeline", **settings})
+    backend = _Backend(hub.cache, fails)
+    hub.seen.clear()
+    with hub_replay.load_request("image", request):
+        backend._run_load()
+    assert hub_replay._active is None
+    return backend, len(hub.seen)
+
+
+def test_the_second_load_asks_nothing_and_sees_the_same_answers(hub):
+    first, asked = _load(hub)
+    assert asked == 2
+    hub.down = True  # no connection at all
+    second, asked = _load(hub)
+    assert asked == 0
+    assert second.path == first.path
+    for name in ("sha", "gated"):
+        assert getattr(second.listing, name) == getattr(first.listing, name)
+    assert [(s.rfilename, s.size) for s in second.listing.siblings] == [(FILE, 4)]
+    assert len(hub.checks) == 1  # looked for an update afterwards, once, for the replayed load
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"transformer_quant": "fp8"},
+        {"hf_token": "hf_other"},
+    ],
+)
+def test_other_settings_or_another_token_go_online(hub, change):
+    _load(hub)
+    assert _load(hub, **change)[1] == 2
+
+
+def test_a_deleted_file_goes_online(hub):
+    _load(hub)
+    hub.file.unlink()
+    assert _load(hub)[1] >= 2
+
+
+def test_an_update_from_the_hub_page_goes_online(hub):
+    _load(hub)
+    hub.ref.write_text(NEW)
+    assert _load(hub)[1] == 2
+
+
+def test_a_new_studio_version_goes_online(hub, monkeypatch):
+    _load(hub)
+    monkeypatch.setattr(hub_replay, "_build_stamp", lambda: "another build")
+    assert _load(hub)[1] == 2
+
+
+def test_a_failed_load_is_not_recorded_and_drops_an_old_record(hub):
+    _load(hub, fails = True)
+    assert _load(hub)[1] == 2  # nothing was kept from the failed one
+    assert _load(hub)[1] == 0
+    _load(hub, fails = True)
+    assert _load(hub)[1] == 2
+
+
+def test_a_refused_request_ends_its_session(hub):
+    with pytest.raises(ValueError):
+        with hub_replay.load_request("image", DiffusionLoadRequest(model_path = REPO)):
+            raise ValueError("refused")
+    assert hub_replay._active is None
+
+
+def test_the_switch_and_a_managed_account_always_ask(hub, monkeypatch):
+    _load(hub)
+    monkeypatch.setenv(hub_replay.ENV, "0")
+    assert _load(hub)[1] == 2
+    monkeypatch.delenv(hub_replay.ENV)
+    from hub.services.models import account_access
+
+    monkeypatch.setattr(account_access, "managed_account", lambda: object())
+    assert _load(hub)[1] == 2
+
+
+def test_requests_outside_a_load_are_never_replayed(hub):
+    _load(hub)
+    hub.seen.clear()
+    assert HfApi().model_info(REPO).sha == OLD
+    assert len(hub.seen) == 1
+
+
+@pytest.mark.parametrize(
+    "sha, status, kept", [(OLD, 200, True), (NEW, 200, False), (OLD, 404, False), (OLD, 500, True)]
+)
+def test_the_check_after_a_load_forgets_a_changed_or_unreadable_repo(hub, sha, status, kept):
+    _load(hub)
+    _load(hub)
+    hub.sha, hub.status = sha, status
+    try:
+        hub_replay.check_for_updates(hub.checks[-1])
+    except Exception:  # noqa: BLE001 -- a server error is no answer; the thread body logs it
+        assert status == 500
+    hub.sha, hub.status = OLD, 200
+    assert (_load(hub)[1] == 0) is kept
+
+
+def test_a_record_holds_no_token_and_is_private(hub):
+    _load(hub, hf_token = "hf_secretsecret")
+    (record,) = (hub.cache.parent / "records").glob("*.json")
+    text = record.read_text()
+    assert "hf_secretsecret" not in text and "session=1" not in text
+    assert json.loads(text)["repos"][REPO]["ref"] == OLD
+    import os
+
+    if os.name == "posix":
+        assert record.stat().st_mode & 0o077 == 0
+
+
+def _plan(hub, entries = ()):
+    @hub_replay.replays_plan("image")
+    async def route(request, current_subject = None):
+        def work():
+            hub_reachability.model_info(HfApi(), REPO, token = None)
+
+        await asyncio.to_thread(work)
+        return types.SimpleNamespace(
+            entries = list(entries), plan_failed = False, incompatible_reason = None
+        )
+
+    hub.seen.clear()
+    asyncio.run(route(request = DiffusionLoadRequest(model_path = REPO)))
+    return len(hub.seen)
+
+
+def test_the_plan_before_a_load_is_replayed_once_nothing_is_left_to_download(hub):
+    assert _plan(hub, entries = ["missing file"]) == 1
+    assert _plan(hub) == 1
+    assert _plan(hub) == 0
+
+
+def test_a_plan_beside_a_load_leaves_the_load_alone(hub):
+    _load(hub)
+    request = DiffusionLoadRequest(model_path = REPO, model_kind = "pipeline")
+    backend = _Backend(hub.cache)
+    with hub_replay.load_request("image", request):
+        session = hub_replay._active
+        _plan(hub)
+        assert hub_replay._active is session
+        hub.seen.clear()
+        backend._run_load()
+    assert hub.seen == []
+
+
+def test_the_real_loads_and_routes_are_covered():
+    """Both load threads end a session and all four routes open one."""
+    import inspect
+
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.video import VideoBackend
+    from routes import inference, video
+
+    for backend in (DiffusionBackend, VideoBackend):
+        assert backend._run_load.__globals__["__name__"] == hub_replay.__name__
+    for route in (inference.diffusion_download_plan, video.video_download_plan):
+        assert route.__globals__["__name__"] == hub_replay.__name__
+    for route in (inference.load_diffusion_model, video.load_video_model):
+        assert "hub_replay.load_request(" in inspect.getsource(inspect.unwrap(route))

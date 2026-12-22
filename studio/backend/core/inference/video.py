@@ -79,7 +79,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability
+from . import hub_reachability, hub_replay
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -8747,6 +8747,7 @@ class VideoBackend:
         return self.status()
 
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
+    @hub_replay.ends_with_load
     @with_route_scope
     @scoped_allow_oversized_load
     # The multi-GPU selection (begin_load's ``_gpu_ordinals``) is visible to this load's planner and placement only.

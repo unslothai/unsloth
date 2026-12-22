@@ -66,7 +66,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import hub_reachability
+from . import hub_reachability, hub_replay
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -8540,6 +8540,7 @@ class DiffusionBackend:
                 batch_idle_race.render_end()
 
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
+    @hub_replay.ends_with_load
     @with_route_scope
     @scoped_allow_oversized_load
     # The multi-GPU selection (begin_load's ``_gpu_ordinals``) is visible to this load's planner and placement only.
