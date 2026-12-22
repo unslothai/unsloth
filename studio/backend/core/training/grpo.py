@@ -53,6 +53,17 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
+def _answer_text(value: Any) -> str:
+    """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(value, dict) and "content" not in value:
+        value = value.get("value", value.get("text"))
+    if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
+        value = next((v for v in value if v is not None and str(v).strip()), None)
+    if value is None:
+        return ""
+    return str(value) if isinstance(value, (int, float)) else _completion_text(value)
+
+
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -581,14 +592,7 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            value = example[answer_col]
-            out["answer"] = (
-                ""
-                if value is None
-                else _completion_text(value)
-                if not isinstance(value, (int, float))
-                else str(value)
-            )
+            out["answer"] = _answer_text(example[answer_col])
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out

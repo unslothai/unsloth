@@ -407,6 +407,36 @@ def test_explicit_columns_and_numeric_answers():
     assert mapped[0]["answer"] == "6"
 
 
+def test_qa_answer_lists_and_dicts_compare_against_their_first_answer():
+    grpo = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    nq = _dataset([{"question": "2+2?", "answer": ["4", "four"]}])
+    trivia = _dataset(
+        [
+            {
+                "question": "Who?",
+                "answer": {"aliases": ["Dave", "David Seville"], "value": "David Seville"},
+            }
+        ]
+    )
+    squad = _dataset(
+        [
+            {
+                "question": "Where?",
+                "answers": {"text": ["Paris", "Paris, France"], "answer_start": [0, 0]},
+            }
+        ]
+    )
+    assert grpo.build_prompt_dataset(nq, rewards = rewards)[0][0]["answer"] == "4"
+    blank_first = _dataset([{"question": "Capital?", "answer": ["", " ", "Berlin"]}])
+    assert grpo.build_prompt_dataset(blank_first, rewards = rewards)[0][0]["answer"] == "Berlin"
+    assert grpo.build_prompt_dataset(trivia, rewards = rewards)[0][0]["answer"] == "David Seville"
+    mapped = grpo.build_prompt_dataset(squad, answer_column = "answers", rewards = rewards)[0]
+    assert mapped[0]["answer"] == "Paris"
+    exact_match = grpo.build_reward_functions(rewards)[0][0]
+    assert exact_match(completions = ["Paris"], answer = [mapped[0]["answer"]]) == [1.0]
+
+
 def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
     grpo = _grpo_module()
     ds = _dataset(
