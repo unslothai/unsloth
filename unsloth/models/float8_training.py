@@ -2668,7 +2668,9 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         else:
             codes_to = "drop"
     how = dict(park = codes_to is not None, codes_to = codes_to or "drop")
-    freed = _masters_short_of_room(bases, drop_codes = how["codes_to"] != "gpu")
+    # A rollout (GRPO) needs every layer back and plans its own memory: it raises at once, as before.
+    rollout = mode is not None or _in_rollout()
+    freed = not rollout and _masters_short_of_room(bases, drop_codes = how["codes_to"] != "gpu")
     if freed:
         # Before the first weight returns, not after a failure: nothing is recorded into the pool between steps.
         _free_training_only_gpu_memory()
@@ -2680,7 +2682,7 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
             continue
         except torch.cuda.OutOfMemoryError:
             # The layer is untouched: its weight is still in host RAM and its int8 / fp8 codes on the GPU.
-            if freed and not keep_if_short:
+            if rollout or (freed and not keep_if_short):
                 raise
         if freed:
             break
@@ -2690,9 +2692,10 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(left)
         torch.cuda.empty_cache()
         print(
-            f"Unsloth: {len(left)} of {len(bases)} base layers stay in int8 / fp8 with their original weights in host "
-            "RAM: they do not fit in free GPU memory. Training is complete and the LoRA adapter is unaffected: "
-            "save_pretrained and generate work. Delete the trainer and call for_inference(model) to try again."
+            f"Unsloth: training is complete, but {len(left)} of {len(bases)} base layers do not fit back into GPU "
+            "memory: they stay in int8 / fp8, with their original weights in host RAM. generate and every save work. "
+            "For exact 16-bit generation, delete the trainer and call for_inference(model) again, or save the adapter "
+            "and load it in a new process."
         )
         return
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()

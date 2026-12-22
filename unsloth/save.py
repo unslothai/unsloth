@@ -1012,6 +1012,14 @@ def _merge_lora(
             dtype = quant_state.dtype if type(quant_state) is not list else quant_state[2]
             # CPU-staged tp export replica: merge on its GPU, return the result on the CPU.
             stage = getattr(W, "_unsloth_tp_stage_device", None)
+            if (
+                stage is None
+                and A is not None
+                and W.device.type == "cpu"
+                and A.device.type != "cpu"
+            ):
+                # As below: a 4-bit layer still on its int8 base.
+                stage = A.device
             if stage is not None:
                 from .models.tp_native import quant_state_copy
 
@@ -1021,6 +1029,14 @@ def _merge_lora(
             W = fast_dequantize(W, quant_state)
         else:
             dtype = W.dtype
+            if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
+                # An int8 / fp8 base layer that did not fit back after training keeps its weight in host RAM: merge
+                # it on the adapter's GPU, one layer at a time.
+                stage = A.device
+                try:
+                    W = W.to(stage, torch.float32)
+                except torch.cuda.OutOfMemoryError:
+                    A, B = A.cpu(), B.cpu()
         W = W.to(torch.float32).t()
 
         if A is not None:

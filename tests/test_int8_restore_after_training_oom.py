@@ -78,11 +78,31 @@ def test_layers_that_do_not_fit_stay_in_int8_without_an_error(model, monkeypatch
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(model[1:])
     out = capsys.readouterr().out
-    assert "2 of 3" in out and "Training is complete" in out
+    assert "2 of 3" in out and "training is complete" in out and "delete the trainer" in out
     # Room again: the next call finishes, and does not restore the first layer twice.
     model.room = 9
     f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
     assert model.log == list(model) and model.__dict__["_unsloth_fp8_lora_bases"] == ()
+
+
+def test_a_rollout_raises_at_once_and_frees_nothing(model, monkeypatch):
+    monkeypatch.setattr(f8t, "_in_rollout", lambda: True)
+    monkeypatch.setattr(f8t, "_int8_rollout_decode", lambda bases: False)
+    monkeypatch.setattr(
+        f8t,
+        "_masters_short_of_room",
+        lambda *a, **k: pytest.fail("not for rollouts"),
+        raising = False,
+    )
+    monkeypatch.setattr(
+        f8t,
+        "_free_training_only_gpu_memory",
+        lambda: pytest.fail("not for rollouts"),
+        raising = False,
+    )
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 3
 
 
 def test_strict_callers_still_get_the_error(model, monkeypatch):
