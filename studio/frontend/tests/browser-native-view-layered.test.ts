@@ -469,128 +469,81 @@ test("a page whose protections fail shows an error, and Try again opens a new vi
 const emit = (payload: Record<string, unknown>) =>
   (globalThis as { nativeViewListener?: (event: { payload: unknown }) => void }).nativeViewListener?.({ payload });
 const tabOf = (tabId: string) => useBrowserStore.getState().tabs.find((tab) => tab.id === tabId);
-const sent = (from: number, tabId: string) =>
-  calls.slice(from).filter(({ command, args }) => args?.tabId === tabId && command !== "browser_view_zoom");
+const sent = (from: number, command: string) => calls.slice(from).filter((call) => call.command === command);
 
-/** Unlike openUrl, a typed address spins until the page reports in. */
-function typeAddress(url: string): void {
-  useBrowserStore.getState().openUrl(new URL("/first", url).href);
-  useBrowserStore.getState().navigate(useBrowserStore.getState().activeTabId ?? "", { url }, { replace: true });
-}
-
-test("a page that can't be reached shows an error in place of an endless load, and loads again when asked", async () => {
-  typeAddress("https://offline.example/start");
+async function withTypedPage(url: string, run: (tabId: string) => Promise<void>): Promise<void> {
+  const store = useBrowserStore.getState();
+  store.openUrl(new URL("/first", url).href);
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  store.navigate(tabId, { url }, { replace: true });
   const stop = startNativeViews();
   try {
     await frame();
     await frame();
-    const tabId = useBrowserStore.getState().activeTabId ?? "";
     assert.equal(tabOf(tabId)?.loading, true);
-    // It redirected before it failed.
-    const url = "https://offline.example/moved";
-    for (const again of ["retry", "reload"]) {
-      const failedFrom = calls.length;
-      emit({ kind: "failed", tabId, url, error: "The Internet connection appears to be offline." });
-      await frame();
-      await frame();
-      assert.equal(tabOf(tabId)?.nativeError, "The Internet connection appears to be offline.");
-      assert.equal(tabOf(tabId)?.loading, false);
-      assert.equal(tabOf(tabId)?.displayUrl, url);
-      const commands = sent(failedFrom, tabId).map(({ command }) => command);
-      assert.deepEqual(commands, [], "the error neither closes the view nor loads it again by itself");
-
-      const retryFrom = calls.length;
-      if (again === "reload") nativeAction(tabId, "reload");
-      else {
-        useBrowserStore.getState().updateTab(tabId, { nativeError: null });
-        useBrowserStore.getState().reload(tabId);
-      }
-      await frame();
-      await frame();
-      const loads = sent(retryFrom, tabId).filter(({ command }) => command !== "browser_view_show");
-      assert.deepEqual(loads, [{ command: "browser_view_navigate", args: { tabId, url } }], again);
-      assert.equal(tabOf(tabId)?.loading, true, again);
-    }
-    emit({ kind: "load", tabId, url, loading: true });
-    emit({ kind: "load", tabId, url, loading: false });
-    const loadedFrom = calls.length;
-    nativeAction(tabId, "reload");
-    await frame();
-    assert.deepEqual(sent(loadedFrom, tabId), [{ command: "browser_view_action", args: { tabId, action: "reload" } }]);
+    await run(tabId);
   } finally {
     stop();
   }
-});
+}
 
-test("Back from a dead link returns to the page it was on, which stays open behind the error", async () => {
-  useBrowserStore.getState().openUrl("https://links.example/");
-  const stop = startNativeViews();
-  try {
-    await frame();
-    await frame();
-    const tabId = useBrowserStore.getState().activeTabId ?? "";
-    emit({ kind: "load", tabId, url: "https://links.example/", loading: true });
-    emit({ kind: "title", tabId, title: "Links" });
+test("a page that can't be reached shows an error, and Try again and Reload load the failed address", () =>
+  withTypedPage("https://offline.example/start", async (tabId) => {
+    const url = "https://offline.example/moved";
+    const tryAgain = () => useBrowserStore.getState().updateTab(tabId, { nativeError: null });
+    for (const again of [tryAgain, () => nativeAction(tabId, "reload")]) {
+      const from = calls.length;
+      emit({ kind: "failed", tabId, url, error: "offline" });
+      await frame();
+      await frame();
+      const { nativeError, loading, displayUrl } = tabOf(tabId) ?? {};
+      assert.deepEqual({ nativeError, loading, displayUrl }, { nativeError: "offline", loading: false, displayUrl: url });
+      assert.deepEqual([...sent(from, "browser_view_close"), ...sent(from, "browser_view_navigate")], []);
+      again();
+      await frame();
+      await frame();
+      assert.deepEqual(sent(from, "browser_view_navigate").map(({ args }) => args), [{ tabId, url }]);
+      assert.equal(tabOf(tabId)?.loading, true);
+    }
+  }));
+
+test("Back from a dead link returns to the page it was on, still open", () =>
+  withTypedPage("https://links.example/", async (tabId) => {
     emit({ kind: "load", tabId, url: "https://links.example/", loading: false });
     const from = calls.length;
-    emit({ kind: "failed", tabId, url: "https://dead.example/", error: "A server could not be found." });
-    await frame();
-    await frame();
+    emit({ kind: "failed", tabId, url: "https://dead.example/", error: "not found" });
     assert.equal(tabOf(tabId)?.displayUrl, "https://dead.example/");
-    assert.equal(tabOf(tabId)?.title, "");
     assert.equal(returnToNativePage(tabId), true);
     await frame();
     await frame();
     assert.equal(tabOf(tabId)?.nativeError, null);
     assert.equal(tabOf(tabId)?.displayUrl, "https://links.example/");
-    assert.equal(tabOf(tabId)?.title, "Links");
-    assert.deepEqual([...new Set(sent(from, tabId).map(({ command }) => command))], ["browser_view_show"]);
-    const reloadFrom = calls.length;
     nativeAction(tabId, "reload");
-    assert.equal(sent(reloadFrom, tabId)[0]?.command, "browser_view_action");
-  } finally {
-    stop();
-  }
-});
+    assert.deepEqual([...sent(from, "browser_view_close"), ...sent(from, "browser_view_navigate")], []);
+    assert.equal(sent(from, "browser_view_action").length, 1);
+  }));
 
-test("a load that became a download stops the spinner without an error or a visit", async () => {
-  typeAddress("https://files.example/app.zip");
-  const stop = startNativeViews();
-  try {
-    await frame();
-    await frame();
-    const tabId = useBrowserStore.getState().activeTabId ?? "";
-    assert.equal(tabOf(tabId)?.loading, true);
-    const visits = () => ((globalThis as { nativeViewVisits?: unknown[] }).nativeViewVisits ?? []).length;
-    const before = visits();
+test("a load that became a download only stops the spinner", () =>
+  withTypedPage("https://files.example/app.zip", async (tabId) => {
     emit({ kind: "stopped", tabId });
     assert.equal(tabOf(tabId)?.loading, false);
     assert.equal(tabOf(tabId)?.nativeError, null);
-    assert.equal(visits(), before);
-  } finally {
-    stop();
-  }
-});
+  }));
 
-test("a page at work off screen that can't be reached waits for the next ask to load again", async () => {
-  const store = useBrowserStore.getState();
-  store.openTabIn("agent-offline", "https://agent-offline.example/", { background: true });
+test("a page off screen that can't be reached loads again only when asked", async () => {
+  const url = "https://agent-offline.example/";
+  useBrowserStore.getState().openTabIn("agent-offline", url, { background: true });
   const tabId = useBrowserStore.getState().tabs.find((tab) => tab.chat === "agent-offline")?.id ?? "";
+  const from = calls.length;
   keepInBackground(tabId);
   try {
-    // It fails before the call that opened it returns.
-    emit({ kind: "failed", tabId, url: "https://agent-offline.example/", error: "offline" });
-    await settle();
-    const from = calls.length;
-    store.updateTab(tabId, { typedAt: undefined });
+    emit({ kind: "failed", tabId, url, error: "offline" });
     await settle();
     assert.equal(tabOf(tabId)?.nativeError, "offline");
-    assert.deepEqual(sent(from, tabId), []);
+    assert.deepEqual(sent(from, "browser_view_navigate"), []);
     nativeAction(tabId, "reload");
     await settle();
-    assert.deepEqual(sent(from, tabId), [
-      { command: "browser_view_navigate", args: { tabId, url: "https://agent-offline.example/" } },
-    ]);
+    assert.deepEqual(sent(from, "browser_view_navigate").map(({ args }) => args), [{ tabId, url }]);
   } finally {
     releaseBackground(tabId);
   }

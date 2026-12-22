@@ -111,7 +111,6 @@ fn key<T>(object: &T) -> usize {
     object as *const T as usize
 }
 
-/// Give wry's navigation delegate class callbacks it lacks.
 pub(crate) fn add_callbacks(view: &WKWebView, callbacks: &[(Sel, Imp, &CStr)]) {
     let Some(delegate) = (unsafe { view.navigationDelegate() }) else {
         return;

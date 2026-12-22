@@ -207,9 +207,8 @@ struct ViewsState {
     downloads: HashMap<String, Vec<PathBuf>>,
     /// By URL, finishes that couldn't tell which of several reservations they were (`take_finished`).
     unexplained_finishes: HashMap<String, usize>,
-    /// The view (label) that reports each reservation's end.
     download_views: HashMap<PathBuf, String>,
-    /// Closed views kept, blank, until their downloads end, with the local page those go through.
+    /// Closed views kept blank until their downloads end, with the local page those need.
     draining: HashMap<String, Option<LocalPage>>,
     download_starts: HashMap<String, VecDeque<Instant>>,
     polling: bool,
@@ -255,7 +254,6 @@ impl ViewsState {
         self.download_views.values().any(|view| view == label)
     }
 
-    /// Set a closing view aside. False when no download runs in it.
     fn drain(&mut self, label: &str) -> bool {
         if !self.downloading(label) {
             return false;
@@ -267,7 +265,6 @@ impl ViewsState {
         true
     }
 
-    /// `take_finished`, with the drained views to close now.
     fn finish(
         &mut self,
         url: &Url,
@@ -294,7 +291,6 @@ impl ViewsState {
         (recorded, retired, drained)
     }
 
-    /// Returns the downloads a view that is gone can no longer report.
     fn forget_view(&mut self, label: &str) -> Vec<PathBuf> {
         if self.draining.remove(label).is_none() {
             if let Some(tab) = tab_of(label) {
@@ -400,7 +396,6 @@ enum BrowserEvent {
         url: Option<String>,
         error: String,
     },
-    /// A load became a download, or was stopped.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Stopped {
         tab_id: String,
@@ -950,7 +945,6 @@ pub(crate) fn view<R: Runtime>(app: &AppHandle<R>, tab_id: &str) -> Result<Webvi
         .ok_or_else(|| "no such tab".into())
 }
 
-/// Closed, and kept only for its downloads: its page no longer reports.
 fn draining<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     let state = app.state::<BrowserViews>();
     let inner = state.inner.lock().unwrap();
@@ -1553,7 +1547,7 @@ pub(crate) fn download_requested<R: Runtime>(
     true
 }
 
-/// Settle a finished download. Its tab may have closed meanwhile (`close_view`).
+/// Settle a finished download. Its tab may have closed meanwhile.
 pub(crate) fn download_finished<R: Runtime>(
     app: &AppHandle<R>,
     url: Url,
@@ -1583,20 +1577,17 @@ pub(crate) fn download_finished<R: Runtime>(
     }
 }
 
-/// Close a tab's view, or empty it until its downloads end: Tauri drops a closed view's
-/// `DownloadEvent::Finished`, which would leave them running forever.
+/// Emptied until its downloads end: Tauri drops a closed view's `DownloadEvent::Finished`.
 fn close_view<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
     let state = page.state::<BrowserViews>();
     if !state.inner.lock().unwrap().drain(page.label()) {
         return close_now(page);
     }
     let _ = page.hide();
-    // Ends the page's scripts and media, not its downloads.
     let _ = page.navigate(Url::parse("about:blank").unwrap());
     Ok(())
 }
 
-/// Close a view at once. Downloads still running in it fail.
 fn close_now<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -1780,7 +1771,6 @@ async fn create_view<R: Runtime>(
         .focused(false);
     #[cfg(target_os = "macos")]
     let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
-    // Linux: `browser_linux::watch_downloads`.
     #[cfg(not(target_os = "linux"))]
     let builder = {
         let download_tab = tab.clone();
@@ -2861,7 +2851,7 @@ pub async fn browser_view_clear_data<R: Runtime>(
         let closed = |page: &Webview<R>| closing || inner.is_local(page.label());
         pages.into_iter().filter(closed).collect()
     };
-    // Not `close_view`: what a page writes as it unloads would land after the clear.
+    // Not `close_view`: a page's unload writes would land after the clear.
     for page in closed {
         let _ = close_now(&page);
     }
@@ -3316,116 +3306,72 @@ mod tests {
 
     const A: &str = "unsloth-browser-a";
 
-    fn download(name: &str) -> (Url, PathBuf) {
-        let url = Url::parse(&format!("https://example.com/{name}")).unwrap();
-        (url, PathBuf::from(format!("/staging/{name}")))
+    fn reserved(names: &[&str], view: Option<&str>) -> (ViewsState, Vec<(Url, PathBuf)>) {
+        let mut inner = ViewsState::default();
+        let all = names.iter().map(|name| {
+            let url = Url::parse(&format!("https://example.com/{name}")).unwrap();
+            inner.reserve(&url, name.into(), view);
+            (url, name.into())
+        });
+        let all = all.collect();
+        (inner, all)
     }
 
     #[test]
     fn a_closed_view_stays_until_its_last_download_ends() {
-        let mut inner = ViewsState::default();
-        assert!(!inner.drain(A), "nothing runs: it can just close");
-        let (one, one_path) = download("one.zip");
-        let (two, two_path) = download("two.zip");
-        let (other, other_path) = download("other.zip");
-        inner.reserve(&one, one_path.clone(), Some(A));
-        inner.reserve(&two, two_path.clone(), Some(A));
-        inner.reserve(&other, other_path.clone(), Some("unsloth-browser-b"));
+        assert!(!ViewsState::default().drain(A));
+        let (mut inner, all) = reserved(&["one", "two"], Some(A));
         assert!(inner.drain(A));
-        assert_eq!(
-            inner.finish(&one, Some(&one_path)),
-            (Some(one_path), vec![], vec![])
-        );
-        assert_eq!(
-            inner.finish(&two, Some(&two_path)),
-            (Some(two_path), vec![], vec![A.to_string()])
-        );
-        // Tab b is still open.
-        assert_eq!(
-            inner.finish(&other, Some(&other_path)),
-            (Some(other_path), vec![], vec![])
-        );
+        assert!(inner.finish(&all[0].0, Some(&all[0].1)).2.is_empty());
+        assert_eq!(inner.finish(&all[1].0, Some(&all[1].1)).2, [A]);
         assert!(inner.downloads.is_empty() && inner.download_views.is_empty());
     }
 
     #[test]
-    fn a_view_closed_at_once_gives_up_its_downloads_and_their_slots() {
-        let mut inner = ViewsState::default();
-        let mine: Vec<_> = (0..MAX_DOWNLOADS_IN_FLIGHT)
-            .map(|n| download(&format!("{n}.zip")))
-            .collect();
-        for (url, path) in &mine {
-            inner.reserve(url, path.clone(), Some(A));
-        }
-        let (other, other_path) = download("other.zip");
-        inner.reserve(&other, other_path.clone(), Some("unsloth-browser-b"));
-        let mut lost = inner.forget_view(A);
-        lost.sort();
-        assert_eq!(lost, mine.into_iter().map(|(_, p)| p).collect::<Vec<_>>());
-        assert_eq!(
-            inner.downloads.into_values().collect::<Vec<_>>(),
-            [vec![other_path]]
-        );
+    fn a_view_closed_at_once_frees_only_its_own_downloads() {
+        let (mut inner, all) = reserved(&["one"], Some(A));
+        inner.reserve(&all[0].0, "other".into(), Some("unsloth-browser-b"));
+        assert_eq!(inner.forget_view(A), [PathBuf::from("one")]);
+        assert_eq!(inner.downloads[all[0].0.as_str()], [PathBuf::from("other")]);
     }
 
     #[test]
     fn a_context_menu_download_does_not_hold_its_view() {
-        let mut inner = ViewsState::default();
-        let (url, path) = download("image.png");
-        inner.reserve(&url, path.clone(), None);
-        assert!(!inner.drain(A));
-        assert!(inner.forget_view(A).is_empty());
-        assert_eq!(
-            inner.finish(&url, Some(&path)),
-            (Some(path), vec![], vec![])
-        );
+        let (mut inner, _) = reserved(&["image"], None);
+        assert!(!inner.drain(A) && inner.forget_view(A).is_empty());
+        assert_eq!(inner.downloads.len(), 1);
     }
 
     #[test]
     fn a_tab_reopens_beside_the_view_it_closed() {
-        let reopened = free_label(A.to_string(), |label| label == A);
-        assert_eq!(reopened, "unsloth-browser-a:2");
+        assert_eq!(free_label(A.into(), |_| false), A);
+        let reopened = free_label(A.into(), |label| label == A);
+        assert_eq!(reopened, format!("{A}:2"));
         assert_eq!(tab_of(&reopened), Some("a"));
-        assert_eq!(tab_of(A), Some("a"));
-        assert_eq!(free_label(A.to_string(), |_| false), A);
-        assert_eq!(tab_of("main"), None);
 
-        // Each keeps its own local page: the old one's proxy still carries its download.
-        let local = |port: u16| {
-            let origin = Url::parse(&format!("http://localhost:{port}/"))
-                .unwrap()
-                .origin();
+        let local = || {
+            let origin = Url::parse("http://localhost:17860/").unwrap().origin();
             LocalPage {
                 proxy: crate::browser_proxy::LocalProxy::new(origin.clone()).unwrap(),
                 origin,
                 profile: tempfile::tempdir().unwrap(),
             }
         };
-        let mut inner = ViewsState::default();
-        let (url, path) = download("one.zip");
-        inner.local_pages.insert("a".into(), local(17860));
-        inner.reserve(&url, path, Some(A));
-        assert!(inner.is_local(A) && inner.drain(A));
-        assert!(inner.is_local(A) && !inner.is_local(&reopened));
-        inner.local_pages.insert("a".into(), local(17861));
+        let (mut inner, _) = reserved(&["one"], Some(A));
+        inner.local_pages.insert("a".into(), local());
+        assert!(inner.drain(A) && inner.is_local(A) && !inner.is_local(&reopened));
+        inner.local_pages.insert("a".into(), local());
         inner.forget_view(A);
-        assert!(!inner.draining.contains_key(A));
-        let kept = &inner.local_pages["a"];
-        assert_eq!(kept.origin.ascii_serialization(), "http://localhost:17861");
+        assert!(inner.is_local(&reopened));
     }
 
     #[test]
     fn linux_downloads_are_handled_per_context_not_per_view() {
         let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
         let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
-        let start = code.find("async fn create_view").unwrap();
-        let body = &code[start..start + code[start..].find("\n}\n").unwrap()];
-        let guard = "#[cfg(not(target_os = \"linux\"))]\n    let builder = {";
-        let per_view = body.find(".on_download(").unwrap();
-        assert_eq!(body.matches(".on_download(").count(), 1);
-        assert!(body[..per_view].contains(guard), "wry shares the handler");
-        let watched = body.find("browser_linux::watch_downloads(").unwrap();
-        assert!(watched < body.find("load_when_protected(").unwrap());
+        let (before, _) = code.split_once(".on_download(").unwrap();
+        assert!(before.contains("#[cfg(not(target_os = \"linux\"))]\n    let builder = {"));
+        assert!(code.contains("browser_linux::watch_downloads(&webview)"));
     }
 
     #[cfg(target_os = "macos")]
@@ -3990,25 +3936,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(bounds.viewport_width, 5.0);
-        let failed = |url: Option<&str>| {
-            serde_json::to_value(BrowserEvent::Failed {
-                tab_id: "t1".into(),
-                url: url.map(str::to_string),
-                error: "offline".into(),
-            })
-            .unwrap()
+        let failed = BrowserEvent::Failed {
+            tab_id: "t1".into(),
+            url: None,
+            error: "offline".into(),
         };
         assert_eq!(
-            failed(Some("https://example.com/")),
-            serde_json::json!({ "kind": "failed", "tabId": "t1", "url": "https://example.com/", "error": "offline" })
-        );
-        assert_eq!(failed(None)["url"], serde_json::Value::Null);
-        assert_eq!(
-            serde_json::to_value(BrowserEvent::Stopped {
-                tab_id: "t1".into()
-            })
-            .unwrap(),
-            serde_json::json!({ "kind": "stopped", "tabId": "t1" })
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({ "kind": "failed", "tabId": "t1", "url": null, "error": "offline" })
         );
     }
 

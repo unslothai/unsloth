@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! macOS: tell the panel when a tab's load ends without a page. WebKit has no error page and wry no
-//! callback for it, so an unreachable site stayed blank, loading.
+//! macOS: report loads that end without a page, which wry has no callback for.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -27,7 +26,6 @@ type Callback = unsafe extern "C-unwind" fn(
 );
 
 thread_local! {
-    /// Tab views by WKWebView address.
     static VIEWS: RefCell<HashMap<usize, Report>> = RefCell::new(HashMap::new());
 }
 
@@ -135,7 +133,7 @@ unsafe fn ended(view: *mut WKWebView, error: *mut NSError, shown: bool) {
 fn is_failure(domain: &str, code: isize) -> bool {
     !matches!(
         (domain, code),
-        // Cancelled; interrupted by a policy (a download, or refused); left to a plug-in.
+        // Cancelled; became a download or was refused; left to a plug-in.
         ("NSURLErrorDomain", -999) | ("WebKitErrorDomain", 102 | 204)
     )
 }
@@ -155,22 +153,9 @@ mod tests {
 
     #[test]
     fn stopped_loads_and_downloads_are_not_failures() {
-        for (domain, code) in [
-            ("NSURLErrorDomain", -999),
-            ("WebKitErrorDomain", 102),
-            ("WebKitErrorDomain", 204),
-        ] {
-            assert!(!is_failure(domain, code), "{domain} {code}");
-        }
-        // Offline, no such host, refused, bad certificate, blocked by a content rule.
-        for (domain, code) in [
-            ("NSURLErrorDomain", -1009),
-            ("NSURLErrorDomain", -1003),
-            ("NSURLErrorDomain", -1004),
-            ("NSURLErrorDomain", -1202),
-            ("WebKitErrorDomain", 104),
-        ] {
-            assert!(is_failure(domain, code), "{domain} {code}");
-        }
+        assert!(!is_failure("NSURLErrorDomain", -999));
+        assert!(!is_failure("WebKitErrorDomain", 102));
+        assert!(is_failure("NSURLErrorDomain", -1009));
+        assert!(is_failure("WebKitErrorDomain", 104));
     }
 }

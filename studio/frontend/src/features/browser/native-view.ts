@@ -90,7 +90,7 @@ const icons = new Map<string, string>();
 const pages = new Map<string, { url: string; title: string; favicon: string | null }>();
 // Where a closed view's page had got to, so it reopens there rather than at the entry's address.
 const resume = new Map<string, { entry: number; url: string }>();
-// The entry each tab last failed to load; its view still holds the page before.
+// The entry each tab last failed to load.
 const failedLoads = new Map<string, number>();
 let newTabTimes: number[] = [];
 // The view on screen, as last shown; menus and dialogs over the page hide it.
@@ -325,7 +325,6 @@ function onNativeEvent(event: NativeEvent): void {
   }
 }
 
-/** The view keeps the page before, for Back. */
 function onLoadFailed(tab: BrowserTab, entry: BrowserEntry, url: string, message: string): void {
   failedLoads.set(tab.id, entryKey(entry));
   resume.set(tab.id, { entry: entryKey(entry), url });
@@ -411,7 +410,6 @@ function currentEntryUrl(tab: BrowserTab): string {
 
 export function nativeAction(tabId: string, action: "back" | "forward" | "reload" | "stop"): void {
   if (!views.has(tabId)) return;
-  // Not the page behind the error: clearing it loads the failed address again.
   if (action === "reload" && failedLoads.has(tabId)) {
     useBrowserStore.getState().updateTab(tabId, { nativeError: null });
     return;
@@ -992,13 +990,11 @@ function syncBackground(): void {
   }
 }
 
-/** `entry` failed to load and its error was dismissed. */
 function retries(tabId: string, entry: number): boolean {
   if (failedLoads.get(tabId) !== entry) return false;
   return !useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError;
 }
 
-/** To the entry, or again to the address it failed to load. */
 async function navigateView(tabId: string, url: string, entry: number): Promise<void> {
   const resumed = resume.get(tabId);
   const again = retries(tabId, entry) && resumed?.entry === entry ? resumed.url : null;

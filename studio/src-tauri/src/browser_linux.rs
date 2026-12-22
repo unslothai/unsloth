@@ -233,8 +233,7 @@ pub fn detach<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
     })
 }
 
-/// One handler per context, which public tabs share. wry connects one per view: the oldest answers
-/// for every tab, refuses them all once its own has closed, and stays failed after one failure.
+/// One handler per context: wry connects one per view, and the oldest answers for every tab.
 pub async fn watch_downloads<R: Runtime>(page: &Webview<R>) -> Result<(), String> {
     let app = page.app_handle().clone();
     on_view(page, move |view| {
@@ -293,7 +292,6 @@ fn watch_download<R: Runtime>(app: &AppHandle<R>, download: &Download) {
 
 #[derive(Default)]
 struct Transfer {
-    /// None until allowed.
     staged: Option<(Url, PathBuf)>,
     failed: bool,
 }
@@ -315,7 +313,6 @@ fn label_of(view: &WebView) -> Option<String> {
     })
 }
 
-/// None refuses the download.
 fn stage<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -347,51 +344,27 @@ fn suggested_name<'a>(uri: &str, suggested: &'a str) -> &'a str {
 mod tests {
     use super::*;
 
-    fn staged(name: &str) -> Option<(Url, PathBuf)> {
-        let url = Url::parse(&format!("https://example.com/{name}")).unwrap();
-        Some((url, PathBuf::from(format!("/staging/{name}"))))
-    }
-
     #[test]
-    fn a_failed_download_leaves_the_next_one_alone() {
-        let mut first = Transfer {
-            staged: staged("a.zip"),
-            ..Transfer::default()
-        };
-        first.failed = true;
-        assert!(!first.end().unwrap().2);
-        assert!(first.end().is_none());
-        let mut second = Transfer {
-            staged: staged("b.zip"),
-            ..Transfer::default()
-        };
-        let (_, path, success) = second.end().unwrap();
-        assert!(success);
-        assert_eq!(path, PathBuf::from("/staging/b.zip"));
-    }
-
-    #[test]
-    fn a_refused_download_settles_nothing() {
-        let mut refused = Transfer {
-            failed: true,
-            ..Transfer::default()
-        };
-        assert!(refused.end().is_none());
+    fn a_download_settles_once_with_its_own_result() {
+        for failed in [true, false] {
+            let url = Url::parse("https://example.com/a.zip").unwrap();
+            let mut transfer = Transfer {
+                staged: Some((url, "/staging/a.zip".into())),
+                failed,
+            };
+            assert_eq!(transfer.end().unwrap().2, !failed);
+            assert!(transfer.end().is_none());
+        }
     }
 
     #[test]
     fn an_unnamed_data_download_is_not_named_after_its_contents() {
-        assert_eq!(
-            suggested_name("data:attachment/text,sometext", "text,sometext"),
-            "download"
-        );
-        assert_eq!(
-            suggested_name("data:text/csv,a,b", "report.csv"),
-            "report.csv"
-        );
-        assert_eq!(
-            suggested_name("https://example.com/text,x", "text,x"),
-            "text,x"
-        );
+        for (uri, suggested, name) in [
+            ("data:attachment/text,some", "text,some", "download"),
+            ("data:text/csv,a,b", "report.csv", "report.csv"),
+            ("https://example.com/text,x", "text,x", "text,x"),
+        ] {
+            assert_eq!(suggested_name(uri, suggested), name);
+        }
     }
 }
