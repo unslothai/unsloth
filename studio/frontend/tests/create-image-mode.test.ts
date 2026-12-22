@@ -463,6 +463,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Pick a model to create images\n/);
+  assert.match(picker, /useLayoutEffect\(\(\) => \{[^}]*viewport\.scrollTop = 0;\n  \}, \[\]\);/);
   assert.match(
     picker,
     /\{loadedChoice \? <PickerSection icon=\{CheckmarkCircle02Icon\}>Loaded<\/PickerSection> : null\}/,
