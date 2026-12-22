@@ -4190,6 +4190,7 @@ export const es419 = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Tu mensaje no se guardó a tiempo, así que esta respuesta se está generando en modo streaming y se perderá si cierras la pestaña.",
       groups: {
         replies: { title: "Respuestas" },
         thinkingTools: { title: "Razonamiento y herramientas" },

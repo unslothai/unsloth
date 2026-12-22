@@ -3957,6 +3957,7 @@ export const fr = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Votre message n’a pas été enregistré à temps, cette réponse est donc générée en mode streaming et sera perdue si vous fermez l’onglet.",
       groups: {
         replies: { title: "Réponses" },
         thinkingTools: { title: "Réflexion et outils" },

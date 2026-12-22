@@ -3703,6 +3703,7 @@ export const it = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Il tuo messaggio non è stato salvato in tempo, quindi questa risposta viene generata in modalità streaming e si perderà se chiudi la scheda.",
       groups: {
         replies: { title: "Risposte" },
         thinkingTools: { title: "Ragionamento e strumenti" },

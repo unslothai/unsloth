@@ -3973,6 +3973,7 @@ export const he = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "ההודעה שלך לא נשמרה בזמן, לכן התגובה הזו מתקבלת במצב זרימה ולא תישמר אם תסגור את הכרטיסייה.",
       groups: {
         replies: { title: "תשובות" },
         thinkingTools: { title: "חשיבה וכלים" },

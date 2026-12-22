@@ -460,6 +460,24 @@ def _event_cursor(after: int | None, last_event_id: str | None) -> int:
     return max(after or 0, header_after)
 
 
+def _value_error_http_exception(exc: ValueError) -> HTTPException:
+    """Map a create_run ValueError to a 400.
+
+    The user message may simply not be persisted yet (autosave still in
+    flight). Tag it so the UI can retry instead of treating every 400 as a
+    durable-admission policy denial.
+    """
+    if str(exc) == db.USER_MESSAGE_NOT_PERSISTED_MESSAGE:
+        return HTTPException(
+            status_code = 400,
+            detail = {
+                "code": "user_message_not_persisted",
+                "message": str(exc),
+            },
+        )
+    return HTTPException(status_code = 400, detail = str(exc))
+
+
 @router.post("", status_code = 202)
 async def create_chat_generation_run(
     payload: CreateChatGenerationRun,
@@ -504,7 +522,7 @@ async def create_chat_generation_run(
         except KeyError as exc:
             raise HTTPException(status_code = 404, detail = "Thread not found") from exc
         except ValueError as exc:
-            raise HTTPException(status_code = 400, detail = str(exc)) from exc
+            raise _value_error_http_exception(exc) from exc
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code = 409, detail = "Generation run conflicts") from exc
         supervisor = getattr(request.app.state, "chat_generation_supervisor", None)

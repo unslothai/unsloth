@@ -4159,6 +4159,7 @@ export const cs = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Vaše zpráva nebyla včas uložena, takže se tato odpověď zobrazuje v režimu streamování a po zavření karty se nezachová.",
       groups: {
         replies: { title: "Odpovědi" },
         thinkingTools: { title: "Přemýšlení a nástroje" },

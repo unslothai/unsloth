@@ -12,6 +12,7 @@ from routes.chat_generation_runs import (
     _contains_sensitive_key,
     _event_cursor,
     _sanitize_request,
+    _value_error_http_exception,
 )
 from storage import chat_generation_runs_db as runs_db
 from storage import studio_db
@@ -106,6 +107,72 @@ def _create(
         assistant_message_id = "assistant-1" if run_id == "run-1" else f"assistant-{run_id}",
         request_payload = request or _request(),
     )
+
+
+def test_create_with_unpersisted_user_message_raises_exact_value_error(chat_home):
+    # The route maps this exact message to a structured
+    # `user_message_not_persisted` 400 so the UI can retry instead of
+    # falling back to the legacy stream. Nothing is inserted on the way out.
+    _seed_thread()
+    with pytest.raises(ValueError) as exc_info:
+        runs_db.create_run(
+            run_id = "run-1",
+            owner_subject = "alice",
+            thread_id = "thread-1",
+            user_message_id = "user-not-yet-saved",
+            assistant_message_id = "assistant-1",
+            request_payload = _request(),
+        )
+    assert str(exc_info.value) == "userMessageId must identify a user message in the thread"
+    assert runs_db.get_run("run-1", "alice") is None
+
+
+def test_unpersisted_user_message_maps_to_structured_400():
+    exc = _value_error_http_exception(ValueError(runs_db.USER_MESSAGE_NOT_PERSISTED_MESSAGE))
+    assert exc.status_code == 400
+    assert exc.detail == {
+        "code": "user_message_not_persisted",
+        "message": runs_db.USER_MESSAGE_NOT_PERSISTED_MESSAGE,
+    }
+    other = _value_error_http_exception(ValueError("some other rejection"))
+    assert other.status_code == 400
+    assert other.detail == "some other rejection"
+
+
+def test_wrong_thread_or_role_is_a_plain_400_not_retryable(chat_home):
+    # Only a missing row is the retryable autosave race; a message that
+    # exists but belongs elsewhere (or isn't a user message) is a client
+    # bug, so the route must not tag it as `user_message_not_persisted`.
+    _seed_thread(user_id = "user-1")
+    _seed_thread(thread_id = "other-thread", user_id = "other-user", created_at = 2)
+    studio_db.upsert_chat_message(
+        {
+            "id": "assistant-ish",
+            "threadId": "thread-1",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "not a user message"}],
+            "createdAt": 3,
+        }
+    )
+    expected = {
+        "other-user": "userMessageId does not belong to this thread",
+        "assistant-ish": "userMessageId does not identify a user message",
+    }
+    for user_id, message in expected.items():
+        with pytest.raises(ValueError) as exc_info:
+            runs_db.create_run(
+                run_id = f"run-{user_id}",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = user_id,
+                assistant_message_id = f"assistant-{user_id}",
+                request_payload = _request(),
+            )
+        assert str(exc_info.value) == message
+        assert str(exc_info.value) != runs_db.USER_MESSAGE_NOT_PERSISTED_MESSAGE
+        exc = _value_error_http_exception(exc_info.value)
+        assert exc.status_code == 400
+        assert isinstance(exc.detail, str)
 
 
 def test_create_is_owner_scoped_idempotent_and_binds_placeholder(chat_home):

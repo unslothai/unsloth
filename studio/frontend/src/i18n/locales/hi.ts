@@ -3921,6 +3921,7 @@ export const hi = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "आपका संदेश समय पर सहेजा नहीं जा सका, इसलिए यह उत्तर स्ट्रीमिंग मोड में चल रहा है और टैब बंद करते ही यह खो जाएगा।",
       groups: {
         replies: { title: "उत्तर" },
         thinkingTools: { title: "सोच और टूल" },

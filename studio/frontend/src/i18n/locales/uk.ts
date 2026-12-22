@@ -4169,6 +4169,7 @@ export const uk = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ваше повідомлення не встигло зберегтися, тому ця відповідь генерується в режимі потокової передачі і не збережеться після закриття вкладки.",
       groups: {
         replies: { title: "Відповіді" },
         thinkingTools: { title: "Міркування та інструменти" },

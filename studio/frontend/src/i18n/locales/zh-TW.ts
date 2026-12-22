@@ -3978,6 +3978,7 @@ export const zhTW = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "你的訊息未能及時儲存，因此此回覆以串流方式產生，關閉分頁後將遺失。",
       groups: {
         replies: { title: "回覆" },
         thinkingTools: { title: "思考與工具" },

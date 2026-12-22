@@ -4061,6 +4061,7 @@ export const sv = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ditt meddelande sparades inte i tid, så det här svaret körs i strömningsläge och försvinner om du stänger fliken.",
       groups: {
         replies: { title: "Svar" },
         thinkingTools: { title: "Tänkande och verktyg" },

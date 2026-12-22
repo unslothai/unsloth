@@ -4127,6 +4127,7 @@ export const fa = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "پیام شما به‌موقع ذخیره نشد، بنابراین این پاسخ در حال تولید در حالت استریم است و با بستن تب از بین می‌رود.",
       groups: {
         replies: { title: "پاسخ‌ها" },
         thinkingTools: { title: "تفکر و ابزارها" },
