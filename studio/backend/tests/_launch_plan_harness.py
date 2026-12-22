@@ -1818,6 +1818,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             }
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no
+    # drafter reserve to --fit-target.
+    if os.environ.get("LAUNCH_PLAN_FIT_LADDER") == "1":
+        _ladder_real = L._fitter_has_marker
+        L._fitter_has_marker = lambda b, m: m == L._FIT_LADDER_MARKERS or _ladder_real(b, m)
     # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
     if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
         _flip_real, _flip_calls = B._preempt_ram_for_launch, []
@@ -2058,6 +2063,7 @@ _HARNESS_ENV = (
     "LAUNCH_PLAN_TEXTONLY_RETRY",
     "LAUNCH_PLAN_KVRES_STUB",
     "LAUNCH_PLAN_PREEMPT_FLIP",
+    "LAUNCH_PLAN_FIT_LADDER",
     "LAUNCH_PLAN_LOG_LEVEL",
 )
 
