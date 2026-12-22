@@ -125,6 +125,21 @@ test("out of reach it parks with borders the size of its scrollbars, and back in
   assert.equal(el.vars.size, 0);
 });
 
+test("a body that leaves and comes back in one delivery stays a scroller", () => {
+  const el = body(722);
+  const target = el as unknown as Element;
+  updateParkedScrollers([
+    { target, isIntersecting: false },
+    { target, isIntersecting: true },
+  ]);
+  assert.equal(el.attrs.size, 0);
+  updateParkedScrollers([
+    { target, isIntersecting: true },
+    { target, isIntersecting: false },
+  ]);
+  assert.ok(el.attrs.has(SCROLLER_PARKED_ATTR));
+});
+
 test("a parked body follows a column that adds or drops its horizontal scrollbar", () => {
   const el = body(722);
   seen(el, false);

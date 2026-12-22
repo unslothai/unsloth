@@ -50,8 +50,9 @@ const resizes = ENABLED && typeof ResizeObserver !== "undefined" ? new ResizeObs
 export function updateParkedScrollers(entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]): void {
   const leaving: HTMLElement[] = [];
   const arriving: HTMLElement[] = [];
-  for (const { target, isIntersecting } of entries) {
-    const body = target as HTMLElement;
+  // One delivery can hold a body leaving and coming back: only its last entry is where it is now.
+  const latest = new Map(entries.map(({ target, isIntersecting }) => [target as HTMLElement, isIntersecting]));
+  for (const [body, isIntersecting] of latest) {
     if (isIntersecting === !body.hasAttribute(SCROLLER_PARKED_ATTR)) continue;
     if (isIntersecting) arriving.push(body);
     // A detached row (message-window-controller) has no box to measure.
