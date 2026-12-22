@@ -1488,7 +1488,13 @@ def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
 
 def load_needs_host_tables(device_map, model_name, **plan_kwargs):
     """True when the default load fits its GPU only with the model's token tables in host RAM, else None."""
-    return resolve_auto_block_swap(device_map, model_name, tables_only = True, **plan_kwargs)[2]
+    needed = resolve_auto_block_swap(device_map, model_name, tables_only = True, **plan_kwargs)[2]
+    if needed:
+        print(
+            "Unsloth: this GPU has no room for the model's per-layer embedding table, so the table stays in host RAM "
+            "and only the rows of each batch are copied to the GPU. UNSLOTH_HOST_TABLES=0 turns this off."
+        )
+    return needed
 
 
 def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):

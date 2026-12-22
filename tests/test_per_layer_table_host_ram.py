@@ -109,6 +109,13 @@ def test_tables_move_only_when_that_makes_the_model_fit(capsys, room, wanted, sa
     assert (said in out) if said else not out
 
 
+@pytest.mark.parametrize("needed", [True, None])
+def test_the_load_says_that_the_table_stays_in_ram(capsys, monkeypatch, needed):
+    monkeypatch.setattr(lu, "resolve_auto_block_swap", lambda *a, **k: (0, None, needed))
+    assert lu.load_needs_host_tables(None, "m") is needed
+    assert ("UNSLOTH_HOST_TABLES=0" in capsys.readouterr().out) is bool(needed)
+
+
 class _Decoder(torch.nn.Module):
     def __init__(self, dtype = torch.float16):
         super().__init__()
