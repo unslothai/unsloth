@@ -189,6 +189,7 @@ def saving(monkeypatch, tmp_path):
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
+        is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
@@ -222,6 +223,7 @@ def saving(monkeypatch, tmp_path):
         # Real code: a private push into an existing public repo is refused before any upload.
         "_refuse_private_push_to_public_repo",
         "_left_padding_side",
+        "_never_generates",
         # Real code: a non-Gemma model leaves the merged config.json alone.
         "_gemma_live_linear_rope",
         "_gemma_rope_the_zoo_export_drops",

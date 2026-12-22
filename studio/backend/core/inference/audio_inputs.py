@@ -151,6 +151,7 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
+    # Pass as container_options: PyAV < 19 crashes on ``options`` for files that name their streams late (MPEG, FLV).
     # Playlists open what they name: a path may read files only, a buffer nothing.
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
@@ -163,11 +164,11 @@ def _av_open(av, source):
     refuse_playlist(source)
     options = _protocol_options(source)
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
 
 
 def default_audio_stream(container):
