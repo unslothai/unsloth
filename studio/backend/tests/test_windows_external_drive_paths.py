@@ -352,5 +352,9 @@ def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
         "Path": SimpleNamespace(cwd = lambda: "C:\\Studio"),
     }
     normalize = _extract_routes_function("_normalize_browse_request_path", stubs)
-    for given, expected in (("C:", "C:\\"), ("d:/Code", "d:\\Code"), ("models", "C:\\Studio\\models")):
+    for given, expected in (
+        ("C:", "C:\\"),
+        ("d:/Code", "d:\\Code"),
+        ("models", "C:\\Studio\\models"),
+    ):
         assert normalize["_normalize_browse_request_path"](given) == expected

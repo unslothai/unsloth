@@ -36,7 +36,6 @@ def test_the_setting_wins_then_each_systems_best_name(
 
 def test_only_the_owner_is_told_the_hosts_name(monkeypatch):
     from routes import chat_history
-
     monkeypatch.setattr(dn, "device_name", lambda: "Lab box")
     for owner, expected in ((True, "Lab box"), (False, None)):
         monkeypatch.setattr(chat_history, "is_owner_context", lambda owner = owner: owner)
