@@ -132,6 +132,15 @@ export class StudioDictationAdapter implements DictationAdapter {
     };
     session.onSpeechEnd(clear);
     session.onEnd?.(clear);
+    const resume = session.resume?.bind(session);
+    if (resume) {
+      session.resume = () => {
+        if (activeSession !== session) cancelActiveRecording();
+        stopActiveSpeech();
+        activeSession = session;
+        resume();
+      };
+    }
     return session;
   }
 

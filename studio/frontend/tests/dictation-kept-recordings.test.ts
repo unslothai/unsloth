@@ -158,6 +158,8 @@ for (const chatId of [undefined, null]) {
     assert.deepEqual(spoken, []);
     if (chatId === null) {
       const { options } = toasts.at(-1) ?? {};
+      // Sonner is still removing the clicked toast, so a reused id would vanish with it.
+      assert.equal(options && "id" in options, false);
       options?.action?.onClick();
       options?.onDismiss?.();
     } else session.retry();

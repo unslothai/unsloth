@@ -773,7 +773,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       retryToast = toast.error(
         translate("settings.voice.dictation.audioUploadFailed"),
         {
-          id: retryToast,
           duration: Number.POSITIVE_INFINITY,
           action: {
             label: translate("settings.voice.dictation.audioUploadRetry"),

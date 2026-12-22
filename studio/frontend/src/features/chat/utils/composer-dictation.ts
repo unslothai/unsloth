@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { StudioDictationSession } from "../adapters/studio-web-speech-dictation-adapter.ts";
-import { stopActiveSpeech } from "../voice/active-speech.ts";
 import {
   composerDraftKey,
   latestDraft,
@@ -68,7 +67,6 @@ export function returnToDictation(composerId: string, isNewChat: boolean): void 
   const session = sessions.get(composerId);
   if (session) {
     if (session.progress?.get().phase !== "paused") return;
-    stopActiveSpeech();
     session.resume?.();
     return;
   }

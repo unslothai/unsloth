@@ -6083,15 +6083,17 @@ const Composer: FC<{
       const draftKeyLeft = draftKeyRef.current;
       if (!session || phase === "ended") return;
       // A temporary chat has no draft to come back to.
+      const temporary =
+        draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
+        isThreadIncognito(composerIdentity);
       if (
         !draftKeyLeft ||
-        (draftScopeRef.current === INCOGNITO_DRAFT_SCOPE &&
-          composerIdentityRef.current !== composerIdentity)
+        (temporary && composerIdentityRef.current !== composerIdentity)
       ) {
         session.cancel();
         return;
       }
-      if (draftScopeRef.current !== INCOGNITO_DRAFT_SCOPE) {
+      if (!temporary) {
         leaveDictation(session, {
           composerId: composerIdentity,
           draftKey: draftKeyLeft,
