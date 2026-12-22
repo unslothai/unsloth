@@ -3145,6 +3145,8 @@ export const zhCN = {
         loadError: "无法加载 GPU 渲染设置。",
         saveError: "无法保存 GPU 渲染设置。",
         restartError: "无法重启 Unsloth。",
+        releaseMemory: "释放未使用的显存",
+        releaseMemoryDescription: "NVIDIA 驱动会占着 Unsloth 已经用完的显存。此选项会将其归还，为模型留出更多显存。它会在 ~/.nv 中添加一条驱动规则，对其他 WebKitGTK 应用也生效。",
       },
       theme: {
         title: "视觉样式",

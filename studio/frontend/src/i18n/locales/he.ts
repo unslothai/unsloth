@@ -3219,6 +3219,8 @@ export const he = {
         loadError: "לא ניתן לטעון את הגדרת הרינדור ב-GPU.",
         saveError: "לא ניתן לשמור את הגדרת הרינדור ב-GPU.",
         restartError: "לא ניתן להפעיל מחדש את Unsloth.",
+        releaseMemory: "שחרור VRAM שאינו בשימוש",
+        releaseMemoryDescription: "מנהל ההתקן של NVIDIA שומר VRAM ש-Unsloth כבר סיים להשתמש בו. האפשרות הזו מחזירה אותו ומשאירה יותר למודלים. היא מוסיפה ב-~/.nv כלל למנהל ההתקן שחל גם על יישומי WebKitGTK אחרים.",
       },
       theme: {
         title: "סגנון חזותי",

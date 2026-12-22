@@ -2984,6 +2984,8 @@ export const it = {
         loadError: "Impossibile caricare l’impostazione del rendering GPU.",
         saveError: "Impossibile salvare l’impostazione del rendering GPU.",
         restartError: "Impossibile riavviare Unsloth.",
+        releaseMemory: "Libera la VRAM inutilizzata",
+        releaseMemoryDescription: "Il driver NVIDIA trattiene la VRAM che Unsloth non usa più. Questa opzione la restituisce, lasciandone di più ai modelli. Aggiunge in ~/.nv una regola del driver che vale anche per le altre app WebKitGTK.",
       },
       theme: {
         title: "Stile visivo",

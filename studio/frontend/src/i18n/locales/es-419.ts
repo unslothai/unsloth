@@ -3404,6 +3404,8 @@ export const es419 = {
         loadError: "No se pudo cargar la opción de renderizado por GPU.",
         saveError: "No se pudo guardar la opción de renderizado por GPU.",
         restartError: "No se pudo reiniciar Unsloth.",
+        releaseMemory: "Liberar la VRAM sin usar",
+        releaseMemoryDescription: "El controlador de NVIDIA retiene la VRAM que Unsloth ya no usa. Esta opción la devuelve y deja más para los modelos. Agrega una regla del controlador en ~/.nv que también se aplica a otras apps de WebKitGTK.",
       },
       theme: {
         title: "Estilo visual",

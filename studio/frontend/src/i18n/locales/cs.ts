@@ -3382,6 +3382,8 @@ export const cs = {
         loadError: "Nastavení vykreslování pomocí GPU se nepodařilo načíst.",
         saveError: "Nastavení vykreslování pomocí GPU se nepodařilo uložit.",
         restartError: "Unsloth se nepodařilo restartovat.",
+        releaseMemory: "Uvolňovat nepoužívanou VRAM",
+        releaseMemoryDescription: "Ovladač NVIDIA si ponechává VRAM, kterou už Unsloth nepotřebuje. Tato volba ji vrací, takže modelům zbude víc. Přidá pravidlo ovladače do ~/.nv, které platí i pro ostatní aplikace WebKitGTK.",
       },
       theme: {
         title: "Vizuální styl",

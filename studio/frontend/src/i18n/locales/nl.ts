@@ -3402,6 +3402,8 @@ export const nl = {
         loadError: "Kan de instelling voor GPU-rendering niet laden.",
         saveError: "Kan de instelling voor GPU-rendering niet opslaan.",
         restartError: "Kan Unsloth niet opnieuw starten.",
+        releaseMemory: "Ongebruikt VRAM vrijgeven",
+        releaseMemoryDescription: "Het NVIDIA-stuurprogramma houdt VRAM vast dat Unsloth niet meer gebruikt. Deze optie geeft het terug, zodat er meer overblijft voor modellen. Er komt een regel voor het stuurprogramma in ~/.nv die ook voor andere WebKitGTK-apps geldt.",
       },
       theme: {
         title: "Visuele stijl",

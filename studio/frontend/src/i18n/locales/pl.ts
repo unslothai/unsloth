@@ -3400,6 +3400,8 @@ export const pl = {
         loadError: "Nie udało się wczytać ustawienia renderowania na GPU.",
         saveError: "Nie udało się zapisać ustawienia renderowania na GPU.",
         restartError: "Nie udało się ponownie uruchomić Unsloth.",
+        releaseMemory: "Zwalniaj nieużywaną pamięć VRAM",
+        releaseMemoryDescription: "Sterownik NVIDIA zatrzymuje pamięć VRAM, której Unsloth już nie używa. Ta opcja ją oddaje, więc więcej zostaje dla modeli. Dodaje w ~/.nv regułę sterownika, która obejmuje też inne aplikacje WebKitGTK.",
       },
       theme: {
         title: "Styl wizualny",

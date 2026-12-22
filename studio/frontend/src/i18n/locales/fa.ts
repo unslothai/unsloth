@@ -3352,6 +3352,8 @@ export const fa = {
         loadError: "بارگذاری تنظیم رندرینگ با GPU ممکن نشد.",
         saveError: "ذخیرهٔ تنظیم رندرینگ با GPU ممکن نشد.",
         restartError: "راه‌اندازی مجدد Unsloth ممکن نشد.",
+        releaseMemory: "آزاد کردن VRAM بی‌استفاده",
+        releaseMemoryDescription: "درایور NVIDIA بخشی از VRAM را که Unsloth دیگر لازم ندارد نگه می‌دارد. این گزینه آن را پس می‌دهد تا برای مدل‌ها بیشتر بماند. یک قانون درایور در ~/.nv اضافه می‌کند که برنامه‌های دیگر WebKitGTK را هم در بر می‌گیرد.",
       },
       theme: {
         title: "سبک ظاهری",

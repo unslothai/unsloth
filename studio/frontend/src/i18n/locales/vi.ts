@@ -3369,6 +3369,8 @@ export const vi = {
         loadError: "Không thể tải cài đặt kết xuất bằng GPU.",
         saveError: "Không thể lưu cài đặt kết xuất bằng GPU.",
         restartError: "Không thể khởi động lại Unsloth.",
+        releaseMemory: "Giải phóng VRAM không dùng",
+        releaseMemoryDescription: "Trình điều khiển NVIDIA giữ lại VRAM mà Unsloth đã dùng xong. Tùy chọn này trả lại phần đó, để dành nhiều hơn cho mô hình. Tùy chọn thêm một quy tắc trình điều khiển trong ~/.nv, áp dụng cho cả các ứng dụng WebKitGTK khác.",
       },
       theme: {
         title: "Phong cách hiển thị",

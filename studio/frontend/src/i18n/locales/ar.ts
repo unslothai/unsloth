@@ -3171,6 +3171,8 @@ export const ar = {
         loadError: "تعذّر تحميل إعداد العرض عبر GPU.",
         saveError: "تعذّر حفظ إعداد العرض عبر GPU.",
         restartError: "تعذّرت إعادة تشغيل Unsloth.",
+        releaseMemory: "تحرير VRAM غير المستخدمة",
+        releaseMemoryDescription: "يحتفظ برنامج تشغيل NVIDIA بذاكرة VRAM التي انتهى Unsloth من استخدامها. يعيدها هذا الخيار ليبقى للنماذج قدر أكبر. ويضيف قاعدة لبرنامج التشغيل في ~/.nv تشمل أيضًا تطبيقات WebKitGTK الأخرى.",
       },
       theme: {
         title: "النمط المرئي",

@@ -3204,6 +3204,8 @@ export const fr = {
         loadError: "Impossible de charger le réglage du rendu GPU.",
         saveError: "Impossible d’enregistrer le réglage du rendu GPU.",
         restartError: "Impossible de redémarrer Unsloth.",
+        releaseMemory: "Libérer la VRAM inutilisée",
+        releaseMemoryDescription: "Le pilote NVIDIA conserve la VRAM dont Unsloth n'a plus besoin. Cette option la rend, ce qui en laisse plus aux modèles. Elle ajoute dans ~/.nv une règle du pilote qui s'applique aussi aux autres applications WebKitGTK.",
       },
       theme: {
         title: "Style visuel",

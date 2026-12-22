@@ -3205,6 +3205,8 @@ export const de = {
         loadError: "Die Einstellung für GPU-Rendering konnte nicht geladen werden.",
         saveError: "Die Einstellung für GPU-Rendering konnte nicht gespeichert werden.",
         restartError: "Unsloth konnte nicht neu gestartet werden.",
+        releaseMemory: "Ungenutzten VRAM freigeben",
+        releaseMemoryDescription: "Der NVIDIA-Treiber behält VRAM, den Unsloth nicht mehr braucht. Diese Option gibt ihn zurück, sodass mehr für Modelle bleibt. Sie legt in ~/.nv eine Treiberregel an, die auch für andere WebKitGTK-Apps gilt.",
       },
       theme: {
         title: "Visueller Stil",

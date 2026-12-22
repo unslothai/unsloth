@@ -3152,6 +3152,8 @@ export const ko = {
         loadError: "GPU 렌더링 설정을 불러오지 못했습니다.",
         saveError: "GPU 렌더링 설정을 저장하지 못했습니다.",
         restartError: "Unsloth를 다시 시작하지 못했습니다.",
+        releaseMemory: "사용하지 않는 VRAM 해제",
+        releaseMemoryDescription: "NVIDIA 드라이버는 Unsloth가 다 쓴 VRAM을 계속 잡아 둡니다. 이 옵션은 그 VRAM을 돌려주어 모델이 쓸 공간을 늘립니다. ~/.nv에 드라이버 규칙을 추가하며, 다른 WebKitGTK 앱에도 적용됩니다.",
       },
       theme: {
         title: "시각 스타일",

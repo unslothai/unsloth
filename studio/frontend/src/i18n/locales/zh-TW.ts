@@ -3234,6 +3234,8 @@ export const zhTW = {
         loadError: "無法載入 GPU 繪製設定。",
         saveError: "無法儲存 GPU 繪製設定。",
         restartError: "無法重新啟動 Unsloth。",
+        releaseMemory: "釋放未使用的 VRAM",
+        releaseMemoryDescription: "NVIDIA 驅動程式會占用 Unsloth 已用完的 VRAM。此選項會將其歸還，讓模型有更多可用空間。它會在 ~/.nv 中加入一條驅動程式規則，也會套用到其他 WebKitGTK 應用程式。",
       },
       theme: {
         title: "視覺風格",

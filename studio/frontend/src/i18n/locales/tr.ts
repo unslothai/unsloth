@@ -3360,6 +3360,8 @@ export const tr = {
         loadError: "GPU ile işleme ayarı yüklenemedi.",
         saveError: "GPU ile işleme ayarı kaydedilemedi.",
         restartError: "Unsloth yeniden başlatılamadı.",
+        releaseMemory: "Kullanılmayan VRAM'i serbest bırak",
+        releaseMemoryDescription: "NVIDIA sürücüsü, Unsloth'un işi biten VRAM'i elinde tutar. Bu seçenek onu geri verir ve modellere daha fazla yer kalır. ~/.nv içine diğer WebKitGTK uygulamalarını da kapsayan bir sürücü kuralı ekler.",
       },
       theme: {
         title: "Görsel stil",

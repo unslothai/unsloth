@@ -3298,6 +3298,8 @@ export const sv = {
         loadError: "Det gick inte att läsa in inställningen för GPU-rendering.",
         saveError: "Det gick inte att spara inställningen för GPU-rendering.",
         restartError: "Det gick inte att starta om Unsloth.",
+        releaseMemory: "Frigör oanvänt VRAM",
+        releaseMemoryDescription: "NVIDIA-drivrutinen behåller VRAM som Unsloth är klar med. Det här alternativet lämnar tillbaka det, så att mer blir över till modeller. Det lägger till en drivrutinsregel i ~/.nv som även gäller andra WebKitGTK-appar.",
       },
       theme: {
         title: "Visuell stil",

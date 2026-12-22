@@ -3140,6 +3140,8 @@ export const ja = {
         loadError: "GPU レンダリングの設定を読み込めませんでした。",
         saveError: "GPU レンダリングの設定を保存できませんでした。",
         restartError: "Unsloth を再起動できませんでした。",
+        releaseMemory: "使っていない VRAM を解放",
+        releaseMemoryDescription: "NVIDIA ドライバーは、Unsloth が使い終えた VRAM を保持し続けます。この設定はそれを返し、モデルに使える分を増やします。~/.nv にドライバーのルールを追加し、ほかの WebKitGTK アプリにも適用されます。",
       },
       theme: {
         title: "表示スタイル",

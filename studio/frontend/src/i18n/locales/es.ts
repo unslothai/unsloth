@@ -3198,6 +3198,8 @@ export const es = {
         loadError: "No se pudo cargar el ajuste de renderizado por GPU.",
         saveError: "No se pudo guardar el ajuste de renderizado por GPU.",
         restartError: "No se pudo reiniciar Unsloth.",
+        releaseMemory: "Liberar la VRAM sin usar",
+        releaseMemoryDescription: "El controlador de NVIDIA retiene la VRAM que Unsloth ya no usa. Esta opción la devuelve y deja más para los modelos. Añade una regla del controlador en ~/.nv que también se aplica a otras aplicaciones de WebKitGTK.",
       },
       theme: {
         title: "Estilo visual",

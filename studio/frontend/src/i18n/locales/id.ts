@@ -3366,6 +3366,8 @@ export const id = {
         loadError: "Tidak dapat memuat pengaturan rendering GPU.",
         saveError: "Tidak dapat menyimpan pengaturan rendering GPU.",
         restartError: "Tidak dapat memulai ulang Unsloth.",
+        releaseMemory: "Lepaskan VRAM yang tidak terpakai",
+        releaseMemoryDescription: "Driver NVIDIA menahan VRAM yang sudah tidak dipakai Unsloth. Opsi ini mengembalikannya sehingga lebih banyak tersisa untuk model. Opsi ini menambahkan aturan driver di ~/.nv yang juga berlaku untuk aplikasi WebKitGTK lain.",
       },
       theme: {
         title: "Gaya visual",

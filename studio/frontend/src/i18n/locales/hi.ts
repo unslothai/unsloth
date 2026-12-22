@@ -3176,6 +3176,8 @@ export const hi = {
         loadError: "GPU रेंडरिंग सेटिंग लोड नहीं हो सकी।",
         saveError: "GPU रेंडरिंग सेटिंग सहेजी नहीं जा सकी।",
         restartError: "Unsloth दोबारा शुरू नहीं हो सका।",
+        releaseMemory: "अप्रयुक्त VRAM छोड़ें",
+        releaseMemoryDescription: "NVIDIA ड्राइवर वह VRAM रोके रखता है जिसकी Unsloth को अब ज़रूरत नहीं है। यह विकल्प उसे लौटा देता है, जिससे मॉडल के लिए ज़्यादा बचता है। यह ~/.nv में एक ड्राइवर नियम जोड़ता है जो दूसरे WebKitGTK ऐप पर भी लागू होता है।",
       },
       theme: {
         title: "विज़ुअल स्टाइल",

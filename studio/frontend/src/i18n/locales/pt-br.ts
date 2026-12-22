@@ -3187,6 +3187,8 @@ export const ptBR = {
         loadError: "Não foi possível carregar a configuração de renderização por GPU.",
         saveError: "Não foi possível salvar a configuração de renderização por GPU.",
         restartError: "Não foi possível reiniciar o Unsloth.",
+        releaseMemory: "Liberar VRAM não usada",
+        releaseMemoryDescription: "O driver da NVIDIA retém a VRAM que o Unsloth já não usa. Esta opção a devolve e deixa mais para os modelos. Ela adiciona em ~/.nv uma regra do driver que também vale para outros apps WebKitGTK.",
       },
       theme: {
         title: "Estilo visual",

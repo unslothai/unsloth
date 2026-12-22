@@ -3257,6 +3257,8 @@ export const th = {
         loadError: "ไม่สามารถโหลดการตั้งค่าการเรนเดอร์ด้วย GPU ได้",
         saveError: "ไม่สามารถบันทึกการตั้งค่าการเรนเดอร์ด้วย GPU ได้",
         restartError: "ไม่สามารถรีสตาร์ท Unsloth ได้",
+        releaseMemory: "คืน VRAM ที่ไม่ได้ใช้",
+        releaseMemoryDescription: "ไดรเวอร์ NVIDIA เก็บ VRAM ที่ Unsloth ใช้เสร็จแล้วไว้ ตัวเลือกนี้จะคืน VRAM นั้น ทำให้เหลือให้โมเดลมากขึ้น โดยเพิ่มกฎของไดรเวอร์ใน ~/.nv ซึ่งมีผลกับแอป WebKitGTK อื่นด้วย",
       },
       theme: {
         title: "รูปแบบการแสดงผล",

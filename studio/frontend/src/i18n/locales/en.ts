@@ -3185,6 +3185,8 @@ export const en = {
         loadError: "Couldn't load the GPU rendering setting.",
         saveError: "Couldn't save the GPU rendering setting.",
         restartError: "Couldn't restart Unsloth.",
+        releaseMemory: "Release unused VRAM",
+        releaseMemoryDescription: "The NVIDIA driver holds on to VRAM Unsloth has finished with. This hands it back, leaving more for models. It adds a driver rule in ~/.nv that also covers other WebKitGTK apps.",
       },
       theme: {
         title: "Visual style",
