@@ -10,6 +10,7 @@ import {
 import { UpdateBanner } from "@/components/tauri/update-banner";
 import { UpdateScreen } from "@/components/tauri/update-screen";
 import {
+  NativeMacModalDragRegion,
   WindowTitlebar,
   shouldUseCustomWindowTitlebar,
   shouldUseNativeMacWindowTitlebar,
@@ -49,6 +50,7 @@ import {
   applyInterfaceScale,
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
 import {
   syncBrowserThemeColor,
@@ -618,6 +620,8 @@ function TauriUpdateLayer({
   // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
   useLayoutEffect(() => {
     onUpdateScreenChange(isUpdating);
+    // An update can start from Settings, which would cover the update screen.
+    if (isUpdating) useSettingsDialogStore.getState().closeDialog();
     return () => onUpdateScreenChange(false);
   }, [isUpdating, onUpdateScreenChange]);
 
@@ -1194,6 +1198,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               className="pointer-events-auto modal-pe-live fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
             />
           ) : null}
+          <NativeMacModalDragRegion />
           {chromeVars}
           {content}
         </div>
