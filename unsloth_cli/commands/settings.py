@@ -10,6 +10,7 @@ when it reads it, and the import always shows a diff before writing.
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import json
 import math
@@ -165,11 +166,13 @@ _TOKEN_PATTERN = re.compile(
     r"|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[A-Z0-9]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|digest|token|apikey)\s+)(?=[^\s\"']*(?:[\d=]|[a-z][A-Z]))"
+    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|digest|token|apikey)\s+)(?=[^\s\"']*(?:[\d=]|[a-z][A-Z]))"
     r"|(?i:\bbearer\s+[a-z0-9._~+/-]{16,})"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
+
+_BASIC_HEADER = re.compile(r"(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?basic)\s+([A-Za-z0-9+/_-]+)")
 
 _PREVIEW_CHARS = 500
 
@@ -200,10 +203,23 @@ def resolve_studio_home(studio_home: Optional[Path] = None) -> Path:
     return resolved
 
 
+def _is_basic_login(encoded: str) -> bool:
+    """Decoded rather than judged by shape: `ajpq` is j:j, while "checks" is only a word."""
+    try:
+        padded = encoded + "=" * (-len(encoded) % 4)
+        login = base64.b64decode(padded, altchars = b"-_" if set(encoded) & set("-_") else None)
+        return ":" in login.decode("utf-8")
+    except ValueError:
+        return False
+
+
 def _find_secret(value: Any, path: str) -> Optional[str]:
     """Return the path of the first token-shaped string or credential-bearing URL in `value`."""
     if isinstance(value, str):
-        return path if _TOKEN_PATTERN.search(value) else None
+        found = _TOKEN_PATTERN.search(value) or any(
+            map(_is_basic_login, _BASIC_HEADER.findall(value))
+        )
+        return path if found else None
     if isinstance(value, dict):
         items = value.items()
     elif isinstance(value, list):
@@ -300,7 +316,7 @@ def _portable_part(key: str, settings: dict[str, Any]) -> Any:
         if isinstance(custom, dict) and _is_local_model(custom.get("id")):
             rest = {name: entry for name, entry in value.items() if name != "translate"}
             if translate.get("modelId") == _CUSTOM_TRANSLATE_MODEL:
-                return rest
+                return rest if set(rest) - {"updatedAt"} else _LEFT_OUT
             # A built-in model is selected; the custom one is only remembered.
             builtin = {name: entry for name, entry in translate.items() if name != "customModel"}
             return {**rest, "translate": builtin}
@@ -416,7 +432,7 @@ def _keep_local_entries(key: str, value: Any, current: Any) -> Any:
         if _same_json([entry for entry in current if not _is_local_model(entry)], value):
             return current
         # Studio drops every alias when two share a name, so an imported one replaces a local one.
-        # The same goes for an alias that points at another alias's name.
+        # The same goes for an alias, imported or kept, that points at another alias's name.
         names = {
             str(entry.get(field)).lower()
             for entry in value
@@ -428,7 +444,10 @@ def _keep_local_entries(key: str, value: Any, current: Any) -> Any:
             for entry in current
             if _is_local_model(entry)
             and entry not in value
-            and not (isinstance(entry, dict) and str(entry.get("name")).lower() in names)
+            and not (
+                isinstance(entry, dict)
+                and names & {str(entry.get(field)).lower() for field in ("name", "model")}
+            )
         ]
         limit = _MAX_ALIASES if key == "openai_api_model_aliases" else _MAX_PINS
         room = max(0, limit - len(value))
@@ -453,12 +472,13 @@ def plan_import(
         for key, value in sections.get("portable", {}).items()
     }
     preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
-    if isinstance(preferences, dict) and isinstance(stored, dict) and "translate" in stored:
-        own = stored["translate"]
-        translate = preferences.get("translate", own)
+    if isinstance(preferences, dict) and isinstance(stored, dict):
+        # Group by group, as Studio updates them: a group the file lacks keeps its value.
+        merged = {**stored, **preferences}
+        own, translate = stored.get("translate"), merged.get("translate")
         if isinstance(translate, dict) and isinstance(own, dict) and own.get("customModel"):
-            translate = {"customModel": own["customModel"], **translate}
-        incoming["client_preferences"] = {**preferences, "translate": translate}
+            merged["translate"] = {"customModel": own["customModel"], **translate}
+        incoming["client_preferences"] = merged
     if include_machine:
         incoming.update(sections.get("machine_specific", {}))
     if "rag_embedding_model" in incoming:

@@ -340,6 +340,7 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "AKIA" + "A" * 16,
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
         "Authorization: Basic dXNlcjpwYXNz",
+        "Authorization: Basic ajpq",
         '"Authorization": "Token abc123"',
         "bearer " + "a" * 20,
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
@@ -358,6 +359,7 @@ def test_ordinary_text_is_not_mistaken_for_a_token():
         "a@b.com",
         "Authorization: ask first",
         "Authorization: basic checks only",
+        "Authorization: Basic authentication is required",
         "bearer tokens",
     ):
         assert settings_cmd._find_secret(text, "p") is None
@@ -567,3 +569,24 @@ def test_an_existing_relative_path_is_a_local_model(tmp_path, monkeypatch):
     document = settings_cmd.build_export_document(settings, portable_only = False)
     assert document["portable"] == {"chat_image_swap_model": "org/model"}
     assert document["machine_specific"] == {"rag_embedding_model": "outputs/embed"}
+
+
+def test_client_preferences_the_file_does_not_carry_are_kept(tmp_path):
+    custom = {"modelId": "custom", "customModel": {"id": "/models/a"}}
+    dest = {"client_preferences": {"interfaceScale": 110, "chat": {"a": True}, "updatedAt": 5}}
+    only_translate = {"client_preferences": {"translate": custom, "updatedAt": 9}}
+    assert _transfer(tmp_path, only_translate, dest) == dest
+    scale = {"client_preferences": {"interfaceScale": 90, "updatedAt": 9}}
+    assert _transfer(tmp_path, scale, dest) == {
+        "client_preferences": {"interfaceScale": 90, "chat": {"a": True}, "updatedAt": 9}
+    }
+
+
+def test_a_kept_alias_never_points_at_an_imported_alias_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "weights").mkdir()
+    imported = {"name": "weights", "model": "org/model"}
+    dest = {"openai_api_model_aliases": [{"name": "home", "model": "weights"}]}
+    assert _transfer(tmp_path, {"openai_api_model_aliases": [imported]}, dest) == {
+        "openai_api_model_aliases": [imported]
+    }
