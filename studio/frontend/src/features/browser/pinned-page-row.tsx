@@ -164,7 +164,7 @@ export function PinnedPageRow({
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
-      <ContextMenuContent className={MENU} onCloseAutoFocus={keepMenuFocus}>
+      <ContextMenuContent className={MENU} data-pill-menu="" onCloseAutoFocus={keepMenuFocus}>
         <TabMenuItems P={CONTEXT_TAB_MENU} tab={tab} pinned={page} subClassName={SURFACE} onRename={startRename} />
       </ContextMenuContent>
     </ContextMenu>

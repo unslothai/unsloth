@@ -38,7 +38,7 @@ const SOURCES = [
   "features/model-picker/components/saved-run-settings-row.tsx",
   "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   "components/assistant-ui/composer-model-picker/custom-folders.tsx",
-  "components/assistant-ui/plus-menu-announcement.tsx",
+  "components/assistant-ui/side-panel-announcement.tsx",
   "components/assistant-ui/plus-menu-hint.tsx",
   "components/assistant-ui/prompt-enhance-menu.tsx",
   "features/chat/components/sampling-footer.tsx",

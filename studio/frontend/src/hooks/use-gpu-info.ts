@@ -316,6 +316,28 @@ function toGpuDevices(
         diffusionPinnable: false,
       }));
   }
+  // Without torch, nvidia-smi's rows are the ids a GGUF pick pins (#22649).
+  if (
+    !forDiffusion &&
+    inference?.gguf_gpu_ids_supported === true &&
+    (inference.devices ?? []).length > 0 &&
+    (data?.gpu?.devices ?? []).length === 0
+  ) {
+    return (inference.devices ?? [])
+      .filter((d) => typeof d.index === "number")
+      .map((d) => ({
+        index: d.index as number,
+        indexKind: "physical" as const,
+        name: d.name ?? `GPU ${d.index}`,
+        memoryTotalGb: d.memory_total_gb ?? 0,
+        ...deviceFreeMemory(d),
+        sharedMemory: d.shared_memory === true,
+        sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        unifiedMemory: d.unified_memory === true,
+        pinnable: true,
+        diffusionPinnable: false,
+      }));
+  }
   // Unpinnable configs must hide every pick surface; absent gguf_gpu_ids_supported means pinnable.
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
   // ROCm reuses torch.cuda.* and physical IDs; only the label differs.

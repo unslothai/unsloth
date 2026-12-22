@@ -334,7 +334,21 @@ def test_the_server_count_is_cached_and_given_up_on_when_unsupported(monkeypatch
     assert len(posts) == 4
 
 
-def test_a_clip_is_priced_at_what_the_server_adds_for_it(monkeypatch):
+@pytest.mark.parametrize(
+    ("price", "part"),
+    [
+        (
+            lambda backend, data: backend.audio_tokens(data, "wav"),
+            {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}},
+        ),
+        (
+            lambda backend, data: backend.video_tokens(data),
+            {"type": "input_video", "input_video": {"data": "QUJD"}},
+        ),
+    ],
+    ids = ["audio", "video"],
+)
+def test_a_clip_is_priced_at_what_the_server_adds_for_it(monkeypatch, price, part):
     backend, status, bodies = llama_cpp.LlamaCppBackend(), [200], []
 
     def post(url, json):
@@ -344,10 +358,9 @@ def test_a_clip_is_priced_at_what_the_server_adds_for_it(monkeypatch):
 
     client = contextlib.nullcontext(types.SimpleNamespace(post = post))
     monkeypatch.setattr(llama_cpp.httpx, "Client", lambda **_kwargs: client)
-    assert backend.audio_tokens("QUJD", "wav") == 221
-    assert bodies[-1][-1] == {
-        "type": "input_audio",
-        "input_audio": {"data": "QUJD", "format": "wav"},
-    }
+    assert price(backend, "QUJD") == 221
+    assert bodies[-1][-1] == part
     status[0] = 404
-    assert backend.audio_tokens("QUJD", "wav") is None
+    assert price(backend, "REVG") is None
+    sent = len(bodies)
+    assert price(backend, "QUJD") == 221 and len(bodies) == sent

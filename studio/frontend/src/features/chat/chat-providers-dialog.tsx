@@ -3700,6 +3700,19 @@ export function ChatProvidersSettings({
           <h1 className="text-xl font-semibold font-heading">Connections</h1>
           <p className="text-xs text-muted-foreground">
             Use cloud providers and your own servers in chat.
+            {isAccountOwner && (
+              <button
+                type="button"
+                className="ms-1 underline underline-offset-2 hover:text-foreground"
+                onClick={() => {
+                  if (onClose) onClose();
+                  else useSettingsDialogStore.getState().closeDialog();
+                  void navigate({ to: "/api-monitor", hash: "connected-models" });
+                }}
+              >
+                Manage API access
+              </button>
+            )}
           </p>
         </div>
         {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
@@ -3711,7 +3724,7 @@ export function ChatProvidersSettings({
               checked={connectionsEnabled}
               onCheckedChange={setConnectionsEnabled}
               aria-label="Enable connections"
-              title="When off, all connections are disabled."
+              title="Turn connections on or off in chat. API access is managed separately."
             />
           </label>
         </div>
