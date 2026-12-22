@@ -64,9 +64,9 @@ test("the composer box variables do not inherit, so a resize frame restyles the 
 
 test("the composer dock writes the box variables on the viewport and the cover that read them", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /const measured = cover \? \[viewport, cover\] : \[viewport\];/);
-  assert.match(thread, /for \(const el of measured\) THREAD_COMPOSER_VARS\.forEach\(\(name, i\) => el\.style\.setProperty\(name, values\[i\]\)\)/);
-  assert.match(thread, /for \(const el of measured\) for \(const name of THREAD_COMPOSER_VARS\) el\.style\.removeProperty\(name\);/);
+  assert.match(thread, /return cover \? \[viewport, cover\] : \[viewport\];/);
+  assert.match(thread, /for \(const el of measured\(\)\) THREAD_COMPOSER_VARS\.forEach\(\(name, i\) => el\.style\.setProperty\(name, values\[i\]\)\)/);
+  assert.match(thread, /for \(const el of measured\(\)\) for \(const name of THREAD_COMPOSER_VARS\) el\.style\.removeProperty\(name\);/);
   assert.equal(thread.match(/^\s+clearComposerVars\(\);$/gm)?.length, 2, "on an empty thread and on unmount");
   assert.doesNotMatch(thread, /root\.style\.(setProperty|removeProperty)\(name/);
 });
@@ -94,6 +94,17 @@ test("plain glass drops the thread's mask only where the cover replaces it", () 
   ]) {
     assert.ok(selector.includes(kept), `${kept} keeps the mask: something other than an opaque page colour is behind the thread`);
   }
+});
+
+test("only glass without a GPU mounts the cover, and one mounted later takes the dock's measures", () => {
+  const material = readSrc("features/chat-background/material.ts");
+  assert.match(
+    material,
+    /material !== "solid" && material !== "transparent" && material !== "macos" && softwareCompositing\(\)/,
+  );
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /const needed = useThreadGlassCover\(\);[\s\S]*?if \(!needed\) return null;/);
+  assert.match(thread, /ref\.current\.style\.setProperty\(name, viewport\.style\.getPropertyValue\(name\)\)/);
 });
 
 test("every holiday scene keeps the mask", () => {
@@ -134,11 +145,12 @@ test("the cover gets the measured scrollbar gutter wherever the viewport does: t
 test("the cover sits over the thread and under the composer, on the viewport's own box", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const viewport = thread.indexOf('"aui-thread-viewport aui-stream-viewport');
-  const cover = thread.indexOf('className="thread-glass-cover');
+  const cover = thread.indexOf("<ThreadGlassCover />");
   const dock = thread.indexOf("<ThreadComposerDock");
   assert.ok(viewport > 0 && viewport < cover && cover < dock);
   const offset = "[--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))]";
   assert.equal(thread.split(offset).length - 1, 2, "the same header offset on both");
-  const classes = thread.slice(cover, thread.indexOf("/>", cover));
+  const at = thread.indexOf('className="thread-glass-cover');
+  const classes = thread.slice(at, thread.indexOf("/>", at));
   assert.match(classes, /pointer-events-none absolute inset-x-0 bottom-0 top-\[var\(--studio-chat-scroller-top,0px\)\]/);
 });

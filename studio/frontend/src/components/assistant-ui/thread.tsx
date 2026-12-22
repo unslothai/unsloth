@@ -30,6 +30,7 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import {
   useChatWelcomeShown,
   useMarkChatWelcome,
+  useThreadGlassCover,
 } from "@/features/chat-background";
 
 import {
@@ -2668,12 +2669,7 @@ export const Thread: FC<{
                 : "[--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))] mt-[var(--studio-chat-scroller-top,0px)] pt-[var(--thread-header-offset)]",
             )}
           />
-          {!hideComposer && (
-            <div
-              aria-hidden={true}
-              className="thread-glass-cover pointer-events-none absolute inset-x-0 bottom-0 top-[var(--studio-chat-scroller-top,0px)] [--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))]"
-            />
-          )}
+          {!hideComposer && <ThreadGlassCover />}
           <GeneratedImageViewportOverlay
             hideComposer={hideComposer}
             bottomOffsetPx={footerBottomPx}
@@ -2839,6 +2835,26 @@ const childWithSlot = (
   return null;
 };
 
+/** Stands in for the viewport's mask on plain glass (index.css). Looks that keep the mask never mount it. */
+const ThreadGlassCover: FC = () => {
+  const needed = useThreadGlassCover();
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const viewport = childWithClass(ref.current?.parentElement, "aui-thread-viewport");
+    if (!ref.current || !viewport) return;
+    // Mounted by a change of look, the dock has already measured: take its values from the viewport.
+    for (const name of THREAD_COMPOSER_VARS) ref.current.style.setProperty(name, viewport.style.getPropertyValue(name));
+  }, [needed]);
+  if (!needed) return null;
+  return (
+    <div
+      ref={ref}
+      aria-hidden={true}
+      className="thread-glass-cover pointer-events-none absolute inset-x-0 bottom-0 top-[var(--studio-chat-scroller-top,0px)] [--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))]"
+    />
+  );
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2907,11 +2923,13 @@ const ThreadComposerDock: FC<{
     const inner = dockInnerRef.current;
     const viewport = childWithClass(dock?.parentElement, "aui-thread-viewport");
     if (!dock || !inner || !viewport) return;
-    // The cover stands in for the viewport's mask on plain glass (index.css), so it reads the same measures.
-    const cover = childWithClass(dock.parentElement, "thread-glass-cover");
-    const measured = cover ? [viewport, cover] : [viewport];
+    // Looked up each time: a change of look mounts or removes the cover.
+    const measured = () => {
+      const cover = childWithClass(dock.parentElement, "thread-glass-cover");
+      return cover ? [viewport, cover] : [viewport];
+    };
     const clearComposerVars = () => {
-      for (const el of measured) for (const name of THREAD_COMPOSER_VARS) el.style.removeProperty(name);
+      for (const el of measured()) for (const name of THREAD_COMPOSER_VARS) el.style.removeProperty(name);
     };
     const resizeObserver = new ResizeObserver(() => apply());
     let observedFooter: Element | null = null;
@@ -2939,7 +2957,7 @@ const ThreadComposerDock: FC<{
         "calc(2px * var(--ui-space-scale, 1))",
         statusTop === null ? "" : px(box.bottom - statusTop),
       ];
-      for (const el of measured) THREAD_COMPOSER_VARS.forEach((name, i) => el.style.setProperty(name, values[i]));
+      for (const el of measured()) THREAD_COMPOSER_VARS.forEach((name, i) => el.style.setProperty(name, values[i]));
     };
     const apply = () => {
       // May fire before the gutter's observer, which would leave the composer a scrollbar off-centre.
