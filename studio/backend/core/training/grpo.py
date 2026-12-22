@@ -496,6 +496,65 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
+_REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+
+
+def _reasoning(message: dict, content: str) -> Optional[str]:
+    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
+    for key in _REASONING_KEYS:
+        text = message.get(key)
+        if text and isinstance(text, str):
+            return None if "</think>" in content and text.strip() in content else text
+    return None
+
+
+def _messages(value: Any) -> Optional[list[dict]]:
+    if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
+        return None
+    out = []
+    for m in value:
+        role = str(m.get("role") or m.get("from") or "user").strip().lower()
+        role = {"human": "user", "gpt": "assistant"}.get(role, role)
+        message = {"role": role, "content": _message_text(m)}
+        reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
+        if reasoning:
+            # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
+            message["reasoning_content"] = message["thinking"] = reasoning
+        out.append(message)
+    return out
+
+
+def _turn_keys(dataset, columns, wanted) -> set:
+    """The `wanted` keys that chat turns in these columns may hold."""
+    features = getattr(dataset, "features", None) or {}
+    found: set = set()
+    for name in columns:
+        column = features.get(name)
+        turn = (
+            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
+        )
+        # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
+        if "Json" in (type(column).__name__, type(turn).__name__):
+            return set(wanted)
+        if isinstance(turn, dict):
+            found.update(key for key in wanted if key in turn)
+    return found
+
+
+def _reasoning_message_features(dataset, columns):
+    if not _turn_keys(dataset, columns, _REASONING_KEYS):
+        return None
+    from datasets import Value
+    return [
+        {
+            "role": Value("string"),
+            "content": Value("string"),
+            "reasoning_content": Value("string"),
+            "thinking": Value("string"),
+        }
+    ]
+
+
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
     """Use Studio's text dataset system columns unless the run supplies a fixed prompt."""
     if configured:
@@ -510,18 +569,8 @@ def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -
 
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
-    if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
-        messages = [
-            {
-                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
-                "content": _message_text(m),
-            }
-            for m in value
-        ]
-        messages = [
-            {**m, "role": {"human": "user", "gpt": "assistant"}.get(m["role"], m["role"])}
-            for m in messages
-        ]
+    messages = _messages(value)
+    if messages is not None:
         # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
         while messages and messages[-1]["role"] == "assistant":
             messages.pop()
@@ -605,7 +654,18 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
-    mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
+    mapping_kwargs = {}
+    message_features = _reasoning_message_features(dataset, [prompt_col])
+    if message_features is not None:
+        from datasets import Features, Value
+
+        output_features = {"prompt": message_features}
+        if answer_col is not None or answer_from_messages:
+            output_features["answer"] = Value("string")
+        mapping_kwargs["features"] = Features(output_features)
+    mapped = dataset.map(
+        _row, remove_columns = columns, desc = "Building GRPO prompts", **mapping_kwargs
+    )
     selector = pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 

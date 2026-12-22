@@ -696,10 +696,23 @@ def prepare_for_training_mode(f):
                 # Tensor / pipeline parallel: for_inference gathers a whole replica (refused for some layouts);
                 # restoring the mode needs only eval, and generate gathers when it is asked for.
                 self.model.eval()
-            elif _was_training is False:
-                self.model.for_inference()
-            elif _was_training is True and hasattr(self.model, "for_training"):
-                self.model.for_training(use_gradient_checkpointing=use_gc)
+            else:
+                try:
+                    if _was_training is False:
+                        self.model.for_inference()
+                    elif _was_training is True and hasattr(self.model, "for_training"):
+                        self.model.for_training(use_gradient_checkpointing=use_gc)
+                except Exception as e:
+                    # Training is complete: a mode switch must not cost the caller its result. Several ranks still
+                    # raise, since one of them carrying on alone would hang the others.
+                    if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
+                        raise
+                    # No braces: this source goes through str.format.
+                    print(
+                        "Unsloth: Training is complete, but switching the model back to its previous mode failed ("
+                        + type(e).__name__ + ": " + str(e)[:300]
+                        + "). Save the adapter with model.save_pretrained first."
+                    )
         # Reset gradient checkpointing buffers to free memory while staying ready for next run
         try:
             reset_unsloth_gradient_checkpointing_buffers()
