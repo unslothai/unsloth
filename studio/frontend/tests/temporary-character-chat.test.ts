@@ -100,6 +100,7 @@ test("a character deleted in another tab leaves an open temporary chat", async (
 });
 
 type Store = {
+  setState: (state: object) => void;
   getState: () => {
     refresh: () => Promise<void>;
     scenes: Record<string, ChatScene | null>;
@@ -184,7 +185,9 @@ for (const edited of [false, true]) {
       "./temporary-chat": { scenePatchOf },
     });
     const store = () => useCharactersStore.getState();
-    store().setTemporaryScene(scene(["ann", "bo"], { settings: { scenario: "A train." } }), {});
+    // The picked persona has been deleted since; the server would refuse its id.
+    useCharactersStore.setState({ personas: [{ id: "kept" }], personasStatus: "ready" });
+    store().setTemporaryScene(scene(["ann", "bo"], { personaId: "gone", settings: { scenario: "A train." } }), {});
     const record = temporaryCharacterChatRecord("t")!;
     const stored = await record.saveScene();
     if (edited) await store().patchScene("t", { remove: ["ann"], settings: { scenario: null } });

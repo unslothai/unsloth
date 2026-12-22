@@ -129,6 +129,13 @@ function isKnownCharacterChat(threadId: string | null | undefined): boolean {
   return Boolean(store.scenes[threadId]) || threadId in store.chatIndex;
 }
 
+/** The scene without a persona deleted since it was picked, which the server would refuse. */
+function savableScene(scene: ChatScene): ChatScene {
+  const { personas, personasStatus } = useCharactersStore.getState();
+  const deleted = personasStatus === "ready" && !personas.some((p) => p.id === scene.personaId);
+  return deleted ? { ...scene, personaId: null } : scene;
+}
+
 /** What saving a temporary character chat adds to an ordinary save; null for any other chat. */
 export function temporaryCharacterChatRecord(threadId: string) {
   const { scenes, temporaryChats, characters } = useCharactersStore.getState();
@@ -139,7 +146,7 @@ export function temporaryCharacterChatRecord(threadId: string) {
   return {
     title: castTitle(castNames(scene, characters) ?? []),
     settings,
-    saveScene: async () => updateChatScene(threadId, scenePatchOf(scene, await getChatScene(threadId))),
+    saveScene: async () => updateChatScene(threadId, scenePatchOf(savableScene(scene), await getChatScene(threadId))),
     saved: (stored: ChatScene | null) => {
       const store = useCharactersStore.getState();
       const current = store.scenes[threadId];
@@ -147,7 +154,7 @@ export function temporaryCharacterChatRecord(threadId: string) {
         // Edited while saving: keep the edit and store it too.
         store.setScene(current);
         void store
-          .patchScene(threadId, scenePatchOf(current, stored))
+          .patchScene(threadId, scenePatchOf(savableScene(current), stored))
           .catch(() => store.loadScene(threadId, true))
           .catch(() => undefined);
       } else if (stored) store.setScene(stored);
