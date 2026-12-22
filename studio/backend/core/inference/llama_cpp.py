@@ -51307,7 +51307,8 @@ class LlamaCppBackend:
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
 
-                _image_tokens: Optional[int] = None
+                # Off every retry: it may run the projector on the CPU, without flash attention or under --fit.
+                _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
@@ -51339,10 +51340,9 @@ class LlamaCppBackend:
                         and _resolved_mmproj_offload(extra_args, os.environ) is not False
                         else None
                     )
-                    if _image_tokens and not _build_caps_image_tokens(binary):
-                        _image_tokens = None
-                    if _image_tokens:
-                        cmd.extend(["--image-max-tokens", str(_image_tokens)])
+                    if _image_tokens and _build_caps_image_tokens(binary):
+                        _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
+                        cmd.extend(_image_detail_flags)
                         logger.info(
                             "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
                             "llama.cpp's lower default).",
@@ -53259,6 +53259,7 @@ class LlamaCppBackend:
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
+                        run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
                         run_cmd = self._drop_managed_lazy_mode(
                             run_cmd, label.lstrip("-") or "retry"
@@ -54627,7 +54628,7 @@ class LlamaCppBackend:
                                 self._llama_log_path,
                             )
                             # The fit's --load-mode none rested on a proof that just failed; drop only Unsloth's own tokens.
-                            _run = list(run_cmd)
+                            _run = _without_subsequence(run_cmd, _image_detail_flags)
                             if "--fit" in _run:
                                 _run[_run.index("--fit") + 1] = "on"
                             if self._mixed_split_flags:
@@ -56272,11 +56273,6 @@ class LlamaCppBackend:
                             )
 
                         if _cpu_projector_cmd is not None:
-                            if _image_tokens:
-                                # Large pictures take minutes on the CPU: back to the build's own cap.
-                                _cpu_projector_cmd = _without_subsequence(
-                                    _cpu_projector_cmd, ["--image-max-tokens", str(_image_tokens)]
-                                )
                             # The fit priced the projector as GPU-eligible, but this retry moves it
                             # to host RAM, so neither the VRAM-only nor VRAM-plus-RAM proof covers
                             # this launch; only Unsloth's own tokens are stripped (a user's

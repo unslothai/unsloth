@@ -11,6 +11,8 @@ import pytest
 
 from core.inference import llama_cpp as L
 
+from . import _sidecar_fit_helpers as h
+
 MIB = 1 << 20
 BF16, Q8, Q4 = 3852786720, 2055298080, 1664293824
 SHARE = L.LlamaCppBackend._MMPROJ_VRAM_SAFETY - 1.0
@@ -114,3 +116,68 @@ def test_a_shared_memory_plan_gets_the_middle_step():
     (key,) = [k for k in rows if k.endswith("|gb10_px")]
     assert " img=2048" in rows[key]
     assert rows[key].replace(" img=2048", "") == rows[key + "_off"]
+
+
+def _vision_spawns(tmp_path, monkeypatch, **kw):
+    """Every argv of a planned one-card Muse Glimmer vision load."""
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    backend, gguf = h.cuda_backend(tmp_path)
+    projector = tmp_path / "mmproj-BF16.gguf"
+    projector.write_bytes(b"GGUF")
+    backend._select_gpus = lambda *a, **k: ([0], False)
+    backend._resolve_launch_mmproj_path = lambda **_k: str(projector)
+    backend._mmproj_vram_bytes = lambda _path: BF16
+    monkeypatch.setattr(
+        "utils.models.gguf_metadata.read_mmproj_vision_projector_type",
+        lambda _path: "muse-glimmer-1.5",
+    )
+    monkeypatch.setattr(L, "_build_caps_image_tokens", lambda _binary: True)
+    monkeypatch.delenv("UNSLOTH_IMAGE_DETAIL", raising = False)
+    return h.spawns(
+        backend,
+        gguf,
+        mmproj_path = str(projector),
+        is_vision = True,
+        n_ctx = 65536,
+        **kw,
+    )
+
+
+def _vram_oom(i, cmd):
+    return ("ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer",)
+
+
+@pytest.mark.parametrize(
+    "is_retry, code, stdout",
+    [
+        (lambda cmd: h.last(cmd, "--flash-attn") == "off", -11, lambda i, cmd: ()),
+        (lambda cmd: h.last(cmd, "--fit") == "on", 1, _vram_oom),
+        (lambda cmd: "--no-mmproj-offload" in cmd, 1, _vram_oom),
+    ],
+    ids = ["no-flash-attention", "fit-on", "cpu-projector"],
+)
+def test_a_retry_goes_back_to_the_builds_cap(tmp_path, monkeypatch, is_retry, code, stdout):
+    monkeypatch.setitem(h.CAPS, "supports_no_mmproj_offload", True)
+    cmds = _vision_spawns(
+        tmp_path,
+        monkeypatch,
+        crash = lambda i, cmd: None if is_retry(cmd) else code,
+        healthy = lambda i, cmd: is_retry(cmd),
+        stdout = stdout,
+    )
+    assert h.last(cmds[0], "--image-max-tokens") == "4096"
+    assert is_retry(cmds[-1]) and "--mmproj" in cmds[-1]
+    assert "--image-max-tokens" not in cmds[-1]
+
+
+def test_a_retry_keeps_the_users_own_limit(tmp_path, monkeypatch):
+    cmds = _vision_spawns(
+        tmp_path,
+        monkeypatch,
+        crash = lambda i, cmd: None if i else 1,
+        healthy = lambda i, cmd: i > 0,
+        stdout = _vram_oom,
+        extra_args = ("--image-max-tokens", "1500"),
+    )
+    assert len(cmds) > 1
+    assert all(h.last(c, "--image-max-tokens") == "1500" for c in cmds)
