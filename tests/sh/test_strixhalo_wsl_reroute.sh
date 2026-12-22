@@ -214,7 +214,6 @@ assert_contains "failed reroute -> sets ROCm-bootstrap skip guard" "$_out" "SKIP
 assert_contains "failed reroute -> continues locally"             "$_out" "__NOROUTE__"
 rm -rf "$_d"
 
-# A failed default reroute must print a command with the same arguments.
 _d=$(make_fixture 1 strix 0 26.04 1)
 for _pin in "" 2026.12.8; do
     _out=$(run_func "$_d" PACKAGE_NAME=unsloth _PIN_VERSION="$_pin" MOCK_WSL_EXIT=42 UNSLOTH_WSL_REROUTE_CMD=)

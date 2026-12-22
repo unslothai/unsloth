@@ -1939,7 +1939,7 @@ function Install-UnslothStudio {
     $script:StudioPreservedXpuVerdict = $false
     $ShortcutsOnly = $false
     $WithLlamaCppDir = ""
-    # An unsloth release to install instead of the newest (#24367); the flag wins over the env var.
+    # #24367; the flag wins over the env var.
     $PinVersion = if ($env:UNSLOTH_INSTALL_VERSION) { $env:UNSLOTH_INSTALL_VERSION.Trim() } else { "" }
     $PinVersionGiven = $false
     $argList = $args
@@ -2022,7 +2022,6 @@ function Install-UnslothStudio {
         Write-StudioLine "[ERROR] --package name contains invalid characters (allowed: a-z A-Z 0-9 . _ -)" -ForegroundColor Red
         return (Exit-InstallFailure "--package name contains invalid characters")
     }
-    # An explicitly empty --version (e.g. --version $unset) must not fall back to the newest release.
     if ($PinVersionGiven -and -not $PinVersion) {
         Write-StudioLine "[ERROR] --version requires an unsloth version, e.g. --version 2026.12.8." -ForegroundColor Red
         return (Exit-InstallFailure "--version requires an unsloth version.")
@@ -10722,9 +10721,7 @@ print(*pair)
         }
         return $result
     }
-    # --version (#24367): the release's own wheel names the unsloth-zoo it shipped with as its floor.
-    # Twin of install.sh's _pinned_zoo_floor: that floor ("" when it names none), or $null when the
-    # release could not be fetched.
+    # The zoo floor in the release's own wheel: "" when it names none, $null when the fetch failed (#24367).
     function Get-PinnedZooFloor {
         param([string]$Version)
         $floorCode = @'
@@ -10755,7 +10752,7 @@ for dist in distributions(path=[sys.argv[1]]):
         $ErrorActionPreference = "Continue"
         try {
             New-Item -ItemType Directory -Path $_pzfDir -Force | Out-Null
-            # Fetched like every install: cache repair, retries, and PyPI when a mirror lacks the release yet.
+            # The retry wrapper falls back to PyPI when a mirror lacks the release yet.
             $fetchExit = Invoke-InstallCommandRetry -Label "fetch unsloth $Version" { & $script:UvExe pip install --python $VenvPython --no-deps --target $_pzfDir $_pzfSpec }
             if ($fetchExit -ne 0) { return $null }
             [System.IO.File]::WriteAllText($floorScript, $floorCode, (New-Object System.Text.UTF8Encoding($false)))
@@ -10774,7 +10771,6 @@ for dist in distributions(path=[sys.argv[1]]):
         Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_feed_ceiling.json") -Force -ErrorAction SilentlyContinue
         $_pinnedZoo = Get-PinnedZooFloor -Version $PinVersion
         if ($null -eq $_pinnedZoo) {
-            # The release may not exist, or the index may be unreachable: the command's own output above says which.
             Write-TauriLog "ERROR" "Could not fetch unsloth $PinVersion"
             Write-StudioLine "[ERROR] Could not fetch unsloth $PinVersion; the error above says why. Releases: https://pypi.org/project/unsloth/#history" -ForegroundColor Red
             return (Exit-InstallFailure "Could not fetch unsloth $PinVersion.")
@@ -10792,7 +10788,6 @@ for dist in distributions(path=[sys.argv[1]]):
         $_unslothZooInstallSpec = $_floors.Zoo
         if ($_floors.Available -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec }
     }
-    # A pinned release brings its zoo along on the with-deps installs, which otherwise take the newest.
     [string[]]$_pinnedZooArgs = if ($PinVersion) { @($_unslothZooInstallSpec) } else { @() } # string[] prevents scalar collapse
 
     if ($_Migrated) {

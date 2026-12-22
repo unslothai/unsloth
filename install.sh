@@ -54,7 +54,7 @@ _next_is_python=false
 _next_is_llama_cpp_dir=false
 _next_is_version=false
 _version_given=false
-# An unsloth release to install instead of the newest (#24367); UNSLOTH_INSTALL_VERSION for web installs.
+# #24367; the flag wins over the env var.
 _PIN_VERSION="${UNSLOTH_INSTALL_VERSION:-}"
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
 for arg in "$@"; do
@@ -553,7 +553,6 @@ if [ "$_next_is_llama_cpp_dir" = true ]; then
     echo "❌ ERROR: --with-llama-cpp-dir requires a path argument." >&2
     exit 1
 fi
-# An explicitly empty --version (e.g. --version "$UNSET") must not fall back to the newest release.
 if [ "$_next_is_version" = true ] || { [ "$_version_given" = true ] && [ -z "$_PIN_VERSION" ]; }; then
     echo "❌ ERROR: --version requires an unsloth version (e.g. --version 2026.12.8)." >&2
     exit 1
@@ -3140,7 +3139,6 @@ _maybe_reroute_strixhalo_to_2404() {
     [ "$TAURI_MODE" = true ] && _rr_args="$_rr_args --tauri"
     _rr_install="curl -fsSL https://unsloth.ai/install.sh | sh"
     [ -z "$_rr_args" ] || _rr_install="$_rr_install -s --$_rr_args"
-    # Keep the same installer arguments in the manual retry, without printing a custom command.
     _rr_cmd="${UNSLOTH_WSL_REROUTE_CMD:-$_rr_install}"
     # pipefail so a failed download is not masked by sh exiting 0 on empty input.
     _rr_rc=0
@@ -7891,7 +7889,6 @@ fi
 tauri_log "STEP" "Installing PyTorch"
 _VENV_PY="$VENV_DIR/bin/python"
 
-# The release may not exist, or the index may be unreachable: the command's own output above says which.
 _pin_fetch_failed() {
     tauri_log "ERROR" "Could not fetch unsloth $_PIN_VERSION"
     substep "[ERROR] Could not fetch unsloth $_PIN_VERSION; the error above says why. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
@@ -7904,7 +7901,7 @@ _bootstrap_packaged_mlx_override() {
     [ -n "${UV_OVERRIDE:-}" ] && return 0
 
     substep "preparing Apple Silicon model support..."
-    # --version: the overrides must be the pinned release's, not the newest one's (#24367).
+    # The overrides must be the pinned release's, not the newest one's.
     _bmo_pkg="$PACKAGE_NAME"
     [ -n "${_PIN_VERSION:-}" ] && _bmo_pkg="unsloth==$_PIN_VERSION"
     run_install_cmd_retry "prepare Apple Silicon dependencies" \
@@ -8174,8 +8171,7 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
-# --version: the release's own wheel names the unsloth-zoo it shipped with as its floor (#24367).
-# Prints that floor for the unsloth wheel unpacked in directory $1 (empty when it names none).
+# Zoo floor named by the unsloth wheel unpacked in $1; empty when it names none (#24367).
 _pinned_zoo_floor() {
     "$_VENV_PY" -I - "$1" <<'UNSLOTH_PIN_PY'
 import re
@@ -8199,14 +8195,14 @@ for dist in distributions(path=[sys.argv[1]]):
     raise SystemExit(0)
 UNSLOTH_PIN_PY
 }
-# Desktop's version gate leaves the backend named here alone while it is still what runs (#24367).
+# Read by Desktop's version gate (managed.rs).
 _UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
 _pin_unsloth_version() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     _puv_rc=0
     # Global, so _cleanup_install_temporaries removes it on Ctrl-C.
     _PIN_FETCH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
-    # Fetched like every install: cache repair, retries, and PyPI when a mirror lacks X yet.
+    # The retry wrapper falls back to PyPI when a mirror lacks the release yet.
     [ "$_puv_rc" -ne 0 ] || run_install_cmd_retry "fetch unsloth $_PIN_VERSION" \
         uv pip install --python "$_VENV_PY" --no-deps --target "$_PIN_FETCH_DIR" "unsloth==$_PIN_VERSION" \
         || _puv_rc=$?

@@ -1035,8 +1035,7 @@ fn feed_ceiling_holds(bin: &Path, version: Option<&str>, expected: &str) -> bool
     ceiling.requested == expected && compare_versions(&installed, &available).is_ge()
 }
 
-/// Beside pyvenv.cfg, written by the installers' `--version X` (#24367): the user asked
-/// for this release, so an older-than-this-build backend is not a repair target.
+/// Beside pyvenv.cfg, written by the installers' `--version X`: that release is not a repair target (#24367).
 const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";
 
 #[derive(Deserialize)]
@@ -1054,7 +1053,6 @@ fn version_pin_holds(bin: &Path, version: Option<&str>) -> bool {
     let Ok(pin) = serde_json::from_slice::<VersionPin>(&bytes) else {
         return false;
     };
-    // Only while the pinned release is what runs: after `unsloth studio update` the marker is inert.
     let installed = parse_version(version);
     let pinned = parse_version(&pin.version);
     let (Some(installed), Some(pinned)) = (installed, pinned) else {
@@ -1562,12 +1560,10 @@ mod tests {
         };
         assert_eq!(gate("2026.10.3"), None);
         assert_eq!(gate("2026.10.4").as_deref(), Some("desktop_backend_version_outdated"));
-        // Updated past the pin (or moved off it): the marker no longer speaks for the backend.
         assert!(!version_pin_holds(&bin, Some("2026.10.4")));
         assert!(!version_pin_holds(&bin, Some("2026.10.2")));
         assert!(!version_pin_holds(&bin, None));
 
-        // It only ever answers "outdated": a pinned backend below the floor is still repaired.
         let mut capability = healthy_capability();
         capability.version = Some("2026.5.2".to_string());
         fs::write(venv.join(VERSION_PIN_MARKER), r#"{"version": "2026.5.2"}"#).unwrap();

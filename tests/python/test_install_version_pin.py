@@ -51,7 +51,6 @@ def _wheel(
 
 @pytest.fixture
 def release_index(tmp_path, monkeypatch):
-    """Each unsloth requires the zoo that was current when it shipped; newer zoos came later."""
     index = tmp_path / "index"
     index.mkdir()
     _wheel(index, "unsloth", "2026.10.6", ["unsloth_zoo>=2026.10.5", "torch>=999"])
@@ -133,7 +132,6 @@ def _sh_pin(
     [
         ("2026.10.6", "unsloth-zoo==2026.10.5"),
         ("2026.10.7", "unsloth-zoo==2026.10.6"),
-        # A release that names no zoo floor leaves the zoo to the resolver.
         ("2026.10.8", "unsloth-zoo"),
         ("2026.10.9", "unsloth-zoo==2026.10.6"),
     ],
@@ -144,7 +142,6 @@ def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == [f"unsloth=={version}", f"unsloth=={version}", zoo]
     assert f"fetch unsloth {version}" in result.stderr
-    # Resolving the requested wheel alone must not mark an installation as pinned.
     assert not (tmp_path / "unsloth_version_pin.json").exists()
 
 
@@ -249,8 +246,7 @@ def test_sh_interrupted_fetch_leaves_no_download_behind(tmp_path):
 @needs_uv
 @needs_sh
 def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, monkeypatch):
-    """A mirror that has not synced X fails the first fetch; run_install_cmd_retry's PyPI fallback must
-    still find it, so the fetch cannot bypass that wrapper."""
+    """The first fetch hits a stale mirror; only run_install_cmd_retry's PyPI fallback finds X."""
     stale = tmp_path / "stale-mirror"
     stale.mkdir()
     stale_config = tmp_path / "stale-uv.toml"
@@ -271,7 +267,6 @@ def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, m
 
 
 def _ps1_floor(version: str, wrapper: str = "") -> str:
-    """Invoke-InstallCommandRetry (cache repair + mirror recovery) is stubbed to run the fetch it is handed."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     match = re.search(r"(?ms)^    function Get-PinnedZooFloor \{.*?^    \}", source)
     assert match is not None
@@ -310,7 +305,6 @@ def test_ps1_reads_the_same_zoo_floor(release_index):
 
 @needs_uv
 def test_the_pinned_pair_is_what_uv_installs(release_index, tmp_path):
-    """The no-torch path installs the two specs with --no-deps: they must name exactly the pair."""
     out = subprocess.run(
         [
             "uv",
@@ -354,7 +348,6 @@ def _run_install_sh(
     "args, env_extra, message",
     [
         (["--version"], None, "--version requires an unsloth version"),
-        # Explicitly empty values must not install the newest release, even over the env var.
         (["--version="], None, "--version requires an unsloth version"),
         (
             ["--version", ""],
@@ -414,7 +407,6 @@ def test_every_with_deps_install_carries_the_pinned_zoo():
     assert '-- "$_unsloth_install_pkg"\n' not in sh
     assert ps1.count('-- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec"') == 3
     assert '-- "$_unslothPkg" "$_typerCapSpec"' not in ps1
-    # A pin skips the index-floor relaxation, which would otherwise swap in a different pair.
     assert re.search(
         r'if \[ -n "\$_PIN_VERSION" \]; then\n    _pin_unsloth_version \|\| exit 1\nelse\n'
         r'    rm -f "\$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index\nfi',
@@ -476,7 +468,6 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
     ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
     assert 'const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";' in managed
     assert '_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"' in sh
-    # An unpinned install drops a marker an earlier pin left behind.
     assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index' in sh
     assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
 
@@ -484,8 +475,7 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
 @needs_sh
 @pytest.mark.parametrize("pin, expected", [("2026.12.8", "unsloth==2026.12.8"), ("", "unsloth")])
 def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, expected):
-    """The bootstrap copies the installed wheel's overrides into UV_OVERRIDE before the pin runs;
-    taken from the newest release they would impose its dependency pins on the older one."""
+    """Overrides from the newest release would impose its dependency pins on the older one."""
     args_file = tmp_path / "args.txt"
     script = tmp_path / "bootstrap.sh"
     script.write_text(
@@ -509,7 +499,6 @@ def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, exp
 @needs_sh
 @pytest.mark.parametrize("pin", ["2026.10.99", ""])
 def test_apple_silicon_names_the_pinned_release_it_could_not_fetch(tmp_path, pin):
-    """The bootstrap fetches the pinned release first, so a missing one stops the install there."""
     script = tmp_path / "bootstrap.sh"
     script.write_text(
         "set -e\n"

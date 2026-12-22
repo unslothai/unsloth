@@ -4617,8 +4617,7 @@ def update(
 
 
 def _drop_version_pin() -> None:
-    """An update ends the installers' `--version X` pin. When X is still the newest release nothing
-    moves, and a leftover marker would stop a later Desktop from updating this backend."""
+    """If X is still the newest release, a leftover pin would stop a later Desktop from updating it."""
     try:
         (STUDIO_HOME / "unsloth_studio" / "unsloth_version_pin.json").unlink()
     except OSError:
