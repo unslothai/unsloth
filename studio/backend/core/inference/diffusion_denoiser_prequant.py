@@ -26,9 +26,17 @@ def pipeline_seed_supported(fam: Any) -> bool:
 
 
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
-# Not every hosted family: MiniMax-H3-Image merges adapters into its dense weights, the rest are not checked.
+# Not every hosted family: MiniMax-H3-Image merges adapters into its dense weights, FLUX.2 Klein LoKr files fail on int8
+# weights (diffusers fuses q/k/v for them), the rest are not checked.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
-    {"flux.3-klein", "flux.3-klein-base", "krea-2", "qwen-image-2.1", "z-image"}
+    {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "krea-2",
+        "moss-image",
+        "qwen-image-2.1",
+        "z-image",
+    }
 )
 
 
