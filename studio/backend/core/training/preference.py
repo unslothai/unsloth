@@ -145,7 +145,7 @@ def _nine_char_call_ids(turns: list[dict]) -> list[dict]:
         if turn.get("tool_calls"):
             calls = []
             for call in turn["tool_calls"]:
-                calls.append({**call, "id": fixed(call.get("id") or f"call{count:05d}")})
+                calls.append({**call, "id": fixed(call.get("id") or f"missing id {count}")})
                 count += 1
             pending += [call["id"] for call in calls]
             turn = {**turn, "tool_calls": calls}
@@ -288,6 +288,9 @@ def tool_call_rendering(tokenizer, dataset):
 
     def apply_chat_template(conversation, *args, **kwargs):
         turns = _drop_none_values(conversation)
+        if turns[-1].get("tool_calls") and kwargs.get("continue_final_message"):
+            # A call has no text to continue; TRL cuts the prompt to what the reply shares with it.
+            kwargs["continue_final_message"] = False
         if form is not None:
             return render(form(turns), *args, **kwargs)
         if turns[-1].get("tool_calls") and not _content_text(turns[-1].get("content")).strip():

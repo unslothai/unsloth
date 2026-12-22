@@ -478,6 +478,35 @@ def test_templates_that_render_either_the_call_or_its_text(
     assert rendered(("a", "f"), ("a", "g")) == same_text
 
 
+def test_a_prompt_that_ends_on_a_call_is_not_continued():
+    pref = _pref()
+    seen = []
+
+    class Tokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            seen.append(kwargs.get("continue_final_message"))
+            return json.dumps(turns)
+
+    ask = {"role": "assistant", "content": "", "tool_calls": [_call("f", {"x": 1})]}
+    history = [{"role": "user", "content": "q"}, ask]
+    row = {
+        key: [
+            *history,
+            {"role": "tool", "content": key, "tool_call_id": "c1"},
+            {"role": "assistant", "content": key},
+        ]
+        for key in ("chosen", "rejected")
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = Tokenizer()
+    with pref.tool_call_rendering(tokenizer, mapped):
+        seen.clear()
+        tokenizer.apply_chat_template(mapped[0]["prompt"], continue_final_message = True)
+        text = [{"role": "assistant", "content": "Hi"}]
+        tokenizer.apply_chat_template(text, continue_final_message = True)
+    assert seen == [False, True]
+
+
 def test_call_ids_a_mistral_template_refuses_are_rewritten():
     pref = _pref()
 
@@ -499,21 +528,23 @@ def test_call_ids_a_mistral_template_refuses_are_rewritten():
     def call(name, call_id):
         return {**_call(name, {"x": 1}), "id": call_id}
 
-    # One OpenAI id, one missing id, and results that name the first call and nothing.
+    # One valid id, one missing id, and results that name the first call and nothing.
     prompt = [
         {"role": "user", "content": "q"},
         {
             "role": "assistant",
             "content": "",
-            "tool_calls": [call("f", "call_abc123XYZ"), call("g", None)],
+            "tool_calls": [call("f", "call00001"), call("g", None)],
         },
-        {"role": "tool", "content": "one", "tool_call_id": "call_abc123XYZ"},
+        {"role": "tool", "content": "one", "tool_call_id": "call00001"},
         {"role": "tool", "content": "two", "tool_call_id": None},
         {"role": "user", "content": "more"},
     ]
     row = {
         "prompt": prompt,
-        "chosen": [{"role": "assistant", "content": "a", "tool_calls": [call("f", "call_2")]}],
+        "chosen": [
+            {"role": "assistant", "content": "a", "tool_calls": [call("f", "call_abc123XYZ")]}
+        ],
         "rejected": [{"role": "assistant", "content": "b", "tool_calls": [call("g", "abcdef123")]}],
     }
     mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
