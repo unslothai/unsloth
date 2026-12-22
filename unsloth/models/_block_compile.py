@@ -1318,15 +1318,28 @@ def free_graph_pool(why):
 # Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
 # CUDA graphs: they run compiled without graphs and leave auto mode probing (forced mode on).
 _AUTO_QUIET = [0]
+_QUIET_STOCK = [0]
 
 
 @contextlib.contextmanager
-def graphs_quiet():
+def graphs_quiet(stock = False):
+    """stock: the blocks run their own uncompiled forward."""
     _AUTO_QUIET[0] += 1
+    _QUIET_STOCK[0] += stock
     try:
         yield
     finally:
         _AUTO_QUIET[0] -= 1
+        _QUIET_STOCK[0] -= stock
+
+
+def compiled_block_kinds(model):
+    """The first compiled block of every kind (attention type, window, ...): what holds for it holds for its peers."""
+    kinds = {}
+    for module in model.modules():
+        if type(module) in _WRAPPED_CLASSES:
+            kinds.setdefault((type(module), _layer_kind(module)), module)
+    return list(kinds.values())
 
 
 _HF_FLASH_KWARGS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k")
@@ -5825,6 +5838,8 @@ def _wrap(
 
     @functools.wraps(original)
     def forward(self, hidden_states, *args, **kwargs):
+        if _QUIET_STOCK[0]:
+            return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
         trial = kwargs.pop("_unsloth_skip_trial", False)
         tracing = torch.compiler.is_compiling()
@@ -5947,8 +5962,10 @@ def _wrap(
         nonreentrant = (
             bit == 2 and not checked & 2 and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint()
         )
-        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
-        if bit == 1 and _packed_kwargs(kwargs):
+        # A setup check never runs backward: its trial would compile a backward graph for rows training never sees.
+        quiet = _AUTO_QUIET[0]
+        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit and not quiet
+        if bit == 1 and _packed_kwargs(kwargs) and not quiet:
             # Each packed kwargs set needs its own trial, or its replay graph compiles mid-backward.
             packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
             trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())

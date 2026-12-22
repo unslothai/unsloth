@@ -388,6 +388,77 @@ def test_packing_self_check_runs_quiet(monkeypatch):
     assert entered and seen and all(n >= 1 for n in seen)
 
 
+@pytest.fixture
+def compiled_backbone(monkeypatch):
+    """A tiny Qwen3 backbone with compiled blocks (eager backend) and one more compiled region; compiles counted."""
+    from torch._dynamo.testing import CompileCounter
+
+    transformers = pytest.importorskip("transformers")
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    counter, real = CompileCounter(), torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn = None, **kw: real(fn, backend = counter))
+    config = transformers.Qwen3Config(
+        vocab_size = 97,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    torch.manual_seed(0)
+    torch._dynamo.reset()
+    backbone = transformers.Qwen3ForCausalLM(config).model
+    layer = type(backbone.layers[0])
+    monkeypatch.setattr(layer, "forward", layer.forward)
+    bc._wrap(layer, dict(bc._COMPILE_OPTIONS))
+    # Another compiled region of the model, as flex attention or a fused norm would be.
+    norm = real(backbone.norm.forward, backend = counter)
+    monkeypatch.setattr(backbone.norm, "forward", norm)
+    yield backbone, counter
+    bc._WRAPPED_CLASSES.discard(layer)
+    torch._dynamo.reset()
+
+
+def test_packing_self_check_compiles_one_block_per_kind(compiled_backbone):
+    from unsloth.models import rl
+
+    backbone, counter = compiled_backbone
+    assert bc.compiled_block_kinds(backbone) == [backbone.layers[0]]
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+    assert not any(block._forward_hooks for block in backbone.layers)
+    # Training compiles as before.
+    backbone.train()
+    backbone(input_ids = torch.randint(10, 90, (1, 44)), use_cache = False)
+    assert counter.frame_count > 1
+
+
+@pytest.mark.parametrize("broken", ["compiled", "uncompiled"])
+def test_packing_self_check_finds_an_attention_that_ignores_documents(
+    compiled_backbone, monkeypatch, broken
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    dropped = []
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        if torch.compiler.is_compiling() == (broken == "compiled"):
+            dropped.append(broken)
+            attention_mask = torch.ones(44, 44, dtype = torch.bool).tril()[
+                : query.shape[2], : query.shape[2]
+            ]
+        return real(module, query, key, value, attention_mask, **kwargs)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, _ = compiled_backbone
+    assert not rl._packing_honored(backbone, None, packed_lengths = True)
+
+
 # Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
