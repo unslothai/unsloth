@@ -325,3 +325,42 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         app, ["import", str(out), "--yes", "--include-machine", "--studio-home", str(dest)]
     )
     assert _rows(dest) == _rows(source)
+
+
+# Built from parts so secret scanners do not flag this file.
+@pytest.mark.parametrize(
+    "token",
+    [
+        "hf_" + "a" * 30,
+        "hf_oauth_" + "a" * 30,
+        "sk-proj-" + "a" * 30,
+        "ghp_" + "a" * 30,
+        "github_pat_" + "a1_" * 10,
+        "glpat-" + "a" * 20,
+        "gsk_" + "a" * 30,
+        "xoxb-" + "1" * 12,
+        "AIza" + "a" * 35,
+        "AKIA" + "A" * 16,
+        ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
+    ],
+)
+def test_known_token_formats_are_found_inside_prose(token):
+    prompt = {"systemPrompt": f"Call the API with {token} please."}
+    assert settings_cmd._find_secret(prompt, "p") == "p.systemPrompt"
+
+
+def test_ordinary_text_is_not_mistaken_for_a_token():
+    for text in (
+        "unsloth/task-sk-large-GGUF",
+        "hf_transfer is on",
+        "Ask me? token=none",
+        "a@b.com",
+    ):
+        assert settings_cmd._find_secret(text, "p") is None
+
+
+def test_the_decision_api_runtime_stays_on_its_machine():
+    document = settings_cmd.build_export_document(
+        {"systemone_backend": "mlx", "systemone_enabled": True}, portable_only = True
+    )
+    assert document["portable"] == {"systemone_enabled": True}

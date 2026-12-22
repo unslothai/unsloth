@@ -80,10 +80,9 @@ PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
         "openai_api_auto_switch_overrides",
         "media_api_auto_switch_model",
         "media_auto_unload_idle_seconds",
-        # SystemOne and helper models (the device is machine-specific)
+        # SystemOne and helper models (the device and runtime are machine-specific)
         "systemone_enabled",
         "systemone_model",
-        "systemone_backend",
         "systemone_native_ctx",
         "systemone_connection_modalities",
         "helper_model_preload_on_startup",
@@ -110,6 +109,7 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
         "rag_embedding_device",
         "stt_device",
         "systemone_device",
+        "systemone_backend",
         "developer_mode_video_cpu",
         "lan_access_auto_start",
         "lan_access_port",
@@ -135,9 +135,14 @@ _SECTIONS = {
 }
 
 # Token formats that must never end up in a shared settings file, even inside an allowlisted value.
+# Mirrors studio/backend/utils/log_redaction.py, which the CLI does not import.
 _TOKEN_PATTERN = re.compile(
-    r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|xox[abp]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"\b(?:hf_(?:oauth_)?[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}"
+    r"|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_-]{16,}"
+    r"|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[A-Z0-9]{16}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
