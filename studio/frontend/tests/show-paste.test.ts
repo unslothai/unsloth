@@ -26,8 +26,8 @@ test("undo turns a shown paste back into its card, and redo shows it again", () 
 });
 
 test("redo shows only the paste undone last, and nothing once the user types", () => {
-  const paste = (after: string): ShownPaste => ({
-    before: "",
+  const paste = (after: string, before = ""): ShownPaste => ({
+    before,
     after,
     undone: false,
     card: { attached: () => true, restore: () => {}, remove: () => {} },
@@ -42,4 +42,9 @@ test("redo shows only the paste undone last, and nothing once the user types", (
   stepShownPaste(pastes, "undo", "B");
   dropRedo(pastes);
   assert.equal(stepShownPaste(pastes, "redo", ""), null);
+
+  // Two that leave the same text: the newer is undone.
+  recordShownPaste(pastes, paste("a\n\nb"));
+  recordShownPaste(pastes, paste("a\n\nb", "a"));
+  assert.equal(stepShownPaste(pastes, "undo", "a\n\nb"), "a");
 });

@@ -16,11 +16,12 @@ export function stepShownPaste(
   command: EditHistoryCommand | null,
   value: string,
 ): string | null {
+  const newestFirst = [...pastes].reverse();
   const paste =
     command === "undo"
-      ? pastes.find(({ undone, after }) => !undone && value === after)
+      ? newestFirst.find(({ undone, after }) => !undone && value === after)
       : command === "redo"
-        ? pastes.find(({ undone, before, card }) => undone && value === before && card.attached())
+        ? newestFirst.find(({ undone, before, card }) => undone && value === before && card.attached())
         : undefined;
   if (!paste) return null;
   paste.undone = command === "undo";
