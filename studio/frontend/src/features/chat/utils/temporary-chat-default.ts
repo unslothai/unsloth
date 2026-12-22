@@ -4,12 +4,10 @@
 import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
-/** Chats started in a project or a sidebar section are always saved, so those paths never ask. */
 export function newChatsStartTemporary(): boolean {
   return useChatPreferencesStore.getState().temporaryChatByDefault;
 }
 
-/** For a move to a blank chat that is not a New chat click, e.g. after deleting the open one. */
 export function applyTemporaryChatDefault(): void {
   if (newChatsStartTemporary()) useChatRuntimeStore.getState().setIncognito(true);
 }
