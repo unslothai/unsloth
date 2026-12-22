@@ -96,8 +96,7 @@ async def remote_tools_problem(
     *,
     recheck: bool = False,
 ) -> Optional[str]:
-    """Why the peer cannot run tools, or None. ``recheck`` asks again after a cached problem, so
-    a retry works as soon as the peer is back."""
+    """Why the peer cannot run tools, or None; ``recheck`` ignores a cached problem."""
     credential = hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest()
     key = (base_url, credential)
     now = time.monotonic()
@@ -199,8 +198,7 @@ def relay_sse_line(
 
 
 def tools_only_there_refusal(name: str, why: str) -> str:
-    """The reply when a connection set to run tools only on the peer cannot; ``why`` is a peer
-    problem or a sentence."""
+    """``why`` is a PEER_* problem or a sentence."""
     return (
         f"This message was not sent, because {name} is set to never run tools on this computer. "
         f"{_PROBLEM_TEXT.get(why, why)}"

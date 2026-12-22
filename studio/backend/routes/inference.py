@@ -36581,16 +36581,14 @@ async def _proxy_to_external_provider(
 
 
 async def _peer_only_connection(payload, row: Optional[dict] = None) -> Optional[dict]:
-    """The request's saved connection when it must never run tools on this machine, else None. A
-    request with its own key skips the saved row, so it is read here."""
+    """A request with its own key skips the saved row, so it is read here."""
     if row is None and payload.provider_id:
         row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     return row if providers_db.runs_tools_only_on_peer(row) else None
 
 
 def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool) -> Optional[str]:
-    """Why a Remote Unsloth peer cannot run this turn's tools, worded for a connection that never
-    runs them here; None when it can."""
+    """Why a Remote Unsloth peer cannot run this turn's tools, or None when it can."""
     from core.inference.llama_keepwarm import is_unattended
 
     if not ui_events:

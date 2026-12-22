@@ -32,7 +32,6 @@ export interface ExternalProviderConfig {
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
   requestUsage?: boolean;
-  /** Remote Unsloth: its tools never run on this machine; a chat that needs them here is refused. */
   remoteToolsOnly?: boolean;
   decisionsOnly?: boolean;
   models: string[];

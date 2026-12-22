@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Remote Unsloth connection set to "Only run tools there" never runs one on this machine."""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,8 +50,6 @@ def _send(
     chats = None,
     **fields,
 ):
-    """The chat bodies the peer got and the frames sent back; a tool picked here is a failure."""
-
     async def no_local_tools(payload, *args, **kwargs):
         raise AssertionError("tools were about to run on this machine")
 
