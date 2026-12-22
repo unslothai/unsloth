@@ -2135,6 +2135,11 @@ async function pdfPageText(
   return text.join("");
 }
 
+const withPageNumbers = (pages: string[]): string =>
+  pages
+    .map((text, index) => (text.trim() ? `## Page ${index + 1}\n\n${text}` : text))
+    .join("\n\n");
+
 export async function extractPdfAttachmentText(file: File): Promise<string> {
   assertDocumentAttachmentSize(file, "PDF");
   const [{ getDocumentProxy, getResolvedPDFJS }, buffer] = await Promise.all([
@@ -2233,11 +2238,11 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
       .catch(() => null);
     if (scanned !== null) return scanned;
   }
-  const parts = rows.length ? normalizeExtractedText(tabled.join("\n\n")).split(PDF_ROW_MARK) : [];
+  const parts = rows.length ? normalizeExtractedText(withPageNumbers(tabled)).split(PDF_ROW_MARK) : [];
   // A NUL of the file's own would shift every row after it, so such a file keeps the plain join.
   return parts.length === rows.length + 1
     ? parts.map((part, index) => part + (rows[index] ?? "")).join("")
-    : normalizeExtractedText(pages.join("\n\n"));
+    : normalizeExtractedText(withPageNumbers(pages));
 }
 
 // A text attachment's limit, in UTF-8 bytes. Cells are not capped, so the total must be.
