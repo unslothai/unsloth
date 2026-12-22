@@ -1213,6 +1213,12 @@ def _apply_planned_sizes(
     return peak
 
 
+def _placed_on(device_map, name):
+    while name and name not in device_map:
+        name = name.rpartition(".")[0]
+    return device_map.get(name)
+
+
 def _fp4_device_map(infer):
     @functools.wraps(infer)
     def _get_device_map(
@@ -1259,7 +1265,21 @@ def _fp4_device_map(infer):
         ):
             # accelerate also keeps the largest layer free for offloading, which a model that fits does not need.
             return {"": cards[0]}
-        return infer(sized, device_map, budgets, *args, **kwargs)
+        planned = dict(sized.named_parameters())
+        host = budgets.get("cpu")
+        for _ in range(4):
+            placed = infer(sized, device_map, dict(budgets), *args, **kwargs)
+            # Layers on the CPU stay 16 bit: shrink its budget until they fit it at that size.
+            on_cpu = [
+                (p.nbytes, planned[name].nbytes)
+                for name, p in model.named_parameters()
+                if _placed_on(placed, name) == "cpu"
+            ]
+            dense = sum(size for size, _ in on_cpu)
+            if host is None or dense <= host:
+                break
+            budgets["cpu"] = min(budgets["cpu"], sum(size for _, size in on_cpu)) * host // dense
+        return placed
 
     return _get_device_map
 

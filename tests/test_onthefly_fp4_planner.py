@@ -291,3 +291,36 @@ def test_a_load_that_cannot_be_sized_is_placed_as_before(tmp_path, monkeypatch):
         monkeypatch.setattr("accelerate.utils.get_max_memory", lambda _ = None: {"mps": 2**30})
         assert place(model, "sequential", None, None) == {"": "asked"}
     assert seen == [(model, "sequential", None, None)] * 2
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_layers_on_the_cpu_count_in_16_bit(tmp_path, monkeypatch, fmt):
+    import inspect
+
+    from transformers import modeling_utils
+
+    oq = load_models_module("onthefly_quant")
+    _dense(num_hidden_layers = 12).save_pretrained(tmp_path)
+    model = planner.build_meta_model(str(tmp_path))[0].to(torch.bfloat16)
+    sized, _, _ = _planned(oq, tmp_path, fmt)
+    dense = sum(p.nbytes for p in model.parameters())
+    card = sized._unsloth_load_peak_bytes + dense // 8
+    _cards(monkeypatch, 1, card)
+    rest = [None] * (len(inspect.signature(modeling_utils._get_device_map).parameters) - 3)
+
+    def on_cpu(budget):
+        with oq.onthefly_fp4_loading(fmt):
+            placed = modeling_utils._get_device_map(
+                model, "sequential", {0: card, "cpu": budget}, *rest
+            )
+        assert 0 in placed.values()
+        return placed, sum(
+            p.nbytes
+            for name, p in model.named_parameters()
+            if placed[max((k for k in placed if name.startswith(k)), key = len)] == "cpu"
+        )
+
+    roomy, used = on_cpu(dense)
+    assert "disk" not in roomy.values()
+    tight, kept = on_cpu(used // 2)
+    assert "disk" in tight.values() and 0 < kept <= used // 2
