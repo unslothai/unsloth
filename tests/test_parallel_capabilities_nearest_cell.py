@@ -56,3 +56,22 @@ def test_only_cells_with_evidence_are_named():
         c.name for c in caps.CELLS if not c.missing()
     }
     assert not any(repr(name) in message for name in unproven), message
+
+
+def test_a_named_cell_that_needs_a_newer_torch_says_so():
+    query = caps.Query(
+        trainer = "sft",
+        family = "qwen3_moe",
+        torch = (2, 10),
+        cp = 2,
+        cp_backend = "ulysses",
+        moe = True,
+        compile = "block",
+    )
+    message = caps.cell_status(query)[1]
+    named = [
+        part
+        for part in message.split("nearest: ", 1)[1].split("; ")
+        if "block compile' differs in" in part
+    ]
+    assert named and all("(supported: 2.13+)" in part for part in named), message

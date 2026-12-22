@@ -1832,6 +1832,8 @@ def cell_status(query: Query) -> tuple:
         if cell.missing():
             continue
         off = {k: v for k, v in cell.match.items() if getattr(query, k) not in v}
+        if cell.min_torch is not None and tuple(query.torch) < cell.min_torch:
+            off["torch"] = (".".join(map(str, cell.min_torch)) + "+",)
         rank = (sum(k in layout for k in off), "family" in off, len(off))
         words = ", ".join(
             f"{k}={getattr(query, k)!r} (supported: {', '.join(map(str, v))})"
