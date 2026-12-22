@@ -14,7 +14,7 @@ import secrets
 import sys
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
@@ -218,6 +218,16 @@ _CREDENTIAL_HEADER = re.compile(
 
 def is_credential_header(name: str) -> bool:
     return bool(_CREDENTIAL_HEADER.search(name))
+
+
+def url_has_credential(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.username is not None or any(
+        is_credential_header(name) for name, _ in parse_qsl(parts.query)
+    )
 
 
 def uses_oauth(entry: ParsedMcpEntry) -> bool:

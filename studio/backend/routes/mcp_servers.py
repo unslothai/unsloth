@@ -1185,7 +1185,7 @@ async def _asks_for_sign_in(entry) -> bool:
     if entry.use_oauth or not mcp_local_configs.uses_oauth(entry):
         return False
     # A "url" that is really a command must never run here.
-    if is_stdio(url) or is_studio_tools(url):
+    if is_stdio(url) or is_studio_tools(url) or mcp_local_configs.url_has_credential(url):
         return False
     # Google lists its tools without a login, so a probe cannot tell.
     if mcp_local_configs.connector(entry):

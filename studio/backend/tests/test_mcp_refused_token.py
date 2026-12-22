@@ -323,6 +323,8 @@ def test_an_imported_server_with_a_token_keeps_token_auth(vault):
     rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
     for name in (" X-API-Key ", "CONTEXT7_API_KEY", "PRIVATE-TOKEN", "X-MCP-Capability-Token"):
         rows |= _import({name: {"url": vault.url, "headers": {name: "expired"}}})
+    for query in ("api_key=expired", "tavilyApiKey=expired"):
+        rows |= _import({query: {"url": f"{vault.url}?{query}"}})
     for row in rows.values():
         assert row.use_oauth is False and row.oauth_flow is None
     assert rows["Good"].headers == GOOD
