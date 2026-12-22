@@ -34768,6 +34768,9 @@ async def _proxy_to_external_provider(
     else:
         reasoning_config = None
 
+    tools_only_there = (
+        await _peer_only_connection(payload, saved_provider_snapshot) if managed is None else None
+    )
     # Loop requires streaming: approvals ride SSE, so non-streaming must be refused below.
     studio_tool_loop = (
         # Gemini image models drop the function catalog, so don't enter the loop for them.
@@ -34775,6 +34778,8 @@ async def _proxy_to_external_provider(
         and (managed is None or managed.supports_tools)
         and payload.stream is True
         and _explicit_studio_tool_loop_requested(payload)
+        # Saved memory alone opens the loop too.
+        and (not tools_only_there or payload.enable_tools is True or bool(payload.mcp_enabled))
         # Hosted-only selections proxy through unchanged. Last, to avoid scanning skill roots.
         and not _selects_only_provider_hosted_tools(payload, provider_type, _enabled_agent_skills())
     )
@@ -34782,6 +34787,7 @@ async def _proxy_to_external_provider(
     _ui_events = _ui_stream_events_enabled(request)
     _recall_only_loop = (
         not studio_tool_loop
+        and not tools_only_there
         and provider_type != "openai_codex"
         and provider_model_runs_local_tools(provider_type, payload.external_model or payload.model)
         and (managed is None or managed.supports_tools)
@@ -35432,6 +35438,7 @@ async def _proxy_to_external_provider(
                 "is_enabled",
                 "reasoning_config",
                 "request_usage",
+                "remote_tools_only",
             )
             if current is None or any(
                 current.get(field) != saved_provider_snapshot.get(field) for field in routing_fields
@@ -35478,30 +35485,37 @@ async def _proxy_to_external_provider(
             detail = "external_model is required when using an external provider.",
         )
 
-    from core.inference.llama_keepwarm import is_unattended
-
+    _peer_problem = None
+    _peer_loop = (
+        managed is None and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE and studio_tool_loop
+    )
+    if _peer_loop:
+        _peer_problem = await asyncio.to_thread(
+            _only_this_machine_reason,
+            payload,
+            ui_events = _ui_events,
+            shared_by_owner = bool((saved_provider_snapshot or {}).get("shared_by_owner")),
+        )
+        if _peer_problem is None and tools_only_there:
+            # The peer would drop it: it does not keep the chat.
+            if payload.compact_context:
+                _peer_problem = (
+                    "Compacting runs on this computer. Turn off Tools, Search and MCP and compact "
+                    "again, or send your message again without compacting."
+                )
+            elif payload.deep_research_armed:
+                _peer_problem = "Deep research runs on this computer. Turn it off and try again."
+            elif remote_unsloth.drives_this_screen(payload.enabled_tools):
+                _peer_problem = (
+                    "Browser and computer use control this computer. Turn them off and try again."
+                )
     if (
-        managed is None
-        and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
-        and studio_tool_loop
-        and _ui_events
-        and not payload.rag_scope
-        and not payload.sandbox_attachments
-        and not _memory_tool_requested(payload)
-        and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
-        # Create image's generate_image is this machine's Unsloth tools MCP server.
-        and not payload.create_image_server
-        and not payload.compact_context
-        # The peer never sees a scheduled task's MCP server/skill scope or unattended mode.
-        and getattr(payload, "_scheduled_mcp_server_ids", None) is None
-        and getattr(payload, "_scheduled_skill_names", None) is None
-        and not is_unattended()
-        # The peer authenticates as the owner: a managed account's tools would share its sandbox.
-        and not (saved_provider_snapshot or {}).get("shared_by_owner")
-        and not payload.bypass_permissions
-        and payload.permission_mode != "full"
-        and payload.sandbox_level != "low"
-        and not await asyncio.to_thread(_chat_keeps_local_state, payload)
+        _peer_loop
+        and _peer_problem is None
+        and (
+            tools_only_there
+            or not await asyncio.to_thread(_chat_history_needs_this_machine, payload)
+        )
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
@@ -35514,7 +35528,10 @@ async def _proxy_to_external_provider(
         if extra_headers:
             relay_client.set_header_context(payload.thread_id, model)
         relay_headers = relay_client._chat_headers(payload.thread_id)
-        if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
+        _peer_problem = await remote_unsloth.remote_tools_problem(
+            _external_http_client(), base_url, relay_headers, recheck = bool(tools_only_there)
+        )
+        if _peer_problem is None:
             if size_memory:
                 await _apply_served_memory(payload, provider_type, relay_client, model)
             return _relay_to_remote_unsloth(
@@ -35525,8 +35542,17 @@ async def _proxy_to_external_provider(
                 base_url = base_url,
                 model = model,
                 current_subject = current_subject,
+                tools_only_there = bool(tools_only_there),
             )
         await relay_client.close()
+    if tools_only_there and studio_tool_loop:
+        raise HTTPException(
+            status_code = 502 if _peer_problem == remote_unsloth.PEER_UNREACHABLE else 400,
+            detail = remote_unsloth.tools_only_there_refusal(
+                tools_only_there["display_name"],
+                _peer_problem or remote_unsloth.PEER_UNSUPPORTED,
+            ),
+        )
 
     # Build messages, preserving multimodal content for vision providers
     from core.inference.providers import get_provider_info as _get_provider_info
@@ -36554,6 +36580,46 @@ async def _proxy_to_external_provider(
     )
 
 
+async def _peer_only_connection(payload, row: Optional[dict] = None) -> Optional[dict]:
+    if row is None and payload.provider_id:
+        row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
+    return row if providers_db.runs_tools_only_on_peer(row) else None
+
+
+def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool) -> Optional[str]:
+    from core.inference.llama_keepwarm import is_unattended
+
+    if not ui_events:
+        return "API requests must stream and send X-Unsloth-Events: 1 to use tools there."
+    # The peer never sees a scheduled task's MCP server/skill scope or unattended mode.
+    if (
+        getattr(payload, "_scheduled_mcp_server_ids", None) is not None
+        or getattr(payload, "_scheduled_skill_names", None) is not None
+        or is_unattended()
+    ):
+        return "Scheduled tasks can't use tools there. Pick another model for this task."
+    # The peer authenticates as the owner: a managed account's tools would share its sandbox.
+    if shared_by_owner:
+        return "The owner shared this connection, and shared connections can't use tools there."
+    if payload.bypass_permissions or payload.permission_mode == "full":
+        return "Full access can't be used there. Pick another permission and try again."
+    if payload.sandbox_level == "low":
+        return "The Low sandbox level can't be used there. Set Sandbox to High and try again."
+    if payload.create_image_server or set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS:
+        return (
+            "Images and videos can only be created on this computer. Turn that off and try again."
+        )
+    if payload.rag_scope:
+        return "This chat or project uses sources kept on this computer. Start a new chat without them."
+    if payload.sandbox_attachments:
+        return (
+            "Tools there can't open attached files. Remove them or turn off Tools, then try again."
+        )
+    if _sandbox_has_user_files(payload.session_id):
+        return "This chat or project has files kept on this computer. Start a new chat to use tools there."
+    return None
+
+
 _REMOTE_CUT_SHORT = "The remote Unsloth stopped before finishing its reply."
 
 
@@ -36566,10 +36632,12 @@ def _relay_to_remote_unsloth(
     base_url: str,
     model: str,
     current_subject: Optional[str],
+    tools_only_there: bool = False,
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
     offered = body.get("enabled_tools")
-    deep_research = (
+    # A research card from the peer starts its run on this machine.
+    deep_research = not tools_only_there and (
         offered is None or "deep_research" in offered or bool(payload.deep_research_armed)
     )
     remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
@@ -38175,7 +38243,9 @@ async def produce_openai_chat_completions(
 
     # Before routing splits, or unsupported parts are silently dropped.
     _reject_unsupported_content_parts(payload)
-    await _materialize_sandbox_attachments(payload)
+    # A copy would mark a refused chat as having files here for good.
+    if not (payload.sandbox_attachments and await _peer_only_connection(payload)):
+        await _materialize_sandbox_attachments(payload)
     from core.inference import file_history
 
     file_history.set_turn(payload.thread_id, payload.user_message_id)
@@ -43724,9 +43794,11 @@ _SANDBOX_MEDIA_TYPES = {
 }
 
 
-def _chat_keeps_local_state(payload) -> bool:
-    return _sandbox_has_user_files(payload.session_id) or _thread_has_saved_compaction(
-        payload.thread_id
+def _chat_history_needs_this_machine(payload) -> bool:
+    return (
+        bool(payload.compact_context)
+        or _memory_tool_requested(payload)
+        or _thread_has_saved_compaction(payload.thread_id)
     )
 
 

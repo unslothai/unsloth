@@ -9781,7 +9781,6 @@ _CTX_HALVE_MAX = 8
 
 
 _FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
-_FIT_REFUSED_LOAD_MARKER = "common_fit_refuses_load: not loading the model:"
 _FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
 _MOE_PIN_AVAIL_EXPERTS_ENV = "UNSLOTH_MOE_PIN_AVAIL_EXPERTS"
 
@@ -49751,7 +49750,7 @@ class LlamaCppBackend:
                         "Auto: the routed experts keep a %.3f resident share on the GPU, under the %.2f "
                         "spilled MTP floor (%s the expert cache); standing the MTP head down. "
                         "Choose MTP explicitly, or set a draft depth, to force it.",
-                        _spill_mtp_share,
+                        _spill_mtp_share or 0.0,
                         _spill_mtp_floor(cached = _spill_mtp_cached),
                         "with" if _spill_mtp_cached else "without",
                     )

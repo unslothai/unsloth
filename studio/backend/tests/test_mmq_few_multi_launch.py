@@ -19,6 +19,8 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("mmq_few_multi_launch")
+
 KEY = "GGML_CUDA_MMQ_FEW_MULTI"
 CELLS = {
     "m32": "cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|pin_oi_lib",

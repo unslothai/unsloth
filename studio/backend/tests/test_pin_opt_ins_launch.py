@@ -18,6 +18,8 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("pin_opt_ins_launch")
+
 CELLS = {
     "g12": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib",
     "g12_ot": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_ot",

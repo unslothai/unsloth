@@ -22,6 +22,8 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 import utils.models.gguf_metadata as gm  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("gemma_shared_mtp_ubatch")
+
 ON = {"supports_spec_draft_n_ubatch": True}
 SWITCH = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 

@@ -22,6 +22,8 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunk_copies")
+
 MIB = 1 << 20
 VULKAN_B13171 = _Inkling2BandedSupport("vulkan", False, False, True, True, True)
 
