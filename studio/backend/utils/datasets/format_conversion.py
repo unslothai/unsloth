@@ -52,6 +52,74 @@ def _normalize_role_alias(role) -> str:
     return str(role).strip().lower()
 
 
+_ROLE_ALIASES = {
+    "system": "system",
+    "user": "user",
+    "human": "user",
+    "input": "user",
+    "assistant": "assistant",
+    "gpt": "assistant",
+    "output": "assistant",
+}
+_INPUT_OUTPUT = {"input", "output"}
+
+
+def _conversation_roles(roles) -> list:
+    """The role each turn of one conversation trains as; other names stay as written. Beside a user or
+    assistant turn, "input" and "output" can be a tool's, so there they stay too."""
+    names = [_normalize_role_alias(role) for role in roles]
+    taken = {_ROLE_ALIASES.get(name) for name in names if name not in _INPUT_OUTPUT}
+    return [
+        role
+        if name in _INPUT_OUTPUT and _ROLE_ALIASES[name] in taken
+        else _ROLE_ALIASES.get(name, role)
+        for name, role in zip(names, roles)
+    ]
+
+
+def _rename_turns(convo, aliases):
+    """``convo`` under its `_conversation_roles`, if one of its turns is named by one of ``aliases``."""
+    if not isinstance(convo, list):
+        return convo
+    roles = [turn.get("role") if isinstance(turn, dict) else None for turn in convo]
+    if not any(_normalize_role_alias(role) in aliases for role in roles):
+        return convo
+    return [
+        turn if role == old else {**turn, "role": role}
+        for turn, old, role in zip(convo, roles, _conversation_roles(roles))
+    ]
+
+
+def _may_rename_turns(dataset, chat_column, aliases) -> bool:
+    """False only when the column's role names show that no turn needs another name."""
+    try:
+        import pyarrow.compute as pc
+        roles = pc.unique(
+            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
+        ).to_pylist()
+    except Exception:
+        return True
+    names = [(role, _normalize_role_alias(role)) for role in roles]
+    return any(name in aliases and _ROLE_ALIASES[name] != role for role, name in names)
+
+
+def name_vision_turns(rows):
+    """Vision rows, whatever their shape, with the role names chat templates know."""
+    first = next(iter(rows), None) or {}
+    # The vision collator reads the same two columns in this order.
+    column = next((name for name in ("messages", "conversations") if name in first), None)
+    if column is None or not _may_rename_turns(rows, column, _ROLE_ALIASES):
+        return rows
+
+    def _rename(row):
+        return {**row, column: _rename_turns(row.get(column), _ROLE_ALIASES)}
+
+    if is_streaming_dataset(rows):
+        return rows.map(_rename, features = getattr(rows, "features", None))
+    # A list, as the vision converters return: Dataset.map would encode the images again.
+    return [_rename(row) for row in rows]
+
+
 def standardize_chat_format(
     dataset,
     tokenizer = None,
@@ -236,11 +304,26 @@ def standardize_chat_format(
 _CHATML_ROLES = {"system", "user", "assistant", "tool"}
 
 
+def _name_input_output_turns(dataset, chat_column, batch_size):
+    if not _may_rename_turns(dataset, chat_column, _INPUT_OUTPUT):
+        return dataset
+    return dataset.map(
+        lambda examples: {
+            chat_column: [_rename_turns(convo, _INPUT_OUTPUT) for convo in examples[chat_column]]
+        },
+        batched = True,
+        batch_size = batch_size,
+        features = getattr(dataset, "features", None),
+    )
+
+
 def normalize_chatml_roles(
     dataset,
     chat_column,
     batch_size = 1000,
 ):
+    dataset = _name_input_output_turns(dataset, chat_column, batch_size)
+
     def _fold_message(message):
         if not isinstance(message, dict):
             return message
@@ -306,20 +389,11 @@ def convert_chatml_to_alpaca(
 ):
     """Convert ChatML to Alpaca format. Accepts a "messages" or "conversations" column with either standard "role"/"content" or ShareGPT "from"/"value" keys. ``stats`` receives {"conversations", "dropped"} counts for non-streaming datasets."""
     is_iterable = is_streaming_dataset(dataset)
-    roles = {
-        "system": "system",
-        "user": "user",
-        "human": "user",
-        "input": "user",
-        "assistant": "assistant",
-        "gpt": "assistant",
-        "output": "assistant",
-    }
 
     def _convo_rows(convo, column_system):
         turns = []
         for msg in convo or []:
-            role = roles.get(_normalize_role_alias(msg.get("role") or msg.get("from")))
+            role = _ROLE_ALIASES.get(_normalize_role_alias(msg.get("role") or msg.get("from")))
             content = _chat_turn_text(msg)
             if role is None or not content:
                 continue
