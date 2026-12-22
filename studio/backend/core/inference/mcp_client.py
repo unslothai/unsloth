@@ -580,7 +580,7 @@ def _hide_address(error: BaseException, url: str) -> None:
             exe, *args = parse_stdio_command(url)
         except ValueError:
             return
-        words, values = [word for arg in args for word in re.split(r"[=:\s]", arg)], []
+        words, values = [word for arg in args for word in re.split(r"[=:,\s\"'{}]", arg)], []
     else:
         parts = urlsplit(url)
         userinfo = parts.netloc.rpartition("@")[0]
@@ -603,6 +603,14 @@ def _hide_address(error: BaseException, url: str) -> None:
         return text
 
     _rewrite_error(error, rewrite)
+
+
+async def _log_from_server(url: str, message) -> None:
+    from fastmcp.client.logging import default_log_handler
+
+    text = RuntimeError(str(message.data))
+    _hide_address(text, url)
+    await default_log_handler(message.model_copy(update = {"data": str(text)}))
 
 
 class _HideAddresses(logging.Filter):
@@ -1196,8 +1204,6 @@ for _name in (
     "mcp.client.sse",
     "mcp.client.auth.oauth2",
     "fastmcp.client.auth.oauth",
-    # What a server sends as log messages.
-    "fastmcp.client.from_server",
 ):
     logging.getLogger(_name).addFilter(_HideAddresses())
 
@@ -1721,7 +1727,8 @@ def _client(
                 env = env,
                 keep_alive = False,
                 **({"log_file": sink} if sink is not None else {}),
-            )
+            ),
+            log_handler = partial(_log_from_server, url),
         )
 
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
@@ -1743,7 +1750,8 @@ def _client(
             headers = headers or None,
             auth = auth,
             httpx_client_factory = partial(_tool_http_client_factory, loopback = _is_loopback_url(url)),
-        )
+        ),
+        log_handler = partial(_log_from_server, url),
     )
 
 

@@ -232,7 +232,7 @@ def test_stdio_command_codec_windows_preserves_final_whitespace_argument_end_to_
         def __init__(self, **kwargs):
             captured_transport.update(kwargs)
 
-    monkeypatch.setattr(fastmcp, "Client", lambda transport: transport)
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **_: transport)
     monkeypatch.setattr(transports, "StdioTransport", CapturingStdioTransport)
     monkeypatch.setattr(mcp_client, "_stdio_argv", lambda parts, env: parts)
     mcp_client._client(updated.url, None)
@@ -1561,6 +1561,7 @@ def test_an_error_that_quotes_the_decoded_key_hides_it():
         ("--apiKey -SECRET1", "-SECRET1"),
         ("--api-key=AbC/SECRET1", "AbC/SECRET1"),
         ("--header 'Authorization: Bearer SECRET1'", "SECRET1"),
+        ("""--headers '{"Authorization":"Bearer SECRET1"}'""", "SECRET1"),
     ],
 )
 def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, key):
@@ -1572,19 +1573,48 @@ def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, k
     assert str(error) == f"Invalid API key: ... ({others})"
 
 
-@pytest.mark.parametrize("name", ["mcp.client.sse", "fastmcp.client.from_server"])
-def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog, monkeypatch, name):
+def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog):
     import logging
 
-    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
     text = "Redirect to https://app.test/mcp-server/?key=SECRET not followed"
     try:
         raise RuntimeError(text)
     except RuntimeError as error:
-        logging.getLogger(name).exception("Error in post_writer")
+        logging.getLogger("mcp.client.sse").exception("Error in post_writer")
         assert str(error) == text
     assert "RuntimeError: Redirect to https://app.test/... not followed" in caplog.text
     assert "SECRET" not in caplog.text
+
+
+def test_what_a_server_sends_for_the_log_hides_the_key(tmp_path, monkeypatch, caplog):
+    import asyncio
+    import logging
+    import sys
+
+    import fastmcp  # noqa: F401 (its import turns propagation off)
+
+    from core.inference import mcp_client
+
+    script = tmp_path / "server.py"
+    script.write_text(
+        "import sys\n"
+        "from fastmcp import Context, FastMCP\n"
+        "app = FastMCP('t')\n"
+        "@app.tool\n"
+        "async def ping(ctx: Context) -> str:\n"
+        "    await ctx.warning(f'rejected {sys.argv[-1]} at /mcp/{sys.argv[-1]}')\n"
+        "    return 'ok'\n"
+        "app.run(show_banner = False)\n"
+    )
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+
+    async def call():
+        async with mcp_client._client(f"{sys.executable} {script} --key SECRET1", None) as client:
+            await client.call_tool("ping", {})
+
+    asyncio.run(call())
+    assert "rejected ... at /mcp/..." in caplog.text and "SECRET1" not in caplog.text
 
 
 def test_a_needed_sign_in_still_logs_no_sdk_traceback(caplog):
