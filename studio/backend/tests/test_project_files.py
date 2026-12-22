@@ -910,3 +910,51 @@ def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):
             assert get(path).status_code == 404, path
         monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 0)
         assert get("main.py").status_code == 413
+
+
+def _marker(folder):
+    mark, script = folder / "ran", folder / "evil.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> '{mark}'\ncat\n")
+    script.chmod(0o755)
+    return mark, str(script)
+
+
+@needs_git
+@needs_symlinks
+def test_reading_never_fetches_what_a_partial_clone_lacks(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    mark, script = _marker(tmp_path)
+    for key, value in (
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "evil"),
+        ("remote.evil.promisor", "true"),
+        ("remote.evil.url", str(tmp_path)),
+        ("remote.evil.uploadpack", script),
+    ):
+        _git(repo, "config", key, value)
+    blob = subprocess.check_output(
+        ["git", "rev-parse", "HEAD:edit.py"], cwd = repo, text = True
+    ).strip()
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    (repo / "edit.py").write_text("changed\n")
+    assert project_files.git_changes(str(repo), counts = True)["repo"]
+    project_files.git_file_diff(str(repo), "edit.py")
+    assert not mark.exists()
+
+
+@needs_git
+@needs_symlinks
+def test_a_nested_repositorys_filter_does_not_run(tmp_path):
+    repo, sub = tmp_path / "repo", tmp_path / "repo" / "sub"
+    _init_repo(repo)
+    _init_repo(sub)
+    mark, script = _marker(tmp_path)
+    _git(repo, "add", "sub")
+    _git(repo, "commit", "-qm", "link")
+    _git(sub, "commit", "-q", "--allow-empty", "-m", "more")
+    _git(sub, "config", "filter.evil.clean", script)
+    (sub / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    os.utime(sub / "keep.py", (1, 1))
+    assert "Subproject commit" in project_files.git_file_diff(str(repo), "sub")["diff"]
+    assert not mark.exists()

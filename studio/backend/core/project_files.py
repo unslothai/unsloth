@@ -316,6 +316,8 @@ def _git_env(root: str) -> dict:
         {
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",
+            # A partial clone fetches what it lacks, and its config names the program that serves it.
+            "GIT_ALLOW_PROTOCOL": "",
             # A broken root/.git must not make git walk up and report an enclosing repository.
             "GIT_CEILING_DIRECTORIES": os.path.dirname(root),
         }
@@ -768,6 +770,7 @@ def git_file_diff(
                 "diff",
                 "--name-status",
                 "--no-renames",
+                "--ignore-submodules=dirty",
                 "-z",
                 since,
                 "--",
@@ -790,6 +793,7 @@ def git_file_diff(
                 "diff",
                 *_DIFF_FLAGS,
                 "-M" if old else "--no-renames",
+                "--ignore-submodules=dirty",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 since,
