@@ -15337,9 +15337,7 @@ _PIN_OPT_INS = (
         value = "0",
         absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
     ),
-    # Q8_0 weights are read once, not twice, for the three rows of a verify step. CPU-only decode, same text:
-    # Qwen4-35B-A3B + MTP on a Ryzen 7 5800X +11%, on a Core i7-13700 +9%; Inkling 2 + DSpark +5%.
-    # Only the AVX2 libraries read it: the AVX-512 ones already do this.
+    # Three-row verify steps read Q8_0 weights once, not twice. Only the AVX2 libraries read it: AVX-512 already does this.
     _PinOptIn(
         "GGML_CPU_Q8_THREE",
         "UNSLOTH_CPU_Q8_THREE",
