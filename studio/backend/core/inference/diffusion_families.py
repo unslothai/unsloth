@@ -535,8 +535,7 @@ _FLUX1_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
         "t5xxl_shard",
     ),
 )
-# Chroma conditions on T5-XXL alone (no CLIP-L), read by sd.cpp --t5xxl. Chroma1-HD's text_encoder shards are
-# byte-identical to FLUX.1-schnell's text_encoder_2, so it takes FLUX.1's official T5 (through the unsloth mirror).
+# Chroma conditions on T5-XXL alone; Chroma1-HD's text_encoder shards are byte-identical to FLUX.1-schnell's.
 _CHROMA_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = tuple(
     te for te in _FLUX1_SD_CPP_TEXT_ENCODERS if te[2] != "clip_l"
 )
@@ -1511,7 +1510,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         scheduler_overrides = (("use_beta_sigmas", True),),
         aliases = ("chroma1", "chroma1-hd", "chroma-hd"),
         fp16_incompatible = True,
-        # Native GGUF route: beta schedule as on the diffusers route. sd.cpp's Chroma shift is a mu, so shift 1 is mu 0.
+        # sd.cpp's Chroma shift is a mu: 0 is the diffusers route's shift 1.
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_text_encoders = _CHROMA_SD_CPP_TEXT_ENCODERS,
         sd_cpp_flow_shift = 0.0,

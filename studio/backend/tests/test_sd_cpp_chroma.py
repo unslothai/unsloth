@@ -22,7 +22,6 @@ from core.inference.sd_cpp_backend import (
 from .test_sd_cpp_backend import _FakeEngine
 
 _VAE = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors")
-# FLUX.1-schnell's T5-XXL: byte-identical to Chroma1-HD's text_encoder, and fetched through the unsloth mirror.
 _TE = (
     ("black-forest-labs/FLUX.1-schnell", "text_encoder_2/model.safetensors.index.json", "t5xxl"),
     (
@@ -50,7 +49,6 @@ def test_the_gguf_maps_to_its_native_assets(repo, gguf):
     assert fam.sd_cpp_vae == _VAE
     assert fam.sd_cpp_scheduler == "beta"
     assert sd_cpp_text_encoders_for(fam, repo, gguf) == _TE
-    # no CLIP-L: Chroma conditions on T5-XXL only
     assert text_encoder_flags_for_family("chroma") == ("--t5xxl",)
     specs = SdCppDiffusionBackend(engine = _FakeEngine())._asset_specs(repo, gguf, fam)
     assert (*_VAE, "vae") in specs
