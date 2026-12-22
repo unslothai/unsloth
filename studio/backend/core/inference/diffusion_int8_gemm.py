@@ -723,7 +723,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         _defer_note_rows(index, a, w, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
         _huge_later(index, w, xs, ws, bias)
-    if notes and _CUT_PLAN.get(index):
+    if notes and _CUT_PLAN.get(index) and index not in _CUT_SETTLED:
         if index in _CUT_LIVE_LATER:
             _live_race_later(
                 index, a, w, xs, ws, bias
@@ -809,6 +809,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_STEP_SESSION,
     ):
         d.pop(index, None)
+    _CUT_SETTLED.discard(index)
 
 
 def _cut_key(n: int, k: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> tuple:
@@ -1862,6 +1863,39 @@ def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
     return won
 
 
+# cards whose plan came from ``cut.settled_entry``: no row count is raced live
+_CUT_SETTLED: set = set()
+
+
+def _settle(index: int, recs: list) -> bool:
+    """Plan every shape the settled CUTLASS tiles take, ahead of ``_cutlass_plan``, which then races none of them and
+    reads no stored verdict. True when the card has settled tiles. Outside ``_RACE_SOURCES``: other cards keep theirs."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+
+    _CUT_SETTLED.discard(index)
+    if _thread_compiling() or not _cutlass_settled(index):
+        return False
+    act = cut.out_dtype_for(cut.family(torch.cuda.get_device_capability(index)))
+    dev = torch.device("cuda", index)
+    plan = dict(_CUT_PLAN.get(index) or {})
+    seen: dict = {}
+    for module, rec in recs:
+        kind, weight = rec[0], rec[3]
+        wq, ws = _payload(kind, weight)
+        n, k = int(wq.shape[0]), int(wq.shape[1])
+        if (kind, k) not in seen:
+            seen[(kind, k)] = _xs_dtype(kind, weight, k, dev, act)
+        xs_dt, bias = seen[(kind, k)], getattr(module, "bias", None) is not None
+        entry = cut.settled_entry(index, xs_dt, ws.dtype, bias)
+        if entry is not None:
+            plan[_cut_key(n, k, xs_dt, ws.dtype, bias)] = entry
+    _CUT_PLAN[index] = plan
+    _CUT_SETTLED.add(index)
+    return True
+
+
 def _plan_or_defer(
     index: int,
     recs: list,
@@ -1914,7 +1948,8 @@ def _plan_or_defer(
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         )
-        if recs:
+        settled = bool(recs) and not f16_card and _settle(index, recs)
+        if recs and not settled:
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
@@ -3558,6 +3593,19 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
     return start.elapsed_time(end) * 1000.0 / n
 
 
+def _cutlass_settled(index: int, probe: bool = True) -> bool:
+    try:
+        import torch
+
+        from . import diffusion_int8_cutlass as cut
+
+        if not cutlass_wanted(torch.cuda.get_device_capability(index)):
+            return False
+        return (cut.settled_tiles(index) if probe else cut.settles(index)) is not None
+    except Exception:  # noqa: BLE001 - it races
+        return False
+
+
 def unlisted_config(index: int) -> Optional[tuple]:
     """Unlisted sm80+ card: the race winner if the fallback passed the probe and the winner the latency check, else
     None. Force skips race and check and runs the fallback. Outside any trace / capture."""
@@ -3574,7 +3622,9 @@ def unlisted_config(index: int) -> Optional[tuple]:
                     f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}",
                     lambda: _probe(index, _FALLBACK_CONFIG),
                 )
-            if _UNLISTED_PROBE[index]:
+            if _UNLISTED_PROBE[index] and mode != "force" and _cutlass_settled(index):
+                cfg = _FALLBACK_CONFIG  # CUTLASS serves every shape it takes: no tile race, no latency check
+            elif _UNLISTED_PROBE[index]:
                 tile = _FALLBACK_CONFIG if mode == "force" else _unlisted_tile(index)
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
@@ -5177,7 +5227,7 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
     jobs: list = []
     if not isinstance(fallback, bool):
         jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
-    if mode == "force" or not race_enabled():
+    if mode == "force" or not race_enabled() or _cutlass_settled(index, probe = False):
         return jobs
     cached = _race_cache_load(_race_key(index))
     if cached is None:
@@ -5572,12 +5622,13 @@ def _swap_on(
     if logger is not None and plan:
         n_cut = sum(1 for v in cut_fused.values() if v)
         logger.info(
-            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d run the prebuilt CUTLASS GEMM (%d weight shape(s) "
-            "won the race against %s)",
+            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d run the prebuilt CUTLASS GEMM (%d weight shape(s) %s)",
             n_cut,
             index,
             len(plan),
-            "the Triton kernel" if triton_gemm else "cuBLAS",
+            "on this card family's fixed tile, no race"
+            if index in _CUT_SETTLED
+            else "won the race against " + ("the Triton kernel" if triton_gemm else "cuBLAS"),
         )
     if logger is not None and count:
         from .diffusion_convrot_quant import _H16_DEVICE
