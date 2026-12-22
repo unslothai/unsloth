@@ -523,9 +523,10 @@ def _snapshot_experts(experts):
 
 def _grouped_experts_live(block, stacked):
     """False once an expert changes: per-forward identity checks, data_ptr for weight.data, type for __class__."""
-    if stacked.snapshot is None:
+    snapshot = getattr(stacked, "snapshot", None)  # an older build pickled a plain tuple
+    if snapshot is None:
         return False
-    modules, experts, children, linears, parameters, weights, pointers = stacked.snapshot
+    modules, experts, children, linears, parameters, weights, pointers = snapshot
     try:
         # Module == is identity; Tensor == is elementwise, hence `is` for weights.
         return (
