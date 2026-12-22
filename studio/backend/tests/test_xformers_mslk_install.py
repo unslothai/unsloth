@@ -82,7 +82,7 @@ class _Venv:
         return True
 
     def _import(self, cmd, **_kwargs):
-        assert "import os, sys, mslk" in cmd[-1]
+        assert "mslk" in cmd[-1]
         self.imports += 1
         return subprocess.CompletedProcess(cmd, 0 if self.loads else 1)
 
@@ -110,18 +110,27 @@ def test_only_a_404_skips_the_wheel(ips, monkeypatch, answer, installed):
 
 
 @pytest.mark.parametrize("loaded", [True, False])
-def test_an_mslk_that_skips_its_library_is_not_loaded(ips, tmp_path, loaded):
-    (tmp_path / "mslk").mkdir()
-    (tmp_path / "mslk" / "__init__.py").write_text(
-        "import os, torch\n"
-        + (
-            "torch.ops.loaded_libraries.add(os.path.join(os.path.dirname(__file__), 'mslk.so'))\n"
-            if loaded
-            else ""
-        )
+@pytest.mark.parametrize("linked", [False, True], ids = ["plain", "symlinked-venv"])
+def test_an_mslk_that_skips_its_library_is_not_loaded(ips, tmp_path, loaded, linked):
+    site = tmp_path / "site"
+    (site / "mslk").mkdir(parents = True)
+    (site / "mslk" / "mslk.so").write_bytes(b"")
+    load = "torch.ops.load_library(os.path.join(os.path.dirname(__file__), 'mslk.so'))\n"
+    (site / "mslk" / "__init__.py").write_text("import os, torch\n" + (load if loaded else ""))
+    # torch.ops.load_library records the resolved path.
+    (site / "torch.py").write_text(
+        "import os\nclass ops:\n    loaded_libraries = set()\n"
+        "    def load_library(path):\n"
+        "        ops.loaded_libraries.add(os.path.realpath(path))\n"
     )
-    (tmp_path / "torch.py").write_text("class ops:\n    loaded_libraries = set()\n")
-    code = f"import sys; sys.path.insert(0, {str(tmp_path)!r}); " + ips._MSLK_LOAD_CHECK
+    if linked:
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(site, target_is_directory = True)
+        except OSError:
+            pytest.skip(reason = "this Windows account cannot create symlinks")
+        site = link
+    code = f"import sys; sys.path.insert(0, {str(site)!r}); " + ips._MSLK_LOAD_CHECK
     assert (subprocess.run([sys.executable, "-c", code]).returncode == 0) is loaded
 
 

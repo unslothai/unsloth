@@ -7327,8 +7327,10 @@ def _evict_xformers_requiring_another_torch() -> bool:
 
 # With no usable GPU `import mslk` succeeds without its library and logs an error at every start.
 _MSLK_LOAD_CHECK = (
-    "import os, sys, mslk, torch; root = os.path.dirname(mslk.__file__); "
-    "sys.exit(not any(str(p).startswith(root) for p in torch.ops.loaded_libraries))"
+    "import glob, os, sys, mslk, torch; "
+    "libs = glob.glob(os.path.join(os.path.dirname(mslk.__file__), '*.so')); "
+    # torch records resolved paths, and the venv or uv's links may be symlinks.
+    "sys.exit(not any(os.path.realpath(p) in torch.ops.loaded_libraries for p in libs))"
 )
 
 
