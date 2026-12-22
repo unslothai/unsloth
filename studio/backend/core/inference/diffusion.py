@@ -9610,6 +9610,24 @@ class DiffusionBackend:
                 self._loading.h3_image_te_source = on_te_source
                 self._loading.h3_image_listings = listings
 
+    def _h3_image_plan_with_loras(self, fam: Any, scheme: str, loras: Any) -> Optional[str]:
+        """``scheme`` when the hosted DiT takes ``loras``; None (the released shards) when it does not or when a file is
+        not on disk yet, so the plan never promises less than the load may fetch."""
+        if not _has_active_lora(loras):
+            return scheme
+        from .diffusion_lora import resolve_specs
+        from .diffusion_minimax_h3_image import hosted_dit_takes_loras
+
+        try:
+            files = resolve_specs(
+                [(i, w) for (i, w) in loras if w != 0],
+                family = getattr(fam, "name", None),
+                local_files_only = True,
+            )
+        except Exception:  # noqa: BLE001 - not downloaded yet
+            return None
+        return scheme if hosted_dit_takes_loras([(r.path, r.weight) for r in files]) else None
+
     def _h3_image_planned_dit_scheme(
         self,
         fam: Any,
@@ -10903,9 +10921,10 @@ class DiffusionBackend:
             if allow_device_probe
             else None
         )
-        if h3_image and _has_active_lora(load_kwargs.get("loras")):
-            # LoRAs merge into the dense DiT before quantization, so the load streams the released shards.
-            pipeline_planned = None
+        if h3_image and pipeline_planned is not None:
+            pipeline_planned = self._h3_image_plan_with_loras(
+                fam, pipeline_planned, load_kwargs.get("loras")
+            )
         dit_prequant = (
             self._dit_prequant_plan_source(
                 fam,
@@ -16458,7 +16477,7 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
                 cancel_event = cancel_event,
                 check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
-                has_loras = bool(baked),
+                loras = [(path, weight) for _name, path, weight in baked],
                 resident_present = resident_state is not None,
                 reclaimable_host_gb = reclaimable_gb,
                 listings = listings,

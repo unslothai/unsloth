@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""MiniMax-H3-Image LoRAs merged into the hosted int8 DiT, without the released 66 GB shards."""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("torchao")
+from safetensors.torch import save_file  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _minimax_h3_image_tiny import (  # noqa: E402
+    TINY_TRANSFORMER_NATIVE,
+    make_text_encoder,
+    make_tiny_release,
+)
+from _torchao_installed import needs_torchao  # noqa: E402
+
+from core.inference import diffusion_comfy_quant as cq  # noqa: E402
+from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
+from core.inference.diffusion import DiffusionBackend  # noqa: E402
+from core.inference.diffusion_convrot import (  # noqa: E402
+    build_convrot_hadamard,
+    quantize_convrot_int8_weight,
+)
+
+CFG = h3i.transformer_config_from_native(TINY_TRANSFORMER_NATIVE)
+HIDDEN = int(CFG["hidden_size"])
+ATTN = int(CFG["num_attention_heads"]) * int(CFG["attention_head_dim"])
+FFN = int(CFG["ffn_dim"])
+
+
+def _factors(
+    module,
+    rows,
+    cols,
+    seed,
+    a = "lora_A.weight",
+    b = "lora_B.weight",
+):
+    gen = torch.Generator().manual_seed(seed)
+    return {
+        f"{module}.{a}": torch.randn(4, cols, generator = gen) * 0.2,
+        f"{module}.{b}": torch.randn(rows, 4, generator = gen) * 0.2,
+    }
+
+
+def _file(path, *parts, **meta):
+    state = {k: v for part in parts for k, v in part.items()}
+    save_file(
+        state,
+        str(path),
+        metadata = {"lora_adapter_metadata": json.dumps({"r": 4, "lora_alpha": 8, **meta})},
+    )
+    return str(path)
+
+
+def _studio(path, **meta):
+    """What Studio's own trainer saves: diffusers names."""
+    block = "transformer.transformer_blocks.0."
+    return _file(
+        path,
+        _factors(block + "attn.to_q", ATTN, HIDDEN, 1),
+        _factors(block + "attn.to_out.0", HIDDEN, ATTN, 2),
+        _factors(block + "ff.net.0.proj", 2 * FFN, HIDDEN, 3),
+        _factors(block + "ff.net.2", HIDDEN, FFN, 4),
+        **meta,
+    )
+
+
+def _ai_toolkit(path):
+    """ai-toolkit: native names, one fused qkv, the text refiner too."""
+    return _file(
+        path,
+        _factors("diffusion_model.blocks.0.attn.qkv_proj", 3 * ATTN, HIDDEN, 5),
+        _factors("diffusion_model.token_refiner.blocks.0.attn.out_proj", HIDDEN, ATTN, 6),
+    )
+
+
+def _kohya(path):
+    names = {"a": "lora_down.weight", "b": "lora_up.weight"}
+    return _file(path, _factors("lora_unet_blocks_0_mlp_fc1", 2 * FFN, HIDDEN, 7, **names))
+
+
+def _modulation(path):
+    return _file(path, _factors("transformer.transformer_blocks.0.adaln_proj.linear", 8, 8, 8))
+
+
+def _output_layer(path):
+    return _file(path, _factors("diffusion_model.final_layer.video_out", 8, 8, 9))
+
+
+def _bias(path):
+    module = "transformer.transformer_blocks.0.attn.to_q"
+    return _file(
+        path, _factors(module, ATTN, HIDDEN, 1), {f"{module}.lora_B.bias": torch.ones(ATTN)}
+    )
+
+
+def _lokr(path):
+    return _file(path, {"diffusion_model.blocks.0.attn.out_proj.lokr_w1": torch.ones(2, 2)})
+
+
+@pytest.mark.parametrize(
+    "make, hosted",
+    [
+        (_studio, True),
+        (_ai_toolkit, True),
+        (_kohya, True),
+        (_modulation, False),
+        (_output_layer, False),
+        (_bias, False),
+        (_lokr, False),
+        (lambda p: _studio(p, use_dora = True), False),
+    ],
+)
+def test_which_files_the_hosted_dit_takes(tmp_path, monkeypatch, make, hosted):
+    path = make(tmp_path / "x.safetensors")
+    assert h3i.hosted_dit_takes_loras([(path, 0.8)]) is hosted
+    other = _studio(tmp_path / "ok.safetensors")
+    assert h3i.hosted_dit_takes_loras([(other, 1.0), (path, 0.8)]) is hosted
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
+    assert h3i.hosted_dit_takes_loras([(path, 0.8)]) is False
+
+
+def _hosted_dit():
+    """The hosted file's layout: curve modulation, ConvRot int8 Linears in the blocks and the text path."""
+    from test_diffusion_lora_quant_merge import _install_rotation
+
+    torch.manual_seed(11)
+    model = h3i.transformer_class()(**CFG).eval()
+    h3i.h3_image_prepare_prequant_model()(
+        model, {"adaln_form": "curve", "curve_dim": "8", "curve_grid": "17"}
+    )
+    dense = {}
+    with torch.no_grad():
+        for param in model.parameters():
+            param.normal_(0, 0.05)
+        for name, module in model.named_modules():
+            if (
+                not isinstance(module, torch.nn.Linear)
+                or not name.startswith(("token_refiner.", "transformer_blocks."))
+                or "adaln_proj" in name
+            ):
+                continue
+            dense[name] = module.weight.detach().clone()
+            codes, scale = quantize_convrot_int8_weight(dense[name], 4)
+            module.weight = torch.nn.Parameter(
+                cq._int8_tensor(name + ".weight", codes, scale, torch.bfloat16), requires_grad = False
+            )
+            _install_rotation(module, 4)
+    return model, dense
+
+
+def _unrotated(module):
+    weight = module.weight
+    w = weight.dequantize().float() if hasattr(weight, "dequantize") else weight.float()
+    h = build_convrot_hadamard(4, device = "cpu", dtype = torch.float32)
+    return (w.reshape(w.shape[0], -1, 4) @ h).reshape(w.shape)
+
+
+@pytest.fixture(scope = "module")
+def release(tmp_path_factory):
+    root = tmp_path_factory.mktemp("h3i_hosted_lora")
+    ref = make_tiny_release(root)
+    return root, make_text_encoder(ref["tokenizer"])
+
+
+@needs_torchao
+@pytest.mark.parametrize("make", [_studio, _ai_toolkit, _modulation])
+def test_a_load_merges_the_lora_into_the_hosted_dit(release, monkeypatch, tmp_path, make):
+    root, te = release
+    model, dense = _hosted_dit()
+    fetched = []
+    real = h3i._hub_files
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    monkeypatch.setenv(h3i.H3_IMAGE_PRELOCK_STAGE_ENV, "0")
+    monkeypatch.setattr(h3i, "resolve_dit_scheme", lambda *_a, **_k: ("int8", "auto: int8"))
+    monkeypatch.setattr(h3i, "load_hosted_prequant_transformer", lambda *_a, **_k: model)
+    monkeypatch.setattr(
+        h3i,
+        "_hub_files",
+        lambda _repo, patterns, **kw: fetched.append(tuple(patterns))
+        or real(str(root), patterns, **kw),
+    )
+
+    def released(*_a, **_k):
+        raise RuntimeError("released DiT")
+
+    monkeypatch.setattr(h3i, "load_h3_image_transformer", released)
+    path = make(tmp_path / "x.safetensors")
+
+    def load():
+        return h3i.load_minimax_h3_image_pipeline(
+            h3i.H3_IMAGE_BASE_REPO,
+            device = "cpu",
+            dtype = torch.bfloat16,
+            text_encoder = te.to(torch.bfloat16),
+            loras = [(path, 0.5)],
+        )
+
+    if make is _modulation:
+        with pytest.raises(RuntimeError, match = "released DiT"):
+            load()
+        assert tuple(h3i.H3_IMAGE_DENSE_DIT_PATTERNS) in fetched
+        return
+    pipe = load()
+    assert tuple(h3i.H3_IMAGE_DENSE_DIT_PATTERNS) not in fetched
+    assert pipe._unsloth_h3_report.layout == "hosted_prequant"
+    deltas = h3i.native_lora_deltas(
+        h3i.read_lora_deltas([(path, 0.5)]),
+        int(CFG["num_attention_heads"]),
+        int(CFG["attention_head_dim"]),
+    )
+    assert pipe._unsloth_h3_lora_layers == len(deltas) == 4
+    for name, weight in dense.items():
+        module = pipe.transformer.get_submodule(name)
+        module = getattr(module, "inner", module)
+        want = weight + sum(s * b @ a for a, b, s in deltas.get(name, []))
+        assert (_unrotated(module) - want).norm() / want.norm() < 0.02, name
+
+
+@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None), (None, None)])
+def test_the_download_plan_prices_what_the_load_fetches(tmp_path, monkeypatch, make, planned):
+    from core.inference import diffusion_lora
+
+    def resolve(specs, *, local_files_only, **_k):
+        assert local_files_only
+        if make is None:
+            raise FileNotFoundError("not downloaded")
+        path = make(tmp_path / "x.safetensors")
+        return [types.SimpleNamespace(path = path, weight = w) for _i, w in specs]
+
+    monkeypatch.setattr(diffusion_lora, "resolve_specs", resolve)
+    plan = DiffusionBackend.__new__(DiffusionBackend)._h3_image_plan_with_loras
+    fam = types.SimpleNamespace(name = "minimax-h3-image")
+    assert plan(fam, "int8", [("style", 0.8)]) == planned
+    assert plan(fam, "int8", [("style", 0.0)]) == "int8"

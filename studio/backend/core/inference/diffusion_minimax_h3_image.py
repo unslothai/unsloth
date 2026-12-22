@@ -5785,6 +5785,13 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
     return default
 
 
+def _lora_module(key: str) -> str:
+    """The module path of one LoRA tensor's key, without the file's prefix and the factor's suffix."""
+    name = next((key[len(p) :] for p in _LORA_PREFIXES if key.startswith(p)), key)
+    suffixes = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
+    return next((name[: -len(s)] for s in suffixes if name.endswith(s)), name)
+
+
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """``{diffusers module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files in the
     diffusers / PEFT layout (``<module>.lora_A.weight`` + ``lora_B``, or ``lora_down`` / ``lora_up`` + ``.alpha``).
@@ -5894,6 +5901,60 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
             terms = [(a, torch.cat(b.chunk(2, dim = 0)[::-1]).contiguous(), sc) for a, b, sc in terms]
         out.setdefault(target, []).extend(terms)
     return out
+
+
+# The Linears a hosted int8 DiT keeps as int8, in the diffusers and the native spelling. It replaces the modulation
+# (adaln_proj) with a curve and the output layer with the per-step heads.
+_HOSTED_LORA_MODULES = (
+    "transformer_blocks.",
+    "blocks.",
+    "token_refiner.refiner_blocks.",
+    "token_refiner.blocks.",
+)
+_HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
+
+
+def hosted_dit_lora_refusal(loras: Sequence[tuple]) -> Optional[str]:
+    """Why ``loras`` (``[(path, weight), ...]``) need the released DiT, or None when each one only touches Linears the
+    hosted int8 file has. Reads the file headers only."""
+    from core._torchao_stub import torch_is_rocm
+
+    from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
+    from .video_lora import _unbakeable_feature, h3_kohya_module
+
+    if not hosted_int8_loras_enabled():
+        return "switched off"
+    if torch_is_rocm():
+        return "not on ROCm"
+    from safetensors import safe_open
+
+    for path, _weight in loras:
+        name = Path(str(path)).name
+        why = _unbakeable_feature(str(path))
+        if why is not None:
+            return f"{name} is a {why} adapter"
+        with safe_open(str(path), framework = "pt", device = "cpu") as f:
+            keys = list(f.keys())
+        for key in keys:
+            module = _lora_module(key)
+            module = h3_kohya_module(module) or module
+            if not module.startswith(_HOSTED_LORA_MODULES) or not any(
+                leaf in module for leaf in _HOSTED_LORA_LEAVES
+            ):
+                return f"{name} trains {module}"
+    return None
+
+
+def hosted_dit_takes_loras(loras: Sequence[tuple]) -> bool:
+    if not loras:
+        return True
+    try:
+        why = hosted_dit_lora_refusal(loras)
+    except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
+        why = f"unreadable header ({exc})"
+    if why is not None:
+        logger.info("diffusion.minimax_h3_image: the LoRAs need the released DiT (%s)", why)
+    return why is None
 
 
 def merge_lora_deltas_(
@@ -7507,7 +7568,7 @@ def stage_minimax_h3_image_downloads(
     check_cancelled: Optional[Callable[[], None]] = None,
     plan_width: int = 2048,
     plan_height: int = 2048,
-    has_loras: bool = False,
+    loras: Sequence[tuple] = (),
     include_te: bool = True,
     include_dit: bool = True,
     resident_present: bool = False,
@@ -7611,7 +7672,9 @@ def stage_minimax_h3_image_downloads(
     )
     te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
     inflight = stream_inflight() if dev.type == "cuda" else 1
-    hosted_reachable = include_dit and not has_loras and not os.path.isdir(str(repo_id))
+    hosted_reachable = (
+        include_dit and not os.path.isdir(str(repo_id)) and hosted_dit_takes_loras(loras)
+    )
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = dev,
@@ -7930,7 +7993,7 @@ def load_minimax_h3_image_pipeline(
             check_cancelled = check,
             plan_width = plan_width,
             plan_height = plan_height,
-            has_loras = bool(loras),
+            loras = loras,
             include_te = text_encoder is None,
             include_dit = transformer is None,
             on_dit_source = on_dit_source,
@@ -7965,7 +8028,9 @@ def load_minimax_h3_image_pipeline(
     inflight = stream_inflight() if device.type == "cuda" else 1
     from huggingface_hub.constants import HF_HUB_OFFLINE
 
-    hosted_reachable = transformer is None and not loras and not os.path.isdir(str(repo_id))
+    hosted_reachable = (
+        transformer is None and not os.path.isdir(str(repo_id)) and hosted_dit_takes_loras(loras)
+    )
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = device,
@@ -8041,18 +8106,12 @@ def load_minimax_h3_image_pipeline(
     if text_encoder is None and not plan.te_kept_on_host:
         _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
-    # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
     if loras and transformer is not None:
         raise ValueError(
             "MiniMax-H3-Image merges LoRAs while it loads the DiT; a supplied transformer cannot take them"
         )
-    if (
-        transformer is None
-        and scheme in QUANT_SCHEMES
-        and not os.path.isdir(str(repo_id))
-        and not loras
-    ):
+    if hosted_reachable and scheme in QUANT_SCHEMES:
         _announce_dit(scheme)
         if rdna_reason is not None:
             from .diffusion_minimax_h3_image_rdna import load_h3_image_rdna_transformer
@@ -8106,6 +8165,23 @@ def load_minimax_h3_image_pipeline(
                 cancel_event = cancel_event,
             )
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
+            merged = 0
+            if lora_deltas:
+                from .diffusion_lora_quant_merge import merge_deltas_
+                merged = merge_deltas_(
+                    transformer,
+                    native_lora_deltas(
+                        lora_deltas,
+                        int(transformer.config.num_attention_heads),
+                        int(transformer.config.attention_head_dim),
+                    ),
+                    device,
+                )
+                logger.info(
+                    "diffusion.minimax_h3_image: %d LoRA(s) merged into %d int8 Linears of the hosted DiT",
+                    len(loras),
+                    merged,
+                )
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
             densified = densify_conditioning_path(transformer, dtype)
@@ -8119,6 +8195,7 @@ def load_minimax_h3_image_pipeline(
                 "quantized_linears": 0,
                 "bytes_read": 0,
                 "dense_conditioning_linears": densified,
+                "lora_merged_layers": merged,
             }
     if transformer is None and scheme in QUANT_SCHEMES:
         from .diffusion_precision import torchao_quantize_importable
