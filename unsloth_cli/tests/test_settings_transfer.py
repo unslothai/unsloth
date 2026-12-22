@@ -356,6 +356,7 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
         "Authorization: Basic dXNlcjpwYXNz",
         "Authorization: Basic ajpq",
+        "Authorization: Basic dXNlcjpw5HNz",  # Latin-1
         '"Authorization": "Token abc123"',
         "bearer " + "a" * 20,
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),

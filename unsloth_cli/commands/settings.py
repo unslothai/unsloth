@@ -207,7 +207,7 @@ def _is_basic_login(encoded: str) -> bool:
     try:
         padded = encoded + "=" * (-len(encoded) % 4)
         login = base64.b64decode(padded, altchars = b"-_" if set(encoded) & set("-_") else None)
-        return ":" in login.decode("utf-8")
+        return b":" in login  # Any charset: Latin-1 logins are valid too.
     except ValueError:
         return False
 
