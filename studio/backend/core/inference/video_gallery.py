@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
-from core.inference.video_color import copy_color_tags, tagged_rgb_kwargs
+from core.inference.video_color import copy_color_tags, sdr_image, tagged_rgb_kwargs
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
@@ -259,6 +259,7 @@ def first_frame_webp(
                     (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
                     Image.LANCZOS,
                 )
+            image = sdr_image(image, stream)
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = 85, method = 4)
             return buf.getvalue()
