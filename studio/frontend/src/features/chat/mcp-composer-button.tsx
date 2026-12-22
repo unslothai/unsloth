@@ -22,7 +22,9 @@ import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } 
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -167,14 +169,26 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
   );
 }
 
-function MoreAppsOn({ count, children }: { count: number; children: ReactNode }) {
+type MoreAppsOpen = { menu: boolean; submenu: boolean };
+
+function MoreAppsOn({
+  count,
+  list,
+  open,
+  setOpen,
+}: {
+  count: number;
+  list: keyof MoreAppsOpen;
+  open: boolean;
+  setOpen: Dispatch<SetStateAction<MoreAppsOpen>>;
+}) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const handoff = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (open) handoff.current?.();
   }, [open]);
-  if (open) return <>{children}</>;
+  useEffect(() => () => setOpen((now) => (now[list] ? { ...now, [list]: false } : now)), [list, setOpen]);
+  if (open) return null;
   return (
     <DropdownMenuItem
       onSelect={(event) => {
@@ -189,7 +203,7 @@ function MoreAppsOn({ count, children }: { count: number; children: ReactNode })
           if (keyboard) row.setAttribute("data-plus-active", "");
           else if (focused) row.focus();
         };
-        setOpen(true);
+        setOpen((now) => ({ ...now, [list]: true }));
       }}
       className="text-muted-foreground"
     >
@@ -242,6 +256,7 @@ export function useMcpMenu({
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const [moreAppsOpen, setMoreAppsOpen] = useState<MoreAppsOpen>({ menu: false, submenu: false });
   const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
@@ -840,13 +855,14 @@ export function useMcpMenu({
         ),
         description: compact ? undefined : description,
       });
-    const rows = shown.map(renderApp);
-    if (hidden.length === 0) return rows;
+    const list = compact ? "submenu" : "menu";
+    const open = moreAppsOpen[list];
+    // One list: a revealed app that moves up when picked keeps its row, and so its focus.
+    const rows = (open ? [...shown, ...hidden] : shown).map(renderApp);
+    if (hidden.length === 0 && !open) return rows;
     return [
       ...rows,
-      <MoreAppsOn key="apps-more-on" count={hidden.length}>
-        {hidden.map(renderApp)}
-      </MoreAppsOn>,
+      <MoreAppsOn key="apps-more-on" count={hidden.length} list={list} open={open} setOpen={setMoreAppsOpen} />,
     ];
   }
 

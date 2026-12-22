@@ -351,8 +351,9 @@ test("the + menu keeps 5 app rows with every app on, and a More apps on row reve
   assert.deepEqual(hiddenActiveConnectors(rows, rankMenuConnectors(rows, [], "x"), () => true), []);
   const src = readSrc("features/chat/mcp-composer-button.tsx");
   assert.match(src, /const hidden = hiddenActiveConnectors\(all, shown, checked\);/);
-  assert.match(src, /<MoreAppsOn key="apps-more-on" count=\{hidden\.length\}>\s*\{hidden\.map\(renderApp\)\}/);
-  assert.match(src, /if \(open\) return <>\{children\}<\/>;/);
+  assert.match(src, /<MoreAppsOn key="apps-more-on" count=\{hidden\.length\}/);
+  // Revealed rows as children of the expander would remount, and lose focus, when one moves up.
+  assert.match(src, /\(open \? \[\.\.\.shown, \.\.\.hidden\] : shown\)\.map\(renderApp\)/);
   assert.match(src, /t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
   assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
 });
