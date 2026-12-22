@@ -466,7 +466,6 @@ test("a closed tab comes back in its place, with its history and the address it 
   assert.equal(back.title, "Routed");
   store.goBack(back.id);
   assert.deepEqual(urls()[1], "https://b.example/");
-  // Nothing left to bring back.
   store.reopenTab();
   assert.equal(useBrowserStore.getState().tabs.length, 3);
 });

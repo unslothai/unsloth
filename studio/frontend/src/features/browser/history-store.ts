@@ -103,7 +103,7 @@ interface BrowserHistoryState {
   downloads: DownloadItem[];
   icons: Record<string, string>;
   recordVisit: (url: string, title: string, temporary?: boolean) => void;
-  /** A page's title settled after its visit was recorded; adds no visit. Whether it has one. */
+  /** For a title that settles after its visit was recorded. False when there is no visit to rename. */
   retitleVisit: (url: string, title: string, temporary?: boolean) => boolean;
   importVisits: (items: { url: string; title: string; visitedAt: number }[]) => { added: number; leftOut: number };
   recordIcon: (host: string, icon: string, temporary?: boolean) => void;

@@ -1395,6 +1395,11 @@ __INT_TO_FLOAT_MAPPER = \
         "meta-models/Muse-Glimmer-30B",
         "unsloth/Muse-Glimmer-30B-unsloth-bnb-4bit",
     ),
+    "unsloth/Muse-Glimmer-1.5-30B-unsloth-bnb-4bit" : (
+        "unsloth/Muse-Glimmer-1.5-30B",
+        "meta-models/Muse-Glimmer-1.5-30B",
+        "unsloth/Muse-Glimmer-1.5-30B-unsloth-bnb-4bit",
+    ),
     "unsloth/Qwen3.8-27B-unsloth-bnb-4bit" : (
         "unsloth/Qwen3.8-27B",
         "Qwen/Qwen3.8-27B",

@@ -245,9 +245,6 @@ export const zhTW = {
       closePanel: "關閉側邊面板",
       runSettings: "執行設定",
       runSettingsDescription: "模型、取樣與系統提示詞",
-      suggestions: "建議",
-      searchWeb: "在網路上搜尋「{query}」",
-      switchToTab: "切換到分頁",
       customize: "自訂",
       done: "完成",
       pin: "釘選到「開啟」",
@@ -287,6 +284,9 @@ export const zhTW = {
     reload: "重新載入",
     more: "更多",
     addressPlaceholder: "搜尋或輸入 URL",
+    addressSuggestions: "建議",
+    searchWeb: "在網路上搜尋「{query}」",
+    switchToTab: "切換到分頁",
     local: "本機",
     browserUse: {
       label: "瀏覽器操作",
@@ -2917,6 +2917,13 @@ export const zhTW = {
         menuBarIconDescription:
           "在 macOS 選單列中顯示 Unsloth 圖示。隱藏時，Unsloth 會改為保留在 Dock 中，包括登入時自動啟動的情況。",
         menuBarIconSaveError: "無法更新選單列圖示設定。",
+        hideFromDock: "從 Dock 隱藏",
+        hideFromDockDescription:
+          "Unsloth 視窗關閉時，移除 Dock 圖示和 Cmd-Tab 中的項目，讓 Unsloth 從選單列執行。視窗開啟時會重新出現。",
+        hideFromDockNeedsMenuBar:
+          "請先開啟「在選單列中顯示」：沒有選單列圖示時，Dock 圖示是回到 Unsloth 的唯一途徑。",
+        hideFromDockSaveError:
+          "無法更新從 Dock 隱藏設定。",
         loadError: "無法載入「登入時啟動」設定。",
         saveError: "無法更新「登入時啟動」設定。",
       },

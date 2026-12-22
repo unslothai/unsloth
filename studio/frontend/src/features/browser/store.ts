@@ -408,7 +408,6 @@ type BrowserState = {
   closeTab: (tabId: string, forget?: boolean) => void;
   /** Tabs the reader closed, newest last, each with its place in the strip. In memory only. */
   closed: ClosedTab[];
-  /** Brings back this chat's last closed tab. */
   reopenTab: () => void;
   forgetClosedTabs: () => void;
   moveTab: (tabId: string, index: number) => void;

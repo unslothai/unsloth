@@ -145,9 +145,9 @@ import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
 import { useBrowserHistoryStore } from "./history-store";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
+import { type AddressSuggestion, addressSuggestions, splitMatches } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
 import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
-import { type AddressSuggestion, addressSuggestions, splitMatches } from "./address-suggestions";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
@@ -1058,7 +1058,6 @@ function AddressBar({
             sideOffset={6}
             collisionBoundary={pillRef.current?.closest('[data-slot="browser-panel"]') ?? undefined}
             collisionPadding={8}
-            // Focus stays in the bar, before and after.
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             className="browser-menu w-[max(var(--radix-popover-trigger-width),min(30rem,var(--radix-popover-content-available-width)))] gap-0 rounded-xl p-1.5"
@@ -1132,7 +1131,7 @@ function AddressSuggestionList({
     <div
       id={id}
       role="listbox"
-      aria-label={t("browser.surfaces.suggestions")}
+      aria-label={t("browser.addressSuggestions")}
       data-address-suggestions=""
       className="flex flex-col gap-px"
     >
@@ -1153,7 +1152,7 @@ function AddressSuggestionList({
           >
             <SuggestionIcon suggestion={suggestion} />
             {suggestion.kind === "search" ? (
-              <span className="min-w-0 truncate">{t("browser.surfaces.searchWeb", { query: suggestion.query })}</span>
+              <span className="min-w-0 truncate">{t("browser.searchWeb", { query: suggestion.query })}</span>
             ) : suggestion.kind === "go" ? (
               <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 truncate text-muted-foreground" />
             ) : (
@@ -1164,7 +1163,7 @@ function AddressSuggestionList({
               </span>
             )}
             {suggestion.kind === "tab" ? (
-              <span className="ms-auto shrink-0 ps-3 text-ui-13 text-muted-foreground">{t("browser.surfaces.switchToTab")}</span>
+              <span className="ms-auto shrink-0 ps-3 text-ui-13 text-muted-foreground">{t("browser.switchToTab")}</span>
             ) : null}
           </div>
         );
@@ -2741,7 +2740,6 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
 }
 
-/** The pages still loading behind the shown one, latest first. */
 function loadingTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const loading = new Set(tabs.filter((tab) => tab.loading && tab.id !== activeTabId && currentEntry(tab).kind === "web").map((tab) => tab.id));
   return new Set([...mounted].reverse().filter((id) => loading.has(id)).slice(0, MAX_LOADING_PAGES));

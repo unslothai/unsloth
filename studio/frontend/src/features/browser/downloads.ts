@@ -206,7 +206,7 @@ function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDow
   };
 }
 
-/** Save a page as it is shown: `html` is its current markup, without its scripts. */
+/** `html` is the page's current markup, its scripts taken out (snapshot in routes/browser.py). */
 export async function savePage(html: string, url: string, title: string, temporary?: boolean): Promise<void> {
   const name = `${(title || hostOf(url)).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120)}.html`;
   const page = /<base\b[^<>]*\bhref\s*=/i.test(html) ? html : withBaseUrl(html, url);

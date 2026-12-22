@@ -68,6 +68,7 @@ import {
 import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight";
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
 import { inputPointerHeld } from "@/lib/input-pointer-state";
+import { visibleInterval } from "@/lib/visible-interval";
 import { MessageHtmlArtifacts } from "@/components/assistant-ui/message-html-artifacts";
 import {
   MessageResponseDetailsSheet,
@@ -626,6 +627,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useShallow } from "zustand/shallow";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -7326,9 +7328,9 @@ const ToolStatusDisplay: FC = () => {
       showTimer = setTimeout(() => setVisible(true), 300);
     }
 
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    const stopClock = visibleInterval(() => setNow(Date.now()), 1000);
     return () => {
-      clearInterval(interval);
+      stopClock();
       if (showTimer) {
         clearTimeout(showTimer);
       }
@@ -8991,27 +8993,50 @@ const ContinueMessageBarForLastMessage: FC = () => {
 const ToolGroupThenCompaction = memo<
   PropsWithChildren<{ startIndex: number; endIndex: number }>
 >(({ startIndex, endIndex, children }) => {
-  const truncation = useAuiState(({ thread, message }) => {
-    const marker = compactionToolCallDividers(thread.messages).get(message.id);
-    if (!marker) return null;
-    for (let index = startIndex; index <= endIndex; index += 1) {
-      const part = message.parts[index];
-      if (part?.type === "tool-call" && part.toolCallId === marker.afterToolCallId) {
-        return marker.truncation;
+  const cuts = useAuiState(
+    useShallow(({ thread, message }) => {
+      const markers = compactionToolCallDividers(thread.messages).get(message.id);
+      if (!markers) return null;
+      const byIndex = new Map<number, readonly ContextTruncation[]>();
+      for (let index = startIndex; index <= endIndex; index += 1) {
+        const part = message.parts[index];
+        if (part?.type !== "tool-call") continue;
+        const fits = markers.get(part.toolCallId);
+        if (fits) byIndex.set(index, fits);
       }
-    }
-    return null;
-  });
-  return (
-    <>
-      <ToolGroup startIndex={startIndex} endIndex={endIndex}>
+      return byIndex.size ? byIndex : null;
+    }),
+  );
+  if (!cuts) {
+    return (
+      <ToolGroup key={startIndex} startIndex={startIndex} endIndex={endIndex}>
         {children}
       </ToolGroup>
-      {truncation && (
-        <CompactionDivider truncation={truncation} className="my-6" />
-      )}
-    </>
-  );
+    );
+  }
+
+  // assistant-ui supplies one child per consecutive call. Keep each divider outside the fold.
+  const calls = Array.isArray(children) ? children : [children];
+  const rows: ReactNode[] = [];
+  let start = startIndex;
+  const appendGroup = (end: number) => {
+    rows.push(
+      <ToolGroup key={start} startIndex={start} endIndex={end}>
+        {calls.slice(start - startIndex, end - startIndex + 1)}
+      </ToolGroup>,
+    );
+    start = end + 1;
+  };
+  for (const [end, fits] of cuts) {
+    appendGroup(end);
+    fits.forEach((truncation, index) => {
+      rows.push(
+        <CompactionDivider key={`cut-${end}-${index}`} truncation={truncation} className="my-6" />,
+      );
+    });
+  }
+  if (start <= endIndex) appendGroup(endIndex);
+  return rows;
 });
 ToolGroupThenCompaction.displayName = "ToolGroupThenCompaction";
 

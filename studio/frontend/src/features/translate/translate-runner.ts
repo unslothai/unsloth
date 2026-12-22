@@ -35,6 +35,7 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
 import { detectTranslateLanguage } from "./detect-language";
 import {
+  CHAT_TRANSLATE_MODEL,
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   TRANSLATE_CONTEXT_TOKENS,
@@ -467,6 +468,9 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
         messages: translateMessages(promptModel, source, { ...prompt, names }),
       },
       signal,
+      undefined,
+      false,
+      { useChatModel: modelId === CHAT_TRANSLATE_MODEL },
     );
     for await (const event of stream) {
       const choice = event.choices?.[0];

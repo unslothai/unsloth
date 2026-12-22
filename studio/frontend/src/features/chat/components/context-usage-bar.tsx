@@ -383,6 +383,18 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       ) : null}
+      {renderPanel && includeTotals && !input.cloud && percent !== null && (
+        <div
+          aria-hidden="true"
+          data-slot="context-usage-track"
+          className="relative mb-1 flex h-1 overflow-hidden rounded-full bg-muted-foreground/25"
+        >
+          <div className={severity.bar} style={{ flexBasis: `${percent}%` }} />
+          {state.compactMarkPercent !== null && (
+            <div className="absolute inset-y-0 w-px bg-foreground" style={{ insetInlineStart: `${state.compactMarkPercent}%` }} />
+          )}
+        </div>
+      )}
       {promptTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">

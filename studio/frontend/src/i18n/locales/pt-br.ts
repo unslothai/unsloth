@@ -241,9 +241,6 @@ export const ptBR = {
       closePanel: "Fechar painel lateral",
       runSettings: "Configurações de execução",
       runSettingsDescription: "Modelo, amostragem e prompt do sistema",
-      suggestions: "Sugestões",
-      searchWeb: "Pesquisar ‘{query}’ na web",
-      switchToTab: "Ir para a aba",
       customize: "Personalizar",
       done: "Concluído",
       pin: "Fixar em Abrir",
@@ -283,6 +280,9 @@ export const ptBR = {
     reload: "Recarregar",
     more: "Mais",
     addressPlaceholder: "Pesquise ou digite um URL",
+    addressSuggestions: "Sugestões",
+    searchWeb: "Pesquisar ‘{query}’ na web",
+    switchToTab: "Ir para a aba",
     local: "Local",
     browserUse: {
       label: "Uso do navegador",
@@ -2862,6 +2862,13 @@ export const ptBR = {
           "Mostra o ícone do Unsloth na barra de menus do macOS. Quando oculto, o Unsloth permanece no Dock, inclusive quando é iniciado no login.",
         menuBarIconSaveError:
           "Não foi possível atualizar a configuração do ícone da barra de menus.",
+        hideFromDock: "Ocultar do Dock",
+        hideFromDockDescription:
+          "Remove o ícone do Dock e a entrada do Cmd-Tab enquanto a janela do Unsloth está fechada, para que o Unsloth funcione pela barra de menus. Eles voltam enquanto a janela está aberta.",
+        hideFromDockNeedsMenuBar:
+          "Ative primeiro Mostrar na barra de menus: sem o ícone da barra de menus, o ícone do Dock é a única forma de voltar ao Unsloth.",
+        hideFromDockSaveError:
+          "Não foi possível atualizar a configuração de ocultar do Dock.",
         loadError:
           "Não foi possível carregar a configuração de inicialização no login.",
         saveError:

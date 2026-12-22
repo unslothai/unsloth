@@ -241,9 +241,6 @@ export const zhCN = {
       closePanel: "关闭侧边面板",
       runSettings: "运行设置",
       runSettingsDescription: "模型、采样和系统提示词",
-      suggestions: "建议",
-      searchWeb: "在网上搜索“{query}”",
-      switchToTab: "切换到标签页",
       customize: "自定义",
       done: "完成",
       pin: "固定到“打开”",
@@ -283,6 +280,9 @@ export const zhCN = {
     reload: "重新加载",
     more: "更多",
     addressPlaceholder: "搜索或输入网址",
+    addressSuggestions: "建议",
+    searchWeb: "在网上搜索“{query}”",
+    switchToTab: "切换到标签页",
     local: "本地",
     browserUse: {
       label: "浏览器操作",
@@ -2818,6 +2818,13 @@ export const zhCN = {
         menuBarIconDescription:
           "在 macOS 菜单栏中显示 Unsloth 图标。隐藏后，Unsloth 会保留在程序坞（Dock）中，包括在登录时启动的情况。",
         menuBarIconSaveError: "无法更新菜单栏图标设置。",
+        hideFromDock: "在程序坞中隐藏",
+        hideFromDockDescription:
+          "Unsloth 窗口关闭时，移除程序坞（Dock）图标和 Cmd-Tab 中的条目，让 Unsloth 从菜单栏运行。窗口打开时会重新出现。",
+        hideFromDockNeedsMenuBar:
+          "请先开启“在菜单栏中显示”：没有菜单栏图标时，程序坞图标是返回 Unsloth 的唯一途径。",
+        hideFromDockSaveError:
+          "无法更新在程序坞中隐藏设置。",
         loadError: "无法加载登录时启动设置。",
         saveError: "无法更新登录时启动设置。",
       },

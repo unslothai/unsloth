@@ -249,9 +249,6 @@ export const tr = {
       closePanel: "Yan paneli kapat",
       runSettings: "Çalıştırma ayarları",
       runSettingsDescription: "Model, örnekleme ve sistem istemi",
-      suggestions: "Öneriler",
-      searchWeb: "Web'de ‘{query}’ ara",
-      switchToTab: "Sekmeye geç",
       customize: "Özelleştir",
       done: "Bitti",
       pin: "Aç'a sabitle",
@@ -291,6 +288,9 @@ export const tr = {
     reload: "Yeniden yükle",
     more: "Diğer",
     addressPlaceholder: "Arayın veya bir URL girin",
+    addressSuggestions: "Öneriler",
+    searchWeb: "Web'de ‘{query}’ ara",
+    switchToTab: "Sekmeye geç",
     local: "Yerel",
     browserUse: {
       label: "Tarayıcı kullanımı",
@@ -3039,6 +3039,13 @@ export const tr = {
         menuBarIconDescription:
           "Unsloth simgesini macOS menü çubuğunda gösterin. Gizlendiğinde Unsloth, oturum açılışında başladığında da dahil olmak üzere bunun yerine Dock'ta kalır.",
         menuBarIconSaveError: "Menü çubuğu simgesi ayarı güncellenemedi.",
+        hideFromDock: "Dock'ta gizle",
+        hideFromDockDescription:
+          "Unsloth penceresi kapalıyken Dock simgesini ve Cmd-Tab girişini kaldırır; böylece Unsloth menü çubuğundan çalışır. Pencere açıkken geri gelirler.",
+        hideFromDockNeedsMenuBar:
+          "Önce Menü çubuğunda göster'i açın: menü çubuğu simgesi olmadan Unsloth'a dönmenin tek yolu Dock simgesidir.",
+        hideFromDockSaveError:
+          "Dock'ta gizleme ayarı güncellenemedi.",
         loadError: "Oturum açıldığında başlatma ayarı yüklenemedi.",
         saveError: "Oturum açıldığında başlatma ayarı güncellenemedi.",
       },

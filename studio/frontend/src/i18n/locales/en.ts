@@ -256,9 +256,6 @@ export const en = {
       closePanel: "Close side panel",
       runSettings: "Run settings",
       runSettingsDescription: "Model, sampling and system prompt",
-      suggestions: "Suggestions",
-      searchWeb: "Search the web for ‘{query}’",
-      switchToTab: "Switch to tab",
       customize: "Customize",
       done: "Done",
       pin: "Pin to Open",
@@ -298,6 +295,9 @@ export const en = {
     reload: "Reload",
     more: "More",
     addressPlaceholder: "Search or enter a URL",
+    addressSuggestions: "Suggestions",
+    searchWeb: "Search the web for ‘{query}’",
+    switchToTab: "Switch to tab",
     local: "Local",
     browserUse: {
       label: "Browser use",
@@ -2886,6 +2886,13 @@ export const en = {
         menuBarIconDescription:
           "Show the Unsloth icon in the macOS menu bar. When hidden, Unsloth stays in the Dock instead, including when it starts at login.",
         menuBarIconSaveError: "Failed to update the menu bar icon setting.",
+        hideFromDock: "Hide from Dock",
+        hideFromDockDescription:
+          "Remove the Dock icon and the Cmd-Tab entry while the Unsloth window is closed, so Unsloth runs from the menu bar. They come back while the window is open.",
+        hideFromDockNeedsMenuBar:
+          "Turn on Show in menu bar first: without the menu bar icon, the Dock icon is the only way back to Unsloth.",
+        hideFromDockSaveError:
+          "Failed to update the hide from Dock setting.",
         loadError: "Failed to load the launch at login setting.",
         saveError: "Failed to update the launch at login setting.",
       },

@@ -3219,7 +3219,7 @@ def _same_json_value(decoded: Any, value: Any) -> bool:
 
 
 def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
-    if text == wrapped or text == structured:
+    if text == wrapped or text == structured or structured == {"content": text}:
         return True
     if isinstance(structured, dict) and wrapped is _MIRRORED and not text.lstrip().startswith("{"):
         return False

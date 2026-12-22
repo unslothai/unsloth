@@ -411,6 +411,15 @@ export async function refreshContextUsage(
       replayQueued = false;
       return;
     }
+    if (
+      inputTokens > store.loadedContextLength &&
+      usageBeforeCount?.contextTokens != null && !usageBeforeCount.estimated &&
+      (!usageBeforeCount.modelId || usageBeforeCount.modelId === checkpoint) &&
+      runMessages.at(-1)?.metadata?.custom?.contextTruncation
+    ) {
+      replayQueued = false;
+      return;
+    }
     const usage = {
       promptTokens: inputTokens,
       completionTokens: 0,

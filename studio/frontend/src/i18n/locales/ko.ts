@@ -241,9 +241,6 @@ export const ko = {
       closePanel: "사이드 패널 닫기",
       runSettings: "실행 설정",
       runSettingsDescription: "모델, 샘플링, 시스템 프롬프트",
-      suggestions: "추천",
-      searchWeb: "웹에서 ‘{query}’ 검색",
-      switchToTab: "탭으로 전환",
       customize: "사용자 지정",
       done: "완료",
       pin: "열기에 고정",
@@ -283,6 +280,9 @@ export const ko = {
     reload: "새로고침",
     more: "더보기",
     addressPlaceholder: "검색어 또는 URL 입력",
+    addressSuggestions: "추천",
+    searchWeb: "웹에서 ‘{query}’ 검색",
+    switchToTab: "탭으로 전환",
     local: "로컬",
     browserUse: {
       label: "브라우저 사용",
@@ -2835,6 +2835,13 @@ export const ko = {
         menuBarIconDescription:
           "macOS 메뉴 막대에 Unsloth 아이콘을 표시합니다. 숨기면 로그인 시 시작된 경우를 포함해 Unsloth는 Dock에 남아 있습니다.",
         menuBarIconSaveError: "메뉴 막대 아이콘 설정을 업데이트하지 못했습니다.",
+        hideFromDock: "Dock에서 숨기기",
+        hideFromDockDescription:
+          "Unsloth 창이 닫혀 있는 동안 Dock 아이콘과 Cmd-Tab 항목을 없애 Unsloth를 메뉴 막대에서 실행합니다. 창이 열려 있는 동안에는 다시 나타납니다.",
+        hideFromDockNeedsMenuBar:
+          "먼저 메뉴 막대에 표시를 켜세요. 메뉴 막대 아이콘이 없으면 Dock 아이콘이 Unsloth로 돌아가는 유일한 방법입니다.",
+        hideFromDockSaveError:
+          "Dock에서 숨기기 설정을 업데이트하지 못했습니다.",
         loadError: "로그인 시 실행 설정을 불러오지 못했습니다.",
         saveError: "로그인 시 실행 설정을 업데이트하지 못했습니다.",
       },

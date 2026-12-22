@@ -249,9 +249,6 @@ export const pl = {
       closePanel: "Zamknij panel boczny",
       runSettings: "Ustawienia uruchamiania",
       runSettingsDescription: "Model, próbkowanie i prompt systemowy",
-      suggestions: "Sugestie",
-      searchWeb: "Szukaj „{query}” w internecie",
-      switchToTab: "Przejdź do karty",
       customize: "Dostosuj",
       done: "Gotowe",
       pin: "Przypnij do Otwórz",
@@ -291,6 +288,9 @@ export const pl = {
     reload: "Wczytaj ponownie",
     more: "Więcej",
     addressPlaceholder: "Wyszukaj lub wpisz adres URL",
+    addressSuggestions: "Sugestie",
+    searchWeb: "Szukaj „{query}” w internecie",
+    switchToTab: "Przejdź do karty",
     local: "Lokalne",
     browserUse: {
       label: "Korzystanie z przeglądarki",
@@ -3073,6 +3073,13 @@ export const pl = {
           "Pokazuj ikonę Unsloth na pasku menu macOS. Gdy jest ukryta, Unsloth pozostaje w Docku, także przy uruchamianiu po zalogowaniu.",
         menuBarIconSaveError:
           "Nie udało się zaktualizować ustawienia ikony na pasku menu.",
+        hideFromDock: "Ukryj w Docku",
+        hideFromDockDescription:
+          "Usuwa ikonę z Docka i pozycję z Cmd-Tab, gdy okno Unsloth jest zamknięte, aby Unsloth działał z paska menu. Wracają, gdy okno jest otwarte.",
+        hideFromDockNeedsMenuBar:
+          "Najpierw włącz Pokazuj na pasku menu: bez ikony na pasku menu ikona w Docku jest jedyną drogą powrotu do Unsloth.",
+        hideFromDockSaveError:
+          "Nie udało się zaktualizować ustawienia ukrywania w Docku.",
         loadError:
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:

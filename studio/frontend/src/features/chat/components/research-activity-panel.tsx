@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { visibleInterval } from "@/lib/visible-interval";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -893,8 +894,7 @@ export function ResearchActivityPanel({
 
   useEffect(() => {
     if (!session || terminalStatuses.has(session.run.status)) return;
-    const timer = window.setInterval(() => setElapsedNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setElapsedNow(Date.now()), 1000);
   }, [session?.run.status]);
 
   if (!session) {

@@ -242,9 +242,6 @@ export const he = {
       closePanel: "סגירת חלונית הצד",
       runSettings: "הגדרות הרצה",
       runSettingsDescription: "מודל, דגימה והנחיית מערכת",
-      suggestions: "הצעות",
-      searchWeb: "חיפוש ‘{query}’ ברשת",
-      switchToTab: "מעבר לכרטיסייה",
       customize: "התאמה אישית",
       done: "סיום",
       pin: "הצמדה ל״פתיחה״",
@@ -284,6 +281,9 @@ export const he = {
     reload: "טען מחדש",
     more: "עוד",
     addressPlaceholder: "חפש או הזן URL",
+    addressSuggestions: "הצעות",
+    searchWeb: "חיפוש ‘{query}’ ברשת",
+    switchToTab: "מעבר לכרטיסייה",
     local: "מקומי",
     browserUse: {
       label: "שימוש בדפדפן",
@@ -2913,6 +2913,13 @@ export const he = {
         menuBarIconDescription:
           "הצג את סמל Unsloth בשורת התפריטים של macOS. כשהוא מוסתר, Unsloth נשאר ב-Dock במקום זאת, גם כשהוא מופעל בכניסה למערכת.",
         menuBarIconSaveError: "עדכון הגדרת סמל שורת התפריטים נכשל.",
+        hideFromDock: "הסתר מה-Dock",
+        hideFromDockDescription:
+          "הסרת הסמל מה-Dock ומ-Cmd-Tab כל עוד חלון Unsloth סגור, כך ש-Unsloth פועל משורת התפריטים. הם חוזרים כשהחלון פתוח.",
+        hideFromDockNeedsMenuBar:
+          "הפעל קודם את „הצג בשורת התפריטים”: ללא סמל שורת התפריטים, סמל ה-Dock הוא הדרך היחידה לחזור ל-Unsloth.",
+        hideFromDockSaveError:
+          "עדכון הגדרת ההסתרה מה-Dock נכשל.",
         loadError: "טעינת הגדרת ההפעלה בכניסה למערכת נכשלה.",
         saveError: "עדכון הגדרת ההפעלה בכניסה למערכת נכשל.",
       },

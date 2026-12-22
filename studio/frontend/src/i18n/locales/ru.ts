@@ -241,9 +241,6 @@ export const ru = {
       closePanel: "Закрыть боковую панель",
       runSettings: "Настройки запуска",
       runSettingsDescription: "Модель, сэмплирование и системный промпт",
-      suggestions: "Подсказки",
-      searchWeb: "Искать «{query}» в интернете",
-      switchToTab: "Перейти на вкладку",
       customize: "Настроить",
       done: "Готово",
       pin: "Закрепить в «Открыть»",
@@ -283,6 +280,9 @@ export const ru = {
     reload: "Обновить",
     more: "Ещё",
     addressPlaceholder: "Введите запрос или URL",
+    addressSuggestions: "Подсказки",
+    searchWeb: "Искать «{query}» в интернете",
+    switchToTab: "Перейти на вкладку",
     local: "Локальный",
     browserUse: {
       label: "Работа с браузером",
@@ -2860,6 +2860,13 @@ export const ru = {
           "Показывать значок Unsloth в строке меню macOS. Если он скрыт, Unsloth остаётся в Dock, в том числе при запуске при входе в систему.",
         menuBarIconSaveError:
           "Не удалось обновить настройку значка в строке меню.",
+        hideFromDock: "Скрыть из Dock",
+        hideFromDockDescription:
+          "Убирает значок из Dock и из Cmd-Tab, пока окно Unsloth закрыто, чтобы Unsloth работал из строки меню. Пока окно открыто, они возвращаются.",
+        hideFromDockNeedsMenuBar:
+          "Сначала включите «Показывать в строке меню»: без значка в строке меню значок в Dock — единственный способ вернуться в Unsloth.",
+        hideFromDockSaveError:
+          "Не удалось обновить настройку скрытия из Dock.",
         loadError: "Не удалось загрузить настройку автозапуска.",
         saveError: "Не удалось обновить настройку автозапуска.",
       },

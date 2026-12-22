@@ -241,9 +241,6 @@ export const hi = {
       closePanel: "साइड पैनल बंद करें",
       runSettings: "रन सेटिंग्स",
       runSettingsDescription: "मॉडल, सैंपलिंग और सिस्टम प्रॉम्प्ट",
-      suggestions: "सुझाव",
-      searchWeb: "वेब पर ‘{query}’ खोजें",
-      switchToTab: "टैब पर जाएं",
       customize: "कस्टमाइज़ करें",
       done: "हो गया",
       pin: "खोलें में पिन करें",
@@ -283,6 +280,9 @@ export const hi = {
     reload: "फिर से लोड करें",
     more: "और",
     addressPlaceholder: "खोजें या URL डालें",
+    addressSuggestions: "सुझाव",
+    searchWeb: "वेब पर ‘{query}’ खोजें",
+    switchToTab: "टैब पर जाएं",
     local: "लोकल",
     browserUse: {
       label: "ब्राउज़र उपयोग",
@@ -2854,6 +2854,13 @@ export const hi = {
         menuBarIconDescription:
           "macOS मेनू बार में Unsloth आइकन दिखाएं। छिपाने पर, Unsloth इसके बजाय Dock में बना रहता है, यहां तक कि लॉगिन पर शुरू होने पर भी।",
         menuBarIconSaveError: "मेनू बार आइकन सेटिंग अपडेट नहीं हो सकी।",
+        hideFromDock: "Dock से छिपाएं",
+        hideFromDockDescription:
+          "Unsloth विंडो बंद रहने पर Dock आइकन और Cmd-Tab प्रविष्टि हटा दें, ताकि Unsloth मेनू बार से चले। विंडो खुली होने पर वे वापस आ जाते हैं।",
+        hideFromDockNeedsMenuBar:
+          "पहले मेनू बार में दिखाएं चालू करें: मेनू बार आइकन के बिना, Dock आइकन ही Unsloth पर लौटने का एकमात्र तरीका है।",
+        hideFromDockSaveError:
+          "Dock से छिपाने की सेटिंग अपडेट नहीं हो सकी।",
         loadError: "लॉगिन पर चलाने की सेटिंग लोड नहीं हो सकी।",
         saveError: "लॉगिन पर चलाने की सेटिंग अपडेट नहीं हो सकी।",
       },

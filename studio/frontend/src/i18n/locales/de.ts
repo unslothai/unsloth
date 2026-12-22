@@ -241,9 +241,6 @@ export const de = {
       closePanel: "Seitenleiste schließen",
       runSettings: "Ausführungseinstellungen",
       runSettingsDescription: "Modell, Sampling und Systemprompt",
-      suggestions: "Vorschläge",
-      searchWeb: "Im Web nach „{query}“ suchen",
-      switchToTab: "Zum Tab wechseln",
       customize: "Anpassen",
       done: "Fertig",
       pin: "An „Öffnen“ anheften",
@@ -283,6 +280,9 @@ export const de = {
     reload: "Neu laden",
     more: "Mehr",
     addressPlaceholder: "Suchen oder URL eingeben",
+    addressSuggestions: "Vorschläge",
+    searchWeb: "Im Web nach „{query}“ suchen",
+    switchToTab: "Zum Tab wechseln",
     local: "Lokal",
     browserUse: {
       label: "Browsernutzung",
@@ -2879,6 +2879,13 @@ export const de = {
           "Zeigt das Unsloth-Symbol in der macOS-Menüleiste an. Wenn es ausgeblendet ist, bleibt Unsloth stattdessen im Dock – auch wenn es bei der Anmeldung startet.",
         menuBarIconSaveError:
           "Die Einstellung für das Menüleistensymbol konnte nicht aktualisiert werden.",
+        hideFromDock: "Im Dock ausblenden",
+        hideFromDockDescription:
+          "Entfernt das Dock-Symbol und den Cmd-Tab-Eintrag, solange das Unsloth-Fenster geschlossen ist, sodass Unsloth aus der Menüleiste läuft. Bei geöffnetem Fenster sind sie wieder da.",
+        hideFromDockNeedsMenuBar:
+          "Aktiviere zuerst „In der Menüleiste anzeigen“: Ohne Menüleistensymbol ist das Dock-Symbol der einzige Weg zurück zu Unsloth.",
+        hideFromDockSaveError:
+          "Die Einstellung „Im Dock ausblenden“ konnte nicht aktualisiert werden.",
         loadError: "Die Autostart-Einstellung konnte nicht geladen werden.",
         saveError:
           "Die Autostart-Einstellung konnte nicht aktualisiert werden.",

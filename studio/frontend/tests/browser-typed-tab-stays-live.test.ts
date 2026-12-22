@@ -328,7 +328,6 @@ test("pages still loading stay behind the shown one, so switching tabs doesn't s
   const mounted = visit(ids);
   const shown = pages.at(-1) ?? "";
   assert.ok(liveTabIds(mounted, tabs(), shown).has(file));
-  // Loaded, it counts as an ordinary page again.
   useBrowserStore.getState().updateTab(file, { loading: false });
   assert.ok(!liveTabIds(mounted, tabs(), shown).has(file));
 });

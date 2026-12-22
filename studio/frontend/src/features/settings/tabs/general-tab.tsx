@@ -74,6 +74,7 @@ import {
 import { loadCloseToTray, updateCloseToTray } from "../api/close-to-tray";
 import { loadKeepAwake, updateKeepAwake } from "../api/keep-awake";
 import { loadTrayIconVisible, updateTrayIconVisible } from "../api/tray-icon";
+import { loadHideFromDock, updateHideFromDock } from "../api/hide-from-dock";
 import { loadLaunchAtLogin, updateLaunchAtLogin } from "../api/launch-at-login";
 import { useIsAccountOwner } from "@/features/auth";
 import {
@@ -325,6 +326,14 @@ export function GeneralTab() {
     loadError: t("settings.general.startup.loadError"),
     saveError: t("settings.general.startup.menuBarIconSaveError"),
   });
+  const hideFromDockSetting = useDesktopBooleanSetting({
+    enabled: isTauri,
+    load: loadHideFromDock,
+    save: updateHideFromDock,
+    loadError: t("settings.general.startup.loadError"),
+    saveError: t("settings.general.startup.hideFromDockSaveError"),
+  });
+  const hideFromDockAvailable = trayIconSetting.value === true;
 
   const draftRef = useRef(draftToken);
   const tokenEditedRef = useRef(false);
@@ -772,6 +781,34 @@ export function GeneralTab() {
                   </span>
                 ) : null}
               </div>
+            </SettingsRow>
+          ) : null}
+          {hideFromDockSetting.supported ? (
+            <SettingsRow
+              label={t("settings.general.startup.hideFromDock")}
+              description={
+                hideFromDockAvailable
+                  ? t("settings.general.startup.hideFromDockDescription")
+                  : t("settings.general.startup.hideFromDockNeedsMenuBar")
+              }
+              below={
+                hideFromDockSetting.error ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {hideFromDockSetting.error}
+                  </span>
+                ) : null
+              }
+            >
+              <Switch
+                aria-label={t("settings.general.startup.hideFromDock")}
+                checked={hideFromDockAvailable && (hideFromDockSetting.value ?? false)}
+                disabled={
+                  !hideFromDockAvailable ||
+                  hideFromDockSetting.value === null ||
+                  hideFromDockSetting.saving
+                }
+                onCheckedChange={(enabled) => void hideFromDockSetting.update(enabled)}
+              />
             </SettingsRow>
           ) : null}
           {keepAwakeSetting.supported || keepAwakeSetting.error ? (

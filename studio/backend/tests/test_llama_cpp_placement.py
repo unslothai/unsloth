@@ -1538,15 +1538,17 @@ def _dsv41_spilled_backend(
     monkeypatch,
     *,
     available_gib: int = 236,
+    card_mib: int = 32607,
+    free_mib: int = 30_000,
 ):
-    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S with 120 GB of routed experts and its DSpark on one RTX 5090, 241 GiB host."""
+    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S, 120 GB of routed experts, its DSpark, one ``card_mib`` card, 241 GiB host."""
     gb = 1024**3
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
     for key in list(os.environ):
         if key.startswith(("LLAMA_MOE_CACHE", "UNSLOTH_MOE", "UNSLOTH_DSV41")):
             monkeypatch.delenv(key)
     backend, gguf, sidecar = _spilled_moe_backend(
-        tmp_path, card_mib = 32607, architecture = "deepseek41", loop_count = None
+        tmp_path, card_mib = card_mib, architecture = "deepseek41", loop_count = None
     )
     target = gguf.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_MODEL)
     sidecar = sidecar.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_DRAFT)
@@ -1571,8 +1573,8 @@ def _dsv41_spilled_backend(
     }
     backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
     # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
-    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, 30_000, 32607)]
-    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, 30_000)]
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free_mib, card_mib)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free_mib)]
     # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
     backend._host_memory_capacity_mib = lambda: 241 * 1024
     backend._available_system_memory_mib = lambda: available_gib * 1024
@@ -1601,6 +1603,30 @@ def test_auto_drops_dspark_for_dsv41_experts_on_a_32gb_card(tmp_path, monkeypatc
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
     assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
     assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_auto_drops_dspark_for_dsv41_experts_on_a_24gb_card(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, card_mib = 24564, free_mib = 23_700
+    )
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_dsv41_24g_kill_switch_keeps_dspark(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, card_mib = 24564, free_mib = 23_700
+    )
+    monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST_24G", "0")
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
 
 
 @pytest.mark.parametrize("case", ["kill_switch", "explicit_dspark"])
@@ -1664,6 +1690,52 @@ def test_dsv41_fixed_context_auto_spec(
         assert "--model-draft" not in cmd
         assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
         assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "ctx, env_kv, spec, free, total, available, drop",
+    [
+        (131072, {}, "auto", 23700, 24564, 241, True),
+        (163840, {}, "auto", 24109, 24564, 241, True),
+        (189440, {}, "auto", 24124, 24576, 251, True),
+        (189696, {}, "auto", 24124, 24576, 251, False),
+        (131072, {"UNSLOTH_DSV41_FIXED_EXPERT_FIRST": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {"UNSLOTH_DSV41_EXPERT_FIRST_24G": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {}, "dspark", 24109, 24564, 241, False),
+        (131072, {}, "auto", 22000, 24564, 241, False),
+        (131072, {}, "auto", 24109, 24564, 229, False),
+    ],
+)
+def test_dsv41_24g_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, env_kv, spec, free, total, available, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, available_gib = available, card_mib = total, free_mib = free
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    for k, v in env_kv.items():
+        monkeypatch.setenv(k, v)
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
         assert backend.spec_fallback_reason == "drafter_moe_spill"
     else:
         assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)

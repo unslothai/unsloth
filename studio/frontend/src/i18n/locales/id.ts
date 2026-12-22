@@ -249,9 +249,6 @@ export const id = {
       closePanel: "Tutup panel samping",
       runSettings: "Pengaturan jalankan",
       runSettingsDescription: "Model, sampling, dan prompt sistem",
-      suggestions: "Saran",
-      searchWeb: "Cari ‘{query}’ di web",
-      switchToTab: "Beralih ke tab",
       customize: "Sesuaikan",
       done: "Selesai",
       pin: "Sematkan ke Buka",
@@ -291,6 +288,9 @@ export const id = {
     reload: "Muat ulang",
     more: "Lainnya",
     addressPlaceholder: "Cari atau masukkan URL",
+    addressSuggestions: "Saran",
+    searchWeb: "Cari ‘{query}’ di web",
+    switchToTab: "Beralih ke tab",
     local: "Lokal",
     browserUse: {
       label: "Penggunaan browser",
@@ -3044,6 +3044,13 @@ export const id = {
         menuBarIconDescription:
           "Tampilkan ikon Unsloth di bilah menu macOS. Jika disembunyikan, Unsloth tetap berada di Dock, termasuk saat dimulai ketika masuk.",
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
+        hideFromDock: "Sembunyikan dari Dock",
+        hideFromDockDescription:
+          "Hapus ikon Dock dan entri Cmd-Tab saat jendela Unsloth ditutup, sehingga Unsloth berjalan dari bilah menu. Keduanya kembali saat jendela terbuka.",
+        hideFromDockNeedsMenuBar:
+          "Aktifkan Tampilkan di bilah menu terlebih dahulu: tanpa ikon bilah menu, ikon Dock adalah satu-satunya jalan kembali ke Unsloth.",
+        hideFromDockSaveError:
+          "Gagal memperbarui pengaturan sembunyikan dari Dock.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
       },

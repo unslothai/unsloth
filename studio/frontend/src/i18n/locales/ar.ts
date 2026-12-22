@@ -241,9 +241,6 @@ export const ar = {
       closePanel: "إغلاق اللوحة الجانبية",
       runSettings: "إعدادات التشغيل",
       runSettingsDescription: "النموذج وأخذ العينات وموجّه النظام",
-      suggestions: "اقتراحات",
-      searchWeb: "ابحث في الويب عن ‘{query}’",
-      switchToTab: "الانتقال إلى علامة التبويب",
       customize: "تخصيص",
       done: "تم",
       pin: "تثبيت في «فتح»",
@@ -283,6 +280,9 @@ export const ar = {
     reload: "إعادة التحميل",
     more: "المزيد",
     addressPlaceholder: "ابحث أو أدخل عنوان URL",
+    addressSuggestions: "اقتراحات",
+    searchWeb: "ابحث في الويب عن ‘{query}’",
+    switchToTab: "الانتقال إلى علامة التبويب",
     local: "محلي",
     browserUse: {
       label: "استخدام المتصفح",
@@ -2851,6 +2851,13 @@ export const ar = {
         menuBarIconDescription:
           "إظهار أيقونة Unsloth في شريط القوائم في macOS. عند إخفائها، يبقى Unsloth في الـ Dock، حتى عند بدء التشغيل عند تسجيل الدخول.",
         menuBarIconSaveError: "تعذّر تحديث إعداد أيقونة شريط القوائم.",
+        hideFromDock: "إخفاء من الـ Dock",
+        hideFromDockDescription:
+          "إزالة أيقونة الـ Dock وإدخال Cmd-Tab أثناء إغلاق نافذة Unsloth، ليعمل Unsloth من شريط القوائم. يعودان أثناء فتح النافذة.",
+        hideFromDockNeedsMenuBar:
+          "فعّل «إظهار في شريط القوائم» أولًا: بدون أيقونة شريط القوائم، تكون أيقونة الـ Dock هي الطريق الوحيد للعودة إلى Unsloth.",
+        hideFromDockSaveError:
+          "تعذّر تحديث إعداد الإخفاء من الـ Dock.",
         loadError: "تعذر تحميل إعداد التشغيل عند تسجيل الدخول.",
         saveError: "تعذر تحديث إعداد التشغيل عند تسجيل الدخول.",
       },

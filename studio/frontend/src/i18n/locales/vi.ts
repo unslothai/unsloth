@@ -249,9 +249,6 @@ export const vi = {
       closePanel: "Đóng bảng bên",
       runSettings: "Cài đặt chạy",
       runSettingsDescription: "Mô hình, lấy mẫu và lời nhắc hệ thống",
-      suggestions: "Gợi ý",
-      searchWeb: "Tìm ‘{query}’ trên web",
-      switchToTab: "Chuyển sang thẻ",
       customize: "Tùy chỉnh",
       done: "Xong",
       pin: "Ghim vào Mở",
@@ -291,6 +288,9 @@ export const vi = {
     reload: "Tải lại",
     more: "Thêm",
     addressPlaceholder: "Tìm kiếm hoặc nhập URL",
+    addressSuggestions: "Gợi ý",
+    searchWeb: "Tìm ‘{query}’ trên web",
+    switchToTab: "Chuyển sang thẻ",
     local: "Cục bộ",
     browserUse: {
       label: "Sử dụng trình duyệt",
@@ -3049,6 +3049,13 @@ export const vi = {
           "Hiển thị biểu tượng Unsloth trên thanh menu của macOS. Khi bị ẩn, Unsloth sẽ ở trong Dock, kể cả khi khởi động lúc đăng nhập.",
         menuBarIconSaveError:
           "Không thể cập nhật cài đặt biểu tượng trên thanh menu.",
+        hideFromDock: "Ẩn khỏi Dock",
+        hideFromDockDescription:
+          "Gỡ biểu tượng Dock và mục Cmd-Tab khi cửa sổ Unsloth đóng, để Unsloth chạy từ thanh menu. Chúng xuất hiện lại khi cửa sổ đang mở.",
+        hideFromDockNeedsMenuBar:
+          "Hãy bật Hiển thị trên thanh menu trước: không có biểu tượng trên thanh menu, biểu tượng Dock là cách duy nhất để quay lại Unsloth.",
+        hideFromDockSaveError:
+          "Không thể cập nhật cài đặt ẩn khỏi Dock.",
         loadError: "Không thể tải cài đặt khởi chạy khi đăng nhập.",
         saveError: "Không thể cập nhật cài đặt khởi chạy khi đăng nhập.",
       },

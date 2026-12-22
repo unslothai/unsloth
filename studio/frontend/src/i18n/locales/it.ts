@@ -238,9 +238,6 @@ export const it = {
       closePanel: "Chiudi il pannello laterale",
       runSettings: "Impostazioni del run",
       runSettingsDescription: "Modello, campionamento e prompt di sistema",
-      suggestions: "Suggerimenti",
-      searchWeb: "Cerca ‘{query}’ sul web",
-      switchToTab: "Passa alla scheda",
       customize: "Personalizza",
       done: "Fine",
       pin: "Fissa in Apri",
@@ -280,6 +277,9 @@ export const it = {
     reload: "Ricarica",
     more: "Altro",
     addressPlaceholder: "Cerca o inserisci un URL",
+    addressSuggestions: "Suggerimenti",
+    searchWeb: "Cerca ‘{query}’ sul web",
+    switchToTab: "Passa alla scheda",
     local: "Locale",
     browserUse: {
       label: "Uso del browser",
@@ -2646,6 +2646,13 @@ export const it = {
           "Mostra l'icona di Unsloth nella barra dei menu di macOS. Se nascosta, Unsloth rimane nel Dock, anche quando si avvia all'accesso.",
         menuBarIconSaveError:
           "Impossibile aggiornare l'impostazione dell'icona nella barra dei menu.",
+        hideFromDock: "Nascondi dal Dock",
+        hideFromDockDescription:
+          "Rimuove l'icona dal Dock e la voce da Cmd-Tab mentre la finestra di Unsloth è chiusa, così Unsloth funziona dalla barra dei menu. Tornano quando la finestra è aperta.",
+        hideFromDockNeedsMenuBar:
+          "Attiva prima Mostra nella barra dei menu: senza l'icona nella barra dei menu, l'icona nel Dock è l'unico modo per tornare a Unsloth.",
+        hideFromDockSaveError:
+          "Impossibile aggiornare l'impostazione Nascondi dal Dock.",
         loadError: "Impossibile caricare l'impostazione di avvio all'accesso.",
         saveError:
           "Impossibile aggiornare l'impostazione di avvio all'accesso.",

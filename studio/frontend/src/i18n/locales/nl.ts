@@ -249,9 +249,6 @@ export const nl = {
       closePanel: "Zijpaneel sluiten",
       runSettings: "Uitvoerinstellingen",
       runSettingsDescription: "Model, sampling en systeemprompt",
-      suggestions: "Suggesties",
-      searchWeb: "Zoek op het web naar ‘{query}’",
-      switchToTab: "Naar tabblad gaan",
       customize: "Aanpassen",
       done: "Klaar",
       pin: "Vastzetten in Openen",
@@ -291,6 +288,9 @@ export const nl = {
     reload: "Opnieuw laden",
     more: "Meer",
     addressPlaceholder: "Zoek of voer een URL in",
+    addressSuggestions: "Suggesties",
+    searchWeb: "Zoek op het web naar ‘{query}’",
+    switchToTab: "Naar tabblad gaan",
     local: "Lokaal",
     browserUse: {
       label: "Browsergebruik",
@@ -3080,6 +3080,13 @@ export const nl = {
           "Het Unsloth-symbool tonen in de menubalk van macOS. Wanneer het verborgen is, blijft Unsloth in plaats daarvan in het Dock staan, ook wanneer het bij inloggen start.",
         menuBarIconSaveError:
           "Kan de instelling voor het menubalksymbool niet bijwerken.",
+        hideFromDock: "Verbergen in Dock",
+        hideFromDockDescription:
+          "Verwijdert het Dock-symbool en de Cmd-Tab-vermelding zolang het Unsloth-venster gesloten is, zodat Unsloth vanuit de menubalk draait. Ze komen terug zolang het venster open is.",
+        hideFromDockNeedsMenuBar:
+          "Schakel eerst Tonen in menubalk in: zonder het menubalksymbool is het Dock-symbool de enige weg terug naar Unsloth.",
+        hideFromDockSaveError:
+          "Kan de instelling Verbergen in Dock niet bijwerken.",
         loadError: "Kan de instelling voor starten bij inloggen niet laden.",
         saveError:
           "Kan de instelling voor starten bij inloggen niet bijwerken.",

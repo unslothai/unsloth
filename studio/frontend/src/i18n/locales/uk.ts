@@ -249,9 +249,6 @@ export const uk = {
       closePanel: "Закрити бічну панель",
       runSettings: "Параметри запуску",
       runSettingsDescription: "Модель, семплінг і системний промпт",
-      suggestions: "Підказки",
-      searchWeb: "Шукати «{query}» в інтернеті",
-      switchToTab: "Перейти на вкладку",
       customize: "Налаштувати",
       done: "Готово",
       pin: "Закріпити у «Відкрити»",
@@ -291,6 +288,9 @@ export const uk = {
     reload: "Перезавантажити",
     more: "Більше",
     addressPlaceholder: "Шукайте або введіть URL",
+    addressSuggestions: "Підказки",
+    searchWeb: "Шукати «{query}» в інтернеті",
+    switchToTab: "Перейти на вкладку",
     local: "Локальний",
     browserUse: {
       label: "Використання браузера",
@@ -3066,6 +3066,13 @@ export const uk = {
           "Показувати піктограму Unsloth у рядку меню macOS. Якщо її приховано, Unsloth натомість залишається в Dock, зокрема коли запускається під час входу.",
         menuBarIconSaveError:
           "Не вдалося оновити параметр піктограми в рядку меню.",
+        hideFromDock: "Сховати з Dock",
+        hideFromDockDescription:
+          "Прибирає піктограму з Dock і з Cmd-Tab, поки вікно Unsloth закрите, щоб Unsloth працював із рядка меню. Поки вікно відкрите, вони повертаються.",
+        hideFromDockNeedsMenuBar:
+          "Спершу увімкніть «Показувати в рядку меню»: без піктограми в рядку меню піктограма в Dock — єдиний спосіб повернутися до Unsloth.",
+        hideFromDockSaveError:
+          "Не вдалося оновити параметр приховування з Dock.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
       },

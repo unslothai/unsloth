@@ -175,7 +175,6 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
             const tab = store.tabs.find((candidate) => candidate.id === tabId);
             const moved = message.url.split("#")[0] !== pageAddress(tab)?.split("#")[0];
             store.updateTab(tabId, { displayUrl: message.url });
-            // Its own title follows (retitleVisit); a site that keeps one title for every page sends none.
             if (message.pushed && moved) {
               useBrowserHistoryStore.getState().recordVisit(message.url, tab?.title ?? "", loadTemporary(tabId, entry));
             }
@@ -509,6 +508,7 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       name={entry.name}
       contentType={entry.contentType}
       plainText={entry.plainText}
+      chatPage={entry.chatPage}
       scale={tab.zoom}
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
