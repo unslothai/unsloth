@@ -53,12 +53,12 @@ export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene 
   };
 }
 
-/** The edit that makes the stored scene match this one; `stored` is what a save that failed later left behind. */
+/** The edit that makes the stored scene match this one; `stored` is what a save that failed later left behind.
+ *  Removals apply first, so a member in both lists is put back in this scene's order. */
 export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null): ScenePatch {
-  const ids = scene.cast.map((m) => m.characterId);
   return {
-    add: ids,
-    remove: stored?.cast.map((m) => m.characterId).filter((id) => !ids.includes(id)),
+    add: scene.cast.map((m) => m.characterId),
+    remove: stored?.cast.map((m) => m.characterId),
     mute: Object.fromEntries(scene.cast.map((m) => [m.characterId, m.muted])),
     personaId: scene.personaId,
     settings: {

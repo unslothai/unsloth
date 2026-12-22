@@ -594,9 +594,10 @@ def test_saving_a_temporary_chat_keeps_its_cast_and_scene_and_can_be_retried(cli
     ]
     assert first.json()["settings"] == patch["settings"]
     assert client.put("/api/characters/chats/kept", json = patch).json() == first.json()
-    edited = {"remove": [ids[0]], "settings": {"scenario": None, "authorsNote": None}}
-    retried = client.put("/api/characters/chats/kept", json = {"add": [ids[1]], **edited}).json()
-    assert [m["characterId"] for m in retried["cast"]] == [ids[1]] and retried["settings"] == {}
+    edited = {"remove": ids, "settings": {"scenario": None, "authorsNote": None}}
+    for cast in (ids[::-1], ids[1:]):
+        retried = client.put("/api/characters/chats/kept", json = {"add": cast, **edited}).json()
+        assert [m["characterId"] for m in retried["cast"]] == cast and retried["settings"] == {}
 
 
 def test_a_chat_stores_the_greetings_the_client_resolved(client):
