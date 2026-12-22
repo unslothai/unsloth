@@ -187,6 +187,7 @@ def _call_reasoning_in_content(turns: list[dict]) -> list[dict]:
 
 
 def _tool_call_form(render):
+    """A function that puts tool calls in the form this chat template renders, or None if it has none."""
     from core.inference.chat_template_helpers import (
         _normalize_tool_call_arguments,
         _split_parallel_tool_calls,
@@ -247,6 +248,8 @@ def _without_tool_calls(turns: list[dict]) -> list[dict]:
 
 
 def _check_pairs_render_apart(dataset, render) -> None:
+    """Refuse a pair whose only difference is something the chat template drops."""
+
     def only_call_turns_differ(chosen, rejected):
         return len(chosen) == len(rejected) and all(
             left == right
@@ -284,6 +287,7 @@ def _check_pairs_render_apart(dataset, render) -> None:
 
 @contextmanager
 def tool_call_rendering(tokenizer, dataset):
+    """Adapt the tool calls to the chat template while TRL renders the pairs."""
     from utils.datasets.chat_templates import _drop_none_values
 
     features = str(getattr(dataset, "features", None))
