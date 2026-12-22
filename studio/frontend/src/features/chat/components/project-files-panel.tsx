@@ -455,10 +455,13 @@ export function ProjectFilesPanel({
 
   const addToChat = useCallback(
     async (path: string) => {
-      const { attachToChat } = useBrowserStore.getState();
+      const { attachToChat, chat } = useBrowserStore.getState();
       try {
         if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
-        else if (!(await attachToChat(await projectFile(projectId, path)))) return;
+        else {
+          const file = await projectFile(projectId, path);
+          if (useBrowserStore.getState().chat !== chat || !(await attachToChat(file))) return;
+        }
         toast.success("Added to the message");
       } catch (error) {
         toast.error(errorMessage(error));

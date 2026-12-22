@@ -111,6 +111,7 @@ import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
 import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
 import { readableText } from "./readable-text";
+import { type ReadingTexts, addWhileReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
 import { DraftScopedAttachmentAdapter } from "./draft-attachment-adapter";
 import {
@@ -853,38 +854,23 @@ class DocxAttachmentAdapter implements AttachmentAdapter {
     ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
   // Read at add: the composer drops the typed message before send().
-  private readonly texts = new Map<string, string>();
+  private readonly texts: ReadingTexts = new Map();
 
-  // Check archive parts too: a small .docx can inflate past the cap.
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
-    const refuse = async (reason: string): Promise<never> => {
-      const error = await officeFileError(file, reason);
-      toast.error(error);
-      throw new Error(error);
-    };
-    const error = await getDocxAttachmentError(file);
-    if (error) return refuse(error);
-    let text: string;
-    try {
-      text = await extractDocxAttachmentText(file);
-      noteAttachmentLength(file, text);
-    } catch {
-      return refuse(`DOCX file could not be read: ${file.name}`);
-    }
-    const id = crypto.randomUUID();
-    this.texts.set(id, text);
-    return {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+  add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
+    return addWhileReading(file, this.texts, async () => {
+      // Check archive parts too: a small .docx can inflate past the cap.
+      const refusal = await getDocxAttachmentError(file);
+      if (refusal) throw new Error(await officeFileError(file, refusal));
+      try {
+        return await extractDocxAttachmentText(file);
+      } catch {
+        throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+      }
+    });
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const text = this.texts.get(attachment.id) ?? (await extractDocxAttachmentText(attachment.file));
+    const text = await (this.texts.get(attachment.id) ?? extractDocxAttachmentText(attachment.file));
     this.texts.delete(attachment.id);
     return {
       id: attachment.id,
@@ -923,39 +909,28 @@ class OfficeAttachmentAdapter implements AttachmentAdapter {
   }
 
   // Read at add: the composer drops the typed message before send().
-  private readonly texts = new Map<string, string>();
+  private readonly texts: ReadingTexts = new Map();
 
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
+  add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
     const label = this.label(file.name, file.type);
-    let text: string;
-    try {
-      text = await extractOfficeAttachmentText(file, label);
-      noteAttachmentLength(file, text);
-    } catch (cause) {
-      const message = (cause as Error | undefined)?.message;
-      const tooLarge = `${label} file is too large: ${file.name}`;
-      const error =
-        message === tooLarge || message === "File is too large to preview."
-          ? tooLarge
-          : await officeFileError(file, `${label} file could not be read: ${file.name}`);
-      toast.error(error);
-      throw new Error(error);
-    }
-    const id = crypto.randomUUID();
-    this.texts.set(id, text);
-    return {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+    return addWhileReading(file, this.texts, async () => {
+      try {
+        return await extractOfficeAttachmentText(file, label);
+      } catch (cause) {
+        const message = (cause as Error | undefined)?.message;
+        const tooLarge = `${label} file is too large: ${file.name}`;
+        throw new Error(
+          message === tooLarge || message === "File is too large to preview."
+            ? tooLarge
+            : await officeFileError(file, `${label} file could not be read: ${file.name}`),
+        );
+      }
+    });
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const label = this.label(attachment.name, attachment.contentType ?? "");
-    const text = this.texts.get(attachment.id) ?? (await extractOfficeAttachmentText(attachment.file, label));
+    const text = await (this.texts.get(attachment.id) ?? extractOfficeAttachmentText(attachment.file, label));
     this.texts.delete(attachment.id);
     return {
       id: attachment.id,
@@ -975,32 +950,21 @@ class OfficeAttachmentAdapter implements AttachmentAdapter {
 
 class RtfAttachmentAdapter implements AttachmentAdapter {
   accept = RTF_ATTACHMENT_ACCEPT;
-  private readonly texts = new Map<string, string>();
+  private readonly texts: ReadingTexts = new Map();
 
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
-    let text: string;
-    try {
-      ({ text } = await readRtfAttachmentContent(file, file.name));
-    } catch (cause) {
-      const error = `RTF file could not be read: ${file.name}: ${(cause as Error).message}`;
-      toast.error(error);
-      throw new Error(error);
-    }
-    const id = crypto.randomUUID();
-    this.texts.set(id, text);
-    return {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+  add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
+    return addWhileReading(file, this.texts, async () => {
+      try {
+        return (await readRtfAttachmentContent(file, file.name)).text;
+      } catch (cause) {
+        throw new Error(`RTF file could not be read: ${file.name}: ${(cause as Error).message}`);
+      }
+    });
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const text =
-      this.texts.get(attachment.id) ??
+      (await this.texts.get(attachment.id)) ??
       (await readRtfAttachmentContent(attachment.file, attachment.name)).text;
     this.texts.delete(attachment.id);
     return {

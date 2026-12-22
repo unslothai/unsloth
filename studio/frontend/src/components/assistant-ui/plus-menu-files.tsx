@@ -72,6 +72,7 @@ export async function pickProjectFile(
   inputRef: RefObject<HTMLTextAreaElement | null>,
   setText: (text: string) => void,
   attach: (file: File) => unknown,
+  sameChat: () => boolean,
 ): Promise<void> {
   const { activeProjectId: projectId } = useChatRuntimeStore.getState();
   if (!projectId) return;
@@ -84,7 +85,7 @@ export async function pickProjectFile(
   });
   try {
     const file = await projectFile(projectId, path);
-    if (useChatRuntimeStore.getState().activeProjectId === projectId) await attach(file);
+    if (sameChat() && useChatRuntimeStore.getState().activeProjectId === projectId) await attach(file);
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
   }

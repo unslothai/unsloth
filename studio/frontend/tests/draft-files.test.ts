@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAnnotationsFile } from "../src/features/chat/utils/document-annotations.ts";
-import { draftFiles, keepDraftFiles, sameFile } from "../src/features/chat/utils/draft-files.ts";
+import { draftFiles, keepDraftFiles, sameFile, unsentFiles } from "../src/features/chat/utils/draft-files.ts";
 import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-transition.ts";
 
 const file = (name: string, text = "x", lastModified = 1) => new File([text], name, { lastModified });
@@ -18,6 +18,14 @@ test("a draft's files are kept per chat, and cleared on an account switch", asyn
   await keepDraftFiles("one", []);
   assert.deepEqual(await draftFiles("one"), []);
   assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(DRAFT_FILES_DATABASE));
+});
+
+test("a file that cannot be attached yet stays in the draft until it is sent", async () => {
+  const [zip, text] = [file("a.zip"), file("b.txt")];
+  await keepDraftFiles("zip", [zip, text]);
+  assert.deepEqual(unsentFiles("zip", [text], [zip]), [text, zip]);
+  await keepDraftFiles("zip", []);
+  assert.deepEqual(unsentFiles("zip", [], [zip]), []);
 });
 
 test("a file read back from storage is known to be the one on screen", () => {

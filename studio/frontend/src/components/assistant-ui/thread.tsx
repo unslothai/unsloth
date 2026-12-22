@@ -5716,11 +5716,13 @@ const Composer: FC<{
   );
 
   const sendWithoutFailedFiles = useCallback(async () => {
+    const sameChat = () => composerIdentityRef.current === composerIdentity;
+    if (!sameChat()) return;
     const composer = aui.composer();
     const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
     await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
-    setTimeout(() => formRef.current?.requestSubmit());
-  }, [aui]);
+    setTimeout(() => sameChat() && formRef.current?.requestSubmit());
+  }, [aui, composerIdentity]);
 
   const parkIfWaitingOnAttachments = useCallback(() => {
     if (disabled || overlay || !hasSendableContent || isComposingRef.current) return;
@@ -8132,7 +8134,11 @@ const ComposerToolsMenu: FC<{
         {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
         <PlusFileRows
           files={projectFiles.files}
-          onPick={(path) => void pickProjectFile(path, inputRef, setPlusText, (file) => aui.composer().addAttachment(file).catch(() => undefined))}
+          onPick={(path) => {
+            const chat = aui.threadListItem().getState().id;
+            const attach = (file: File) => aui.composer().addAttachment(file).catch(() => undefined);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+          }}
         />
       </PlusMenuGroup>
     ) : null;

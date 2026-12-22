@@ -93,7 +93,7 @@ async function markedPictures(
     const own = areas.filter(({ mark }) => placeKey(mark.anchor) === place);
     const first = own[0]!.mark;
     const shown = scene ? locate(scene, first.anchor, new PlaceCache()) : "away";
-    const copy = (await keptPicture(key, place)) ?? (typeof shown === "object" && shown.kind === "area" ? await copyPicture(shown.surface) : null);
+    const copy = (await keptPicture(key, place)) ?? (typeof shown === "object" && shown.kind === "area" ? await copyPicture(shown.surface).catch(() => null) : null);
     const boxes = own.flatMap(({ mark, number }) => (mark.anchor.kind === "area" ? [{ number, box: mark.anchor.box }] : []));
     const drawn = copy && (await drawMarks(copy, boxes, color).catch(() => null));
     if (!drawn) continue;
@@ -121,7 +121,7 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
     });
   };
   const send = async (lost: (mark: SavedMark) => boolean, scene: Scene | null): Promise<SavedMark[]> => {
-    const { sendAnnotations } = useBrowserStore.getState();
+    const { sendAnnotations, chat } = useBrowserStore.getState();
     const outgoing = marksOf(key)
       .map((mark, index) => ({ mark, number: index + 1 }))
       .filter(({ mark }) => !lost(mark));
@@ -138,6 +138,8 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
         ...(location && { location }),
         ...pictures.marks.get(id),
       }));
+      // Another chat is open by now: the marks wait in their own.
+      if (useBrowserStore.getState().chat !== chat) return [];
       if (!(await sendAnnotations({ ...about, items }, files))) return [];
       const sent = outgoing.map(({ mark }) => mark);
       removeMarks(key, sent.map(({ id }) => id));

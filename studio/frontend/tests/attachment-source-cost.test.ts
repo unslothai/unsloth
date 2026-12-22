@@ -176,7 +176,7 @@ test("the pdf and docx adapters refuse an oversized file at add, with a toast", 
     [
       "DocxAttachmentAdapter",
       "await getDocxAttachmentError(file)",
-      "if (error) return refuse(error);",
+      "if (refusal) throw new Error(",
     ],
   ]) {
     const start = provider.indexOf(`class ${adapter}`);

@@ -3,7 +3,7 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { draftFiles, keepDraftFiles, sameFile } from "../utils/draft-files";
+import { draftFiles, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
 import { pastedTextOf } from "../utils/pasted-text";
 
 export function useDraftFiles(key: string | null, scope: string, attachmentIds: string): void {
@@ -13,6 +13,8 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   // Until this scope's files are back, the box looks emptier than the draft.
   const restored = useRef<string | null>(null);
   const restoring = useRef<string | null>(null);
+  // Turned away for now, as a .zip is before a model with tools loads: kept until the draft is sent.
+  const refused = useRef<File[]>([]);
   const shown = useCallback(
     () =>
       aui
@@ -24,6 +26,10 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         }),
     [aui],
   );
+  const save = useCallback(
+    (key: string) => void keepDraftFiles(key, unsentFiles(key, shown(), refused.current)),
+    [shown],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ids say when the attachments changed
   useEffect(() => {
     const composer = aui.composer();
@@ -33,23 +39,24 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     }
     if (!composer.getState().isEditing) return;
     if (restored.current === scope) {
-      void keepDraftFiles(key, shown());
+      save(key);
       return;
     }
     if (restoring.current === scope) return;
     restoring.current = scope;
+    refused.current = [];
     void draftFiles(key)
       .then((files) => {
         if (latestScope.current !== scope) return;
         const here = shown();
         const missing = files.filter((file) => !here.some((other) => sameFile(other, file)));
-        return Promise.all(missing.map((file) => composer.addAttachment(file).catch(() => undefined)));
+        return Promise.all(missing.map((file) => composer.addAttachment(file).catch(() => void (latestScope.current === scope && refused.current.push(file)))));
       })
       .finally(() => {
         restoring.current = null;
         if (latestScope.current !== scope) return;
         restored.current = scope;
-        void keepDraftFiles(key, shown());
+        save(key);
       });
-  }, [key, scope, attachmentIds, aui, shown]);
+  }, [key, scope, attachmentIds, aui, shown, save]);
 }
