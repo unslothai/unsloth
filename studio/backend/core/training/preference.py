@@ -169,6 +169,19 @@ def _null_call_content(turns: list[dict]) -> list[dict]:
     ]
 
 
+def _call_reasoning_in_content(turns: list[dict]) -> list[dict]:
+    """The reasoning of each call turn joined to its text, for templates that take only one."""
+    out = []
+    for turn in turns:
+        reasoning = turn.get("reasoning_content") or turn.get("thinking")
+        if turn.get("tool_calls") and reasoning:
+            parts = [reasoning, _content_text(turn.get("content"))]
+            turn = {k: v for k, v in turn.items() if k not in ("reasoning_content", "thinking")}
+            turn["content"] = "\n\n".join(part for part in parts if part.strip())
+        out.append(turn)
+    return out
+
+
 def _tool_call_form(render):
     """How this chat template takes tool calls: arguments as objects, as strings, one call per
     message (Llama 3, gpt-oss), or with null content (DeepSeek R1). None when it renders no tool calls."""
@@ -205,16 +218,26 @@ def _tool_call_form(render):
             break
     else:
         return None
+
+    def refuses(form, calls, **fields):
+        try:
+            render(form([probe[0], {**probe[1], "tool_calls": calls, **fields}]), tokenize = False)
+        except Exception:
+            return True
+        return False
+
     # Mistral's templates raise on a missing id, and some on any id that is not nine characters.
     any_ids = [
         {**calls[0], "id": "call_0123456789"},
         {k: v for k, v in calls[1].items() if k != "id"},
     ]
-    try:
-        render(form([probe[0], {**probe[1], "tool_calls": any_ids}]), tokenize = False)
-    except Exception:
-        return lambda turns: _nine_char_call_ids(form(turns))
-    return form
+    adapted = form
+    if refuses(form, any_ids):
+        adapted = lambda turns: _nine_char_call_ids(form(turns))
+    # gpt-oss raises on text and thinking next to a call; transformers 5 fills in thinking itself.
+    if refuses(adapted, calls, content = "text", reasoning_content = "why", thinking = "why"):
+        return lambda turns: adapted(_call_reasoning_in_content(turns))
+    return adapted
 
 
 def _without_tool_calls(turns: list[dict]) -> list[dict]:

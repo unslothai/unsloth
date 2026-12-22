@@ -518,6 +518,62 @@ def test_text_a_template_drops_once_a_final_answer_follows_is_refused():
     run(reply("a", "good"), reply("b", "bad"))
 
 
+@pytest.mark.parametrize("names", [("reasoning_content",), ("reasoning_content", "thinking")])
+@pytest.mark.parametrize("fills_thinking", [False, True])
+def test_gpt_oss_call_turns_keep_text_and_reasoning(names, fills_thinking):
+    jinja2 = pytest.importorskip("jinja2")
+    pref = _pref()
+    source = (Path(__file__).resolve().parents[3] / "unsloth" / "chat_templates.py").read_text(
+        encoding = "utf-8"
+    )
+    template = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and getattr(node.targets[0], "id", None) == "gptoss_template"
+    )
+
+    def refuse(message):
+        raise ValueError(message)
+
+    env = jinja2.Environment(
+        trim_blocks = True, lstrip_blocks = True, extensions = ["jinja2.ext.loopcontrols"]
+    )
+    env.globals.update(raise_exception = refuse, strftime_now = lambda fmt: "2026-01-01")
+    compiled = env.from_string(template)
+
+    def render(turns, **kwargs):
+        if fills_thinking:  # transformers 5
+            turns = [
+                {"thinking": turn["reasoning_content"], **turn}
+                if turn.get("reasoning_content")
+                else turn
+                for turn in turns
+            ]
+        return compiled.render(messages = turns, add_generation_prompt = False)
+
+    def reply(why, calls = 1):
+        return {
+            "role": "assistant",
+            "content": "TEXT",
+            "reasoning_content": why,
+            "tool_calls": [_call(name, {"x": 1}) for name in ("f", "g")[:calls]],
+        }
+
+    row = {"prompt": "q", "chosen": [reply("WHY", 2)], "rejected": [reply("OTHER")]}
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = SimpleNamespace(apply_chat_template = render)
+    with pref.tool_call_rendering(tokenizer, mapped):
+        turns = [
+            {**turn, **{name: turn["reasoning_content"] for name in names}}
+            for turn in mapped[0]["chosen"]
+        ]
+        text = tokenizer.apply_chat_template(mapped[0]["prompt"] + turns)
+    assert text.count("<|channel|>analysis<|message|>WHY\n\nTEXT<|end|>") == 1
+    assert text.count("WHY") == text.count("TEXT") == 1
+    assert "to=functions.f" in text and "to=functions.g" in text
+
+
 def test_a_prompt_that_ends_on_a_call_is_not_continued():
     pref = _pref()
     seen = []
