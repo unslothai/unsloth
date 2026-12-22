@@ -792,9 +792,14 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             ) as planned,
         ):
             need = self._need()
-            for scheme in (None, "pipeline_seed_declined", "fp8"):
+            for scheme in (None, "__declined__", "fp8"):
                 planned.return_value = scheme
-                self.assertIsNone(self._need(), scheme)
+                # The loader fetches the 12.3 GB bf16 denoiser: priced at that, not at the seed.
+                self.assertEqual(self._need().weights_mib, 8000 + 100 + 11730, scheme)
+            with patch(
+                "core.inference.diffusion_auto_policy.family_bf16_components_gb", return_value = None
+            ):
+                self.assertIsNone(self._need())
             self._need(local_files_only = True)
             self.assertTrue(planned.call_args.kwargs["local_files_only"])
             asked = planned.call_count
@@ -1090,6 +1095,33 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000, need.weights_mib)
 
+    def test_an_fp32_dense_encoder_fallback_is_priced_at_its_loaded_width(self):
+        # Lumina publishes fp32: 10000 MiB of encoder files load as 5000 MiB of bf16.
+        fam = self._flux3_snapshot(text_encoder_weights = True)
+        _sparse(self.root / "text_encoder" / "model.safetensors", 10000)
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_auto_policy._base_key",
+                return_value = "alpha-vllm/lumina-image-2.0",
+            ),
+        ):
+            need = self._need(text_encoder_quant = "int8")
+        self.assertEqual(need.weights_mib, 3000 + 50 + 5000)
+
     def test_an_automatic_encoder_pick_ignores_the_shadowed_fp16_twin(self):
         fam = self._flux3_snapshot(text_encoder_weights = True)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
@@ -1300,9 +1332,13 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         ):
             return self._need()
 
-    def test_an_auto_pick_on_discrete_vram_without_the_dense_encoder_is_unpriced(self):
-        # There the loader may keep the bf16 encoder and fetch it, which no cached file sizes.
-        self.assertIsNone(self._auto_root_only_need("discrete_vram"))
+    def test_an_auto_pick_on_discrete_vram_without_the_dense_encoder_budgets_for_it(self):
+        # There the loader may keep the 8.9 GB bf16 encoder and fetch it.
+        self.assertEqual(self._auto_root_only_need("discrete_vram").weights_mib, 6000 + 100 + 8487)
+        with patch(
+            "core.inference.diffusion_auto_policy.family_bf16_components_gb", return_value = None
+        ):
+            self.assertIsNone(self._auto_root_only_need("discrete_vram"))
 
     def test_an_auto_pick_on_unified_memory_prices_the_root_encoder(self):
         need = self._auto_root_only_need("unified_memory")

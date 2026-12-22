@@ -506,6 +506,14 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
 
 
+def _bf16_component_bytes(fam: Any, repo: str, index: int) -> Optional[int]:
+    """Loaded bf16 bytes of an uncached component (0 denoiser, 1 text encoders) from Studio's size table."""
+    from core.inference.diffusion_auto_policy import family_bf16_components_gb
+
+    sizes = family_bf16_components_gb(fam, repo)
+    return int(sizes[index] * 1e9) if sizes else None
+
+
 def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool:
     """Whether an automatic denoiser precision reads the int8 seed here, by the loader's own plan; else it fetches
     bf16 (Speed off, ROCm families without an int8 row). An explicit scheme is True."""
@@ -611,34 +619,27 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
-        # The loader can still read the bf16 denoiser over a cached seed (Speed off): counting the root seed twice
-        # covers it.
-        seed_root = (
-            {
-                rel: size
-                for rel, size in files.items()
-                if "/" not in rel and "text_encoder" not in rel.lower()
-            }
-            if prequant
-            else {}
-        )
-        # A seed hosted in another repo has no such allowance.
-        if sum(seed_root.values()) < prequant and not _auto_seeds_int8(fam, request, gpu_ordinal):
-            logger.info("gpu_residency: %s may load an uncached bf16 denoiser; unpriced", repo)
-            return None
+            if not _auto_seeds_int8(fam, request, gpu_ordinal):
+                bf16 = _bf16_component_bytes(fam, repo, 0)
+                if bf16 is None:
+                    logger.info(
+                        "gpu_residency: %s may load an unsized bf16 denoiser; unpriced", repo
+                    )
+                    return None
+                prequant = max(prequant, bf16)
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
         )
         if root_te_files:
             if te_root:
-                from core.inference.diffusion_fp16_variant import shadowed_twins
-
-                shadowed = shadowed_twins(rel for rel in files if rel.startswith("text_encoder/"))
-                dense_te = sum(
-                    size
-                    for rel, size in files.items()
-                    if rel.startswith("text_encoder/") and rel not in shadowed
+                # At loaded width, like the rest of the base: Lumina's files are fp32.
+                dense_te = (
+                    resident_bytes_from_declared(
+                        repo,
+                        [item for item in files.items() if item[0].startswith("text_encoder/")],
+                    )
+                    or 0
                 )
                 files = {
                     rel: size
@@ -670,16 +671,20 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 if dense_cached:
                     encoder_bytes = max(te_root, dense_te)
                 elif keep_bf16:
-                    # The loader may fetch and keep the uncached bf16 encoder here; its size is unknown.
-                    logger.info(
-                        "gpu_residency: %s may load an uncached dense text encoder; unpriced", repo
-                    )
-                    return None
+                    # The loader may fetch and keep the uncached bf16 encoder here.
+                    bf16 = _bf16_component_bytes(fam, repo, 1)
+                    if bf16 is None:
+                        logger.info(
+                            "gpu_residency: %s may load an unsized dense text encoder; unpriced",
+                            repo,
+                        )
+                        return None
+                    encoder_bytes = max(te_root, bf16)
                 prequant += encoder_bytes
         elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
             logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
             return None
-        files = {rel: size for rel, size in files.items() if "/" in rel} | seed_root
+        files = {rel: size for rel, size in files.items() if "/" in rel}
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib
