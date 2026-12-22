@@ -123,14 +123,14 @@ class _Library:
         return call
 
 
-def test_an_older_wheel_keeps_only_the_kernel_built_at_run_time(monkeypatch):
+def test_an_older_wheel_keeps_todays_path(monkeypatch):
     from core.inference import diffusion_int8_cutlass as cut
 
     monkeypatch.setattr(step, "_capability", lambda index: CARD)
     monkeypatch.setattr(step, "_FAILED", set())
     for lib, want in (
-        (None, ("pre",)),
-        (_Library("ui8_gemm"), ("pre",)),
+        (None, ()),
+        (_Library("ui8_gemm"), ()),
         (_Library("ui8_gemm", *step._EXPORT.values()), step.LEVERS),
     ):
         monkeypatch.setattr(cut, "library", lambda lib = lib: lib)

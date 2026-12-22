@@ -61,7 +61,8 @@ def _native() -> dict:
 
 
 def levers(index: int) -> tuple:
-    table = ARCH.get(_capability(index)) or ()
+    # without the wheel that has these kernels a card stays on today's path: same pictures as before
+    table = (ARCH.get(_capability(index)) or ()) if _native() else ()
     return tuple(
         v
         for v in LEVERS
