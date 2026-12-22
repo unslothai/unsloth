@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool call the window cut off: it never runs, and nothing the model wrote in it is lost.
+"""A tool call the window cut off: it never runs half-written, and nothing written in it is lost.
 
-The turn stays an ordinary tool exchange. The call keeps how it began, and its result says that it
-did not run, where the whole text is saved, how that text ends, and how much a reply can hold now.
+The model goes on writing it where it stopped, from the end of what it wrote (``open_call``). Where
+that cannot be, the turn stays an ordinary tool exchange: the call keeps how it began, and its
+result says that it did not run, where the whole text is saved, how that text ends, and how much a
+reply can hold now (``cut_turn``).
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 _HEAD_CHARS = 240
 _TAIL_CHARS = 480
@@ -28,11 +30,28 @@ _SIBLING = (
     "was full."
 )
 _DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
+# White space, or the first half of a character pair, as the end of a JSON string has it.
+_LOOSE_END = re.compile(r"(?:\s|\\(?:[nrt]|u[dD][89abAB][0-9a-fA-F]{2}))\Z")
+_TEXT_HERE = "@@cut-reply-text@@"
+_CUT_HERE = "@@cut-reply-ends@@"
 
 
 class CutTurn(NamedTuple):
     calls: list[dict]
     results: list[dict]
+
+
+class OpenReply(NamedTuple):
+    """A cut reply the next request goes on with: the message it ends in, every call as far as it
+    is written, what stood before them, and what the cards in the chat show of them."""
+
+    message: dict
+    calls: list[dict]
+    text: str
+    thought: str
+    cards: dict[str, str]
+    streamed: set[str]
+    shown_ahead: str
 
 
 def _without_dangling_escape(raw: str) -> str:
@@ -54,6 +73,89 @@ def _strings(value) -> list[str]:
     if isinstance(value, dict):
         value = list(value.values())
     return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
+
+
+def _at_rest(raw: str) -> str:
+    """Arguments up to the last thing written in them: what a server still holds back of a value,
+    and what the model writes again with its next word, is left out."""
+    raw = _without_dangling_escape(raw)
+    while end := _LOOSE_END.search(raw):
+        kept = raw[: end.start()]
+        if end[0][0] == "\\" and (len(kept) - len(kept.rstrip("\\"))) % 2:
+            break
+        raw = kept
+    return raw
+
+
+def _with_last_string(value, text: str):
+    if isinstance(value, str):
+        return text
+    key = list(value)[-1] if isinstance(value, dict) else -1
+    changed = dict(value) if isinstance(value, dict) else list(value)
+    changed[key] = _with_last_string(changed[key], text)
+    return changed
+
+
+def _from_line(text: str, limit: int) -> str:
+    """The end of a text, from the start of a line, or of a word where one line is all there is."""
+    if len(text) <= limit:
+        return text
+    tail = text[-limit:]
+    line = tail.find("\n") + 1
+    return (
+        tail[line:] if 0 < line <= limit // 2 else tail[re.match(r"\S*\s?", tail).end() :] or tail
+    )
+
+
+def open_call(
+    calls: list[dict], text: str, *, render: Callable[[dict], Optional[str]], limit: int
+) -> Optional[tuple[str, list[dict]]]:
+    """A cut reply in the model's own words, for it to go on with, and its calls as far as they
+    count; None where the cut is not inside a value. ``render`` gives the prompt that ends in one
+    assistant message. Of the value being written the last part is kept, all in ``limit``
+    characters."""
+    *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
+    raw = _at_rest(last["function"]["arguments"])
+    arguments = [_parsed(call["function"]["arguments"]) for call in whole]
+    value = _parsed(raw + _CUT_HERE)
+    body = next(reversed(_strings(value)), "")
+    if None in arguments or not body.endswith(_CUT_HERE) or body == _CUT_HERE:
+        return None
+    body = body[: -len(_CUT_HERE)]
+    last["function"]["arguments"] = raw
+
+    def _as_written(end: str) -> Optional[str]:
+        parsed = [*arguments, _with_last_string(value, end + _CUT_HERE)]
+        message = {
+            "role": "assistant",
+            "content": _TEXT_HERE,
+            "tool_calls": [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "arguments": json.dumps(entry, ensure_ascii = False),
+                    },
+                }
+                for call, entry in zip([*whole, last], parsed)
+            ],
+        }
+        before, found, rest = (render(message) or "").rpartition(_TEXT_HERE)
+        shown, ends, _ = rest.partition(_CUT_HERE)
+        if not (found and ends):
+            return None
+        return text.rstrip() + shown if text.strip() else shown.lstrip()
+
+    opening = _as_written("")
+    if opening is None or 2 * len(opening) > limit:
+        return None
+    room = limit - len(opening)
+    end = _from_line(body, room)
+    shown = _as_written(end)
+    if shown and len(shown) > limit:
+        # The format spells some characters with more than one.
+        shown = _as_written(_from_line(body, room * len(end) // (len(shown) - len(opening))))
+    return (shown, [*whole, last]) if shown else None
 
 
 def written(raw: str) -> str:
@@ -90,13 +192,27 @@ def thought_tail(thought: str, limit: int) -> str:
     return tail[re.match(r"\S*\s*", tail).end() :] or tail
 
 
-def open_thought(thought: str, *, written: int, spent: int, prompt_tokens: int, window: int) -> str:
-    """What stays of a thought the window cut, for the model to go on from: its end, as long as half
-    the room the thought had. ``written`` characters of it, the last ones, took ``spent`` tokens."""
+def half_the_room(
+    carried: int, *, written: int, spent: int, prompt_tokens: int, window: int
+) -> int:
+    """Characters that fill half the room a cut reply had, for what stays of it. ``written``
+    characters took ``spent`` tokens, and ``carried`` more stood in the prompt already."""
     per_token = max(1, written) / max(1, spent)
-    taken_up = int((len(thought) - written) / per_token)
-    room = window - max(0, prompt_tokens - taken_up)
-    return thought_tail(thought, int(max(room, window // 4) // 2 * per_token))
+    room = window - max(0, prompt_tokens - int(carried / per_token))
+    return int(max(room, window // 4) // 2 * per_token)
+
+
+def open_thought(thought: str, *, written: int, spent: int, prompt_tokens: int, window: int) -> str:
+    """What stays of a thought the window cut, for the model to go on from: its end. The last
+    ``written`` characters of it took ``spent`` tokens."""
+    limit = half_the_room(
+        len(thought) - written,
+        written = written,
+        spent = spent,
+        prompt_tokens = prompt_tokens,
+        window = window,
+    )
+    return thought_tail(thought, limit)
 
 
 def _result(raw: str, save, room_chars: int) -> str:
