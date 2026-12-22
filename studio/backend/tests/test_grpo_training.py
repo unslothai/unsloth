@@ -366,6 +366,24 @@ def _dataset(rows):
     return datasets.Dataset.from_list(rows)
 
 
+def test_openmath_expected_answer_is_the_reference():
+    row = {"problem": "Double 7", "generated_solution": "7 + 7", "expected_answer": "14"}
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    assert info["dataset"][0] == evaluation[0]
+    assert info["dataset"][0] == {
+        "prompt": [{"role": "user", "content": "Double 7"}],
+        "answer": "14",
+    }
+    grpo = _grpo_module()
+    assert grpo.build_prompt_dataset(_dataset([{**row, "answer": "0"}]))[2] == "answer"
+    chat = [{"role": "user", "content": "Double 7"}, {"role": "assistant", "content": "14"}]
+    mapped, _, answer = grpo.build_prompt_dataset(
+        _dataset([{"messages": chat, "expected_answer": "0"}])
+    )
+    assert (answer, mapped[0]["answer"]) == ("messages", "14")
+
+
 def test_question_answer_columns_become_chat_prompts():
     grpo = _grpo_module()
     ds = _dataset([{"question": "1+1?", "answer": "#### 2", "extra": 1}])

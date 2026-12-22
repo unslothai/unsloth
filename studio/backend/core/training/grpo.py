@@ -463,6 +463,9 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
+    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
+    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
+        answer = "expected_answer"
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
