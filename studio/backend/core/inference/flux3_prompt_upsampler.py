@@ -385,6 +385,69 @@ _GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.Context
 )
 
 
+# "copy" / "keep": a render whose image model leaves too little room borrows it (diffusion_h3_image_lend): the model's
+# idle parts wait in system memory while the enhancer runs. "keep" holds the pinned host copies between prompts. Unset: off.
+ENV_LEND = "UNSLOTH_PROMPT_ENHANCER_LEND"
+# KV cache and compute buffers a 16k server really takes (measured 672 MiB) with headroom; ``_GPU_OVERHEAD_MIB`` is the
+# looser bound for memory nobody has to clear first.
+_LEND_OVERHEAD_MIB = 1280
+
+
+class _Borrowed:
+    """One render's loan of the image model's GPU memory: taken inside the server start, returned after the last caption."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.loan: Any = None
+        self.slot: Any = None
+
+    def take(self, need_mib: float, ordinal: Optional[int]) -> Optional[int]:
+        """Free MiB after lending; None when the resident model cannot lend."""
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+        from core.inference.diffusion_h3_image_lend import Loan
+
+        pipe = getattr(getattr(get_active_diffusion_engine(), "_state", None), "pipe", None)
+        if self.loan is not None:  # a second start (without the draft head) under the same loan
+            return _accelerator_memory_mib(ordinal)[0]
+        if not callable(getattr(pipe, "_device", None)):
+            return None
+        self.loan = Loan(
+            pipe,
+            pipe._device(),
+            keep_host = self.mode == "keep",
+            free_bytes = lambda: int(_accelerator_memory_mib(ordinal)[0] or 0) << 20,
+        )
+        return self.loan.lend(int(need_mib * 1024 * 1024)) >> 20
+
+    def close(self, sidecar: Any) -> None:
+        if self.loan is None:
+            return
+        try:
+            start = time.monotonic()
+            sidecar.unload(wait = False)
+            self.loan.stats["stop_s"] = round(time.monotonic() - start, 3)
+            self.loan.take_back()
+            logger.info("flux3.prompt_upsampler: borrowed GPU memory returned %s", self.loan.stats)
+        finally:
+            slot, self.slot = self.slot, None
+            if slot is not None:
+                slot.release()
+
+
+_BORROWED: contextvars.ContextVar[Optional[_Borrowed]] = contextvars.ContextVar(
+    "flux3_prompt_upsampler_borrowed", default = None
+)
+
+
+def _borrowing(family_name: Optional[str]) -> Optional[_Borrowed]:
+    mode = (os.environ.get(ENV_LEND) or "").strip().lower()
+    return (
+        _Borrowed(mode)
+        if mode in ("copy", "keep") and uses_h3_image_enhancer(family_name)
+        else None
+    )
+
+
 def _partial_offload_allowed() -> bool:
     return (os.environ.get(ENV_ALLOW_PARTIAL_OFFLOAD) or "").strip().lower() in (
         "1",
@@ -1518,7 +1581,10 @@ class PromptUpsamplerSidecar:
             slot = self._wait_for_render_slot()
             self._spawn_server(binary, model, mmproj, **_context_kwargs(context_tokens))
         finally:
-            if slot is not None:
+            borrowed = _BORROWED.get()
+            if slot is not None and borrowed is not None and borrowed.loan is not None:
+                borrowed.slot = slot  # no render may run while parts of its model are away
+            elif slot is not None:
                 slot.release()
             with self._lock:
                 self._loading = False
@@ -1609,6 +1675,21 @@ class PromptUpsamplerSidecar:
             overhead_mib = _overhead_mib(context_tokens),
         )
         split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
+        overhead_mib = _overhead_mib(context_tokens)
+        borrowed = _BORROWED.get()
+        if split and borrowed is not None and not _partial_offload_allowed():
+            overhead_mib += _LEND_OVERHEAD_MIB - _GPU_OVERHEAD_MIB
+            plain_mib = (model_bytes + mmproj_bytes) / (1024 * 1024) + overhead_mib
+            head_mib = (
+                head_bytes / (1024 * 1024) + _MTP_CONTEXT_MIB if head_bytes and mtp_enabled() else 0
+            )
+            lent_free = borrowed.take(plain_mib + head_mib, ordinal)
+            if lent_free is not None:
+                free_mib = lent_free
+                layers = plan_gpu_layers(
+                    free_mib, model_bytes, mmproj_bytes, device, cpu_only, overhead_mib = overhead_mib
+                )
+                split = layers != 99
         if split and _GENERATE_NEEDS_FULL_OFFLOAD.get() and not _partial_offload_allowed():
             raise UpsamplerUnavailableError(
                 f"{Path(model).name} does not fit in the {free_mib} MiB the image model leaves free on the GPU "
@@ -1625,7 +1706,7 @@ class PromptUpsamplerSidecar:
             and _mtp_fits(
                 free_mib,
                 total_mib,
-                (model_bytes + mmproj_bytes) / (1024 * 1024) + _overhead_mib(context_tokens),
+                (model_bytes + mmproj_bytes) / (1024 * 1024) + overhead_mib,
                 head_bytes / (1024 * 1024) + _MTP_CONTEXT_MIB,
             )
         ):
@@ -2431,6 +2512,8 @@ def enhance_for_generation(
     outcome = EnhanceOutcome(status = STATUS_APPLIED)
     sidecar = get_sidecar()
     full_offload = _GENERATE_NEEDS_FULL_OFFLOAD.set(True)
+    borrowed = _borrowing(family_name)
+    borrow_token = _BORROWED.set(borrowed)
     # On every exit, a Stop included: a retry with enhancement off must not denoise beside a tight server.
     try:
         with _tracking(len(distinct), cancel_event) as tracked:
@@ -2483,6 +2566,9 @@ def enhance_for_generation(
                 _advance(tracked)
     finally:
         _GENERATE_NEEDS_FULL_OFFLOAD.reset(full_offload)
+        _BORROWED.reset(borrow_token)
+        if borrowed is not None:
+            borrowed.close(sidecar)
         with suppress(Exception):
             sidecar.release_if_tight()
     if outcome.statuses and not outcome.captions:
