@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 import core.inference.llama_keepwarm as keepwarm
+import routes.inference as inference
 from core.claw import config as claw_config
+from core.claw import models
 from core.claw.models import ModelKeeper
+from state import active_generations
 
-from .test_claw_service import _start, _until, claw, fake  # noqa: F401
+from .test_claw_service import _say, _start, _until, claw, fake  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
@@ -107,3 +111,64 @@ async def test_the_configured_model_loads_only_when_studio_serves_none(claw, mon
     assert service.config["model"] == claw_config.load_config()["model"] == "owner/bigger-GGUF"
     [notice] = [n for n in service.status()["notices"] if n.get("kind") == "model"]
     assert "huge" in notice["text"] and "Still using bigger" in notice["text"]
+
+
+async def test_a_pick_waits_for_running_replies_instead_of_being_dropped(claw, monkeypatch):  # noqa: F811
+    service, script, telegram = claw
+    studio = Studio()
+    studio.model = "owner/current-GGUF"
+    first, second = "owner/first-GGUF", "owner/second-GGUF"
+
+    async def gated(request, *_args, **_kwargs):
+        inference._raise_or_cancel_active_generations(force = False, action = "Loading a model")
+        await studio.load(None, request.model_path)
+
+    monkeypatch.setattr(inference, "load_model_gated", gated)
+    monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
+    monkeypatch.setattr(
+        ModelKeeper,
+        "turn_model",
+        lambda keeper, job_model = None: (
+            studio.model if keeper.claw.config.get("model") == studio.model else None
+        ),
+    )
+    monkeypatch.setattr(models, "PICK_POLL_S", 0.05)
+
+    async def pick(model):
+        config = claw_config.load_config()
+        config["model"] = model
+        claw_config.save_config(config)
+        await service.apply_settings({"model": model})
+
+    def saved():
+        return service.config["model"], claw_config.load_config()["model"]
+
+    def notices():
+        return [n["text"] for n in service.status()["notices"] if n.get("kind") == "model"]
+
+    reply = threading.Event()
+    with active_generations.ActiveGeneration(reply, thread_id = "chat"):
+        await pick(first)
+        assert await _until(lambda: any("first loads when" in text for text in notices()))
+        assert saved() == (first, first) and await _model(service) == ("loading", first, False)
+
+        await pick(second)
+        assert await _until(lambda: any("second loads when" in text for text in notices()))
+        assert len(notices()) == 1 and saved() == (second, second)
+
+        state = await service.models.ensure_model(threading.Event(), notify = False, wait_s = 0)
+        assert state["model"] == "owner/current-GGUF" and service.models.picked == second
+
+        [waiting] = await _say(telegram, "hi")
+        assert "second loads when" in waiting and script.calls == []
+
+        await pick("owner/current-GGUF")
+        assert await _until(lambda: script.calls and not service.lane.turn_active)
+        assert await _until(lambda: notices() == [])
+        assert studio.loads == []
+
+        await pick(second)
+        assert await _until(lambda: notices())
+        assert not reply.is_set()
+    assert await _until(lambda: studio.model == second and service.models.picked is None)
+    assert studio.loads == [second] and saved() == (second, second) and notices() == []

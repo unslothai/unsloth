@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 MODEL_WAIT_S = 30 * 60
+PICK_POLL_S = 1.0
 
 
 class ModelKeeper:
@@ -30,6 +31,7 @@ class ModelKeeper:
         self.launch: Optional[tuple] = None
         self.picked: Optional[str] = None
         self.pick_wanted = False
+        self.pick_blocked = False
         self.pick_task: Optional[asyncio.Task] = None
 
     def internal_request(self, path: str) -> Any:
@@ -102,10 +104,21 @@ class ModelKeeper:
 
         claw = self.claw
         deadline = time.monotonic() + wait_s
+        told_blocked = False
         while True:
-            if self.picked:
+            # Past the deadline a blocked pick no longer holds this up: the loaded model answers.
+            if self.picked and not (self.pick_blocked and time.monotonic() > deadline):
                 if cancel.is_set() or not claw.running:
                     raise TurnFailed("cancelled")
+                if self.pick_blocked and notify and not told_blocked:
+                    told_blocked = True
+                    await claw.delivery.notify(
+                        f"[claw] {_blocked_notice(self.picked)} I will reply then, or with the "
+                        f"current model after {int(wait_s // 60)} minutes.",
+                        origins = origins,
+                        kind = "model",
+                        window_text = "",
+                    )
                 self.pick_wanted = True
                 self._load_pick()
                 await asyncio.sleep(0.5)
@@ -185,6 +198,9 @@ class ModelKeeper:
                 ok, detail = False, str(exc)[:400]
             if self.picked != model:
                 continue
+            if ok is None:
+                await self._wait_for_generations(model)
+                continue
             if not ok:
                 await self._pick_failed(model, detail)
             else:
@@ -192,6 +208,23 @@ class ModelKeeper:
             self.picked = None
             claw.emit("model", model_state = "ready" if ok else "none")
         self.pick_wanted = False
+
+    async def _wait_for_generations(self, model: str) -> None:
+        claw = self.claw
+        self.pick_blocked = True
+        try:
+            await claw.studio.notice(
+                f"{_blocked_notice(model)} New messages wait for it up to "
+                f"{MODEL_WAIT_S // 60} minutes. To keep the current model, choose it again.",
+                kind = "model",
+            )
+            while True:
+                await asyncio.sleep(PICK_POLL_S)
+                if self.picked != model or not claw.running or not _generations_running():
+                    break
+        finally:
+            self.pick_blocked = False
+        await claw.studio.clear("model")
 
     async def _pick_failed(self, model: str, detail: str) -> None:
         claw = self.claw
@@ -319,7 +352,8 @@ class ModelKeeper:
             end_in_process_request(request.scope, answered = restored)
         return True, ""
 
-    async def load_model(self, model: str) -> tuple[bool, str]:
+    async def load_model(self, model: str) -> tuple[Optional[bool], str]:
+        """None instead of False: refused only because replies are running, so it can load later."""
         from fastapi import HTTPException
 
         from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -342,9 +376,11 @@ class ModelKeeper:
                 user_initiated = True,
             )
         except GpuBusyForAnotherAccountError:
-            return False, _error_text(gpu_busy_error().detail)
+            return None, _error_text(gpu_busy_error().detail)
         except HTTPException as exc:
-            return False, _error_text(exc.detail)
+            error = exc.detail.get("error") if isinstance(exc.detail, dict) else None
+            busy = error in ("active_generations", "gpu_busy")
+            return None if busy else False, _error_text(exc.detail)
         except Exception as exc:
             return False, str(exc)[:400]
         return True, ""
@@ -383,6 +419,23 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
         f"No model is loaded, so {name} can't reply yet. Load one in Unsloth, or choose one in "
         f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."
     )
+
+
+def _blocked_notice(model: str) -> str:
+    return f"{model_label(model)} loads when the running chats and jobs finish."
+
+
+def _generations_running() -> bool:
+    """The check that refuses a load, without the load."""
+    from fastapi import HTTPException
+
+    from routes.inference import _raise_or_cancel_active_generations
+
+    try:
+        _raise_or_cancel_active_generations(force = False, action = "Loading a model")
+    except HTTPException:
+        return True
+    return False
 
 
 def model_label(model: str) -> str:
