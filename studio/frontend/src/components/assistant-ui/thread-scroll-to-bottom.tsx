@@ -24,6 +24,7 @@ import {
   markRead,
   newReplies,
 } from "./new-replies";
+import { subscribeMountedRows } from "./progressive-messages";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import {
   useIsThreadAtBottom,
@@ -75,23 +76,29 @@ function useRepliesBelow(
       },
       { root: viewport, rootMargin: `0px 0px -${Math.ceil(covered)}px 0px` },
     );
-    for (const index of newReplies(mark, messages)) {
-      const message = messages[index];
-      const row = viewport.querySelector(
-        `[data-message-id="${CSS.escape(message.id)}"]`,
-      );
-      const start = answerStarts(message).at(-1);
-      const answer =
-        row?.querySelector(`[data-chat-text-part="${start}"]`) ??
-        (running ? null : row);
-      if (!answer) continue;
-      const read = messages.slice(0, index + 1);
-      marks.set(answer, markRead(mark.threadId, read, mark.at));
-      observer.observe(answer);
-    }
+    const watch = () => {
+      for (const index of newReplies(mark, messages)) {
+        const message = messages[index];
+        const row = viewport.querySelector(
+          `[data-message-id="${CSS.escape(message.id)}"]`,
+        );
+        const start = answerStarts(message).at(-1);
+        const answer =
+          row?.querySelector(`[data-chat-text-part="${start}"]`) ??
+          (running ? null : row);
+        if (!answer || marks.has(answer)) continue;
+        const read = messages.slice(0, index + 1);
+        marks.set(answer, markRead(mark.threadId, read, mark.at));
+        observer.observe(answer);
+      }
+    };
+    watch();
+    // A long chat unmounts rows far from view and mounts new nodes on the way back.
+    const unsubscribe = subscribeMountedRows(watch);
     const timer = setTimeout(() => setBelow(replies), SETTLE_MS);
     return () => {
       clearTimeout(timer);
+      unsubscribe();
       observer.disconnect();
     };
   }, [aui, buttonRef, mark, setMark, replies, running]);

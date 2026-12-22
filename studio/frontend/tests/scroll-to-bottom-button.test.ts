@@ -64,6 +64,11 @@ test("the button never selects the message list, so a streamed token does not re
   }
 });
 
+test("replies are watched again when a long chat mounts their rows anew", () => {
+  assert.match(BUTTON, /const unsubscribe = subscribeMountedRows\(watch\);/);
+  assert.match(BUTTON, /unsubscribe\(\);\s*observer\.disconnect\(\);/);
+});
+
 test("Chat settings no longer offer the switch", () => {
   const tab = readSrc("features/settings/tabs/chat-tab.tsx");
   assert.doesNotMatch(tab, /scrollToBottomButton/);
