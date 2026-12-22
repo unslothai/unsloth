@@ -948,8 +948,6 @@ export const it = {
     },
     navigation: {
       newChat: "Nuova chat",
-      returnToChat: "Torna alla chat",
-      returnToChats: "Torna alle {count} chat",
       chatGenerating: "Generazione in corso",
       chatAwaitingApproval: "In attesa di approvazione",
       chatUnread: "Non letta",

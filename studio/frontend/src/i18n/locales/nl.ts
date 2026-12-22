@@ -1275,8 +1275,6 @@ export const nl = {
     },
     navigation: {
       newChat: "Nieuwe chat",
-      returnToChat: "Terug naar chat",
-      returnToChats: "Terug naar {count} chats",
       chatGenerating: "Genereren",
       chatAwaitingApproval: "Wacht op goedkeuring",
       chatUnread: "Ongelezen",

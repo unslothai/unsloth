@@ -1256,8 +1256,6 @@ export const fa = {
     },
     navigation: {
       newChat: "گفتگوی جدید",
-      returnToChat: "بازگشت به گفتگو",
-      returnToChats: "بازگشت به {count} گفتگو",
       chatGenerating: "در حال تولید",
       chatAwaitingApproval: "در انتظار تأیید",
       chatUnread: "خوانده‌نشده",
