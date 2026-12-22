@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 Stop during a reference / keyframe VAE encode: checked before every encoder tile call."""
-
 from __future__ import annotations
 
 import pytest
@@ -82,7 +80,6 @@ def test_stop_lands_before_the_next_encoder_tile(fused):
     with pytest.raises(_Stopped):
         with torch.inference_mode(), video_mod._h3_encode_stop(pipe, check_cancel):
             vae.encode(x, return_dict = False)
-    # hooks run in registration order: the counter saw the stopped call, whose forward never ran
     assert len(calls) == 2
 
     calls.clear()
@@ -122,7 +119,7 @@ def test_a_stopped_reference_encode_leaves_no_cache_entry(monkeypatch):
             first = encode(*args)
             total = len(calls)
             again = encode(*args)
-        assert total > 3 and len(calls) == total  # a full encode, then a hit under the same key
+        assert total > 3 and len(calls) == total
         assert torch.equal(first, again)
     finally:
         ref_cache.clear()

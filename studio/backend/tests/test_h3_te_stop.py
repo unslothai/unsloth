@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: Stop in the MiniMax-H3 Qwen3-VL conditioner, and the leaf-level group-offload settle after it."""
-
 from __future__ import annotations
 
 import contextlib
@@ -66,7 +64,6 @@ class _VisionBlock(torch.nn.Module):
 class _VisionTower(torch.nn.Module):
     def __init__(self, n_blocks: int, width: int, calls: list):
         super().__init__()
-        # Direct parameter on the parent module so leaf_level offload creates a parent ModuleGroup too.
         self.pos_embed = torch.nn.Parameter(torch.randn(1, width) * 0.05)
         self.blocks = torch.nn.ModuleList([_VisionBlock(width, calls, i) for i in range(n_blocks)])
 
@@ -78,8 +75,6 @@ class _VisionTower(torch.nn.Module):
 
 
 class _BufferInt8Linear(torch.nn.Module):
-    """Matches MiniMax-H3's bias=False ConvRot INT8 projection: weights live in buffers with 0 nn.Parameters."""
-
     def __init__(self, width: int):
         super().__init__()
         w = torch.randint(-64, 64, (width, width), dtype = torch.int8)
@@ -196,7 +191,6 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
         keep_h3_embedding_on_host,
     )
 
-    # No GPU here: clone() stands in for pinned staging, so every onload allocates distinct storage.
     @contextlib.contextmanager
     def _cloned_staging(self):
         yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
@@ -262,7 +256,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         ).hidden_states[4]
         expected_txt = install_ref(input_ids = ids, output_hidden_states = True).hidden_states[4]
 
-    # Negative control: without the settle, a dirty execution_order leaves an INT8 leaf un-onloaded on a later render.
     te_unsettled = copy.deepcopy(ref)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     bad_handle = te_unsettled.model.visual.blocks[1].register_forward_pre_hook(
@@ -415,7 +408,6 @@ def test_a_failed_reset_is_logged(monkeypatch):
     monkeypatch.setattr(
         stream, "synchronize", lambda: (_ for _ in ()).throw(OSError("device lost"))
     )
-    # the first forward onloads through the stream too, so stop before anything runs
     warnings: list = []
     logger = types.SimpleNamespace(warning = lambda message, *args: warnings.append(message % args))
     with pytest.raises(_Stopped):

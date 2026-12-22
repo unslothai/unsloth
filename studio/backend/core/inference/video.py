@@ -1977,7 +1977,7 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
 
 @contextlib.contextmanager
 def _h3_encode_stop(pipe: Any, check_cancel: Any):
-    """Stop before each VAE encoder call. Call n waits for call n-2, so at most one earlier encode is pending."""
+    """Stop before each VAE encoder call. Call n waits on call n-1's device marker, so at most one earlier encode is pending."""
     handles: list = []
     previous: list = []
 
@@ -1988,7 +1988,7 @@ def _h3_encode_stop(pipe: Any, check_cancel: Any):
             try:
                 if event.query():
                     break
-            except Exception:  # noqa: BLE001 -- an unqueryable marker counts as finished
+            except Exception:  # noqa: BLE001
                 break
             time.sleep(0.002)
         check_cancel()

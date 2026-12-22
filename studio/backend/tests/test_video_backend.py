@@ -6269,7 +6269,6 @@ def test_h3_modular_stop_during_conditioner(fake_runtime, monkeypatch, enabled, 
     expected = {
         "vision": complete[:1],
         "layer": complete[:3],
-        # nothing left to check in the conditioner: the next check is the reference encode or set_timesteps
         "last_layer": complete,
     }[where]
     assert calls == (expected if enabled else complete)

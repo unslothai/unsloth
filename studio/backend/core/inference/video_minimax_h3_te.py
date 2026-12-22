@@ -2071,7 +2071,7 @@ def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
         if lazy is not None:
             lazy.execution_order.clear()
         for stream in {id(g.stream): g.stream for g in groups if g.stream is not None}.values():
-            stream.synchronize()  # a prefetch may still be copying
+            stream.synchronize()
         for group in groups:
             group.offload_()
     except Exception as exc:  # noqa: BLE001 -- the Stop itself must still end the request
