@@ -3848,6 +3848,7 @@ export function useChatModelRuntime() {
       reload?: { forceReload?: boolean; config?: PerModelConfig },
     ) => {
       const store = useChatRuntimeStore.getState();
+      const pickedInChat = store.chatOwnsModel;
       if (
         !reload?.forceReload &&
         store.params.checkpoint === modelPath &&
@@ -3948,7 +3949,7 @@ export function useChatModelRuntime() {
         if (signal.aborted) return;
         const status = await getInferenceStatus();
         if (signal.aborted) return;
-        useChatRuntimeStore.getState().setCheckpoint(modelPath, null);
+        useChatRuntimeStore.getState().setCheckpoint(modelPath, null, { pickedInChat });
         applyActiveModelStatusToStore(status, {
           previousCheckpoint,
           previousGgufVariant,

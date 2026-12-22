@@ -3201,6 +3201,7 @@ function restoreVisibleModelState(snapshot: VisibleModelStateSnapshot): void {
     trackQueuedSettings: false,
     // The model being stepped off is the one the background load put there.
     persist: false,
+    pickedInChat: true,
   });
   useChatRuntimeStore.setState({
     ...snapshot.runtime,
@@ -3934,6 +3935,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   /** A load failure was already toasted, so callers must not replace it with generic advice. */
   loadFailureReported?: boolean;
 }> {
+  // A background run's load is never New chat's model either.
+  const pickedInChat =
+    options?.preserveVisibleSettings === true || useChatRuntimeStore.getState().chatOwnsModel;
   options?.abortSignal?.throwIfAborted();
   if (!options?.skipAdoptServerModel) {
     const adoption = await adoptInFlightServerLoad(options?.abortSignal);
@@ -4366,6 +4370,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       useChatRuntimeStore
         .getState()
         .setCheckpoint(loadedModelId, candidate.ggufVariant ?? undefined, {
+          pickedInChat,
           trackQueuedSettings: !options?.preserveVisibleSettings,
         });
       const store = useChatRuntimeStore.getState();
@@ -4820,6 +4825,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
+          pickedInChat,
             trackQueuedSettings: !options?.preserveVisibleSettings,
           });
         const store = useChatRuntimeStore.getState();

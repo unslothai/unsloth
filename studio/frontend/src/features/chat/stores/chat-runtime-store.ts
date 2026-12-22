@@ -3499,6 +3499,8 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       persist?: boolean;
       maxTokensCap?: number;
+      /** `chatOwnsModel` at the pick, for a load that can finish with another chat open. */
+      pickedInChat?: boolean;
     },
   ) => void;
   setActiveThreadId: (
@@ -6176,7 +6178,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const checkpointChanged = state.params.checkpoint !== modelId;
       const newChatModelId = state.newChatModel.modelId;
       // With none of its own, New chat would adopt a loaded local model anyway.
-      const setsNewChatModel = state.chatOwnsModel
+      const setsNewChatModel = (options?.pickedInChat ?? state.chatOwnsModel)
         ? newChatModelId === "" && !isExternalModelId(modelId)
         : checkpointChanged ||
           (newChatModelId === modelId &&

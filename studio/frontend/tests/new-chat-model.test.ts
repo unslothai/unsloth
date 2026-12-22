@@ -182,6 +182,20 @@ test("another quant loaded from a saved chat does not reach a New chat opened me
   }
 });
 
+test("an NPU load belongs to the chat it was picked in, whichever is open when it finishes", () => {
+  const npu = "npu/Qwen3-4B";
+  store().setCheckpoint(CLOUD, null);
+  store().setCheckpoint(npu, null, { pickedInChat: true });
+  assert.deepEqual(store().newChatModel, model(CLOUD));
+  assert.equal(storage.get(REMEMBERED), CLOUD);
+
+  store().setCheckpoint(CLOUD, null);
+  openSavedChat();
+  store().setCheckpoint(npu, null, { pickedInChat: false });
+  assert.deepEqual(store().newChatModel, model(npu));
+  assert.equal(storage.has(REMEMBERED), false);
+});
+
 test("a local model does not keep the cloud model's hosted tools", () => {
   const hosted = {
     supportsBuiltinWebSearch: true,
