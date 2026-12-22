@@ -8423,7 +8423,13 @@ if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {
         # Ties between CUDA builds of one release go to the newest this driver runs, as in install.ps1.
         $_woaMaxCuda = ""
         try { $_woaMaxCuda = [string](Get-LlamaDriverMaxCuda) } catch { $_woaMaxCuda = "" }
-        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -MaxCuda $_woaMaxCuda
+        # Same ceiling as install.ps1; raise them together.
+        $WoaTorchCeiling = "2.16.0.dev0"
+        $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Below $WoaTorchCeiling -MaxCuda $_woaMaxCuda
+        # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+        if (-not $_woaTorchV -or $_woaTorchV -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+            $_woaTorchV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -MaxCuda $_woaMaxCuda
+        }
         if ($_woaTorchV) {
             $WinArm64TorchSpec = "torch==$_woaTorchV"
             $_woaVisionV = Get-WoaCudaWheelVersionParity -IndexUrl $WinArm64EffectiveTorchIndexUrl -PyTag $_woaPyTag -AbiTag $_woaAbi -Project "torchvision" -PairWith $_woaTorchV
