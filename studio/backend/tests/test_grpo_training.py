@@ -272,6 +272,12 @@ def test_numeric_match_requires_digits_around_latex_fraction_commas():
     assert _score({"type": "numeric_match"}, completions, answers) == [0, 0, 0, 0, 1, 1]
 
 
+def test_numeric_match_reads_a_grouped_denominator_in_a_plain_fraction():
+    completions = ["1/1,000", r"\frac{1}{1,000}", "1/1,000", "1/20{,}000", "1000"]
+    answers = [r"\boxed{\frac{1}{1,000}}", "1/1,000", "0.001", "0.00005", "1/1,000"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 0]
+
+
 def test_auto_answer_ignores_reasoning():
     draft = r"<think>Try \boxed{5}.</think>"
     completions = [

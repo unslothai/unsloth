@@ -154,7 +154,7 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 # A fraction is one number: grade it by its value, not by its denominator.
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
+    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+(?:,\d+)*)"
     r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+(?:,\d+)*)\s*\}"
     r"\s*\{\s*([+-]?\d+(?:,\d+)*)\s*\}"
 )
@@ -168,7 +168,7 @@ def _trailing_fraction(text: str, number_end: int):
             continue
         try:
             if top is not None:
-                return int(top) / int(bottom)
+                return int(top) / int(bottom.replace(",", ""))
             # Inside \frac's braces a comma can only group digits.
             numerator, denominator = latex_top.replace(",", ""), latex_bottom.replace(",", "")
             return (-1 if sign == "-" else 1) * int(numerator) / int(denominator)
