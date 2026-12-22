@@ -381,7 +381,8 @@ class _Split:
             done += sum(min(g.step, self.part_steps) for g in gens)
             self.top = max(self.top, done)
             if self.top and not self.first_step_at:
-                self.first_step_at = time.time()
+                began = [g.first_step_at for g in gens if g.first_step_at]
+                self.first_step_at = min(began, default = time.time())
             return self.top, self.part_steps * self.total, self.first_step_at
 
 

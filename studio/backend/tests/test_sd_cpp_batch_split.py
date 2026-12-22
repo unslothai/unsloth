@@ -274,6 +274,9 @@ def test_progress_counts_every_picture_and_never_goes_back(monkeypatch, tmp_path
         seen.append(b.generate_progress())
     assert {p["total_steps"] for p in seen} == {16} and all(p["active"] for p in seen)
     assert [p["step"] for p in seen] == [0, 1, 2, 3, 4, 5]
+    # A bar first read late still counts from the first step that ran.
+    since = min(b._gen.first_step_at, lane._gen.first_step_at)
+    assert b._replicas._splits[0].first_step_at == since and seen[-1]["eta_seconds"] is not None
     rig.gate.release(1)  # one part ends, its last step was never printed
     rig.wait(lambda: len(rig.entered) == 3)
     steps = b.generate_progress()["step"]
