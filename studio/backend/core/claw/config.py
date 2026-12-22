@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw home, config and secrets: plain files under the Studio root, hidden from the tool sandbox."""
-
 from __future__ import annotations
 
 import copy
@@ -45,7 +43,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def claw_home() -> Path:
-    """`<studio_root>/claw`, following UNSLOTH_STUDIO_HOME like every other Studio path."""
     from utils.paths.storage_roots import studio_root
     return studio_root() / "claw"
 
@@ -78,7 +75,7 @@ def _write_private(path: Path, data: str) -> None:
 
 
 def load_config(home: Optional[Path] = None, *, apply_env: bool = True) -> dict:
-    """claw.json over the defaults; saved back with apply_env off, so no env endpoint is stored."""
+    """Save with apply_env off, so no env endpoint is stored."""
     home = home or claw_home()
     path = home / CONFIG_FILE
     try:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Model Markdown to Telegram Bot API HTML, split into messages Telegram accepts."""
-
 from __future__ import annotations
 
 import html
@@ -63,7 +61,6 @@ def _escape(text: str) -> str:
 
 
 def markdown_to_telegram_html(md: str) -> str:
-    """Markdown as Telegram HTML (parse_mode HTML); may exceed one message."""
     return _join(SyntaxTreeNode(_MARKDOWN.parse(_clean(md))).children, lambda node: _block(node))
 
 
@@ -93,7 +90,6 @@ def _block(node: SyntaxTreeNode, quoted: bool = False) -> str:
     if kind in ("bullet_list", "ordered_list"):
         return _list(node, quoted)
     if kind == "blockquote":
-        # Telegram cannot nest a quote in a quote: an inner one joins the outer.
         inner = _join(node.children, lambda child: _block(child, True))
         return inner if quoted or not inner else f"<blockquote>{inner}</blockquote>"
     if kind in ("fence", "code_block"):
@@ -265,7 +261,7 @@ def _split(text: str, limit: int, is_html: bool) -> list[str]:
             j += 1
             tok = tokens[j - 1]
             if kind[j - 1] == 1:
-                continue  # never end a chunk on an empty open tag
+                continue
             state = (j, tuple(cur))
             if tok == "\n":
                 if cur:
@@ -316,7 +312,6 @@ def _emit(chunks: list[str], chunk: str, is_html: bool) -> None:
 
 
 def split_html(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Split Telegram HTML into balanced chunks of at most limit UTF-16 units."""
     return _split(text, limit, True) if text.strip() else []
 
 
@@ -325,7 +320,6 @@ def split_plain(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 
 
 def render_chunks(md: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Markdown as Telegram HTML messages, each valid on its own and within limit."""
     return split_html(markdown_to_telegram_html(md), limit)
 
 
@@ -334,7 +328,6 @@ def quoted_chunks(
     text: str,
     limit: int = MESSAGE_LIMIT,
 ) -> list[str]:
-    """The owner's own message from another channel, as the bot can post it: a bold label, then the text as typed (not read as Markdown) in a quote."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     body = _escape(_CONTROL.sub("", text).strip())

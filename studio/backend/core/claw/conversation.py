@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's conversation: one current Studio chat thread in the Claw project, shared by every channel, rotated by /new."""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +33,6 @@ def save_message(
     claw: dict,
     created_at: int,
 ) -> None:
-    """One text message of a claw conversation, as Studio's chat stores it; `claw` is its metadata."""
     from storage import studio_db
     studio_db.sync_chat_messages(
         thread_id,
@@ -59,7 +56,6 @@ class Conversation:
         self.claw = claw
 
     def owner_key(self) -> Any:
-        """Who the conversation belongs to on Telegram: a newly paired account starts a new one."""
         telegram = self.claw.config.get("telegram") or {}
         return telegram.get("owner_user_id")
 
@@ -102,15 +98,12 @@ class Conversation:
         return thread_id
 
     def turn_thread(self, thread_id: Optional[str]) -> str:
-        """The conversation a message was sent in, or the current one if Studio deleted it."""
         from storage import studio_db
-
         if thread_id and studio_db.get_chat_thread(thread_id):
             return thread_id
         return self.ensure_thread()
 
     def save_user_message(self, inbound: dict, thread_id: str) -> bool:
-        """Write an owner message into the conversation; False when it is there already."""
         from storage import studio_db
 
         # Same id as the inbound message, so a re-answered turn finds it instead of duplicating it.
@@ -147,7 +140,7 @@ class Conversation:
             store.set_state(DELIVERIES_KEY, [*store.get_state(DELIVERIES_KEY, []), *items])
 
     async def drain_deliveries(self) -> None:
-        """Write waiting reports into the current conversation, between turns only: one written beside a reply in flight would fork the branch."""
+        """Between turns only: a report written beside a reply in flight would fork the branch."""
         items = await asyncio.to_thread(store.get_state, DELIVERIES_KEY, [])
         if not items:
             return
@@ -191,7 +184,6 @@ class Conversation:
         return branch[-1]["id"] if branch else None
 
     async def count_tokens(self, body: dict, context: "ClawContext") -> tuple[Optional[int], Any]:
-        """Studio's own count route, called in-process with the claw's tools active, so the breakdown includes them as the next turn would send them."""
         from fastapi import HTTPException
 
         from core.claw import tools as claw_tools
@@ -222,7 +214,6 @@ class Conversation:
             return result.status_code, None
 
     async def context_report(self) -> str:
-        """The conversation's size as Studio's context meter counts it: the request the next turn would send, counted by the loaded model's own template and tokenizer."""
         claw = self.claw
         state = await claw.models.model_state()
         window = state.get("context")

@@ -66,7 +66,7 @@ function useNearViewport(
 
 const noSubscription = () => () => {};
 
-/** A tool card showing a result preview until opened; one tree shape so loading never remounts it. */
+/** One tree shape, so loading never remounts the card. */
 export function ToolPartWithFullResult({
   Component,
   props,

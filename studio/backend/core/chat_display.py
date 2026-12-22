@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The display view of a conversation the server writes (the claw's)."""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +56,6 @@ def _preview(result: Any) -> tuple[Any, bool]:
 
 
 def trimmed_part(part: Any) -> Any:
-    """A tool-call part with a long result cut to its preview, marked with the full result's size in bytes (of its text, or of its JSON when it is not text)."""
     if not isinstance(part, dict) or part.get("type") != "tool-call" or "result" not in part:
         return part
     result = part["result"]
@@ -89,7 +86,6 @@ def trimmed_message(message: dict) -> dict:
 
 
 def tool_result(message: dict, tool_call_id: str) -> Optional[tuple[Any]]:
-    """The stored result of one tool call, as a 1-tuple (a result may be None), or None."""
     for part in message.get("content") or []:
         if (
             isinstance(part, dict)
@@ -102,8 +98,6 @@ def tool_result(message: dict, tool_call_id: str) -> Optional[tuple[Any]]:
 
 
 class DisplayRows:
-    """Display-view messages as sent, by message id and digest, so a conversation opened again is served without reading and trimming its stored rows."""
-
     def __init__(self, max_bytes: int) -> None:
         self._max = max_bytes
         self._rows: OrderedDict[str, tuple[str, bytes]] = OrderedDict()

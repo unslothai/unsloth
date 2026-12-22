@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persona and memory files in the claw home, the Claw project that gives tools their workspace, and the per-job files."""
-
 from __future__ import annotations
 
 import os
@@ -32,7 +30,6 @@ HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
 HEARTBEAT_DONE_KEEP = 20
-# Past this share of its cap, a file is shown with its size, so the model tidies it before it is cut.
 NEARLY_FULL = 0.8
 MIN_FILE_SHARE = 512
 
@@ -100,7 +97,6 @@ def home() -> Path:
 
 
 def seed_templates() -> list[str]:
-    """Write any missing file of the agent into its workspace; never overwrite one."""
     created = []
     (home() / "jobs").mkdir(exist_ok = True)
     directory = workspace_dir()
@@ -118,7 +114,6 @@ def learned(
     text: str,
     limit: int = 3,
 ) -> list[str]:
-    """The first lines of a memory file that say something: no headings, template text or blank fields."""
     stock = {line.strip() for line in TEMPLATES.get(name, "").splitlines()}
     out: list[str] = []
     for line in text.splitlines():
@@ -164,12 +159,10 @@ def _capped(
     cap: int,
     advice: str = "",
 ) -> str:
-    """The text, or its start and its end around a note: what was written last is at the end."""
     if len(raw) <= cap:
         return raw.decode("utf-8", "replace").strip()
     head = raw[: cap * 2 // 3].decode("utf-8", "ignore")
     tail = raw[-(cap // 3) :].decode("utf-8", "ignore")
-    # Whole lines, unless one very long line would take most of the text with it.
     line_end, line_start = head.rfind("\n"), tail.find("\n") + 1
     head = head[:line_end] if line_end > len(head) // 2 else head
     tail = tail[line_start:] if line_start < len(tail) // 2 else tail
@@ -189,7 +182,6 @@ def file_cap(name: str) -> Optional[int]:
 
 
 def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
-    """Bytes of each file that fit `budget`: small files whole, the rest in proportion to their caps."""
     caps = {name: file_cap(name) or 0 for name in sizes}
     wanted = {name: min(size, caps[name]) for name, size in sizes.items()}
     if sum(wanted.values()) <= budget:
@@ -210,8 +202,6 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
 
 
 def persona_sections(include_memory: bool, window: Optional[int] = None) -> list[tuple[str, str]]:
-    """(heading, text) of each persona file. `window` is the model's context in tokens: the files
-    get about a quarter of it (4 bytes a token), so a small model keeps room for the conversation."""
     names = [name for name, _ in PERSONA_FILES] + ([MEMORY_FILE] if include_memory else [])
     raw = {name: _read(name).encode("utf-8") for name in names}
     shares = (
@@ -236,7 +226,6 @@ def _usage(name: str, size: int) -> str:
 
 
 def edit_note(path: str) -> str:
-    """What to tell the model after it edited a persona file that is getting too long, or nothing."""
     name = os.path.basename(str(path or "").strip())
     cap = file_cap(name)
     root = workspace_dir()
@@ -298,7 +287,6 @@ def heartbeat_add(task: str) -> str:
 
 
 def heartbeat_done(task: str) -> str:
-    """Move the Active item best matching `task` to Done."""
     import difflib
 
     tasks = heartbeat_tasks()
@@ -332,7 +320,6 @@ def heartbeat_done(task: str) -> str:
 
 
 def _keep_newest_done(text: str) -> str:
-    """Drop the oldest ticked lines of Done past HEARTBEAT_DONE_KEEP; anything else there stays."""
     body = _section(text, "Done")
     lines = body.splitlines(keepends = True)
     ticked = [
@@ -385,7 +372,6 @@ def write_job_goal(
 
 
 def read_job_goal(slug: str) -> tuple[str, str]:
-    """(goal, focus) from JOB.md, whole; the focus is the `## Focus` section."""
     try:
         text = (job_dir(slug) / "JOB.md").read_text(encoding = "utf-8", errors = "replace")
     except OSError:
@@ -442,7 +428,7 @@ def remove_job_files(slug: str) -> None:
 
 
 def write_new_file(rel: str, data: bytes) -> str:
-    """Create `rel` inside the workspace without following a link at any step and without replacing anything: a taken name becomes name-1, name-2..."""
+    """Follows no link at any step and never replaces: a taken name becomes name-1, name-2..."""
     import posixpath
 
     from core.inference import file_history
@@ -482,7 +468,6 @@ def write_new_file(rel: str, data: bytes) -> str:
 
 
 def read_file(rel: str, limit: int) -> Optional[bytes]:
-    """A workspace file's bytes, or None past `limit`."""
     from core.inference import file_history
     from utils.paths.path_utils import _opened_path
 
@@ -515,7 +500,6 @@ def read_file(rel: str, limit: int) -> Optional[bytes]:
 
 
 def ensure_project() -> dict:
-    """The Studio project whose managed folder is the sandbox cwd of every claw thread and job run."""
     from storage import studio_db
 
     project_id = store.get_state(PROJECT_STATE_KEY)

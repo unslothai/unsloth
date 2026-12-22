@@ -3333,7 +3333,6 @@ def list_project_threads_by_start(
     limit: int,
     before: tuple[int, str] | None = None,
 ) -> list[dict]:
-    """A project's unarchived threads, latest start first, after the `before` (created_at, id) key."""
     clauses = ["project_id = ?", "archived = 0"]
     values: list[object] = [project_id]
     if before is not None:
@@ -4311,7 +4310,6 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
 
 
 def thread_system_project(thread_id: str) -> Optional[str]:
-    """The system ("claw") of the project a thread belongs to, or None for a user's chat."""
     conn = get_connection()
     try:
         row = conn.execute(
@@ -6337,7 +6335,6 @@ def list_chat_message_changes(
     tag: str = "",
     have: Optional[Callable[[str, str], bool]] = None,
 ) -> tuple[list[str], list[dict], dict[str, str]]:
-    """A thread's message ids in list_chat_messages order, the messages whose digest is not the one in `known`, and those messages' digests."""
     conn = get_connection()
     try:
         heads = conn.execute(

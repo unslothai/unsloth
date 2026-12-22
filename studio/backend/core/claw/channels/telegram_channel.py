@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Telegram channel: long polling for the paired owner's messages and button presses, and sending through the outbox."""
-
 from __future__ import annotations
 
 import asyncio
@@ -70,7 +68,6 @@ class TelegramChannel(Channel):
         return int(value) if value else None
 
     def binding(self) -> Optional[tuple[Optional[int], int]]:
-        """(bot id, owner chat) once connected and paired; store rows are scoped to it."""
         if self.bot_id is None or self.owner_chat is None:
             return None
         return (self.bot_id, self.owner_chat)
@@ -80,7 +77,6 @@ class TelegramChannel(Channel):
         return redact_token(str(text), self.token)
 
     async def connect(self) -> None:
-        """Check the token with getMe and take over polling from any webhook; raises on failure."""
         from core.claw.channels.telegram import TelegramClient
 
         if self.client is None:
@@ -108,7 +104,6 @@ class TelegramChannel(Channel):
         self.connected = False
 
     def bound(self) -> bool:
-        """Paired with a known bot: what is meant for Telegram is queued, and sent once it can."""
         return self.binding() is not None
 
     def address(self) -> dict:
@@ -129,7 +124,6 @@ class TelegramChannel(Channel):
         if out.kind == "notice":
             return [{"plain": out.text}]
         if out.kind == "owner":
-            # A bot cannot post as the owner: their words come back labelled and quoted.
             label = OWNER_LABELS.get(out.channel, "You wrote:")
             steps = [{"html": chunk} for chunk in quoted_chunks(label, out.text)]
         else:
@@ -229,7 +223,6 @@ class TelegramChannel(Channel):
         }
 
     async def poll_loop(self) -> None:
-        """Connect (retrying with backoff while Telegram refuses or cannot be reached), then read updates until the claw stops."""
         attempt = 0
         while self.claw.running and not self.connected:
             try:
@@ -341,7 +334,6 @@ class TelegramChannel(Channel):
         )
 
     async def handle_press(self, query: dict) -> None:
-        """An inline button press: only the owner's, under a message in the owner's chat."""
         message = query.get("message") or {}
         sender = query.get("from") or {}
         chat = message.get("chat") or {}
@@ -361,7 +353,7 @@ class TelegramChannel(Channel):
             )
 
     async def _written_out(self, saved: dict) -> str:
-        """A voice message's words. Polling waits for them, so the owner's messages keep their order."""
+        """Polling waits for this, so the owner's messages keep their order."""
         from core.claw import voice
         from core.claw.channels.telegram import DOWNLOAD_LIMIT
 

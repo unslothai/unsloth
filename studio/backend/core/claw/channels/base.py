@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a channel is to the claw: a way the owner reaches it (Telegram, the Claw window in Studio)."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -28,9 +26,9 @@ class Inbound:
 class Outgoing:
     kind: str  # "reply" | "notice" | "delivery" | "owner" (the owner's message from `channel`)
     text: str
-    files: tuple[dict, ...] = ()  # {"path", "caption"} as send_file collects them
-    source: str = "reply"  # "reply" | "job <slug>" | "heartbeat" | "notice" | "message"
-    channel: str = ""  # kind "owner": the channel the owner wrote on
+    files: tuple[dict, ...] = ()
+    source: str = "reply"
+    channel: str = ""
 
 
 class ChannelUnreachable(Exception):
@@ -52,19 +50,15 @@ class Channel:
         pass
 
     def bound(self) -> bool:
-        """Whether the owner can be reached through this channel now."""
         return False
 
     def address(self) -> dict:
-        """The binding outbox rows are written for (Telegram: bot and chat)."""
         return {}
 
     def owns(self, row: dict) -> bool:
-        """Whether an outbox row was written for the current binding."""
         return True
 
     def render(self, out: Outgoing) -> list[dict]:
-        """Outbox steps for `out`; [] sends nothing."""
         return []
 
     async def send_step(self, row: dict, step: dict) -> None:

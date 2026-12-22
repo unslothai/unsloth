@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's activity events, as `GET /api/claw/events` streams them to `unsloth claw` and the Agent window."""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +16,6 @@ logger = get_logger(__name__)
 
 
 class ClawEvents:
-    """A numbered event log with live subscribers."""
-
     def __init__(self) -> None:
         self._events: collections.deque = collections.deque(maxlen = 500)
         self._seq = 0
@@ -73,7 +69,6 @@ class ClawEvents:
         return lease_id is not None and lease_id in self._subscribers.values()
 
     def viewer_seen_within(self, seconds: float) -> bool:
-        """Whether a Studio tab listens now or stopped listening less than `seconds` ago."""
         if any(lease is None for lease in self._subscribers.values()):
             return True
         return time.monotonic() - self._viewer_seen < seconds

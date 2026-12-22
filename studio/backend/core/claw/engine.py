@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One in-process model turn with Studio's tool loop, collected into savable message parts."""
-
 from __future__ import annotations
 
 import asyncio
@@ -69,7 +67,6 @@ def _classify_http_error(detail: Any) -> TurnFailed:
 
 
 def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
-    """The sampling fields Studio's Chat would send for this thread and model, read the way scheduled tasks read them (saved defaults, per-model settings, the thread's own)."""
     from core.scheduled_tasks.scheduler import _chat_checkpoint, _chat_sampling, _chat_settings
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
@@ -80,7 +77,6 @@ def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
 
 
 def _skill_card(event: dict) -> Optional[dict]:
-    """The part Chat keeps for an @skill that was loaded, or could not be, before the reply."""
     from core.claw.prompt import SKILL_CARD
 
     if event.get("type") != "skill_load" or event.get("status") not in ("loaded", "unavailable"):
@@ -103,7 +99,6 @@ def _task_cancelling() -> bool:
 
 
 def model_fields(model: Optional[str]) -> tuple[dict, Optional[dict]]:
-    """Request fields that route to `model` without loading anything: the loaded local model, or a saved connection."""
     from core.scheduled_tasks.scheduler import RunFailed, _model_fields
 
     if not model:
@@ -136,7 +131,6 @@ async def run_turn(
     confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]] = None,
     private_attrs: Optional[dict] = None,
 ) -> TurnResult:
-    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed, with the parts produced so far on `partial`."""
     from fastapi import HTTPException
 
     from core.claw import tools as claw_tools
@@ -154,7 +148,6 @@ async def run_turn(
     started_at = now_ms()
     fields, provider = model_fields(model)
     loop = asyncio.get_running_loop()
-    # No wall-clock limit unless asked for; a stalled stream fails after _PROGRESS_TIMEOUT_S.
     deadline = loop.time() + max(5.0, timeout_s) if timeout_s else float("inf")
     progressed_at = loop.time()
 
@@ -176,7 +169,6 @@ async def run_turn(
             "cancel_id": run_id,
             **tool_fields,
             **fields,
-            # The owner's saved Chat sampling settings, as scheduled tasks apply them (local only).
             **((sampling or {}) if provider is None else {}),
             **(extra_fields or {}),
         }
@@ -311,7 +303,6 @@ def _partial_parts(steps: Any) -> list[dict]:
 
 
 def answer_parts(result: TurnResult, source: dict) -> tuple[list[dict], dict]:
-    """Message parts and metadata in the shape Studio's chat renders, as scheduled tasks save them."""
     from core.scheduled_tasks.scheduler import answer_parts as studio_answer_parts
 
     model = result.model or ""

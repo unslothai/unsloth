@@ -27,203 +27,106 @@ def strict_error(text: str) -> str | None:
     if err:
         return err
     stack: list[str] = []
-    for match in _TAG.finditer(text):
-        closing, tag, attrs = match.group(1), match.group(2), match.group(3).strip()
-        if tag not in _ALLOWED:
-            return f"tag {tag} outside the subset"
+    for closing, tag, attrs in _TAG.findall(text):
         if closing:
             stack.pop()
             continue
-        parent = stack[-1] if stack else None
-        if tag == "a" and not re.fullmatch(r'href="[^"<>]*"', attrs):
-            return f"bad a attributes {attrs!r}"
-        if tag == "code" and parent == "pre":
-            if attrs and not re.fullmatch(r'class="language-[A-Za-z0-9_+#.-]+"', attrs):
-                return f"bad code attributes {attrs!r}"
-        elif tag != "a" and attrs:
-            return f"unexpected attributes on {tag}"
-        if parent in ("code", "pre") and not (parent == "pre" and tag == "code"):
-            return f"{tag} inside {parent}"
-        if tag in ("pre", "blockquote") and stack:
-            return f"block {tag} nested in {stack}"
-        if tag in ("a", "code") and any(t in ("a", "code") for t in stack):
-            return f"{tag} inside {stack}"
+        in_pre = tag == "code" and stack[-1:] == ["pre"]
+        code_attrs = r'( class="language-[A-Za-z0-9_+#.-]+")?' if in_pre else ""
+        expected_attrs = r' href="[^"<>]*"' if tag == "a" else code_attrs
+        banned = {"code", "a"} if tag in ("code", "a") else {"code"}
+        if (
+            tag not in _ALLOWED
+            or not re.fullmatch(expected_attrs, attrs)
+            or (tag in ("pre", "blockquote") and stack)
+            or (stack[-1:] == ["pre"] and not in_pre)
+            or banned & set(stack)
+        ):
+            return f"<{tag}{attrs}> inside {stack}"
         stack.append(tag)
     return None
 
 
-def assert_chunks_ok(chunks: list[str], limit: int = 4096) -> None:
+def chunks_of(md: str, limit: int = 4096) -> list[str]:
+    chunks = render_chunks(md, limit = limit)
     for chunk in chunks:
-        assert chunk.strip()
-        assert len(chunk) <= limit
-        assert utf16_len(chunk) <= limit, (utf16_len(chunk), limit)
-        err = strict_error(chunk)
-        assert err is None, (err, chunk[:400])
+        assert utf16_len(chunk) <= limit
+        assert strict_error(chunk) is None, (strict_error(chunk), chunk[:400])
         assert plain_from_html(chunk).strip(), chunk[:200]
+    return chunks
 
 
-def html(md: str) -> str:
+@pytest.mark.parametrize(
+    "md, expected",
+    [
+        ("a < b && c > d", "a &lt; b &amp;&amp; c &gt; d"),
+        ("<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"),
+        ("&amp; is an entity", "&amp; is an entity"),
+        ("```c\na < b\n  &c\n```", '<pre><code class="language-c">a &lt; b\n  &amp;c</code></pre>'),
+        ("```\nplain **x**\n```", "<pre>plain **x**</pre>"),
+        ("a\n```js\nx = 1", 'a\n<pre><code class="language-js">x = 1</code></pre>'),
+        ('```bad"lang\nx\n```', "<pre>x</pre>"),
+        ("[site](https://e.com/?b=1&c=2)", '<a href="https://e.com/?b=1&amp;c=2">site</a>'),
+        ('[q](https://e.com/"x")', '<a href="https://e.com/%22x%22">q</a>'),
+        ("[wiki](https://e.org/A_(b))", '<a href="https://e.org/A_(b)">wiki</a>'),
+        ("[x](ftp://e.com)", "x"),
+        ("[x](javascript:alert(1))", "[x](javascript:alert(1))"),
+        ("[mail](mailto:a@b.c)", '<a href="mailto:a@b.c">mail</a>'),
+        ("[tg](tg://resolve?domain=x)", '<a href="tg://resolve?domain=x">tg</a>'),
+        ("<https://e.com>", '<a href="https://e.com">https://e.com</a>'),
+        ("[**bold** `code`](https://e.com)", '<a href="https://e.com"><b>bold</b> code</a>'),
+        ("![alt text](https://e.com/p.png)", '<a href="https://e.com/p.png">alt text</a>'),
+    ],
+)
+def test_markdown_to_html(md, expected):
     out = markdown_to_telegram_html(md)
-    assert strict_error(out) is None, (strict_error(out), out)
-    return out
-
-
-def test_escapes_text():
-    assert html("a < b && c > d") == "a &lt; b &amp;&amp; c &gt; d"
-    assert html("<script>alert(1)</script>") == "&lt;script&gt;alert(1)&lt;/script&gt;"
-    assert html("&amp; is an entity") == "&amp; is an entity"
-
-
-def test_crossing_markers_stay_valid():
-    for md in (
-        "**a *b** c*",
-        "*a **b* c**",
-        "~~a **b~~ c**",
-        "_a *b_ c*",
-        "**a [x](https://e.com) b**",
-    ):
-        html(md)
-
-
-def test_fenced_code():
-    out = html("```python\nif a < b:\n    print('&')\n```")
-    assert (
-        out == "<pre><code class=\"language-python\">if a &lt; b:\n    print('&amp;')</code></pre>"
-    )
-    assert html("```\nplain **x**\n```") == "<pre>plain **x**</pre>"
-    assert (
-        html("text\n```js\nlet x = 1")
-        == 'text\n<pre><code class="language-js">let x = 1</code></pre>'
-    )
-    assert html('```bad"lang\nx\n```') == "<pre>x</pre>"
-
-
-def test_links():
-    assert (
-        html("[site](https://example.com/a?b=1&c=2)")
-        == '<a href="https://example.com/a?b=1&amp;c=2">site</a>'
-    )
-    assert html('[q](https://e.com/"x")') == '<a href="https://e.com/%22x%22">q</a>'
-    assert html("[wiki](https://en.wikipedia.org/wiki/A_(b))") == (
-        '<a href="https://en.wikipedia.org/wiki/A_(b)">wiki</a>'
-    )
-    assert "<a" not in html("[x](javascript:alert(1))")
-    assert html("[x](ftp://e.com)") == "x"
-    assert html("[mail](mailto:a@b.c) [tg](tg://resolve?domain=x)").count("<a href=") == 2
-    assert html("<https://e.com>") == '<a href="https://e.com">https://e.com</a>'
-    assert (
-        html("[**bold** `code`](https://e.com)") == '<a href="https://e.com"><b>bold</b> code</a>'
-    )
-    assert html("![alt text](https://e.com/p.png)") == '<a href="https://e.com/p.png">alt text</a>'
+    assert out == expected
+    assert strict_error(out) is None
 
 
 def test_split_prefers_blank_lines():
-    paragraphs = [f"Paragraph {n} " + "word " * 150 for n in range(12)]
-    chunks = render_chunks("\n\n".join(paragraphs))
-    assert len(chunks) > 1
-    assert_chunks_ok(chunks)
-    for chunk in chunks:
-        assert chunk.startswith("Paragraph")
+    chunks = chunks_of("\n\n".join(f"Paragraph {n} " + "word " * 150 for n in range(12)))
+    assert len(chunks) > 1 and all(chunk.startswith("Paragraph") for chunk in chunks)
     assert "".join(chunks).count("Paragraph") == 12
 
 
 def test_long_code_block_is_reopened():
     code = "\n".join(f"line_{n} = {n} * 2  # <&>" for n in range(800))
-    chunks = render_chunks(f"Intro\n\n```python\n{code}\n```\n\nOutro")
-    assert len(chunks) >= 3
-    assert_chunks_ok(chunks)
+    chunks = chunks_of(f"Intro\n\n```python\n{code}\n```\n\nOutro")
     code_chunks = [c for c in chunks if "line_" in c]
+    assert len(code_chunks) >= 2
     for chunk in code_chunks:
         assert chunk.startswith('<pre><code class="language-python">'), chunk[:60]
         assert chunk.count("</code></pre>") == 1
-    assert chunks[0] == "Intro" or chunks[0].startswith("Intro")
+    assert chunks[0].startswith("Intro")
     assert chunks[-1].endswith("</code></pre>\n\nOutro")
-    joined = "\n".join(plain_from_html(c) for c in code_chunks)
-    assert joined.count("line_") == 800
+    assert "".join(code_chunks).count("line_") == 800
 
 
-def test_entities_never_cut():
-    chunks = render_chunks("&" * 5000, limit = 100)
-    assert_chunks_ok(chunks, 100)
+def test_entities_are_never_cut_and_emoji_count_as_utf16():
+    chunks = chunks_of("&" * 5000, 100)
     assert sum(len(plain_from_html(c)) for c in chunks) == 5000
+    chunks = chunks_of("😀" * 3000)
+    assert [utf16_len(c) for c in chunks] == [4096, 1904]
 
 
-def test_emoji_counted_as_utf16():
-    chunks = render_chunks("😀" * 3000)
-    assert_chunks_ok(chunks)
-    assert len(chunks) == 2
-    assert utf16_len(chunks[0]) == 4096
-
-
+# fmt: off
 _PIECES = [
-    "**",
-    "*",
-    "__",
-    "_",
-    "~~",
-    "`",
-    "```",
-    "```python\n",
-    "\n```\n",
-    "[",
-    "]",
-    "(",
-    ")",
-    "](https://e.com/x?a=1&b=2)",
-    "](javascript:x)",
-    "<",
-    ">",
-    "&",
-    "&amp;",
-    "&#128512;",
-    '"',
-    "'",
-    "<script>",
-    "</b>",
-    "<b>",
-    "\n",
-    "\n\n",
-    " ",
-    "# ",
-    "## ",
-    "- ",
-    "* ",
-    "1. ",
-    "> ",
-    ">> ",
-    "---\n",
-    "| a | b |\n|---|---|\n| 1 | 2 |\n",
-    "😀",
-    "👨‍👩‍👧",
-    "日本語",
-    "Ünïcödé",
-    "\u200b",
-    "\t",
-    "\\*",
-    "\\",
-    "<think>",
-    "</think>",
-    "snake_case",
-    "2*3*4",
-    "word",
-    "longword" * 30,
-    "x" * 700,
-    "<https://e.com>",
-    "![img](https://e.com/i.png)",
-    "~",
-    "|",
-    "\ue000",
-    "\ud83d",
-    "\x00",
+    "**", "*", "__", "_", "~~", "`", "```", "```python\n", "\n```\n", "[", "]", "(", ")",
+    "](https://e.com/x?a=1&b=2)", "](javascript:x)", "<", ">", "&", "&amp;", "&#128512;", '"', "'",
+    "<script>", "</b>", "<b>", "\n", "\n\n", " ", "# ", "## ", "- ", "* ", "1. ", "> ", ">> ",
+    "---\n", "| a | b |\n|---|---|\n| 1 | 2 |\n", "😀", "👨‍👩‍👧", "日本語", "Ünïcödé", "\u200b", "\t",
+    "\\*", "\\", "<think>", "</think>", "snake_case", "2*3*4", "word", "longword" * 30, "x" * 700,
+    "<https://e.com>", "![img](https://e.com/i.png)", "~", "|", "\ue000", "\ud83d", "\x00",
 ]
+# fmt: on
 
 
 def _random_markdown(rng: random.Random) -> str:
     parts = [rng.choice(_PIECES) for _ in range(rng.randint(1, 120))]
     if rng.random() < 0.15:
-        parts.append(
-            "```\n" + ("code line <&> " * rng.randint(50, 400) + "\n") * rng.randint(1, 20) + "```"
-        )
+        line = "code line <&> " * rng.randint(50, 400) + "\n"
+        parts.append("```\n" + line * rng.randint(1, 20) + "```")
     if rng.random() < 0.1:
         parts.append("z" * rng.randint(4000, 12000))
     if rng.random() < 0.1:
@@ -237,23 +140,22 @@ def test_random_markdown_always_valid(seed):
     for _ in range(150):
         md = _random_markdown(rng)
         for limit in (4096, 1000, 64):
-            assert_chunks_ok(render_chunks(md, limit = limit), limit)
+            chunks_of(md, limit)
 
 
 def test_adversarial_inputs():
-    cases = [
-        "*" * 5000,
-        "_" * 5000,
-        "`" * 5000,
+    crossing = ("**a *b** c*", "*a **b* c**", "~~a **b~~ c**", "_a *b_ c*")
+    for md in (
+        *crossing,
+        *(char * 5000 for char in "*_`"),
         "*a " * 3000,
         "[" * 2000 + "](" * 2000,
         "<" * 5000 + "&" * 5000,
         "> " + "**q** " * 2000,
         "| " * 3000 + "\n|---|\n",
         "- " * 5000,
-        "\n".join("# h" for _ in range(3000)),
+        "# h\n" * 3000,
         "```\n" + "\n" * 5000 + "```",
         "😀" * 2047 + "a" + "😀" * 2047,
-    ]
-    for md in cases:
-        assert_chunks_ok(render_chunks(md))
+    ):
+        chunks_of(md)

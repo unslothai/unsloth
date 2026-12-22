@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deep Research started by the claw: a normal Studio research chat whose report comes back to the owner (core.claw.watch delivers it)."""
-
 from __future__ import annotations
 
 import threading
@@ -53,7 +51,6 @@ def _inference(model: Optional[str], loaded: Optional[str]) -> Optional[dict[str
 
 
 def start(claw: "ClawService", question: str, loaded: Optional[str]) -> str:
-    """Open a research chat on `question` and queue its run; runs in a tool thread."""
     from fastapi import HTTPException
 
     from core.claw.conversation import save_message
@@ -106,7 +103,6 @@ def start(claw: "ClawService", question: str, loaded: Optional[str]) -> str:
 
 
 def approve(claw: "ClawService", run: dict) -> None:
-    """Accept the plan as drafted: nobody is at the research chat to edit it."""
     from routes.research_runs import ApprovePlan, approve_research_plan
     approve_research_plan(
         run["id"],

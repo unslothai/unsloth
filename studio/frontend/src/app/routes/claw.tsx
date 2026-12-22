@@ -16,7 +16,6 @@ export const Route = createRoute({
   component: () => null,
 });
 
-/** Old Claw links and bookmarks. */
 export const LegacyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/claw",

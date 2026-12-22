@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The model claw turns use: what Studio serves now, waiting for it, and bringing it back after Studio unloads it."""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +34,6 @@ class ModelKeeper:
         return in_process_request(self.claw.app, path, self.claw.timezone)
 
     async def model_state(self) -> dict:
-        """The model turns name, as the Studio slot serving it reports: ready, loading, model, context, vision."""
         from routes.inference import inference_status
 
         configured = self.claw.config.get("model")
@@ -78,7 +75,6 @@ class ModelKeeper:
         }
 
     def turn_model(self, job_model: Optional[str] = None) -> Optional[str]:
-        """A connection, or the configured local model while Studio holds it (primary or alongside, as scheduled tasks route); None leaves the answer to what is loaded."""
         if is_connection(job_model):
             return job_model
         configured = self.claw.config.get("model")
@@ -99,7 +95,6 @@ class ModelKeeper:
         wait_s: float = MODEL_WAIT_S,
         origins: tuple[str, ...] = (),
     ) -> dict:
-        """Wait until a model can answer, bringing back the configured one, or the one Studio unloaded for being idle, if nothing is loaded; tells the owner (at `origins`) once per outage unless `notify` is off."""
         from core.inference.llama_keepwarm import get_last_unloaded_model
 
         claw = self.claw
@@ -153,7 +148,6 @@ class ModelKeeper:
             await asyncio.sleep(5)
 
     async def preload(self) -> None:
-        """At start: begin loading the configured model when nothing is served, so it is ready before the first message instead of loading then."""
         configured = self.claw.config.get("model")
         if not configured or is_connection(configured):
             return
@@ -169,7 +163,7 @@ class ModelKeeper:
         claw.emit("model", model_state = "loading")
         try:
             ok, detail = await self.reload_model(configured)
-        except Exception as exc:  # the claw runs on; a message tries again
+        except Exception as exc:
             ok, detail = False, str(exc)[:400]
         if not claw.running:
             return
@@ -194,7 +188,6 @@ class ModelKeeper:
         return self.loading_task is not None and not self.loading_task.done()
 
     def pending_model(self) -> Optional[str]:
-        """The model the claw brings in when none is served: the configured one, else the one Studio unloaded for being idle."""
         configured = self.claw.config.get("model")
         if configured:
             return configured
@@ -224,7 +217,6 @@ class ModelKeeper:
             self.launch = (identity, launch)
 
     async def reload_model(self, model: Optional[str]) -> tuple[bool, str]:
-        """Bring a model back as Studio launched it, with its context, KV cache and other load settings: from Studio's own record after an idle unload, else from the launch the claw last answered with."""
         from core.inference.llama_keepwarm import (
             end_in_process_request,
             get_last_unloaded_model,
@@ -297,7 +289,6 @@ class ModelKeeper:
         return True, ""
 
     async def switch(self, arg: str, reply) -> None:
-        """/model [ID]: show the model, or load another and keep it as the claw's model. `reply`"""
         state = await self.model_state()
         if not arg:
             await reply(

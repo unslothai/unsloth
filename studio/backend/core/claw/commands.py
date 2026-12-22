@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Slash commands, the same from every channel."""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +43,6 @@ class CommandRouter:
         self.claw = claw
 
     def status_text(self) -> str:
-        """Settings, jobs, then the workspace, in Markdown; /status puts the model above them."""
         claw = self.claw
         heartbeat = claw.config.get("heartbeat") or {}
         beat = (
@@ -152,7 +149,6 @@ class CommandRouter:
 
 
 def skills_text(offered: bool) -> str:
-    """The skills an @NAME loads, one per line."""
     from core.inference.skills import enabled_skills
 
     if not offered:

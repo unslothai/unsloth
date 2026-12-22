@@ -1,24 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Claw window and Telegram as two channels into one queue and one conversation."""
-
 from __future__ import annotations
 
-import asyncio
-
 import pytest
-import pytest_asyncio
 
 from core.claw import config as claw_config
-from core.claw import conversation, engine, store
-from core.claw import service as claw_service
-from core.claw.models import ModelKeeper
+from core.claw import conversation, delivery, store
+from core.claw.channels.telegram import TelegramError
+from core.scheduled_tasks.scheduler import _shown_branch
+from storage import studio_db
 
-from ._fake_telegram_api import OWNER_ID
 from .test_claw_service import (  # noqa: F401
-    TOKEN,
-    Script,
     _inbound_statuses,
     _sent,
     _texts,
@@ -26,30 +19,16 @@ from .test_claw_service import (  # noqa: F401
     _window,
     claw,
     fake,
-    model_ready,
 )
+
+pytestmark = pytest.mark.asyncio
 
 
 def _thread_messages() -> list[dict]:
-    from core.scheduled_tasks.scheduler import _shown_branch
-    from storage import studio_db
-
     thread = store.get_state(conversation.THREAD_STATE_KEY)
     return _shown_branch(studio_db.list_chat_messages(thread))
 
 
-@pytest.mark.asyncio
-async def test_a_telegram_message_is_not_echoed_back_to_telegram(claw):
-    service, script, fake = claw
-    script.reply = lambda messages, context, thread: "phone answer"
-    fake.inject_text("from the phone")
-    out = await _sent(fake, 0)
-    await asyncio.sleep(0.3)
-    assert _texts([m for m in fake.sent if m["method"] != "sendChatAction"]) == ["phone answer"]
-    assert _texts(out) == ["phone answer"]
-
-
-@pytest.mark.asyncio
 async def test_a_mixed_batch_is_one_turn_with_one_telegram_reply(claw):
     service, script, fake = claw
     script.delay = 1.0
@@ -73,42 +52,34 @@ async def test_a_mixed_batch_is_one_turn_with_one_telegram_reply(claw):
     assert _thread_messages()[-1]["metadata"]["claw"]["origins"] == ["studio", "telegram"]
 
 
-@pytest.mark.asyncio
 async def test_new_from_the_window_moves_telegram_to_the_new_conversation(claw):
     service, script, fake = claw
+    script.reply = lambda messages, context, thread: "phone answer"
     fake.inject_text("hello")
     await _sent(fake, 0)
     first = store.get_state(conversation.THREAD_STATE_KEY)
-    seq = len(fake.sent)
-    replies: list[str] = []
 
-    async def reply(line, markdown = False):
-        replies.append(line)
+    async def no_reply(line, markdown = False):
+        raise AssertionError(line)
 
-    await service.run_command("studio", "/new", reply)
-    assert replies == []
-    out = await _sent(fake, seq)
-    assert _texts(out) == ["New conversation started from Unsloth."]
+    await service.run_command("studio", "/new", no_reply)
+    out = await _sent(fake, 0, count = 2)
+    assert _texts(out) == ["phone answer", "New conversation started from Unsloth."]
     second = store.get_state(conversation.THREAD_STATE_KEY)
     assert second != first
     assert any(e["type"] == "conversation_changed" for e in service.events.recent())
-    seq = len(fake.sent)
     fake.inject_text("in the new one")
-    await _sent(fake, seq)
-    history = script.calls[-1]["messages"][1:]
-    assert len(history) == 1 and history[0]["content"].endswith("in the new one")
+    await _sent(fake, 0, count = 3)
+    (message,) = script.calls[-1]["messages"][1:]
+    assert message["content"].endswith("in the new one")
     assert script.calls[-1]["thread_id"] == second
 
 
-@pytest.mark.asyncio
 async def test_a_telegram_outage_does_not_hold_back_the_window(claw, monkeypatch):
     service, script, fake = claw
-    from core.claw import delivery
-
     monkeypatch.setattr(delivery, "OUTBOX_RETRY_S", 1e9)
 
     async def unreachable(*args, **kwargs):
-        from core.claw.channels.telegram import TelegramError
         raise TelegramError("sendMessage", 0, "network error: down")
 
     monkeypatch.setattr(service.telegram.client, "send_html_chunk", unreachable)
@@ -122,7 +93,6 @@ async def test_a_telegram_outage_does_not_hold_back_the_window(claw, monkeypatch
     assert [row["source"] for row in pending] == ["reply", "message", "reply"]
 
 
-@pytest.mark.asyncio
 async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     service, script, fake = claw
     script.delay = 5.0
@@ -134,36 +104,17 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     assert reply["metadata"]["generationStatus"] == "cancelled"
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
     out = await _sent(fake, 0, count = 2)
-    assert _texts(out) == [
-        "<b>You, in Unsloth:</b>\n<blockquote>write a long answer</blockquote>",
-        "[claw] Stopped.",
-    ]
+    asked = "<b>You, in Unsloth:</b>\n<blockquote>write a long answer</blockquote>"
+    assert _texts(out) == [asked, "[claw] Stopped."]
     assert service.status()["notices"] == []
 
 
-@pytest_asyncio.fixture()
-async def bare(tmp_path, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
-    script = Script()
-    monkeypatch.setattr(engine, "run_turn", script)
-    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
-    service = claw_service.ClawService(None)
-    yield service, script
+async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(claw):
+    service, _, _ = claw
     await service.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(bare, fake):
-    service, script = bare
-    config = claw_config.load_config()
-    config["telegram"].update(
-        {"api_base": fake.base, "owner_user_id": OWNER_ID, "owner_chat_id": OWNER_ID}
-    )
-    claw_config.save_config(config)
     claw_config.save_token("999:" + "x" * 35)
     status = await service.start(owner_subject = "unsloth")
-    assert status["running"]
     telegram = status["channels"]["telegram"]
-    assert telegram["token_set"] and telegram["paired"] and not telegram["connected"]
-    assert "Unauthorized" in (telegram["last_error"] or "")
+    assert status["running"] and telegram["token_set"] and telegram["paired"]
+    assert not telegram["connected"] and "Unauthorized" in telegram["last_error"]
     assert "x" * 35 not in str(status)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Async Telegram Bot API client: long polling, formatted replies, file upload and download."""
-
 from __future__ import annotations
 
 import asyncio
@@ -85,8 +83,6 @@ _install_log_filter()
 
 
 class TelegramError(Exception):
-    """A Bot API call that failed; code 0 means the request never got an HTTP answer."""
-
     def __init__(
         self,
         method: str,
@@ -182,7 +178,6 @@ class TelegramClient:
         *,
         timeout: Optional[float] = None,
     ) -> Any:
-        """POST a Bot API method and return its result; raises TelegramError."""
         url = f"{self._base}/bot{self._token}/{method}"
         payload = {k: v for k, v in (params or {}).items() if v is not None}
         uploads: Optional[dict] = None
@@ -279,7 +274,6 @@ class TelegramClient:
         return result if isinstance(result, list) else []
 
     async def send_html_chunk(self, chat_id: int, chunk: str) -> int:
-        """Send one chunk from render_chunks; if Telegram cannot parse its HTML, as plain text."""
         params: dict[str, Any] = {
             "chat_id": chat_id,
             "text": chunk,
@@ -299,7 +293,6 @@ class TelegramClient:
     async def send_with_buttons(
         self, chat_id: int, html: str, buttons: list[list[tuple[str, str]]]
     ) -> int:
-        """One HTML message with an inline keyboard: rows of (label, callback data); returns its message id."""
         markup = {
             "inline_keyboard": [
                 [{"text": label, "callback_data": data} for label, data in row] for row in buttons
@@ -376,7 +369,6 @@ class TelegramClient:
         path: str | Path,
         caption: str = "",
     ) -> int:
-        """Upload a file as a photo, animation, video, audio track, voice note or document by its type and size, with an HTML caption that fits Telegram's caption limit; returns the message id."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(str(path))
@@ -388,7 +380,6 @@ class TelegramClient:
         try:
             return await self._upload(method, chat_id, path.name, data, caption)
         except TelegramError as exc:
-            # Any media Telegram will not take as its kind still goes out as a file.
             if method == "sendDocument" or exc.code != 400:
                 raise
             logger.warning(
@@ -437,7 +428,6 @@ class TelegramClient:
         file_id: str,
         filename: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """An inbound file's bytes and a sanitized name, for the caller to store where it decides."""
         info = await self.call("getFile", {"file_id": file_id})
         if not isinstance(info, dict):
             raise TelegramError("getFile", 0, "unexpected getFile result")

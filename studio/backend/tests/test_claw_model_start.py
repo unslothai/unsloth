@@ -1,40 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's model when it starts."""
-
 from __future__ import annotations
 
 import asyncio
-import uuid
 
 import pytest
 
+import core.inference.llama_keepwarm as keepwarm
 from core.claw import config as claw_config
-from core.claw import engine
-from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
 
-from ._fake_telegram_api import OWNER_ID
-from .test_claw_service import TOKEN, Script, _until, fake  # noqa: F401
+from .test_claw_service import _start, _until, claw, fake  # noqa: F401
+
+pytestmark = pytest.mark.asyncio
 
 CONFIGURED = "org/model-GGUF:Q4_K_M"
 
 
 class Studio:
-    def __init__(
-        self,
-        model = None,
-        load_s: float = 0.4,
-        fails: str = "",
-    ) -> None:
-        self.model = model
+    """The model side of Studio: what it serves and what it was asked to load."""
+
+    def __init__(self) -> None:
+        self.model = None
         self.loading = False
-        self.load_s = load_s
-        self.fails = fails
         self.loads: list[str] = []
 
-    async def state(self, keeper):
+    async def state(self, _keeper):
         return {
             "ready": bool(self.model) and not self.loading,
             "loading": self.loading,
@@ -43,102 +35,55 @@ class Studio:
             "vision": False,
         }
 
-    def turn_model(
-        self,
-        keeper,
-        job_model = None,
-    ):
-        configured = keeper.claw.config.get("model")
-        return configured if configured and configured == self.model else None
-
-    async def load(self, keeper, model):
+    async def load(self, _keeper, model):
         self.loads.append(model)
         self.loading = True
-        await asyncio.sleep(self.load_s)
+        await asyncio.sleep(0.6)
         self.loading = False
-        if self.fails:
-            return False, self.fails
         self.model = model
         return True, ""
 
 
-async def _start(
-    monkeypatch,
-    tmp_path,
-    fake,
-    studio: Studio,
-    model = None,
-):
-    import core.inference.llama_keepwarm as keepwarm
+async def _model(service) -> tuple:
+    view = (await service.full_status())["model"]
+    return view["state"], view["name"], view["loaded_instead"]
 
-    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
-    config = claw_config.load_config()
-    config["model"] = model
-    config["telegram"].update(
-        {"api_base": fake.base, "owner_user_id": OWNER_ID, "owner_chat_id": OWNER_ID}
-    )
-    claw_config.save_config(config)
-    claw_config.save_token(TOKEN)
-    monkeypatch.setattr(engine, "run_turn", Script())
+
+async def test_the_configured_model_loads_only_when_studio_serves_none(claw, monkeypatch):  # noqa: F811
+    service, _script, _fake = claw
+    studio = Studio()
+
+    def turn_model(keeper, job_model = None):
+        configured = keeper.claw.config.get("model")
+        return configured if configured and configured == studio.model else None
+
     monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
     monkeypatch.setattr(ModelKeeper, "load_model", lambda keeper, m: studio.load(keeper, m))
-    monkeypatch.setattr(
-        ModelKeeper,
-        "turn_model",
-        lambda keeper, job_model = None: studio.turn_model(keeper, job_model),
-    )
+    monkeypatch.setattr(ModelKeeper, "turn_model", turn_model)
     monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
-    service = claw_service.ClawService(None)
-    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
-    return service
 
-
-async def _model(service) -> dict:
-    return (await service.full_status())["model"]
-
-
-@pytest.mark.asyncio
-async def test_a_configured_model_starts_loading_when_the_claw_starts(fake, tmp_path, monkeypatch):
-    studio = Studio(load_s = 0.6)
-    service = await _start(monkeypatch, tmp_path, fake, studio, CONFIGURED)
-    try:
-        first = await _model(service)
-        assert first["state"] == "loading" and first["name"] == CONFIGURED
-        assert await _until(lambda: studio.model == CONFIGURED)
-        ready = await _model(service)
-        assert ready["state"] == "ready" and ready["name"] == CONFIGURED
-        assert ready["loaded_instead"] is False
-        assert studio.loads == [CONFIGURED]
-        assert [n for n in service.status()["notices"] if n.get("kind") == "model"] == []
-    finally:
+    async def restart(configured, served = None):
         await service.stop()
+        config = claw_config.load_config()
+        config["model"], studio.model = configured, served
+        claw_config.save_config(config)
+        await _start(service)
 
+    await restart(None)
+    await asyncio.sleep(0.3)
+    state, _name, loaded_instead = await _model(service)
+    assert state == "none" and loaded_instead is False
+    service.config["model"] = CONFIGURED
+    assert (await _model(service))[:2] == ("idle", CONFIGURED)
 
-@pytest.mark.asyncio
-async def test_a_model_studio_already_serves_is_left_alone(fake, tmp_path, monkeypatch):
-    studio = Studio(model = "owner/chosen-GGUF")
-    service = await _start(monkeypatch, tmp_path, fake, studio, CONFIGURED)
-    try:
-        await asyncio.sleep(0.5)
-        assert studio.loads == []
-        view = await _model(service)
-        assert view["state"] == "ready" and view["name"] == "owner/chosen-GGUF"
-        assert view["loaded_instead"] is True
-    finally:
-        await service.stop()
+    await restart(CONFIGURED, served = "owner/chosen-GGUF")
+    await asyncio.sleep(0.5)
+    assert await _model(service) == ("ready", "owner/chosen-GGUF", True)
+    assert studio.loads == []
 
-
-@pytest.mark.asyncio
-async def test_none_only_when_nothing_is_configured_or_served(fake, tmp_path, monkeypatch):
-    studio = Studio()
-    service = await _start(monkeypatch, tmp_path, fake, studio)
-    try:
-        await asyncio.sleep(0.3)
-        assert studio.loads == []
-        nothing = await _model(service)
-        assert nothing["state"] == "none" and nothing["loaded_instead"] is False
-        service.config["model"] = CONFIGURED
-        idle = await _model(service)
-        assert idle["state"] == "idle" and idle["name"] == CONFIGURED
-    finally:
-        await service.stop()
+    await restart(CONFIGURED)
+    assert (await _model(service))[:2] == ("loading", CONFIGURED)
+    assert await _until(lambda: studio.model == CONFIGURED)
+    assert await _model(service) == ("ready", CONFIGURED, False)
+    assert studio.loads == [CONFIGURED]
+    assert [n for n in service.status()["notices"] if n.get("kind") == "model"] == []

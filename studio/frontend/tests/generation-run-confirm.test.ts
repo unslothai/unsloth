@@ -23,51 +23,34 @@ const {
 
 afterEach(() => resetServerActiveGenerationRuns());
 
-const placeholder = (runId: string, status = "running") => ({
-  role: "assistant",
+const reply = (runId: string, status = "running", role = "assistant") => ({
+  role,
   metadata: { generationRunId: runId, generationStatus: status, generationSeq: 0 },
 });
 
-test("a run started after the last active-runs read is confirmed before it imports", async () => {
-  syncServerActiveGenerationRuns("t1", []);
-  const reply = placeholder("claw-1");
-  assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), false);
-  assert.equal(hasUnconfirmedLiveRun("t1", [reply]), true);
-
-  const reads: string[] = [];
-  await confirmLiveRuns("t1", [reply], async (id) => {
-    reads.push(id);
-    return ["claw-1"];
+for (const [name, read, live] of [
+  ["that is still active imports as live", async () => ["run"], true],
+  ["whose re-read fails is unknown, not interrupted", () => Promise.reject(new Error("offline")), true],
+  ["that ended meanwhile still reads as over", async () => [], false],
+] as const) {
+  test(`a run started after the last active-runs read, ${name}`, async () => {
+    syncServerActiveGenerationRuns("t1", []);
+    const run = reply("run");
+    assert.equal(generationIsCorroboratedLive(run.metadata, "t1"), false);
+    assert.equal(hasUnconfirmedLiveRun("t1", [run]), true);
+    const reads: string[] = [];
+    await confirmLiveRuns("t1", [run], (id) => {
+      reads.push(id);
+      return read() as Promise<string[]>;
+    });
+    assert.deepEqual(reads, ["t1"]);
+    assert.equal(generationIsCorroboratedLive(run.metadata, "t1"), live);
   });
-  assert.deepEqual(reads, ["t1"]);
-  assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), true);
-});
-
-test("a failed re-read leaves the run's status unknown, not interrupted", async () => {
-  syncServerActiveGenerationRuns("t1", []);
-  const reply = placeholder("claw-2");
-  await confirmLiveRuns("t1", [reply], async () => {
-    throw new Error("offline");
-  });
-  assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), true);
-});
+}
 
 test("known, finished or never-read runs cost no extra read", async () => {
-  let reads = 0;
-  const read = async () => {
-    reads += 1;
-    return [];
-  };
-  await confirmLiveRuns("t2", [placeholder("a")], read);
+  const read = () => assert.fail("read again");
+  await confirmLiveRuns("never-read", [reply("a")], read);
   syncServerActiveGenerationRuns("t1", ["b"]);
-  await confirmLiveRuns("t1", [placeholder("b"), placeholder("c", "completed")], read);
-  await confirmLiveRuns("t1", [{ role: "user", metadata: { generationRunId: "d" } }], read);
-  assert.equal(reads, 0);
-});
-
-test("a server run that ended meanwhile still reads as over", async () => {
-  syncServerActiveGenerationRuns("t1", []);
-  const reply = placeholder("claw-3");
-  await confirmLiveRuns("t1", [reply], async () => []);
-  assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), false);
+  await confirmLiveRuns("t1", [reply("b"), reply("c", "completed"), reply("d", "running", "user")], read);
 });

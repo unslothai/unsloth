@@ -327,7 +327,6 @@ export function usePlusMenuSearch(
   inputRef: RefObject<HTMLTextAreaElement | null>,
   onClose: () => void,
   onOpenFromAt?: () => void,
-  /** Characters that open the panel when typed after whitespace; the Agent adds "/". */
   triggers = "@",
 ) {
   const base = useRef<string | null>(null);

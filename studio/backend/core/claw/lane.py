@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat lane: one turn at a time over the one inbound queue every channel feeds."""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +53,6 @@ class ChatLane:
         return time.monotonic() - self.turn_started if self.turn_active else 0.0
 
     def request_stop(self) -> bool:
-        """/stop from any channel, Stop in the window, or a cancel of the live run."""
         if not self.turn_active:
             return False
         self.stop_requested = True
@@ -88,7 +85,7 @@ class ChatLane:
         claimed = await asyncio.to_thread(store.claim_inbound, [item["id"] for item in batch])
         batch = [item for item in batch if item["id"] in claimed]
         if not batch:
-            return  # withdrawn meanwhile
+            return
         ids = [item["id"] for item in batch]
         origins = sorted({item.get("channel") or "telegram" for item in batch})
         self.stop_requested = False
@@ -124,7 +121,7 @@ class ChatLane:
             )
             result = await self.answer(thread_id, context, batch)
             if self.live_queue is not None:
-                await self.live_queue  # what went out mid-turn is queued ahead of the rest
+                await self.live_queue
             for channel in pushed:
                 await channel.typing(False)
             files = [_file_view(item) for item in context.files]
@@ -258,7 +255,6 @@ class ChatLane:
             self.mirror = None
 
     async def answer(self, thread_id: str, context: "ClawContext", batch: list[dict]):
-        """Run the turn until it answers, waiting for the model and retrying transient failures."""
         claw = self.claw
         attempt = 0
         with_tools = True
@@ -322,7 +318,6 @@ class ChatLane:
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )
-        # Answer up to the owner's last message; an unsent saved reply is regenerated as a sibling.
         while history and history[-1]["role"] != "user":
             history.pop()
         if not history:
@@ -382,7 +377,7 @@ class ChatLane:
         )
 
     def chat_tool_calls(self) -> int:
-        """chat.max_tool_calls, 1 to 9999 (Studio's "Max"); 0 would turn the claw's tools off."""
+        """At least 1: 0 would turn the claw's tools off."""
         value = (self.claw.config.get("chat") or {}).get("max_tool_calls")
         try:
             return max(1, min(9999, int(value)))
@@ -390,7 +385,6 @@ class ChatLane:
             return DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 
     def live_text(self, text: str) -> None:
-        """A text the model wrote before a tool call goes out now, to the push channels following the turn, as its own message (as Hermes agent sends interim messages), and leaves the final reply."""
         self.live_count += 1
         text = final_text(text).strip()
         if not text:
@@ -412,7 +406,6 @@ class ChatLane:
         self.claw.emit("reply", text)
 
     async def show_elsewhere(self, item: dict, workspace: Optional[str]) -> None:
-        """An owner message, once it is in the conversation, goes to the push channels following the turn that it was not written on, with its files, ahead of the reply in their outbox."""
         written_on = item.get("channel") or "telegram"
         others = [name for name in self.reach if name != written_on]
         if not others:
@@ -432,7 +425,6 @@ class ChatLane:
             self.claw.delivery.wake(entry["channel"])
 
     def note_arrival(self, channel: Any) -> None:
-        """A message reached the claw: a push channel waiting behind a long turn hears so once."""
         if (
             channel.pushes
             and self.turn_active
@@ -452,7 +444,7 @@ def final_text(text: str) -> str:
 
 
 def reply_text(result, sent: int = 0) -> str:
-    """Every text of the turn in order, as Chat shows it, past the first `sent` that already went out mid-turn: an answer written before a last tool call belongs to the reply too."""
+    """Every text, not only the last: one before a final tool call belongs to the reply too."""
     texts = [part.get("text") for part in result.steps if part.get("type") == "text"][sent:]
     segments = (final_text(text).strip() for text in [*texts, result.content])
     return "\n\n".join(segment for segment in segments if segment)

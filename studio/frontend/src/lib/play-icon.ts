@@ -21,7 +21,6 @@ export const PlayIcon = createLucideIcon("play", [
   ],
 ]);
 
-/** The same play for lists that draw every icon with HugeiconsIcon. */
 export const PlayGlyph: IconSvgElement = [
   [
     "path",

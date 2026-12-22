@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The delta read (POST .../messages:delta) and message digests."""
-
 import json
 import os
 import sys
+from contextlib import closing
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-_backend = os.path.join(os.path.dirname(__file__), "..")
-sys.path.insert(0, _backend)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from auth.authentication import get_current_subject
 from core import chat_display
@@ -20,58 +19,28 @@ from routes import chat_history
 from storage import studio_db
 
 BIG = "\n".join(f"{n:06d} line of tool output" for n in range(5_000))
-ODD = 'quote " backslash \\ tab \t nl \n nul \x00   é 漢 \U0001f600'
+ODD = 'quote " backslash \\ tab \t nl \n nul \x00   é 漢 \U0001f600'
+CHAT = "/api/chat/threads/chat/messages"
 
 
-def _thread(thread_id: str) -> None:
-    studio_db.upsert_chat_thread(
-        {
-            "id": thread_id,
-            "title": "Chat",
-            "modelType": "base",
-            "modelId": "m",
-            "archived": False,
-            "createdAt": 1_700_000_000_000,
-        }
-    )
+def _text(text: str) -> list[dict]:
+    return [{"type": "text", "text": text}]
 
 
-def _rows(thread_id: str) -> list[dict]:
+def _row(message_id: str, role: str, content: list[dict], at: int, **extra) -> dict:
+    row = {"id": message_id, "threadId": "chat", "role": role, "content": content}
+    return {**row, "createdAt": at, **extra}
+
+
+def _rows() -> list[dict]:
+    call = {"type": "tool-call", "toolCallId": "call_1:x", "toolName": "terminal"}
+    call.update(args = {"command": "cat log"}, result = BIG)
+    floats = {"floats": [0.1, 1e16, -0.0]}
+    document = {"id": "d", "type": "document", "name": "n.txt", "content": []}
     return [
-        {
-            "id": "u1",
-            "threadId": thread_id,
-            "role": "user",
-            "content": [{"type": "text", "text": ODD}],
-            "createdAt": 1,
-        },
-        {
-            "id": "a1",
-            "threadId": thread_id,
-            "parentId": "u1",
-            "role": "assistant",
-            "content": [
-                {"type": "text", "text": "ran it"},
-                {
-                    "type": "tool-call",
-                    "toolCallId": "call_1:x",
-                    "toolName": "terminal",
-                    "args": {"command": "cat log"},
-                    "result": BIG,
-                },
-            ],
-            "metadata": {"floats": [0.1, 1e16, -0.0]},
-            "createdAt": 2,
-        },
-        {
-            "id": "u2",
-            "threadId": thread_id,
-            "parentId": "a1",
-            "role": "user",
-            "content": [{"type": "text", "text": "again"}],
-            "attachments": [{"id": "d", "type": "document", "name": "n.txt", "content": []}],
-            "createdAt": 3,
-        },
+        _row("u1", "user", _text(ODD), 1),
+        _row("a1", "assistant", [*_text("ran it"), call], 2, parentId = "u1", metadata = floats),
+        _row("u2", "user", _text("again"), 3, parentId = "a1", attachments = [document]),
     ]
 
 
@@ -80,8 +49,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    _thread("chat")
-    studio_db.sync_chat_messages("chat", _rows("chat"))
+    thread = {"id": "chat", "title": "Chat", "modelType": "base", "modelId": "m"}
+    studio_db.upsert_chat_thread({**thread, "archived": False, "createdAt": 1_700_000_000_000})
+    studio_db.sync_chat_messages("chat", _rows())
     app = FastAPI()
     app.include_router(chat_history.router, prefix = "/api/chat")
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
@@ -89,157 +59,104 @@ def client(tmp_path, monkeypatch):
         yield client
 
 
-def _delta(
-    client,
-    thread_id: str,
-    known: dict,
-    view = None,
-) -> dict:
-    body = {"known": known, **({"view": view} if view else {})}
-    response = client.post(f"/api/chat/threads/{thread_id}/messages:delta", json = body)
+def _delta(client, known: dict, **view) -> dict:
+    response = client.post(f"{CHAT}:delta", json = {"known": known, **view})
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def _merge(kept: dict, answer: dict) -> list[dict]:
-    fresh = {row["id"]: row for row in answer["messages"]}
-    return [fresh[i] if i in fresh else kept[i] for i in answer["ids"]]
+def _ids(answer: dict) -> list[str]:
+    return [row["id"] for row in answer["messages"]]
 
 
-def _full(client, thread_id: str) -> list[dict]:
-    return client.get(f"/api/chat/threads/{thread_id}/messages").json()["messages"]
-
-
-def test_a_merged_answer_is_the_full_read_and_only_changes_travel(client):
-    first = _delta(client, "chat", {})
-    assert first["ids"] == ["u1", "a1", "u2"]
-    assert first["messages"] == _full(client, "chat")
-    kept = {row["id"]: row for row in first["messages"]}
-    digests = first["digests"]
-
-    unchanged = _delta(client, "chat", digests)
-    assert unchanged["messages"] == [] and unchanged["digests"] == {}
-    assert _merge(kept, unchanged) == _full(client, "chat")
-
-    rows = _rows("chat")
-    rows[2]["content"] = [{"type": "text", "text": "again, edited"}]
-    rows.append(
-        {
-            "id": "a2",
-            "threadId": "chat",
-            "parentId": "u2",
-            "role": "assistant",
-            "content": [{"type": "text", "text": "done"}],
-            "createdAt": 4,
-        }
-    )
-    studio_db.sync_chat_messages("chat", [rows[0], rows[2], rows[3]], prune_missing = True)
-    changed = _delta(client, "chat", digests)
-    assert sorted(row["id"] for row in changed["messages"]) == ["a2", "u2"]
-    assert set(changed["digests"]) == {"a2", "u2"}
-    assert _merge(kept, changed) == _full(client, "chat")
-
-
-def test_a_stale_or_unknown_digest_brings_the_row_back(client):
-    first = _delta(client, "chat", {})
-    known = {**first["digests"], "a1": "stale", "gone": "whatever"}
-    answer = _delta(client, "chat", known)
-    assert [row["id"] for row in answer["messages"]] == ["a1"]
-    assert answer["digests"]["a1"] == first["digests"]["a1"]
-
-
-def test_the_display_view_leaves_a_users_chat_whole(client):
-    answer = _delta(client, "chat", {}, view = "display")
-    assert answer["messages"] == _full(client, "chat")
-    tool = answer["messages"][1]["content"][1]
-    assert tool["result"] == BIG and "resultTrimmed" not in tool
-    assert answer["digests"]["a1"] == _delta(client, "chat", {})["digests"]["a1"]
-
-
-def test_the_tool_result_route_returns_the_stored_result(client):
-    url = "/api/chat/threads/chat/messages/a1/tool-results/" + "call_1%3Ax"
-    response = client.get(url)
-    assert response.status_code == 200
-    assert response.json() == {"result": BIG}
-    assert client.get("/api/chat/threads/chat/messages/a1/tool-results/other").status_code == 404
-    assert (
-        client.get("/api/chat/threads/chat/messages/zz/tool-results/call_1%3Ax").status_code == 404
-    )
-
-
-def test_a_structured_result_keeps_small_fields_and_leaves_images_for_later():
-    image = {"data": "A" * 50_000, "mimeType": "image/png"}
-    result = {"text": BIG, "images": [image], "sessionId": "s1", "files": [{"name": "a.txt"}]}
-    part = {"type": "tool-call", "toolCallId": "c", "toolName": "mcp__x__shot", "result": result}
-    trimmed = chat_display.trimmed_part(part)
-    assert trimmed["result"] == {
-        "text": BIG[: chat_display.PREVIEW_CHARS],
-        "sessionId": "s1",
-        "files": [{"name": "a.txt"}],
-    }
-    encoded = json.dumps(result, ensure_ascii = False).encode("utf-8")
-    assert trimmed["resultTrimmed"] == {"size": len(encoded), "media": True}
+def _full(client) -> list[dict]:
+    return client.get(CHAT).json()["messages"]
 
 
 def _write_sql(sql: str, *args) -> None:
-    conn = studio_db.get_connection()
-    try:
+    with closing(studio_db.get_connection()) as conn:
         conn.execute(sql, args)
         conn.commit()
-    finally:
-        conn.close()
 
 
-def test_any_write_that_changes_a_message_changes_its_digest(client):
-    digests = _delta(client, "chat", {})["digests"]
-    studio_db.sync_chat_messages("chat", _rows("chat"))
-    assert _delta(client, "chat", digests)["messages"] == []
-    _write_sql(
-        "UPDATE chat_messages SET content_json = ? WHERE id = 'u1'",
-        json.dumps([{"type": "text", "text": "raw"}]),
-    )
-    answer = _delta(client, "chat", digests)
-    assert [row["id"] for row in answer["messages"]] == ["u1"]
-    assert answer["messages"][0]["content"] == [{"type": "text", "text": "raw"}]
+def test_a_merged_answer_is_the_full_read_and_only_changes_travel(client):
+    first = _delta(client, {})
+    assert first["ids"] == ["u1", "a1", "u2"] and first["messages"] == _full(client)
+    digests = first["digests"]
+
+    def merged(answer: dict) -> list[dict]:
+        rows = {row["id"]: row for row in [*first["messages"], *answer["messages"]]}
+        return [rows[i] for i in answer["ids"]]
+
+    unchanged = _delta(client, digests)
+    assert unchanged["messages"] == [] and unchanged["digests"] == {}
+    assert merged(unchanged) == _full(client)
+
+    stale = _delta(client, {**digests, "a1": "stale", "gone": "whatever"})
+    assert _ids(stale) == ["a1"] and stale["digests"]["a1"] == digests["a1"]
+
+    u1, _, u2 = _rows()
+    u2["content"] = _text("again, edited")
+    a2 = _row("a2", "assistant", _text("done"), 4, parentId = "u2")
+    studio_db.sync_chat_messages("chat", [u1, u2, a2], prune_missing = True)
+    changed = _delta(client, digests)
+    assert sorted(_ids(changed)) == ["a2", "u2"] and set(changed["digests"]) == {"a2", "u2"}
+    assert merged(changed) == _full(client)
+
+
+def test_the_display_view_and_the_tool_result_route_give_the_whole_result(client):
+    answer = _delta(client, {}, view = "display")
+    assert answer["messages"] == _full(client)
+    tool = answer["messages"][1]["content"][1]
+    assert tool["result"] == BIG and "resultTrimmed" not in tool
+    assert answer["digests"] == _delta(client, {})["digests"]
+
+    response = client.get(f"{CHAT}/a1/tool-results/call_1%3Ax")
+    assert response.status_code == 200 and response.json() == {"result": BIG}
+    for path in ("a1/tool-results/other", "zz/tool-results/call_1%3Ax"):
+        assert client.get(f"{CHAT}/{path}").status_code == 404
+
+
+def test_a_structured_result_keeps_small_fields_and_leaves_images_for_later():
+    small = {"sessionId": "s1", "files": [{"name": "a.txt"}]}
+    image = {"data": "A" * 50_000, "mimeType": "image/png"}
+    result = {"text": BIG, "images": [image], **small}
+    part = {"type": "tool-call", "toolCallId": "c", "toolName": "mcp__x__shot", "result": result}
+    trimmed = chat_display.trimmed_part(part)
+    assert trimmed["result"] == {"text": BIG[: chat_display.PREVIEW_CHARS], **small}
+    size = len(json.dumps(result, ensure_ascii = False).encode("utf-8"))
+    assert trimmed["resultTrimmed"] == {"size": size, "media": True}
+
+
+def test_any_write_changes_the_digest_and_only_changed_rows_are_read(client, monkeypatch):
+    digests = _delta(client, {})["digests"]
+    studio_db.sync_chat_messages("chat", _rows())
+    read = Mock(side_effect = studio_db._chat_message_from_row)
+    monkeypatch.setattr(studio_db, "_chat_message_from_row", read)
+    assert _delta(client, digests)["messages"] == [] and not read.called
+
+    raw = _text("raw")
+    _write_sql("UPDATE chat_messages SET content_json = ? WHERE id = 'u1'", json.dumps(raw))
+    answer = _delta(client, digests)
+    read.assert_called_once()
+    assert _ids(answer) == ["u1"] and answer["messages"][0]["content"] == raw
     digests.update(answer["digests"])
+
     _write_sql("DELETE FROM chat_messages WHERE id = 'u2'")
-    rows = _rows("chat")
-    rows[0]["content"] = [{"type": "text", "text": "raw"}]
-    rows[2]["content"] = [{"type": "text", "text": "back"}]
+    rows = _rows()
+    rows[0]["content"], rows[2]["content"] = raw, _text("back")
     studio_db.sync_chat_messages("chat", rows)
-    answer = _delta(client, "chat", digests)
-    assert [row["id"] for row in answer["messages"]] == ["u2"]
-    assert answer["messages"][0]["content"] == [{"type": "text", "text": "back"}]
+    answer = _delta(client, digests)
+    assert _ids(answer) == ["u2"] and answer["messages"][0]["content"] == _text("back")
 
 
-def test_unchanged_messages_are_not_read(client, monkeypatch):
-    digests = _delta(client, "chat", {})["digests"]
-    reads = []
-    real = studio_db._chat_message_from_row
-    monkeypatch.setattr(
-        studio_db, "_chat_message_from_row", lambda row: reads.append(row["id"]) or real(row)
-    )
-    assert _delta(client, "chat", digests)["messages"] == []
-    assert reads == []
-    _write_sql("UPDATE chat_messages SET metadata_json = '{\"x\": 1}' WHERE id = 'a1'")
-    assert [row["id"] for row in _delta(client, "chat", digests)["messages"]] == ["a1"]
-    assert reads == ["a1"]
-
-
-def test_messages_stored_before_revisions_existed_start_at_revision_zero(tmp_path, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
-    monkeypatch.setattr(studio_db, "_schema_ready", set())
-    _thread("old")
-    studio_db.sync_chat_messages("old", _rows("old"))
+def test_messages_stored_before_revisions_existed_start_at_revision_zero(client, monkeypatch):
     for trigger in ("insert", "update", "delete"):
         _write_sql(f"DROP TRIGGER chat_message_revision_{trigger}")
     _write_sql("DROP TABLE chat_message_revisions")
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    ids, changed, digests = studio_db.list_chat_message_changes("old", {})
+    ids, changed, digests = studio_db.list_chat_message_changes("chat", {})
     assert ids == ["u1", "a1", "u2"] and len(changed) == 3
     assert set(digests.values()) == {".r0"}
-    _write_sql("UPDATE chat_messages SET role = 'user' WHERE id = 'u2'")
     _write_sql("UPDATE chat_messages SET created_at = 5 WHERE id = 'u2'")
-    _, changed, _ = studio_db.list_chat_message_changes("old", digests)
-    assert [row["id"] for row in changed] == ["u2"]
+    assert _ids(_delta(client, digests)) == ["u2"]

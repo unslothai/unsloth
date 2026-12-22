@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pairing a Telegram account with the claw: the owner sends `/pair CODE` (or opens the bot's `t.me/<bot>?start=CODE` link, which sends `/start CODE`) from their own private chat."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +18,6 @@ def new_pairing_code() -> str:
 
 
 def pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[bool]:
-    """True for the right code in a private chat, False for a wrong guess, else None."""
     message = update.get("message") if isinstance(update, dict) else None
     if not isinstance(message, dict):
         return None
@@ -44,15 +41,13 @@ def pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[bool
 
 
 class PairingSession:
-    """One pairing from the Claw window: waits for the code on Telegram, then saves the owner."""
-
     def __init__(self, token: str, api_base: str, bot_username: str) -> None:
         self.token = token
         self.api_base = api_base
         self.bot_username = bot_username
         self.code = new_pairing_code()
         self.expires_at = int((time.time() + PAIR_TTL_S) * 1000)
-        self.state = "waiting"  # waiting | saving | paired | expired | failed | cancelled
+        self.state = "waiting"
         self.error: Optional[str] = None
         self.owner_user_id: Optional[int] = None
         self.owner_chat_id: Optional[int] = None
@@ -74,7 +69,6 @@ class PairingSession:
         return view
 
     async def run(self, on_done) -> None:
-        """Read the bot's updates until the code arrives, it expires, or five wrong codes."""
         from core.claw.channels.telegram import TelegramClient, redact_token
 
         client = TelegramClient(self.token, self.api_base)

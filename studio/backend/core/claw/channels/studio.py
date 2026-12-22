@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Studio channel: the Claw window."""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,7 +50,6 @@ class StudioChannel(Channel):
         self.claw.emit("studio_notice", notice = entry)
 
     async def clear(self, kind: str) -> None:
-        """Drop the notices of `kind` that are no longer true (a new turn, the model back)."""
         removed = await asyncio.to_thread(_drop_kind, kind)
         if removed:
             self.claw.emit("studio_notices_cleared", ids = removed)

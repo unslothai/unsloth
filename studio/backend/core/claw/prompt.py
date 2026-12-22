@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt assembly: a byte-stable system message, time-stamped user turns, text-only history."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ How this works:
 - This conversation is saved in the Agent window; scheduled job runs are listed in its Jobs tab.
 - The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept), /training (runs now and before), /research QUESTION (Deep Research), /skills. A message with @NAME uses that skill."""
 
-# The card a loaded @skill leaves in a reply; the skill's text goes in the system prompt instead.
 SKILL_CARD = "studio_load_skill"
 
 JOB_PREAMBLE = """You are the owner's personal assistant, doing one unattended run of a scheduled job on their own computer through Unsloth. The owner is not watching.
@@ -130,7 +127,7 @@ def _gap(ms: int) -> str:
 
 def time_prefix(sent_ms: int, tz: str, previous_ms: Optional[int]) -> str:
     moment = store.local_time(sent_ms, tz)
-    tz = moment.tzinfo.key  # "UTC" when tz is unknown
+    tz = moment.tzinfo.key
     offset = moment.strftime("%z")
     offset = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
     stamp = moment.strftime("%a %Y-%m-%d %H:%M")
@@ -147,7 +144,6 @@ _JOB_GOAL = re.compile(r"^GOAL:\n(.*?)\n\nCURRENT FOCUS:", re.MULTILINE | re.DOT
 
 
 def asked(text: str) -> str:
-    """What to search documents for: the owner's words, or a job's goal, without the lines the claw adds around them."""
     prefixes = list(_PREFIX_LINE.finditer(text))
     if prefixes:
         return text[prefixes[-1].end() :].strip() or text
@@ -170,7 +166,6 @@ _TOOL_NOTE = re.compile(r"^\s*\[tools? used:[^\]\n]*\]\s*\n?", re.IGNORECASE)
 
 
 def strip_tool_notes(text: str) -> str:
-    """Drop a leading `[tools used: ...]` line a model may imitate from older transcripts."""
     previous = None
     while previous != text:
         previous, text = text, _TOOL_NOTE.sub("", text, count = 1)
@@ -178,7 +173,6 @@ def strip_tool_notes(text: str) -> str:
 
 
 def user_text(message: dict) -> str:
-    """A stored owner message as the model sees it: its time prefix, then the text."""
     meta = (message.get("metadata") or {}).get("claw") or {}
     prefix = meta.get("prefix") or ""
     body = meta.get("modelText") or _text_of(message.get("content"))
@@ -296,7 +290,6 @@ def _assistant_messages(
 
 
 def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
-    """The thread's shown branch, opening on the user; Studio compacts it when it outgrows the window."""
     from core.scheduled_tasks.scheduler import _shown_branch
     from storage import studio_db
 
@@ -350,7 +343,6 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
 
 
 def delivery_note(delivery: dict, text: str) -> str:
-    """A delivery as the model reads it, ahead of the owner's next message."""
     when = ""
     at = delivery.get("at")
     if isinstance(at, (int, float)):

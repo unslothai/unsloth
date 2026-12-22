@@ -1621,7 +1621,6 @@ async def produce_collected(
     steps: _ToolSteps,
     answered: Optional[Callable[[], None]] = None,
 ) -> Any:
-    """Run the chat route in-process and collect its stream into `steps`, noting in `serving` the model that answered."""
     from fastapi.responses import StreamingResponse
 
     from core.inference.llama_keepwarm import end_in_process_request
@@ -1782,7 +1781,6 @@ def _answer_parts(
 def answer_parts(
     answer: Answer, source: dict, checkpoint: str, model: str, started_at: int, answered_at: int
 ) -> tuple[list[dict], dict]:
-    """An answer as the parts and metadata of a saved chat message, in the shape Studio's chat renders."""
     parts: list[dict] = []
     metadata: dict = {
         **source,

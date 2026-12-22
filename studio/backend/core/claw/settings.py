@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's settings as the Agent window edits them: claw.json without secrets, validated."""
-
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
@@ -35,7 +33,6 @@ class JobsSettings(_Strict):
 class HeartbeatSettings(_Strict):
     enabled: bool = False
     every_minutes: int = Field(default = 30, ge = 5, le = 1440)
-    # Local wall times, "22:00" to "07:00"; no scheduled check starts between them.
     quiet_start: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
     quiet_end: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -111,13 +108,11 @@ _READ_ONLY = {"telegram": {"bot_username", "owner_user_id", "owner_chat_id"}}
 
 
 def view(config: dict) -> dict:
-    """claw.json as the window sees it: the settings, no endpoint, no secret."""
     data = {key: value for key, value in config.items() if key in ClawSettings.model_fields}
     return ClawSettings.model_validate(_known(data)).model_dump()
 
 
 def apply_patch(config: dict, patch: dict) -> dict:
-    """claw.json with `patch` merged in and validated; raises pydantic.ValidationError."""
     for section, fields in _READ_ONLY.items():
         if isinstance(patch.get(section), dict):
             for name in fields:

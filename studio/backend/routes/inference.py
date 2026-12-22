@@ -15797,7 +15797,6 @@ def _gguf_runtime_bytes(
     # True also reserves for a flash-attention-off respawn the fitter cannot re-place (guard use).
     reserve_no_flash_respawn: bool = False,
 ) -> _GgufRuntimeBytes:
-    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute."""
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
@@ -44942,7 +44941,6 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
 def _servable_catalog_rows(
     catalog, catalog_at: Optional[float] = None
 ) -> list[tuple[object, bool, tuple[str, ...], bool]]:
-    """Only the scan is cached; residency and the HF snapshot are read per request."""
     from core.inference.local_model_resolver import local_load_dir
     return [
         (

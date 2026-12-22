@@ -11,7 +11,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const { fireWindowEvent } = installLocalStorageFake();
 const SIGNED_OUT = "unsloth:auth-session-cleared";
 let epoch = 1;
-let answer: (status: unknown) => void = () => undefined;
+let answer: (status: unknown) => void;
 
 type Store = typeof import("../src/features/claw/store.ts");
 const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
@@ -33,9 +33,8 @@ const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
   },
 );
 
-const ownerStatus = { running: true, events_seq: 3, approvals: [{ key: "k", summary: "rm -rf build" }] };
-
 test("a sign-out drops the owner's claw state, and a status answered after it is not shown", async () => {
+  const ownerStatus = { running: true, events_seq: 3, approvals: [{ key: "k", summary: "rm -rf build" }] };
   const first = refreshClawStatus();
   answer(ownerStatus);
   await first;
@@ -45,9 +44,8 @@ test("a sign-out drops the owner's claw state, and a status answered after it is
   const late = refreshClawStatus();
   epoch += 1;
   fireWindowEvent(SIGNED_OUT, {});
-  assert.equal(useClawStore.getState().status, null);
-  assert.equal(useClawStore.getState().chatThreadId, null);
-  assert.equal(useClawStore.getState().unseen, 0);
+  const { status, chatThreadId, unseen } = useClawStore.getState();
+  assert.deepEqual([status, chatThreadId, unseen], [null, null, 0]);
   answer(ownerStatus);
   assert.equal(await late, null);
   assert.equal(useClawStore.getState().status, null);

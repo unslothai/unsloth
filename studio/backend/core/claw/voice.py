@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Voice messages from a phone, written out by Studio's own speech-to-text on this computer."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +28,6 @@ class VoiceUnavailable(Exception):
 
 
 def _choose(status: dict) -> Optional[tuple[str, str]]:
-    """(engine, model): the one loaded for dictation, else one already downloaded."""
     engines = [(name, status.get(name) or {}) for name in ENGINES]
     for name, engine in engines:
         if engine.get("available") and engine.get("loaded_model"):

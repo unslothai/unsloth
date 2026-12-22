@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw turns, live in the Agent window: each attempt is mirrored into a Studio chat generation run, which Studio's chat view already follows (reasoning, text, tool and approval cards), and the claw writes the reply into the run's assistant row when the turn ends."""
-
 from __future__ import annotations
 
 import asyncio
@@ -209,7 +207,6 @@ class RunMirror:
         return [named.get(id(part), part) for part in parts], renamed
 
     async def discard(self, error: str) -> None:
-        """A failed attempt: no reply stays behind (a retry opens a new run)."""
         await self._close()
         await asyncio.to_thread(runs_db.discard_server_run, self.run_id, error = error)
 
@@ -225,7 +222,6 @@ class RunMirror:
 
     @staticmethod
     def sweep_orphans() -> int:
-        """At claw start: the empty replies of runs a restart cut off."""
         count = 0
         for run_id in runs_db.list_server_runs(RUN_PREFIX):
             count += int(runs_db.discard_server_run(run_id, error = "Unsloth restarted."))

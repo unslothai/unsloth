@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tables in studio.db: key/value state, the inbound queue, the outbox, jobs and job runs."""
-
 from __future__ import annotations
 
 import json
@@ -65,7 +63,6 @@ _SCHEMA = (
         error_code TEXT,
         error TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_job_runs_job ON claw_job_runs(job_id, created_at)""",
-    # Unsent owner messages per push channel, written in the answering transaction; payload {"steps", "sent"}.
     """CREATE TABLE IF NOT EXISTS claw_outbox (
         id TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -86,7 +83,7 @@ _ADDED_COLUMNS = (
 )
 
 RUN_HISTORY_LIMIT = 50
-# Work that was running when Studio died this many times is given up: it may be what kills it.
+# Given up after this many Studio deaths: the work may be what kills it.
 MAX_RESTARTS = 2
 
 _schema_lock = threading.Lock()
@@ -193,7 +190,6 @@ def add_inbound(
     chat_id: Optional[int] = None,
     message_id: Optional[int] = None,
 ) -> Optional[dict]:
-    """Queue one owner message; None when this key was already queued (a Telegram redelivery, a window retry)."""
     inbound_id = str(uuid.uuid4())
     with connect() as conn:
         try:
@@ -231,7 +227,6 @@ def inbound_by_key(update_key: str) -> Optional[dict]:
 
 
 def queued_inbound(binding: Binding) -> list[dict]:
-    """Queued messages to answer, in the order they reached the claw."""
     where, args = _owned(binding)
     with connect() as conn:
         rows = conn.execute(
@@ -243,7 +238,6 @@ def queued_inbound(binding: Binding) -> list[dict]:
 
 
 def remove_queued(inbound_id: str) -> str:
-    """Withdraw a message, from either channel, that is still waiting: "removed"; "started" when a turn already took it, "unknown" otherwise."""
     with connect() as conn:
         if conn.execute(
             "UPDATE claw_inbound SET status = 'removed' WHERE id = ? AND status = 'queued'",
@@ -275,7 +269,7 @@ def mark_inbound(ids: list[str], status: str) -> None:
 
 
 def claim_inbound(ids: list[str]) -> list[str]:
-    """Take waiting messages for a turn: only those still queued, so a withdrawal that came first wins."""
+    """Only those still queued: a withdrawal that came first wins."""
     with connect() as conn:
         return [
             i
@@ -288,7 +282,6 @@ def claim_inbound(ids: list[str]) -> list[str]:
 
 
 def give_up_running() -> int:
-    """At start-up, before requeue_running: messages Studio already died under MAX_RESTARTS times fail (/retry answers them)."""
     with connect() as conn:
         return conn.execute(
             "UPDATE claw_inbound SET status = 'failed' WHERE status = 'running' AND restarts >= ?",
@@ -297,7 +290,6 @@ def give_up_running() -> int:
 
 
 def requeue_running() -> int:
-    """At start-up nothing runs yet: a message a turn had taken but not answered is answered now."""
     with connect() as conn:
         return conn.execute(
             "UPDATE claw_inbound SET status = 'queued', restarts = restarts + 1"
@@ -306,14 +298,12 @@ def requeue_running() -> int:
 
 
 def release_running() -> None:
-    """A clean stop: what was running continues at the next start, and does not count as a crash."""
     with connect() as conn:
         for table in ("claw_inbound", "claw_job_runs"):
             conn.execute(f"UPDATE {table} SET status = 'queued' WHERE status = 'running'")
 
 
 def requeue_failed(thread_id: str, binding: Binding) -> int:
-    """/retry: the failed messages at the end of the conversation go back to the queue."""
     where, args = _owned(binding)
     with connect() as conn:
         return conn.execute(
@@ -326,7 +316,6 @@ def requeue_failed(thread_id: str, binding: Binding) -> int:
 
 
 def record_answer(inbound_ids: list[str], entries: list[dict]) -> None:
-    """The answer to these messages is ready: queue it for each push channel that should get it and mark them done, together."""
     with connect() as conn:
         for entry in entries:
             _insert_outbox(conn, entry)
@@ -511,7 +500,6 @@ def update_job(job_id: str, **fields: Any) -> Optional[dict]:
 
 
 def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
-    """Delete finished runs with their archived threads, as Studio's scheduled tasks drop a trimmed run's chat."""
     from storage.studio_db import delete_chat_threads_in
 
     rows = conn.execute(
@@ -534,7 +522,7 @@ def delete_job(job_id: str) -> None:
 
 
 def claim_due_runs(now: int, following: Callable[[dict], Optional[int]]) -> int:
-    """Queue a run for every due job and move its schedule on, in one transaction: a restart can never advance a schedule without leaving the run it owes."""
+    """One transaction: a restart must never advance a schedule without leaving the run it owes."""
     with connect("BEGIN IMMEDIATE") as conn:
         rows = conn.execute(
             "SELECT * FROM claw_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL"
@@ -558,7 +546,6 @@ def claim_due_runs(now: int, following: Callable[[dict], Optional[int]]) -> int:
 
 
 def next_due_at() -> Optional[int]:
-    """When the next scheduled run or waiting retry is due."""
     with connect() as conn:
         row = conn.execute(
             "SELECT MIN(due) AS due FROM (SELECT next_run_at AS due FROM claw_jobs WHERE enabled = 1"
@@ -590,7 +577,6 @@ def _run_from_row(row: sqlite3.Row) -> dict:
 
 
 def request_run(job_id: str) -> Optional[dict]:
-    """Queue a manual run, or start a waiting retry now; None when the job already has a run queued or running."""
     with connect("BEGIN IMMEDIATE") as conn:
         busy = conn.execute(
             "SELECT * FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', 'running')",
@@ -618,7 +604,6 @@ def request_run(job_id: str) -> Optional[dict]:
 
 
 def queued_runs() -> list[dict]:
-    """Runs to start now; a retry still waiting for its time is not one."""
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM claw_job_runs WHERE status = 'queued'"
@@ -629,7 +614,7 @@ def queued_runs() -> list[dict]:
 
 
 def requeue_running_runs() -> int:
-    """At start-up nothing runs yet: a run cut short by a crash runs again. One Studio already died under MAX_RESTARTS times stays "running" for interrupted_runs."""
+    """Runs past MAX_RESTARTS stay "running" for interrupted_runs."""
     with connect() as conn:
         return conn.execute(
             "UPDATE claw_job_runs SET status = 'queued', restarts = restarts + 1"
@@ -639,7 +624,6 @@ def requeue_running_runs() -> int:
 
 
 def interrupted_runs() -> list[dict]:
-    """Runs requeue_running_runs gave up on, for the runner to report as failed before it starts any."""
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM claw_job_runs WHERE status = 'running' AND restarts >= ?",
@@ -665,7 +649,6 @@ def start_run(run_id: str, thread_id: str) -> None:
 
 
 def retry_run(run_id: str, at: int, error_code: str, error: Optional[str]) -> None:
-    """Put a run that failed before doing anything back in the queue, to start at `at`."""
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = 'queued', attempt = attempt + 1, not_before = ?,"
@@ -685,7 +668,6 @@ def finish_run(
     deliver: tuple[dict, ...] = (),
     delivered: bool = False,
 ) -> None:
-    """Record the run's result and, when it has a message for the owner, queue it for each push channel in `deliver` in the same transaction; `delivered` records that the owner got it (in the conversation, if no push channel took it)."""
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = ?, finished_at = ?, outcome = ?, message = ?,"

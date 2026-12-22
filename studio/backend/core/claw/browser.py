@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser use for the claw, through Studio's own browser panel in the open Agent window."""
-
 from __future__ import annotations
 
 import asyncio
@@ -17,8 +15,7 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# Chrome runs the timers of a tab hidden for 5 minutes at most once a minute, so the window's 10 s
-# renewal can come minutes apart while it is still open. Closing the window unregisters it at once.
+# Chrome throttles a hidden tab's timers to about one a minute, so a 10 s renewal can come late.
 LEASE_S = 180.0
 WATCH_S = 1.0
 CLAW_BROWSER_TOOLS = (
@@ -51,7 +48,6 @@ class BrowserHosts:
         self._watch: Optional[asyncio.Task] = None
 
     def register(self, host_id: str) -> dict:
-        """A Agent window registers (and later renews) itself; the newest live one hosts."""
         fresh = host_id not in self._hosts
         self._hosts.pop(host_id, None)
         self._hosts[host_id] = time.monotonic()

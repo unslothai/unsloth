@@ -3927,7 +3927,6 @@ export function AppSidebar() {
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
-  // Agent has a fixed row under New chat.
   const sidebarNav = sidebarNavPrefs.filter((item) => item.id !== "claw");
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),

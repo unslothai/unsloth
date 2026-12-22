@@ -1649,7 +1649,6 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
-/** "display": a server-written thread (the claw's) comes with long tool results previewed. */
 export type ChatMessagesView = "display";
 
 export async function listChatMessages(
@@ -1672,7 +1671,7 @@ export async function listChatMessages(
   return data.messages;
 }
 
-/** Delta read merged into the full list; null means fall back to a full read. */
+/** null: fall back to a full read. */
 async function readChatMessagesDelta(
   threadId: string,
   view: ChatMessagesView,

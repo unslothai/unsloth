@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What Studio finished that the owner hears about without asking the model: training runs and Deep Research reports."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,9 +21,7 @@ logger = get_logger(__name__)
 POLL_S = 15.0
 RESEARCH_POLL_S = 3.0
 TRAINING_KEY = "training_seen_ms"
-# A shorter run ends while the owner is still at the Train page.
 MIN_RUN_S = 120
-# After a long time off, old results are not news.
 MAX_AGE_MS = 24 * 3600 * 1000
 SCAN_RUNS = 20
 REPORT_INLINE_CHARS = 3000
@@ -71,7 +67,6 @@ class StudioWatcher:
         )
 
     async def check_research(self) -> bool:
-        """Move the claw's research runs along; whether any is still going."""
         from storage import research_runs_db
 
         runs = await asyncio.to_thread(research.waiting)
@@ -127,7 +122,6 @@ class StudioWatcher:
         files: Optional[list[dict]] = None,
         kind: str = "finding",
     ) -> None:
-        """Into the conversation and to Telegram, as a job's report goes."""
         from core.claw.lane import _file_view
         from core.claw.runner import _delivery
 
@@ -150,7 +144,7 @@ class StudioWatcher:
 
 def _is_news(row: dict, now: int) -> bool:
     if row["status"] not in ("completed", "error") or now - row["endedMs"] > MAX_AGE_MS:
-        return False  # stopped: the owner did that
+        return False
     seconds = row.get("duration_seconds")
     if seconds is None:
         started = studio_tools.epoch_ms(row.get("started_at"))
@@ -165,7 +159,6 @@ def _slug(text: str) -> str:
 
 
 def _lead(text: str) -> str:
-    """The report's opening paragraphs, without its title."""
     blocks = [block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()]
     while blocks and blocks[0].startswith("#") and "\n" not in blocks[0]:
         blocks.pop(0)

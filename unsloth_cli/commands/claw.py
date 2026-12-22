@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth claw`: a personal agent the owner talks to over Telegram, run by Unsloth Studio.
-
-The CLI is a controller: Studio's backend polls Telegram and runs the agent. Setup and pairing
-talk to the Bot API directly, so they work before Studio is running.
-"""
-
 import json
 import os
 import re
@@ -39,9 +33,6 @@ from unsloth_cli._inference import (
 
 
 class _ClawGroup(TyperGroup):
-    """`unsloth claw [options]` runs the claw: its own options may come anywhere, and the rest are
-    `unsloth run` load settings. A subcommand parses as usual."""
-
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         if any(arg in self.commands for arg in args):
             return super().parse_args(ctx, args)
@@ -192,7 +183,6 @@ def _acknowledge(api_base: str, token: str, offset: Optional[int]) -> None:
 
 
 def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
-    """Long-poll getUpdates until the owner sends the code; return (user_id, chat_id)."""
     pairing = _pairing()
     code = _new_pairing_code()
     typer.echo(
@@ -950,7 +940,6 @@ def _stop_claw(studio: _Studio, lease_id: str, server, keep_studio: bool) -> Non
 
 
 def _leave_attached(studio: _Studio, server, keep_studio: bool) -> None:
-    """Stop following a claw Studio runs; a Studio this command started (its claw autostarted) goes as on any exit."""
     from unsloth_cli.commands import start as start_mod
     if server is None:
         typer.echo("The claw keeps running in Unsloth.")
@@ -1017,9 +1006,7 @@ def _run_claw(
 
             detail = _http_error_detail(exc)
             if exc.code == 404:
-                detail = (
-                    "this Unsloth has no claw support; update it with `unsloth studio update`"
-                )
+                detail = "this Unsloth has no claw support; update it with `unsloth studio update`"
             elif exc.code == 400:
                 detail += " Run `unsloth claw setup` to fix the configuration."
             _fail(f"Couldn't start the claw: {detail}")

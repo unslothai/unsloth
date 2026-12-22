@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ClawService: the claw inside the backend. It wires the channels (the Agent window, Telegram)"""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +35,6 @@ WATCHDOG_S = 120.0
 OWNER_STATE_KEY = "owner_subject"
 STARTED_STATE_KEY = "first_started_at"
 
-# Studio offers generate_image and generate_video only while a model that makes them is loaded.
 JOB_TOOLS = [
     "web_search",
     "python",
@@ -62,7 +59,6 @@ def get_service(app: Any = None) -> "ClawService":
 
 
 async def autostart(app: Any, delay_s: float = 3.0) -> None:
-    """At Studio's start: run the claw if it was left enabled."""
     from utils.account_context import OWNER_USERNAME
 
     try:
@@ -187,7 +183,6 @@ class ClawService:
         return None
 
     async def refresh_telegram(self) -> None:
-        """Bring the Telegram channel in line with the settings, while running."""
         if not self.running:
             return
         token = self._wants_telegram()
@@ -217,7 +212,6 @@ class ClawService:
         self.emit("status", channels = self.channels_view())
 
     async def reload_telegram_config(self) -> None:
-        """The token or pairing changed on disk (the Agent window, or a pairing just done)."""
         if self.running:
             try:
                 self.config["telegram"] = claw_config.load_config()["telegram"]
@@ -232,7 +226,6 @@ class ClawService:
         await self.refresh_telegram()
 
     async def pairing_done(self, session: Any) -> None:
-        """A pairing session ended: save the owner it found, and let the claw read the bot again."""
         if session.state == "saving":
 
             def save() -> None:
@@ -256,7 +249,6 @@ class ClawService:
         await self.reload_telegram_config()
 
     async def apply_settings(self, patch: dict) -> None:
-        """Settings saved from the window take effect between attempts of a running claw."""
         if patch.get("timezone"):
             await asyncio.to_thread(jobs.move_time_zone, patch["timezone"])
         if not self.running:
@@ -416,7 +408,6 @@ class ClawService:
         *,
         disable: bool = False,
     ) -> dict:
-        """Stop the claw. With a lease, only that lease's claw; `disable` (Stop in the window)"""
         async with self._lock:
             if disable:
                 await asyncio.to_thread(self._set_enabled, False)
@@ -546,7 +537,6 @@ class ClawService:
         )
 
     def usable_knowledge(self) -> Optional[str]:
-        """The chosen knowledge base's id, while it still exists."""
         base = (self.config.get("knowledge") or {}).get("base")
         if not base:
             return None
@@ -567,7 +557,7 @@ class ClawService:
         return bool((self.config.get("skills") or {}).get("enabled", True))
 
     def browser_offered(self, kind: str) -> bool:
-        """Whether the owner turned browser use on for this kind, not whether a window hosts it now: that changes between turns, and a change in the prompt or tools re-reads the whole conversation."""
+        """Not whether a window hosts it now: changing the tools re-reads the whole conversation."""
         return bool((self.config.get("browser") or {}).get("chat" if kind == "chat" else "jobs"))
 
     def system_prompt(
@@ -634,7 +624,6 @@ class ClawService:
         time_left_s: Optional[float] = None,
         event: Optional[threading.Event] = None,
     ) -> threading.Event:
-        """A turn's cancel event, carrying how its approvals wait (state.tool_approvals)."""
         event = event or threading.Event()
         timeout = self.approval_timeout_s(kind)
         if time_left_s is not None:
@@ -644,7 +633,7 @@ class ClawService:
         return event
 
     def confirmation_rule(self, kind: str):
-        """Read at each tool call, as Chat's permission mode is: a change made during a reply applies to its next call."""
+        """Read at each tool call, so a change made during a reply applies to its next call."""
 
         def rule(name: str, arguments):
             approvals = self.config.get("approvals") or {}
@@ -691,7 +680,6 @@ class ClawService:
         origins: list[str],
         queued: list[dict],
     ) -> Callable[[dict], None]:
-        """The on_event of a turn: frames to its live run, to the approval broker, and browser actions to the window that hosts them."""
         kind = "chat" if origin == "chat" else "heartbeat" if origin == "heartbeat" else "job"
         turn = TurnInfo(
             origin = origin,
@@ -718,7 +706,6 @@ class ClawService:
         return on_event
 
     async def receive(self, inbound: Inbound) -> Optional[dict]:
-        """Queue an owner message from a channel; None for a key already queued."""
         thread_id = await asyncio.to_thread(self.conversation.ensure_thread)
         address = inbound.address or {}
         row = await asyncio.to_thread(
@@ -768,7 +755,6 @@ class ClawService:
         await self.commands.handle(origin, text, reply)
 
     async def answer_press(self, data: str) -> tuple[str, bool]:
-        """A Telegram button press: (short answer for the button, whether the prompt is gone)."""
         parts = data.split(":")
         if len(parts) != 3 or parts[0] != "ap" or parts[2] not in ("a", "d"):
             return "", False
@@ -787,7 +773,6 @@ class ClawService:
         return ("Allowed" if parts[2] == "a" else "Denied"), False
 
     async def retry(self) -> str:
-        """/retry: failed messages are answered again; undelivered replies go out as written."""
         thread_id = await asyncio.to_thread(self.conversation.ensure_thread)
         count = await asyncio.to_thread(store.requeue_failed, thread_id, self.telegram_binding())
         waiting = await asyncio.to_thread(store.outbox_count)
@@ -804,7 +789,6 @@ class ClawService:
         return " ".join(parts) or "Nothing to retry."
 
     async def new_conversation(self, origin: str) -> str:
-        """/new from any channel: one current conversation for all of them."""
         from core.inference.tools import close_mcp_thread_sessions
 
         old = await asyncio.to_thread(self.conversation.ensure_thread)
@@ -854,7 +838,6 @@ class ClawService:
                 "name": state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
                 "variant": state.get("variant"),
-                # Turns answer with the model Studio has loaded, not the chosen one.
                 "loaded_instead": bool(configured)
                 and bool(state.get("ready"))
                 and self.models.turn_model() is None,

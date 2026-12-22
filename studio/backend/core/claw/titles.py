@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Conversation titles."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ def _text(content_json: Optional[str]) -> str:
 
 
 def opening(thread_id: str) -> dict:
-    """The conversation's first owner message and the first reply after it (a job's report written into the conversation is not a reply), read without loading the whole conversation."""
     from storage.studio_db import get_connection
 
     conn = get_connection()

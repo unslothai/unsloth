@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Files the owner sends: how each is described to the model, and images inlined for a vision model."""
-
 from __future__ import annotations
 
 import base64
@@ -21,7 +19,6 @@ IMAGE_INLINE_BYTES = 8 * 1024 * 1024
 
 
 def describe_file(relative: str, data: bytes, mime: Optional[str]) -> dict:
-    """Saved file info and the note the model sees for it, from the bytes that were saved."""
     name = PurePosixPath(relative).name
     size = len(data)
     mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"

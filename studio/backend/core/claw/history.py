@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's earlier conversations, for its search_past_conversations tool: search, read, list."""
-
 from __future__ import annotations
 
 import json
@@ -124,7 +122,6 @@ def _thread_rows(thread_id: str, updated_at: Optional[int]) -> list[Row]:
 
 
 def conversations(current: Optional[str]) -> list[dict]:
-    """The earlier conversations, newest first: id, created and updated times."""
     from core.claw import store, workspace
     from storage import studio_db
 

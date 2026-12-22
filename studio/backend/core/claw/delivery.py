@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What reaches the owner outside the conversation itself: system notices, and the durable outbox each push channel sends from, oldest first and at least once."""
-
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +44,6 @@ class Delivery:
         ]
 
     def entries(self, out: Outgoing, origins: Optional[Iterable[str]]) -> list[dict]:
-        """Outbox rows for `out`, one per bound push channel among `origins` that renders something."""
         rows = []
         for channel in self.targets(origins):
             steps = channel.render(out)
@@ -67,7 +64,6 @@ class Delivery:
         action: Optional[str] = None,
         window_text: Optional[str] = None,
     ) -> None:
-        """A system notice, never presented as the assistant's reply."""
         for channel in self.claw.channels:
             if not channel.pushes:
                 await channel.notice(
@@ -93,7 +89,6 @@ class Delivery:
                 await channel.notice(text)
 
     async def prune_loop(self) -> None:
-        """Hourly retention, with or without a push channel: send_file copies (window replies keep them too) and finished one-time jobs."""
         from core.claw import jobs
         while self.claw.running:
             await asyncio.to_thread(prune_sent_files)
@@ -102,7 +97,6 @@ class Delivery:
             await asyncio.sleep(3600)
 
     async def sender_loop(self, channel: Channel) -> None:
-        """Send this channel's queued messages oldest first."""
         wake = self.wakes.setdefault(channel.name, asyncio.Event())
         while self.claw.running:
             wake.clear()
@@ -118,7 +112,6 @@ class Delivery:
                 pass
 
     async def deliver(self, channel: Channel, row: dict) -> bool:
-        """Send one queued message from the step it reached; False when the owner cannot be reached."""
         if not channel.owns(row):
             # Written for an earlier pairing: never sent to whoever is paired now.
             logger.warning("claw: dropped a %s meant for an earlier pairing", row["source"])
@@ -155,7 +148,6 @@ def _queue_all(rows: list[dict]) -> None:
 
 
 def prune_sent_files() -> None:
-    """Delete send_file copies past SENT_KEEP_S that no waiting message carries."""
     root = claw_config.claw_home() / SENT_DIR
     if not root.is_dir():
         return

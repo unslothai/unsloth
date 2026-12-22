@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool approvals for the claw: which calls ask the owner first, and where the question goes."""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,11 +19,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# Telegram goes unasked for a window turn only while a Studio tab listened this recently.
 VIEWER_GRACE_S = 15.0
 SUMMARY_CHARS = 600
 DETAIL_CHARS = 20_000
-# A Telegram message holds 4096 characters with its markup.
 TELEGRAM_CHARS = 3000
 SETTLED_KEEP_S = 600
 
@@ -36,7 +32,6 @@ def claw_confirmation_rule(
     workspace_dir: Optional[str],
     trusted_prefixes: tuple[str, ...] = (),
 ) -> Callable[[str, Any], Optional[bool]]:
-    """The claw's rule for state.tool_policy.confirmation_override: True asks, False runs, None leaves it to Studio's off-mode rule."""
     from core.claw.studio_tools import STOP_TRAINING
     from core.inference.tools import is_always_safe_tool, is_high_risk_tool_call
 
@@ -77,7 +72,7 @@ WORKSPACE_TOO_LARGE_MESSAGE = (
 
 
 def workspace_too_large_refusal(name: str, arguments: Any) -> Optional[str]:
-    """For a call the sandbox refused as too large to check: Studio's text says a retry asks, which is false when this rule ran it unasked."""
+    """Studio's own text says a retry asks, which is false when this rule ran the call unasked."""
     from core.claw.tools import current
     from state.tool_policy import confirmation_override
 
@@ -121,7 +116,6 @@ def trusted_prefixes(server_ids: list[str]) -> tuple[str, ...]:
 
 
 def summarize(tool: str, arguments: Any) -> str:
-    """One plain line about a call, for a phone: the command, the code's start, the URL, or the path."""
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
         text = str(args.get("command") or args.get("cmd") or "")
@@ -148,7 +142,6 @@ def summarize(tool: str, arguments: Any) -> str:
 
 
 def detail(tool: str, arguments: Any) -> str:
-    """All of a call, for the owner to read before allowing it: an edit shows what it removes and adds."""
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
         text = str(args.get("command") or args.get("cmd") or "")
@@ -188,7 +181,7 @@ class TurnInfo:
 @dataclass
 class ApprovalRequest:
     key: str
-    kind: str  # "tool" | "browser"
+    kind: str
     approval_id: Optional[str]
     session_id: str
     tool: str
@@ -214,7 +207,6 @@ class ApprovalRequest:
             "kind": self.kind,
             "tool": self.tool,
             "summary": self.summary,
-            # Only when the summary leaves something out.
             "detail": self.detail[:DETAIL_CHARS] if self.detail != self.summary else None,
             "detail_cut": len(self.detail) > DETAIL_CHARS,
             "origin": self.origin,
@@ -248,7 +240,6 @@ class ApprovalBroker:
                 return key
 
     def on_frame(self, event: dict, turn: TurnInfo) -> None:
-        """A frame of a claw turn: a parked call opens a request; its approval or end settles it."""
         tool = event if isinstance(event.get("type"), str) else event.get("_toolEvent")
         if not isinstance(tool, dict):
             return
@@ -256,7 +247,7 @@ class ApprovalBroker:
         call_id = tool.get("tool_call_id")
         if kind == "tool_start" and tool.get("awaiting_confirmation") and tool.get("approval_id"):
             if turn.refuse:
-                return  # refused at once; nobody is asked
+                return
             self.open_tool(tool, turn)
         elif kind in ("tool_approved", "tool_end") and call_id:
             key = self._by_call.pop(f"{turn.thread_id}:{call_id}", None)
@@ -301,7 +292,6 @@ class ApprovalBroker:
         return request
 
     def open_browser(self, question: dict, turn: Optional[TurnInfo]) -> Optional[ApprovalRequest]:
-        """None when the turn's runs refuse what needs approval: nobody is asked."""
         if turn is not None and turn.refuse:
             return None
         now = int(time.time() * 1000)
@@ -354,7 +344,7 @@ class ApprovalBroker:
             await self._tell_settled(request)
 
     async def decide(self, key: str, decision: str, by: str) -> str:
-        """An answer from the window's tray or a Telegram button: "done", "stale" or "studio_only" (a call that would reach files outside the sandbox)."""
+        """Returns "done", "stale" or "studio_only" (it would reach files outside the sandbox)."""
         from state.tool_approvals import resolve_tool_decision
         from utils.account_context import run_as
 

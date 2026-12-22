@@ -2686,7 +2686,6 @@ export const Thread: FC<{
         {!hideComposer && <AutoReadAloud />}
         {!hideComposer && <VoiceShortcuts />}
         {!hideComposer && !inCharacterChat && (
-          // The claw's send takes text and files only; its own Reply quotes a message.
           <SelectionQuoteLayer
             threadKey={runtimeThreadId}
             viewportRef={viewportElRef}
@@ -8274,7 +8273,6 @@ const ComposerToolsMenu: FC<{
   );
 };
 
-/** The Agent's + panel: the same full-width menu as Chat, with its slash commands and @-mentions. */
 const ClawComposerMenu: FC<{
   inputRef: RefObject<HTMLTextAreaElement | null>;
   side: "top" | "bottom";
@@ -8312,7 +8310,6 @@ const ClawComposerMenu: FC<{
     (item) =>
       !q ||
       item.command.slice(1).startsWith(q) ||
-      // After "/" the query is the command name being typed; after "@" it searches descriptions too.
       (!commandsOnly && t(`claw.commands.${item.key}` as TranslationKey).toLowerCase().includes(q)),
   );
   const mentionsFirst = trigger === "@";
@@ -10328,7 +10325,7 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
   </>
 );
 
-/** Pending copy of the claw's turn, built like the real messages so the swap moves nothing. */
+/** Built like the real messages so the swap moves nothing. */
 const ClawAnsweringTurn: FC = () => {
   const t = useT();
   const answering = useClawAnswering();

@@ -37,7 +37,6 @@ export function knownDigests<T>(snapshot: DeltaSnapshot<T>): Record<string, stri
   return known;
 }
 
-/** The full list, or null when an id is in neither the answer nor the snapshot. */
 export function mergeDelta<T extends { id: string }>(
   snapshot: DeltaSnapshot<T>,
   answer: DeltaAnswer<T>,

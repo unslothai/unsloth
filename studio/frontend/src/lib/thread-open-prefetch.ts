@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A thread's opening read started early (browsers queue six requests per server); the runtime takes it once if recent. */
+/** Browsers queue six requests per server; the runtime takes this early read once if recent. */
 
 type Read = Promise<unknown>;
 

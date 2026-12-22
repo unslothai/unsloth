@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's `studio` tool: what the rest of Unsloth Studio is doing, read in process (training, models, hardware, Library), and stopping a training run."""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -79,7 +77,6 @@ def _when(ms: Any, tz: str) -> str:
 
 
 def epoch_ms(iso: Any) -> Optional[int]:
-    """A run's ISO time (UTC when it names no zone) as epoch milliseconds."""
     from datetime import timezone
 
     try:
@@ -92,7 +89,6 @@ def epoch_ms(iso: Any) -> Optional[int]:
 
 
 def _base_name(name: Any) -> str:
-    """A model or dataset as people say it: a repo id stays whole, a local path keeps its last part."""
     text = str(name or "").replace("\\", "/").rstrip("/")
     is_path = text.startswith(("/", "~", ".")) or text[1:3] == ":/" or text.count("/") > 1
     return PurePosixPath(text).name if is_path else text
@@ -103,7 +99,6 @@ def run_name(row: dict) -> str:
 
 
 def _spread(steps: list, values: list) -> str:
-    """The loss curve in a few points, first and last included."""
     pairs = [(s, v) for s, v in zip(steps, values) if isinstance(v, (int, float))]
     if len(pairs) < 2:
         return ""
@@ -163,7 +158,6 @@ def _live_image_training() -> Optional[str]:
 
 
 def past_runs(limit: int) -> list[dict]:
-    """Finished training runs of text and image or video models, newest first, as training_runs rows."""
     from core.training.diffusion_training_service import list_diffusion_runs
     from storage import studio_db
 
@@ -236,7 +230,6 @@ def training_text(tz: str) -> str:
 
 
 def stop_training() -> str:
-    """Stop whatever trains now, saving what it has, as Stop on the Train page does."""
     from core.training.account_jobs import job_is_foreign
     from core.training.diffusion_training_service import get_diffusion_training_service
     from core.training.training import get_training_backend
@@ -332,7 +325,7 @@ def _system() -> str:
 
 
 def _creations() -> list[dict]:
-    """The Library's pictures, videos, audio and fine-tuned models; not chat files, which hold other conversations."""
+    """Not chat files: they hold other conversations."""
     from core import library
     return [
         item

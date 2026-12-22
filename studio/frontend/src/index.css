@@ -5278,8 +5278,7 @@ html[data-chat-font] .aui-root {
 	:where(.aui-assistant-message-content > *):where(.h-0 + *) {
 		margin-top: 0;
 	}
-	/* The empty text a running reply holds under "Working..." gets no gap either: its margin
-	   collapsed into the footer's, so the reply shrank (and the page moved) at the first token. */
+	/* The empty text under "Working..." too: its collapsed margin shrank the reply at the first token. */
 	:where(.aui-assistant-message-content > *):where(.generating-glint + [data-status="running"]) {
 		margin-top: 0;
 	}

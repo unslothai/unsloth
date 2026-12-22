@@ -58,7 +58,6 @@ type PromptQueueListProps = {
   onMove: (id: string, targetId: string) => boolean;
   onSteer: (id: string) => boolean;
   onResume: () => void;
-  /** The claw's server-side queue: copy and remove only, no reorder, edit or steer. */
   remote?: boolean;
   itemIcon?: (item: PromptQueueUIItem) => ReactNode;
 };

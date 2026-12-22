@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The job runner: scheduled and manual job runs and the heartbeat, each in its own archived thread of the Claw project (watchable live from the Jobs tab), with what a run reports delivered into the conversation and, when the owner wants, to Telegram."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,7 +27,6 @@ logger = get_logger(__name__)
 
 JOB_POLL_S = 15.0
 MIN_NUDGE_S = 5.0
-# Waits before a run that failed without doing anything starts again.
 RETRY_DELAYS_S = (60, 300, 900)
 
 
@@ -75,7 +72,6 @@ class JobRunner:
                 pass
 
     async def give_up(self, run: dict) -> None:
-        """A run Studio died under every time it started is reported instead of started again."""
         job = await asyncio.to_thread(store.get_job_by_id, run["jobId"])
         if job is None:
             return
@@ -83,7 +79,6 @@ class JobRunner:
         await self.settle_job(job, run, "failed", None, "", "interrupted", error, [])
 
     def following_run(self, job: dict) -> Optional[int]:
-        """The run after the one now due; a heartbeat's lands after its quiet hours."""
         from core.claw.schedule_text import next_run_ms
 
         now = store.now_ms()
@@ -256,7 +251,7 @@ class JobRunner:
             if failure.code == "cancelled" and not claw.running:
                 if mirror is not None:
                     mirror.discard_now("The claw stopped.")
-                raise asyncio.CancelledError from None  # shutdown, as below
+                raise asyncio.CancelledError from None
             status, error_code, error = "failed", failure.code, failure.message
             parts = failure.partial
         except asyncio.CancelledError:
@@ -297,7 +292,7 @@ class JobRunner:
     async def retry_later(
         self, job: dict, run: dict, code: Optional[str], error: Optional[str]
     ) -> bool:
-        """Queue a run that never got to work (no model, connection lost, busy) to start again soon, unless its schedule comes round before that. Never after a tool call: it may have changed something."""
+        """Never after a tool call: it may have changed something."""
         attempt = int(run.get("attempt") or 0)
         if code not in TRANSIENT_CODES or attempt >= len(RETRY_DELAYS_S):
             return False
@@ -334,7 +329,6 @@ class JobRunner:
         clock: dict,
         mirror: Optional[RunMirror] = None,
     ):
-        """One completion of a run."""
         claw = self.claw
         waited = 0.0
         while claw.lane.turn_active and waited < 300 and claw.running:
