@@ -1249,8 +1249,10 @@ NATIVE_SETTLED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_NATIVE_SETTLED"
 # sm75 (T4): (tiles under ``_NATIVE_LARGE_M`` rows, tiles from there on), by ``tiles`` entry; the first that passes its
 # probe serves every weight shape from the first image. The race it replaces cost a new install its fast kernels for the
 # first images and made a back-to-back client wait up to 3.5 s per image for one shape's timings.
+# Under sustained load on two T4 (12 weight shapes of the image models), times faster than the kernel new installs start
+# with: the small tile 1.29-1.73x at 512 rows, the large one 1.18-1.69x at 4096 and 4608 rows, the fastest of 7 there.
 _NATIVE_SETTLED_TILES = (
-    ((128, 256, 64, 64, 64, 64, 2, 4),),
+    ((128, 256, 64, 64, 64, 64, 2, 1), (128, 256, 64, 64, 64, 64, 2, 4)),
     ((128, 256, 64, 64, 64, 64, 2, 4),),
 )
 
