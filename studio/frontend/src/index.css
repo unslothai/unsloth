@@ -7795,8 +7795,8 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
 html.tauri.render-linux[data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) {
   mask-image: none;
 }
-/* The mask also hid the wallpaper from the composer's blur: keep it unblurred, and save that layer too. */
-html.tauri.render-linux[data-glass][data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) .unsloth-composer-surface {
+/* The mask also hid the wallpaper from the blur of the glass in it, on every engine: keep it unblurred here too. */
+html.tauri.render-linux[data-glass][data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) :is(.unsloth-composer-surface, .glass-float-surface) {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

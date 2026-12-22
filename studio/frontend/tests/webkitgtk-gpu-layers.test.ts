@@ -79,10 +79,10 @@ test("only an unscrolled welcome outside Compare drops the thread mask", () => {
   const mask = rule((s) => s.startsWith("html.tauri.render-linux[data-chat-welcome]") && s.includes(".aui-thread-viewport"));
   assert.match(mask.selector, /:not\(\[data-chat-compare\]\)/);
   assert.match(mask.selector, /\.aui-thread-viewport:not\(\[data-thread-scrolled\] \*/);
-  // Exactly there the composer stays unblurred, as it is under the mask.
-  const composer = rule((s) => s.startsWith("html.tauri.render-linux[data-glass][data-chat-welcome]") && s.endsWith(" .unsloth-composer-surface"));
-  assert.equal(composer.selector, `${mask.selector.replace("render-linux", "render-linux[data-glass]")} .unsloth-composer-surface`);
-  assert.equal(composer.decls.get("backdrop-filter"), "none");
+  // Exactly there its glass stays unblurred, as it is under the mask.
+  const glass = rule((s) => s.startsWith("html.tauri.render-linux[data-glass][data-chat-welcome]") && s.endsWith(" :is(.unsloth-composer-surface, .glass-float-surface)"));
+  assert.equal(glass.selector, `${mask.selector.replace("render-linux", "render-linux[data-glass]")} :is(.unsloth-composer-surface, .glass-float-surface)`);
+  assert.equal(glass.decls.get("backdrop-filter"), "none");
 });
 
 test("a parked code body stops scrolling on screen only", () => {
