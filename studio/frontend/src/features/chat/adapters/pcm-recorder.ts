@@ -173,7 +173,6 @@ export class PcmRecorder implements SegmentRecorder {
     this.source.connect(this.processor);
     this.recordingState = "recording";
     this.context.resume().catch(() => {
-      // Already running.
     });
   }
 

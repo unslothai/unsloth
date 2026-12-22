@@ -126,7 +126,6 @@ function deliver(origin: DictationOrigin, transcript: string): void {
 
 const left = new WeakSet<StudioDictationSession>();
 
-// Reopening a chat restores its saved draft over the runtime composer's text.
 export function leaveDictation(
   session: StudioDictationSession,
   origin: DictationOrigin,

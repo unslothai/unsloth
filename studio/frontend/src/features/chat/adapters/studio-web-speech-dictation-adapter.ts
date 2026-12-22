@@ -71,7 +71,6 @@ export async function openDictationMicrophone(
   }
 }
 
-/** Fires when the device goes away; our own track.stop() does not. */
 export function onMicrophoneLost(stream: MediaStream, lost: () => void): void {
   for (const track of stream.getTracks()) {
     track.addEventListener?.("ended", lost, { once: true });

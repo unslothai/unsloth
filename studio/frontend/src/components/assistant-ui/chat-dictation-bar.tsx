@@ -48,7 +48,7 @@ function formatElapsed(ms: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-// Neutral grey: --secondary is brand green on light and too close to --card on dark.
+// Not --secondary: brand green on light, too close to --card on dark.
 const ROUND_BUTTON =
   "size-9 rounded-full bg-accent text-foreground hover:bg-accent/70 dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))]";
 
@@ -188,7 +188,6 @@ export const ChatDictationBar: FC<{
     };
   }, [isDictating]);
 
-  // The bar stays mounted while its chat is hidden, where Escape belongs to another page.
   useEffect(() => {
     if (!isDictating || !chatActive) {
       return;

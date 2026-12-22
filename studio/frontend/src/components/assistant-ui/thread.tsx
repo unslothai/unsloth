@@ -6084,7 +6084,6 @@ const Composer: FC<{
       const phase = session?.progress?.get().phase;
       const draftKeyLeft = draftKeyRef.current;
       if (!session || phase === "ended") return;
-      // A temporary chat has no draft to come back to.
       const temporary =
         draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
         isThreadIncognito(composerIdentity);
