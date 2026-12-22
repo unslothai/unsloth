@@ -298,15 +298,13 @@ def idle_grace_seconds() -> float:
 
 
 STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
-# Eager render seconds beside a parked compile after which one render waits for it: about the compile's seconds over the
-# share of a render it saves. Whole denoiser 8-16 s and 21-26% (4-7 s from a saved bundle), SDXL per block 74-136 s.
+# Limit ~ compile seconds / saved share of a render: denoiser 8-16 s (4-7 s warm) for 21-26%, SDXL per block 74-136 s.
 _STARVED_S = 40.0
 _STARVED_WARM_S = 25.0
 _STARVED_BLOCKS_S = 1000.0
 
 
 def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
-    """STARVED_ENV (0 or less: never), else the limit for this kind of compile."""
     raw = (os.environ.get(STARVED_ENV) or "").strip()
     try:
         value = float(raw) if raw else None
@@ -1323,7 +1321,6 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
-        # Seconds renders kept this compile parked since it last had idle time.
         self.held_s = 0.0
         self._held_from: Optional[float] = None
         # A render starting later than this left the compile idle time: not back to back.
@@ -1479,7 +1476,6 @@ class BackgroundCompile:
             self._cv.notify_all()
 
     def starved(self, warm: bool = False) -> bool:
-        """Back-to-back renders have already run eager for longer than finishing this compile is worth."""
         if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
             return False
         # Under a held pause or stance the compile cannot run: waiting for it could hang.
@@ -1488,7 +1484,6 @@ class BackgroundCompile:
         )
 
     def finish(self, cancel: Any = None) -> float:
-        """Skip the idle grace and wait for the compile; returns the seconds waited."""
         with self._cv:
             if not self._pause_depth:
                 self._release_at = 0.0

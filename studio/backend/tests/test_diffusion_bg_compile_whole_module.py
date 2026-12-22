@@ -283,7 +283,6 @@ def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
 def test_a_starved_whole_module_compile_makes_one_render_wait_and_never_runs_beside_one(
     monkeypatch,
 ):
-    """Beside a render it would switch torch's process-wide SDPA backend flags under it, and the render under it."""
     from core.inference import diffusion as d
 
     monkeypatch.setenv(bg.STARVED_ENV, "0.2")
@@ -311,8 +310,6 @@ def test_a_starved_whole_module_compile_makes_one_render_wait_and_never_runs_bes
         if paused is not None:
             paused.resume()
     assert job.state == "done" and job.error is None
-    assert (
-        eager[0] is True and eager.count(False) == 1
-    )  # the last one waited, and then ran compiled
+    assert eager[0] is True and eager.count(False) == 1
     with torch.no_grad():
         torch.testing.assert_close(net(x), want)

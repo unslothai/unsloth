@@ -470,7 +470,6 @@ def _session(
     renders,
     render_s = 0.05,
 ):
-    """Back-to-back renders as Studio runs them; per render: (seconds before it could start, ran eager)."""
     from core.inference import diffusion as d
 
     out = []
@@ -481,7 +480,7 @@ def _session(
         time.sleep(render_s)
         if paused is not None:
             paused.resume()
-        time.sleep(0.01)  # the client's turnaround, inside the grace
+        time.sleep(0.01)
     return out
 
 
@@ -508,15 +507,13 @@ def _fake_job(
 
 
 def test_back_to_back_renders_get_the_compiled_denoiser(monkeypatch):
-    """main: a queue without a second between two images never compiled, so every image of it ran eager."""
     net, job, state = _fake_job(monkeypatch, "0.3")
     got = _session(job, state, 12)
     eager = [e for _, e in got]
     assert eager[0] is True and eager[-1] is False
     first = eager.index(False)
-    assert 1 <= first <= 7, eager  # 0.3 s of renders of 0.05 s or, on a busy machine, more
+    assert 1 <= first <= 7, eager
     assert not any(eager[first:]) and job.state == "done" and len(net.compiled_blocks) == 4
-    # that render does not sit out the 5 s idle grace, and the ones before it did not wait for the compile (eager)
     assert got[first][0] < 3.0
     assert max(w for i, (w, _) in enumerate(got) if i != first) < 4.0, got
 
@@ -524,7 +521,6 @@ def test_back_to_back_renders_get_the_compiled_denoiser(monkeypatch):
 def test_a_starved_compile_never_waits_when_switched_off(monkeypatch):
     net, job, state = _fake_job(monkeypatch, "0")
     got = _session(job, state, 10)
-    # eager to the last: no render waited for the compile
     assert all(e for _, e in got) and max(w for w, _ in got) < 4.0
     job.close(timeout = 5.0)
 
@@ -533,12 +529,12 @@ def test_a_cancelled_render_leaves_the_starved_compile_running(monkeypatch):
     from core.inference import diffusion as d
 
     net, job, state = _fake_job(monkeypatch, "0.04", n = 6, compile_s = 0.5)
-    _session(job, state, 1)  # held for 0.05 s: the next render is the one that waits
+    _session(job, state, 1)
     assert job.pending() and job.starved()
     cancel = threading.Event()
     cancel.set()
     assert d._wait_or_pause_bg_compile(job, state, None, cancel) is None
-    assert job.pending()  # it did not sit out the compile
+    assert job.pending()
     _wait_for(lambda: job.state == "done")
 
 
@@ -559,7 +555,7 @@ def test_starved_limits(monkeypatch):
     assert not whole.starved()
     monkeypatch.setenv(bg.STARVED_ENV, "90")
     assert whole.starved() and blocks.starved()
-    monkeypatch.setenv(bg.IDLE_ENV, "0")  # the slice behaviour starves nobody
+    monkeypatch.setenv(bg.IDLE_ENV, "0")
     assert not bg.BackgroundCompile(torch.nn.Linear(2, 2)).starved()
 
 
@@ -589,7 +585,7 @@ def test_held_seconds_count_each_stopped_second_once(monkeypatch):
     net, job, state = _fake_job(monkeypatch, None)
     _wait_for(lambda: job._parked)
     time.sleep(0.2)
-    assert job.held_s == 0.0  # the grace is no render
+    assert job.held_s == 0.0
     t0 = time.perf_counter()
     job.pause()
     job.pause()
