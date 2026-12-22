@@ -389,7 +389,15 @@ export function ImageViewer() {
       <DialogPrimitive.Portal>
         {/* No backdrop blur: it would redraw with the streaming chat. */}
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
-        <DialogPrimitive.Content className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150">
+        <DialogPrimitive.Content
+          className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+          onInteractOutside={(event) => {
+            // As in DialogContent: these render above the viewer, so using one must not close it.
+            if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
+              event.preventDefault();
+            }
+          }}
+        >
           {open ? <ViewerBody /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
