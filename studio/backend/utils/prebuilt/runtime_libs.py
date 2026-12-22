@@ -7,6 +7,7 @@ must stay importable with only the backend root on sys.path."""
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import platform
 import re
@@ -16,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Iterable, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def dedupe_existing_dirs(paths: Iterable[str | Path]) -> list[str]:
@@ -103,6 +106,89 @@ def _loader_resolves_sonames(sonames: tuple[str, ...]) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return result.returncode == 0
+
+
+# (library, stamp, search path, preload) -> (loads, loader error).
+_library_load_cache: dict[tuple, tuple[bool, str]] = {}
+_wheel_runtime_warned: set[tuple[str, str]] = set()
+
+
+def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tuple[bool, str]]:
+    """(loads, the loader's error) for a shared library under env; None when the check itself failed.
+    llama.cpp release builds skip a GPU backend that does not load without logging a line."""
+    try:
+        stat = os.stat(library)
+    except OSError:
+        return None
+    key = (
+        str(library),
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        env.get("LD_LIBRARY_PATH", ""),
+        env.get("LD_PRELOAD", ""),
+    )
+    if key in _library_load_cache:
+        return _library_load_cache[key]
+    # RTLD_NOW as ggml does; in a child process, so CUDA never loads into Studio.
+    script = (
+        "import ctypes, os, sys\n"
+        "try: ctypes.CDLL(sys.argv[1], os.RTLD_NOW)\n"
+        "except OSError as exc: print(exc); sys.exit(3)\n"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", script, str(library)],
+            env = env,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    error = (result.stdout or "").strip()
+    if result.returncode == 0:
+        verdict = (True, "")
+    elif result.returncode == 3 and error:
+        verdict = (False, error.splitlines()[-1][:500])
+    else:
+        return None
+    _library_load_cache[key] = verdict
+    return verdict
+
+
+def cuda_search_path_without_wheels(
+    binary_dir: str,
+    env: dict[str, str],
+    *,
+    inherited: str = "",
+    system_dirs: Iterable[str] = (),
+) -> Optional[str]:
+    """LD_LIBRARY_PATH without the Python wheels' CUDA runtime, only when the CUDA backend in
+    binary_dir fails to load with it and is proven to load without; else None.
+
+    The wheels' libcudart.so.13 can be older than the one a llama.cpp build needs, and
+    LD_LIBRARY_PATH outranks ld.so.cache, so it hides a newer system runtime (#24867)."""
+    library = os.path.join(binary_dir, "libggml-cuda.so")
+    default = check_library_load(library, env)
+    if default is None or default[0]:
+        return None
+    # What the user's own shell resolves first, then the known CUDA toolkit dirs as well.
+    for dirs in ([binary_dir, inherited], [binary_dir, inherited, *system_dirs]):
+        path = ":".join(d for d in dirs if d)
+        verdict = check_library_load(library, {**env, "LD_LIBRARY_PATH": path})
+        if verdict is not None and verdict[0]:
+            if (library, path) not in _wheel_runtime_warned:
+                _wheel_runtime_warned.add((library, path))
+                logger.warning(
+                    "The llama.cpp CUDA backend does not load with the CUDA runtime of the Python "
+                    "environment (%s); using the system CUDA runtime for it.",
+                    default[1],
+                )
+            return path
+    return None
 
 
 _NATIVE_LOADER_ABIS: dict[str, frozenset[str]] = {

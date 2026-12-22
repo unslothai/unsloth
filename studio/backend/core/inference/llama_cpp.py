@@ -1591,6 +1591,12 @@ def parse_gpu_offload_counts(lines: "list[str]") -> "Optional[tuple[int, int]]":
     return offloaded_at_max, max_total
 
 
+_GPU_INIT_ERROR_RE = re.compile(
+    r"((?:ggml_cuda_init|ggml_hip_init|ggml_vulkan|ggml_vk_\w+): (?:failed|no |error)[^\n]*)",
+    re.IGNORECASE,
+)
+
+
 def llama_saw_gpu_device(lines: "list[str]") -> Optional[bool]:
     """Whether device table lists a GPU; None without a table; all-CPU means GPU load failed."""
     after_header = False
@@ -17326,6 +17332,8 @@ class LlamaCppBackend:
         self._offload_overridden: bool = False
         # Studio saw a GPU for this load but llama.cpp's device table did not.
         self._gpu_backend_unavailable: bool = False
+        # Why, from the child's log or the loader itself, when that could be established.
+        self._gpu_backend_error: Optional[str] = None
         # Diffusion only: the split the running child was asked for.
         self._diffusion_requested_ngl: Optional[int] = None
         self._context_length: Optional[int] = None
@@ -18082,6 +18090,11 @@ class LlamaCppBackend:
     def gpu_backend_unavailable(self) -> bool:
         """Studio found a GPU for this load but llama.cpp reported none."""
         return self._gpu_backend_unavailable
+
+    @property
+    def gpu_backend_error(self) -> Optional[str]:
+        """The concrete reason behind gpu_backend_unavailable, if known."""
+        return self._gpu_backend_error
 
     @property
     def offload_overridden(self) -> bool:
@@ -29742,7 +29755,10 @@ class LlamaCppBackend:
 
             # Vendored dirs go last: rescue only, never displace a runtime already found.
             from utils.llama_cpp_freshness import read_install_marker
-            from utils.prebuilt.runtime_libs import vendored_cuda_runtime_dirs
+            from utils.prebuilt.runtime_libs import (
+                cuda_search_path_without_wheels,
+                vendored_cuda_runtime_dirs,
+            )
 
             marker_binary = str(_resolve_llama_binary(binary))
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(read_install_marker(marker_binary))
@@ -29750,6 +29766,16 @@ class LlamaCppBackend:
             env["LD_LIBRARY_PATH"] = ":".join(
                 path for path in [*lib_dirs, existing_ld, *vendored_cuda_dirs] if path
             )
+            if _pip_dirs and not is_tegra():
+                _native_ld = (
+                    None
+                    if binary_dir in LlamaCppBackend._native_cuda_crashes
+                    else cuda_search_path_without_wheels(
+                        binary_dir, env, inherited = existing_ld, system_dirs = _system_dirs
+                    )
+                )
+                if _native_ld:
+                    env["LD_LIBRARY_PATH"] = _native_ld
 
         return env
 
@@ -35989,6 +36015,67 @@ class LlamaCppBackend:
         return os.path.basename((lib or "").strip()).startswith(
             LlamaCppBackend._BUNDLED_LIB_PREFIXES
         )
+
+    # binary dir -> why its CUDA backend crashed on the system runtime; it then keeps the old order.
+    _native_cuda_crashes: dict[str, str] = {}
+
+    @classmethod
+    def _leave_native_cuda_runtime(cls, binary: str, env: dict[str, str], output: str) -> bool:
+        """Undo cuda_search_path_without_wheels when the backend it let load needs a newer driver:
+        without it such a build ran on the CPU, which beats a load that fails."""
+        match = re.search(r"CUDA error: ([^\n]*unsupported toolchain[^\n]*)", output or "")
+        binary_dir = str(_llama_lib_dir(binary))
+        if not match or binary_dir in cls._native_cuda_crashes:
+            return False
+        cls._native_cuda_crashes[binary_dir] = match.group(1).strip()
+        previous = cls._llama_server_env_for_binary(binary).get("LD_LIBRARY_PATH", "")
+        if previous == env.get("LD_LIBRARY_PATH", ""):
+            del cls._native_cuda_crashes[binary_dir]
+            return False
+        logger.warning(
+            "This llama.cpp build needs a newer NVIDIA driver (%s); running it on the CPU.",
+            match.group(1).strip(),
+        )
+        env["LD_LIBRARY_PATH"] = previous
+        return True
+
+    @staticmethod
+    def _explain_gpu_backend_failure(
+        binary: str, env: Mapping[str, str], lines: Iterable[str]
+    ) -> Optional[str]:
+        """The child's own init error, else the loader's (llama.cpp does not log that one), else a
+        CPU-only build; None when none of them explains it."""
+        from utils.llama_cpp_freshness import read_install_marker
+
+        for line in list(lines):
+            match = _GPU_INIT_ERROR_RE.search(line)
+            if match:
+                return match.group(1).strip()[:300]
+        crash = LlamaCppBackend._native_cuda_crashes.get(str(_llama_lib_dir(binary)))
+        if crash:
+            return f"this llama.cpp build needs a newer NVIDIA driver ({crash})."
+        custom = (
+            ""
+            if read_install_marker(str(_resolve_llama_binary(binary)))
+            else " This llama.cpp is not Unsloth's build, so reinstalling Unsloth may not change it."
+        )
+        try:
+            names = sorted(p.name for p in _llama_lib_dir(binary).iterdir() if p.is_file())
+        except OSError:
+            return None
+        if sys.platform.startswith("linux"):
+            from utils.prebuilt.runtime_libs import check_library_load
+            for name in names:
+                if not _GGML_GPU_BACKEND_RE.match(name):
+                    continue
+                verdict = check_library_load(_llama_lib_dir(binary) / name, dict(env))
+                if verdict is not None and not verdict[0]:
+                    # Basenames only: the text reaches the browser.
+                    reason = re.sub(r"(?:/[^/:\n]+)+/", "", verdict[1])
+                    return f"{name} did not load ({reason}).{custom}"
+        if LlamaCppBackend._binary_ships_no_gpu_backend(binary, env):
+            return f"this llama.cpp build has no GPU backend, only CPU ones.{custom}"
+        return None
 
     @staticmethod
     def _is_unsloth_managed_binary(binary: Optional[str]) -> bool:
@@ -54309,6 +54396,10 @@ class LlamaCppBackend:
                             and self._is_projector_incompatibility("\n".join(self._stdout_lines))
                             and not self._is_gpu_memory_start_failure("\n".join(self._stdout_lines))
                         )
+                        if _startup_crashed and self._leave_native_cuda_runtime(
+                            binary, env, "\n".join(self._stdout_lines)
+                        ):
+                            continue
                         if (
                             not _did_rocm_retry
                             and _startup_crashed
@@ -56754,6 +56845,17 @@ class LlamaCppBackend:
                 self._gpu_backend_unavailable = bool(_detected_gpus or _metal_capable_host()) and (
                     llama_saw_gpu_device(self._stdout_lines) is False
                 )
+                self._gpu_backend_error = (
+                    self._explain_gpu_backend_failure(binary, env, self._stdout_lines)
+                    if self._gpu_backend_unavailable
+                    else None
+                )
+                if self._gpu_backend_error:
+                    logger.warning(
+                        "llama-server at %s found no GPU device: %s",
+                        binary,
+                        self._gpu_backend_error,
+                    )
                 # Not _GPU_OFFLOAD_OVERRIDE_FLAGS: --fit on is exactly the split to report.
                 self._offload_overridden = (
                     _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS)
@@ -58370,6 +58472,7 @@ class LlamaCppBackend:
             self._weight_placement = None
             self._offload_overridden = False
             self._gpu_backend_unavailable = False
+            self._gpu_backend_error = None
             # Candidates are (pid, resolved binary, kill callable); shared handling below keeps paths agreeing.
             self._last_kill_monotonic = time.monotonic()
             stdout_thread = getattr(self, "_stdout_thread", None)
