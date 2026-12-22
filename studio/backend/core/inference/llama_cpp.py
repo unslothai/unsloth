@@ -42587,7 +42587,8 @@ class LlamaCppBackend:
                                             _cb = self._mmproj_vram_bytes(_cand)
                                             if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
                                                 return (_cand, "gpu")
-                                        return (_orig or _p, "cpu")
+                                        if _spec_canon_requested == "auto":
+                                            return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
                                 # A helper the plan without the chain never built: not comparable.

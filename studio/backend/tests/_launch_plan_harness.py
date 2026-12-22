@@ -328,6 +328,15 @@ PROFILES = {
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
     "dflash": {"spec": "dflash"},
     "dflash_mmoff": {"spec": "dflash", "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "dflash_chain_tight": {
+        "spec": "dflash",
+        "env": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "1"},
+        "free_mib": 24864,
+        "hide": (
+            "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+            "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        ),
+    },
     # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
     "mmfloor_noq8": {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
@@ -625,6 +634,7 @@ def cells(full = None):
     for vram in (24, 32):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
