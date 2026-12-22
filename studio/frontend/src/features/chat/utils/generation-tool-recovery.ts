@@ -159,7 +159,6 @@ export function createGenerationToolRecovery(
     entry: CarriedPart,
     approvalId: unknown,
     sessionId: string,
-    mcpConnection?: unknown,
   ) => {
     if (
       !toolConfirmations ||
@@ -177,7 +176,7 @@ export function createGenerationToolRecovery(
         approvalId,
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
-        typeof mcpConnection === "string" ? mcpConnection : undefined,
+        typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
       );
     }
   };
@@ -505,7 +504,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
           : {}),
         toolName,
         args,
@@ -517,7 +516,7 @@ export function createGenerationToolRecovery(
       else lastIdless = undefined;
       // The backend parks for the returning session, and this tab is that session.
       if (event.awaiting_confirmation === true) {
-        armApproval(entry, event.approval_id, sessionId, event.mcp_connection);
+        armApproval(entry, event.approval_id, sessionId);
       }
       return;
     }

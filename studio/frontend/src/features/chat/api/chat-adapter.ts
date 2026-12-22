@@ -6811,6 +6811,7 @@ export function createOpenAIStreamAdapter(
         backendToolCallId?: string;
         generationToolCallId?: string;
         toolApprovalId?: string;
+        mcpConnection?: string;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8750,6 +8751,8 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const mcpConnection =
+                    typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8757,7 +8760,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8805,7 +8808,7 @@ export function createOpenAIStreamAdapter(
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
-                        typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined,
+                        mcpConnection,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);
