@@ -2720,3 +2720,52 @@ def test_release_resident_groups_device_filter(monkeypatch):
         g._unsloth_resident = True
     M.release_resident_groups(pipe, 1 << 30)
     assert len(released) == 2
+
+
+class _BatchVae(_VaeLike):
+    """The decode's need grows with the images in the batch, as a real one."""
+
+    def _decode(
+        self,
+        z,
+        return_dict = True,
+    ):
+        self.seen.append(z.shape[0])
+        if (
+            self.budget.resident([*self.pipe_modules, self]) + self.untiled_need * z.shape[0]
+            > self.budget.cap
+        ):
+            raise _FakeOOM()
+        out = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+        return types.SimpleNamespace(sample = out) if return_dict else (out,)
+
+
+def _batch_setup(need, cap):
+    transformer = _on_card(8192)
+    vae = _BatchVae(_Budget(cap), [transformer], need, need)
+    vae.to(_CARD)
+    pipe = _Pipe(transformer = transformer, vae = vae)
+    assert O.install(vae, pipe = pipe)
+    return vae, pipe
+
+
+@pytest.mark.parametrize("return_dict", [True, False])
+def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, return_dict):
+    """Four images do not fit beside the denoiser, one does: nothing is moved off the card, same pictures."""
+    vae, pipe = _batch_setup(need = 1000, cap = 8192 + 4096 + 1500)
+    moved = []
+    monkeypatch.setattr(O, "_to_host", moved.append)
+    z = torch.arange(4 * 4 * 8 * 8.0).reshape(4, 4, 8, 8)
+    out = vae._decode(z, return_dict = return_dict)
+    out = out.sample if return_dict else out[0]
+    assert torch.equal(out, z.repeat_interleave(8, -1).repeat_interleave(8, -2))
+    assert vae.seen == [4, 1, 1, 1, 1] and moved == []
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "one_by_one"
+
+
+def test_one_image_that_does_not_fit_still_frees_the_card():
+    vae, pipe = _batch_setup(need = 2000, cap = 4096 + 8000)
+    out = vae._decode(torch.ones(4, 4, 8, 8))
+    assert out.sample.shape[0] == 4
+    assert vae.seen == [4, 1, 4] and vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+    assert _devices(pipe)["transformer"] == _CARD

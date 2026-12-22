@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE decode OOM recovery: offload, never shrink tiles (seams); steps run in order, each only if
-the previous still OOMs; moved parts restored; UNSLOTH_VAE_OOM_RETRY=0 disables"""
+"""VAE decode OOM recovery: a batch one image at a time, then offload, never shrink tiles (seams); steps run in order,
+each only if the previous still OOMs; moved parts restored; UNSLOTH_VAE_OOM_RETRY=0 disables"""
 
 from __future__ import annotations
 
@@ -963,6 +963,34 @@ def install(
                     # A later rewrap drops the scope; put it back on top for the next decode.
                     ensure_outermost(vae, logger)
 
+        def _one_by_one(z: Any, args: tuple, kwargs: dict) -> Any:
+            """A batch that ran out of memory, one image at a time (the VAE's own slicing) with everything left on the
+            card; None when it is no batch or one image does not fit either."""
+            if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
+                return None
+            _release_cache(z, vae)
+            try:
+                parts = [inner(one, *args, **kwargs) for one in z.split(1)]
+            except Exception as exc:  # noqa: BLE001
+                if not is_oom(exc):
+                    raise
+                drop_tracebacks(exc)
+                stats["oom"] += 1
+                return None
+            import torch
+
+            plain = isinstance(parts[0], tuple)
+            images = torch.cat([part[0] if plain else part.sample for part in parts])
+            stats["recovered"] += 1
+            stats["recovered_by"] = "one_by_one"
+            if logger is not None:
+                logger.info(
+                    "diffusion.vae_oom: %s decoded %d images one at a time (together they ran out of memory)",
+                    type(vae).__name__,
+                    len(parts),
+                )
+            return (images,) if plain else type(parts[0])(sample = images)
+
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
             tiled_now = bool(getattr(vae, "use_tiling", False))
@@ -992,6 +1020,9 @@ def install(
                     drop_tracebacks(exc)
                     holder.setdefault("first_oom", exc)
                     stats["oom"] += 1
+                out = _one_by_one(z, args, kwargs)
+                if out is not None:
+                    return out
                 if gate_owned:
                     # Ladder sees OOM first: free card, retry untiled once; gate retries tiled.
                     if free_first(vae, z):
