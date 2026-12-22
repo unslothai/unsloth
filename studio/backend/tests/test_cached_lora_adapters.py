@@ -46,7 +46,12 @@ def _paths() -> list[str]:
 
 
 def test_every_adapter_is_listed_and_models_are_not(cache):
-    files = ["formal-f16.gguf", "pirate-f16.gguf", "styles/formal-f16.gguf"]
+    files = [
+        "formal-f16.gguf",
+        "pirate-f16.gguf",
+        "snapshots/100/lora.gguf",
+        "snapshots/200/lora.gguf",
+    ]
     links = [_cached(cache, "org/loras", name) for name in files]
     _cached(cache, "org/loras", "Qwen3-0.6B-Q8_0.gguf", "model")
     _cached(cache, "org/model", "Qwen3-0.6B-Q4_K_M.gguf", "model")

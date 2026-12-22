@@ -953,7 +953,7 @@ def _scan_cached_lora_adapters(
     adapters: dict[tuple[str, str], dict] = {}
     for repo_id, revision in revisions:
         for f in cached_repo_files(revision):
-            filename = _cached_repo_file_name(f)
+            filename = Path(f.file_path).relative_to(revision.snapshot_path).as_posix()
             key = (repo_id.lower(), filename)
             if (
                 key not in adapters
