@@ -822,10 +822,9 @@ INT8_LORA_NF4_OFF = "4bit"
 _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 
-# Beside the longest batch's own estimate, for its error and other programs; 1/16 of the card above 8 GB.
+# Headroom for the estimate's error and other programs: 1/16 of the card above 8 GB.
 _INT8_LORA_NF4_PART_MARGIN = 512 << 20
-# A part switch compiles int8 and 4-bit blocks: 18 s more on empty kernel caches (RTX 3070, Llama 3.2 3B, half the
-# layers in int8), won back at about step 36. Fewer int8 layers take longer in proportion.
+# Measured (RTX 3070, Llama 3.2 3B, half the layers in int8): 18 s more compiles, won back by ~step 36.
 _INT8_LORA_NF4_PART_STEPS = 20
 _LAYER_INDEX = re.compile(r"(?:^|\.)(?:layers|h|blocks)\.(\d+)\.")
 
@@ -1281,8 +1280,6 @@ def _nf4_int8_16bit_peak(model):
 
 
 def _nf4_int8_16bit_shrink(model):
-    """GPU bytes the 16-bit bases of a mixed 4-bit checkpoint give back: int8 codes replace a weight of twice
-    their size, which moves to host RAM."""
     from ..kernels import int8_lora
 
     try:
@@ -1310,7 +1307,6 @@ def _nf4_int8_16bit_shrink(model):
             or "_unsloth_fp8_lora" in base.__dict__
             or _has_variant(module)
             or int8_lora.eligible_base(base) is not None
-            # enable_fp8_lora leaves these in 16 bit.
             or _name_in(name, tower_skips)
             or is_hp(base, name + ".base_layer")
             or is_hp(module, name)
@@ -1390,8 +1386,6 @@ def _longest_row_tokens(
     cap,
     truncates = True,
 ):
-    """Tokens of the longest row of a tokenized datasets.Dataset, at most `cap` if the trainer `truncates` to it;
-    `cap` when it is not known."""
     try:
         import pyarrow.compute as pc
 
@@ -1405,7 +1399,6 @@ def _longest_row_tokens(
         longest = pc.max(lengths).as_py()
         if not longest:
             return cap
-        # Collators pad up to a bucket.
         longest = -(-int(longest) // 256) * 256
         return min(cap, longest) if truncates else longest
     except Exception:
@@ -1413,7 +1406,6 @@ def _longest_row_tokens(
 
 
 def note_longest_int8_batch(trainer):
-    """Before settle_int8_lora_auto: the largest micro-batch (rows, tokens per row) this trainer can send."""
     from ._utils import _trainer_batch, _trainer_generates_or_teaches
 
     model = getattr(trainer, "model", None)
@@ -1434,8 +1426,7 @@ def note_longest_int8_batch(trainer):
 
 
 def _nf4_int8_part(model, bases, reserve):
-    """The bases of as many whole decoder layers as fit in int8 beside `reserve`, the longest batch's step. The
-    16-bit bases of a mixed checkpoint switch too and give memory back, but maybe only after the others grew."""
+    """Bases of as many whole layers as fit in int8 beside `reserve`; a 16-bit shrink may only come after growth."""
     device = bases[0].weight.device
     index = device.index if device.index is not None else torch.cuda.current_device()
     try:
@@ -1464,8 +1455,7 @@ def _nf4_int8_part(model, bases, reserve):
 
 
 def _int8_recompiles_flex_kernels(model):
-    """flex_attention at a large head size on an sm86 / sm89 card: a new graph compiles its backward kernels again.
-    Gemma 3 4B on an RTX 3070 spent 217 s on the first int8 run, 109 s in 4-bit: about 150 steps to win back."""
+    """flex_attention at a large head size on sm86/sm89 recompiles its backward kernels: ~150 steps to win back."""
     from ._utils import _flex_small_smem_device_ok, _flex_small_smem_kernel_options
 
     config = getattr(model, "config", None)
@@ -1478,7 +1468,6 @@ def _int8_recompiles_flex_kernels(model):
 
 
 def _longest_int8_reserve(model, inputs):
-    """The step memory of the longest batch note_longest_int8_batch saw, None when unknown or switched off."""
     longest = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_longest")
     if longest is None or os.environ.get("UNSLOTH_INT8_LORA_PART", "1").strip().lower() in (
         "0",
@@ -2826,7 +2815,7 @@ def _reattach_fp8_lora(model):
         reserve = owner.__dict__.get("_unsloth_int8_lora_nf4_reserve")
         part = owner.__dict__.get("_unsloth_int8_lora_nf4_part")
         if part is not None:
-            # `reserve` is the longest batch's here, as when the part was chosen: as many of them as still fit.
+            # `reserve` is the longest batch's, as when the part was chosen: keep as many of its bases as fit.
             bases = [base for base in bases if id(base) in part]
             if bases:
                 part = frozenset(id(base) for base in _nf4_int8_part(model, bases, reserve))

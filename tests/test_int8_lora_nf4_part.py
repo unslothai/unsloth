@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An int8 LoRA base that does not fit whole goes on as many decoder layers as fit; the rest stay 4-bit."""
-
 import types
 
 import pytest
@@ -14,7 +12,7 @@ from unsloth.models import float8_training as f8t
 from tests.test_int8_lora_nf4_auto import GIB, _Lora, _nf4_linear
 
 LAYERS = 10
-GROW = 0.1  # GiB per base
+GROW = 0.1
 
 
 class _Layer(torch.nn.Module):
@@ -25,7 +23,6 @@ class _Layer(torch.nn.Module):
 
 @pytest.fixture
 def card(monkeypatch):
-    """10 layers of 2 bases, 2 GiB to grow in all; a step needs 1 GiB for its first batch, 1.5 for the longest."""
     model = torch.nn.Module()
     model.layers = torch.nn.ModuleList([_Layer() for _ in range(LAYERS)])
     model.config = types.SimpleNamespace(hidden_size = 4096, model_type = "llama")
@@ -86,7 +83,6 @@ def _settle(
 
 def test_as_many_whole_layers_as_fit(card, capsys):
     assert _settle(card) == f8t.INT8_LORA_NF4_ON
-    # 3.2 free - 0.5 margin - 1.5 for the longest batch = 1.2 GiB = 6 layers of 0.2.
     assert card.enabled == 12
     part = card.model.__dict__["_unsloth_int8_lora_nf4_part"]
     for i, layer in enumerate(card.model.layers):
@@ -106,7 +102,6 @@ def test_the_16bit_layers_of_a_mixed_checkpoint_give_memory_back(card, monkeypat
     assert _settle(card) == f8t.INT8_LORA_NF4_ON
     assert card.enabled == 20
     assert "stay 4-bit" not in capsys.readouterr().out
-    # Converting: all 2 GiB may come before the first 16-bit layer shrinks.
     card.model._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_PENDING
     card.model._unsloth_int8_lora_auto = True
     monkeypatch.setattr(f8t, "_nf4_int8_16bit_shrink", lambda model: 9 * GIB)
@@ -124,7 +119,6 @@ def test_what_a_16bit_layer_gives_back(card, monkeypatch):
     kernels = types.SimpleNamespace(offload_supported = lambda: True)
     monkeypatch.setattr(f8t, "_load_fp8_lora_kernels", lambda: kernels)
     assert f8t._nf4_int8_16bit_shrink(model) == 512 * 256 - 4 * 512
-    # A vision tower stays in 16 bit: it gives nothing back.
     model.visual = torch.nn.Sequential(_Lora(torch.nn.Linear(256, 512, dtype = torch.bfloat16)))
     assert f8t._nf4_int8_16bit_shrink(model) == 512 * 256 - 4 * 512
     kernels.offload_supported = lambda: False
@@ -156,7 +150,6 @@ def test_no_part_where_flex_kernels_compile_again(
 
 @pytest.mark.parametrize("steps, on", [(33, False), (34, True), (0, True)])
 def test_a_part_needs_enough_steps_to_win_back_its_compile_time(card, steps, on):
-    """12 of 20 bases fit: 20 / 0.6 = 34 steps. 0 is a run of unknown length."""
     assert _settle(card, steps = steps) == (f8t.INT8_LORA_NF4_ON if on else f8t.INT8_LORA_NF4_OFF)
     assert card.enabled == (12 if on else 0)
 
@@ -191,7 +184,6 @@ def test_the_longest_row_of_the_dataset_counts(card):
     assert f8t._longest_row_tokens(rows, 512) == 512
     assert f8t._longest_row_tokens(rows.remove_columns("input_ids"), 2048) == 2048
     assert f8t._longest_row_tokens(None, 2048) == 2048
-    # 2 x 1024 tokens need 1 GiB: 1.7 GiB of room = 8 layers.
     assert _settle(card, dataset = rows) == f8t.INT8_LORA_NF4_ON
     assert card.enabled == 16
 
