@@ -1498,10 +1498,6 @@ def load_needs_host_tables(device_map, model_name, **plan_kwargs):
     return needed
 
 
-# bitsandbytes loads in transformers keep this share of the free memory for quantization buffers: above it they refuse the model.
-_BNB_LOAD_SPARE = 0.1
-
-
 def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
     """True when the load would be refused with the token tables on the GPU and its weights fit with them in host RAM
     (training may still need offload_layers = "auto"). False leaves the load as it was: a card that holds the weights
@@ -1519,7 +1515,8 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
             return None
 
     try:
-        spare = int(_BNB_LOAD_SPARE * max(max_memory.values()))
+        # bitsandbytes loads in transformers keep 10% of the free memory for buffers: above it they refuse.
+        spare = int(0.1 * max(max_memory.values()))
         whole = plan(reserve_bytes = spare)
         if whole is not None and not whole.layers and not whole.offload_embedding:
             return False
