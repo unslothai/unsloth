@@ -111,6 +111,7 @@ def _loader_resolves_sonames(sonames: tuple[str, ...]) -> bool:
 # (library, stamp, search path, preload) -> (loads, loader error).
 _library_load_cache: dict[tuple, tuple[bool, str]] = {}
 _wheel_runtime_warned: set[tuple[str, str]] = set()
+_WHEEL_LIB_DIR_RE = re.compile(r"/site-packages/(?:nvidia/[^/]+|torch)/lib/*$")
 
 
 def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tuple[bool, str]]:
@@ -172,6 +173,8 @@ def cuda_search_path_without_wheels(
     The wheels' libcudart.so.13 can be older than the one a llama.cpp build needs, and
     LD_LIBRARY_PATH outranks ld.so.cache, so it hides a newer system runtime (#24867)."""
     library = os.path.join(binary_dir, "libggml-cuda.so")
+    # run.py re-execs with the wheel dirs in front of the user's own LD_LIBRARY_PATH.
+    inherited = ":".join(d for d in inherited.split(":") if d and not _WHEEL_LIB_DIR_RE.search(d))
     default = check_library_load(library, env)
     if default is None or default[0]:
         return None

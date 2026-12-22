@@ -90,6 +90,12 @@ def test_custom_build_keeps_the_newer_system_cuda_runtime(host):
     assert _loads(library, env)
 
 
+def test_wheel_dirs_run_py_put_on_the_inherited_path_do_not_hide_it(host, monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{host['wheels']}:{host['system']}")
+    env = LlamaCppBackend._llama_server_env_for_binary(host["server"])
+    assert _loads(host["custom"] / "libggml-cuda.so", env)
+
+
 def test_wheels_runtime_stays_first_when_the_backend_loads_with_it(host):
     _cudart(Path(host["wheels"]), new = True)
     env = LlamaCppBackend._llama_server_env_for_binary(host["server"])
@@ -111,6 +117,16 @@ def test_reason_names_the_loader_error_llama_server_does_not_log(host):
     assert _NEW_SYMBOL in reason
     assert "not Unsloth's build" in reason
     assert str(host["custom"]) not in reason
+
+
+def test_reason_keeps_the_repair_hint_for_unsloths_own_build(host, monkeypatch):
+    monkeypatch.setattr(
+        "utils.llama_cpp_freshness.read_install_marker", lambda _binary: {"tag": "b1"}
+    )
+    (host["custom"] / "libggml-cuda.so").unlink()
+    reason = LlamaCppBackend._explain_gpu_backend_failure(host["server"], dict(os.environ), [])
+    assert "Repair installation" in reason
+    assert "not Unsloth's build" not in reason
 
 
 def test_reason_prefers_the_init_error_in_the_log(host):

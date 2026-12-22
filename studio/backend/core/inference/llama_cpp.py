@@ -36054,8 +36054,9 @@ class LlamaCppBackend:
         crash = LlamaCppBackend._native_cuda_crashes.get(str(_llama_lib_dir(binary)))
         if crash:
             return f"this llama.cpp build needs a newer NVIDIA driver ({crash})."
-        custom = (
-            ""
+        hint = (
+            " To reinstall the engine, use Repair installation in Settings in the desktop app, or "
+            "re-run the Unsloth installer."
             if read_install_marker(str(_resolve_llama_binary(binary)))
             else " This llama.cpp is not Unsloth's build, so reinstalling Unsloth may not change it."
         )
@@ -36072,9 +36073,9 @@ class LlamaCppBackend:
                 if verdict is not None and not verdict[0]:
                     # Basenames only: the text reaches the browser.
                     reason = re.sub(r"(?:/[^/:\n]+)+/", "", verdict[1])
-                    return f"{name} did not load ({reason}).{custom}"
+                    return f"{name} did not load ({reason}).{hint}"
         if LlamaCppBackend._binary_ships_no_gpu_backend(binary, env):
-            return f"this llama.cpp build has no GPU backend, only CPU ones.{custom}"
+            return f"this llama.cpp build has no GPU backend, only CPU ones.{hint}"
         return None
 
     @staticmethod
