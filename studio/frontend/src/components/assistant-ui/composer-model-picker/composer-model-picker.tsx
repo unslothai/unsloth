@@ -4377,9 +4377,8 @@ export function ComposerModelPicker({
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
   const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
-  const callerFoot = source?.foot;
   const hasFoot =
-    Boolean(callerFoot) || showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
+    showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
   const connectFrom = (providerType?: string) => {
     setOpen(false);
@@ -6964,7 +6963,6 @@ export function ComposerModelPicker({
                 />
               </div>
             ) : null}
-            {callerFoot}
           </div>
         ) : null}
         {open && tagUpdateInfo && !tagUpdateInfo.disabled ? (

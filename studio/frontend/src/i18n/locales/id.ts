@@ -7183,6 +7183,8 @@ export const id = {
       },
     },
     empty: {
+      agentTitle: "Belum ada file agen",
+      agentDescription: "File yang dibuat agen Anda muncul di sini.",
       suggestedTitle: "Pustaka Anda kosong",
       suggestedDescription:
         "File yang Anda unggah atau buat di chat muncul di sini.",
@@ -7346,6 +7348,7 @@ export const id = {
       discardChanges: "Buang perubahan",
     },
     preview: {
+      viewInAgent: "Lihat di Agent",
       code: "Kode",
       preview: "Pratinjau",
       fromChat: "Dari chat",
@@ -9966,6 +9969,7 @@ export const id = {
       nameHint: "Ubah nama di Memori › IDENTITY.md",
     },
     tabs: {
+      library: "Alat dan file",
       label: "Bagian Unsloth Agent",
       chat: "Chat",
       jobs: "Tugas",
@@ -10105,6 +10109,7 @@ export const id = {
       nameFailed: "Tidak dapat menyimpan nama",
     },
     panel: {
+      seeAllJobs: "Lihat semua tugas terjadwal",
       customize: "Sesuaikan",
       activity: "Aktivitas",
       files: "File",
@@ -10113,14 +10118,12 @@ export const id = {
       hide: "Sembunyikan aktivitas",
       summary: "Ringkasan",
       filterBy: "Filter menurut",
-      inProgress: "Sedang berjalan",
-      attention: "Perlu perhatian",
-      completed: "Selesai",
-      hideScheduled: "Sembunyikan terjadwal",
       resize: "Resize or close the panel",
       hideUntitled: "Sembunyikan chat tanpa judul",
     },
     approvals: {
+      needsYou: "Menunggu Anda",
+      change: "Ubah kapan {name} bertanya",
       tray: "Menunggu persetujuan Anda",
       trayButton: "{count} perlu disetujui",
       trayButtonOne: "1 perlu disetujui",
@@ -10184,7 +10187,6 @@ export const id = {
         label: "Model",
         hint: "Dimuat saat dibutuhkan",
         hintChosen: "{name} memuat model ini saat dimulai, dan lagi setiap kali dibutuhkan. Jika Unsloth memuat model lain sebagai gantinya, {name} menjawab dengan model tersebut.",
-        useLoaded: "Gunakan model apa pun yang sedang dimuat",
       },
       access: {
         label: "Tempat alat berjalan",
@@ -10197,7 +10199,6 @@ export const id = {
         confirmButton: "Beri akses penuh",
       },
       approvals: {
-        label: "Alat dan persetujuan",
         mode: "Tanya sebelum",
         modeRisky: "Tindakan berisiko",
         modeRiskyHint: "Perintah dan panggilan MCP yang dapat mengubah atau menghapus sesuatu, saat sandbox tidak dapat membatasinya",
@@ -10217,9 +10218,9 @@ export const id = {
         timeoutHint: "1 sampai 240. Jika tidak ada yang menjawab tepat waktu, tindakan tidak dijalankan. Tugas berhenti menunggu saat batas waktunya habis.",
       },
       library: {
+        noApps: "Belum ada aplikasi terhubung",
         label: "Memori dan alat",
         memory: "Memori",
-        noApps: "Belum ada aplikasi terhubung",
       },
       mcp: {
         chat: "Di chat",
@@ -10314,6 +10315,7 @@ export const id = {
       },
     },
     jobs: {
+      ranTimes: "Dijalankan {count} kali",
       lastFailed: "Proses terakhir gagal",
       failed: "Gagal",
       history: "Riwayat",
@@ -10367,6 +10369,9 @@ export const id = {
       quietHoursHint: "Tidak ada pemeriksaan yang dimulai di antara waktu ini",
     },
     memory: {
+      allInLibrary: "Lihat semua di Pustaka",
+      noFiles: "File yang dibuat {name} muncul di sini",
+      fileFailed: "Tidak dapat mengunduh {file}",
       size: "{size} dari {cap} yang dibaca {name}",
       overCap: "Melebihi batas: {name} melihat awal dan akhirnya, bukan bagian tengah.",
       tidy: "Minta {name} merapikannya",

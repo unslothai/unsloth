@@ -43,6 +43,7 @@ import {
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { AppSuggestions } from "../chat/claw-greeting";
 import { MemoryList } from "../memory/memory-list";
 import { type ClawLibraryTab, useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
@@ -398,13 +399,7 @@ export function LibrarySection({
     body = <Spinner className="mx-auto my-4 size-4" />;
   } else if (counts[tab] === 0) {
     body = (
-      <Note>
-        {t(
-          tab === "apps"
-            ? "claw.settings.library.noApps"
-            : "claw.settings.mcp.none",
-        )}
-      </Note>
+      <Note>{t("claw.settings.mcp.none")}</Note>
     );
   } else {
     body = servers.map((row) => (
@@ -427,7 +422,8 @@ export function LibrarySection({
   }
   const action = add[tab];
   return (
-    <div className="-mb-3 border-b border-border pb-7" data-claw-library={tab}>
+    // The line closes what is under the tabs: the files below it show on all of them.
+    <div className="border-b border-border pb-7" data-claw-library={tab}>
       <StudioSettingsSection
         title={t("claw.settings.library.label")}
         actionAlign="center"
@@ -500,13 +496,8 @@ export function LibrarySection({
           ) : null}
           {tab === "memory" ? (
             <MemoryList />
-          ) : (
-            <div
-              className={cn(
-                "max-h-[calc(24rem*var(--ui-space-scale,1))] overflow-y-auto",
-                SETTINGS_CARD,
-              )}
-            >
+          ) : tab === "apps" && !failed && !loading && apps.length === 0 ? null : (
+            <div className={SETTINGS_CARD}>
               {body}
               {tab === "mcp" ? (
                 <p
@@ -523,6 +514,17 @@ export function LibrarySection({
               ) : null}
             </div>
           )}
+          {tab === "apps" ? (
+            <AppSuggestions
+              fallback={
+                apps.length === 0 && !failed && !loading ? (
+                  <div className={SETTINGS_CARD}>
+                    <Note>{t("claw.settings.library.noApps")}</Note>
+                  </div>
+                ) : null
+              }
+            />
+          ) : null}
         </div>
       </StudioSettingsSection>
     </div>

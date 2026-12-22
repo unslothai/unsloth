@@ -7220,6 +7220,8 @@ export const uk = {
       },
     },
     empty: {
+      agentTitle: "Файлів агента ще немає",
+      agentDescription: "Тут з’являться файли, які створює ваш агент.",
       suggestedTitle: "Ваша бібліотека порожня",
       suggestedDescription:
         "Тут з’являються файли, які ви вивантажуєте або створюєте в чатах.",
@@ -7388,6 +7390,7 @@ export const uk = {
       discardChanges: "Відхилити зміни",
     },
     preview: {
+      viewInAgent: "Відкрити в Agent",
       code: "Код",
       preview: "Попередній перегляд",
       fromChat: "З чату",
@@ -10006,6 +10009,7 @@ export const uk = {
       nameHint: "Змініть ім’я в Пам’ять › IDENTITY.md",
     },
     tabs: {
+      library: "Інструменти та файли",
       label: "Розділи Unsloth Agent",
       chat: "Чат",
       jobs: "Завдання",
@@ -10144,6 +10148,7 @@ export const uk = {
       nameFailed: "Не вдалося зберегти ім'я",
     },
     panel: {
+      seeAllJobs: "Показати всі заплановані завдання",
       customize: "Налаштування",
       activity: "Активність",
       files: "Файли",
@@ -10152,14 +10157,12 @@ export const uk = {
       hide: "Сховати активність",
       summary: "Зведення",
       filterBy: "Фільтр",
-      inProgress: "Виконується",
-      attention: "Потребує уваги",
-      completed: "Завершено",
-      hideScheduled: "Сховати заплановані",
       resize: "Resize or close the panel",
       hideUntitled: "Сховати чати без назви",
     },
     approvals: {
+      needsYou: "Чекає на вас",
+      change: "Змінити, коли {name} запитує",
       tray: "Очікує вашого схвалення",
       trayButton: "Очікують схвалення: {count}",
       trayButtonOne: "1 очікує схвалення",
@@ -10223,7 +10226,6 @@ export const uk = {
         label: "Модель",
         hint: "Завантажується за потреби",
         hintChosen: "{name} завантажує цю модель під час запуску і знову щоразу, коли вона потрібна. Якщо замість неї в Unsloth завантажено іншу модель, {name} відповідає за її допомогою.",
-        useLoaded: "Використовувати будь-яку завантажену модель",
       },
       access: {
         label: "Де працюють інструменти",
@@ -10236,7 +10238,6 @@ export const uk = {
         confirmButton: "Надати повний доступ",
       },
       approvals: {
-        label: "Інструменти та схвалення",
         mode: "Коли питати",
         modeRisky: "Перед ризикованими діями",
         modeRiskyHint: "Команди й виклики MCP, які можуть щось змінити або видалити, коли пісочниця не може їх обмежити",
@@ -10256,9 +10257,9 @@ export const uk = {
         timeoutHint: "Від 1 до 240. Якщо ніхто не відповість вчасно, дію не буде виконано. Завдання перестає чекати, коли спливає його ліміт часу.",
       },
       library: {
+        noApps: "Підключених застосунків ще немає",
         label: "Пам'ять та інструменти",
         memory: "Пам'ять",
-        noApps: "Підключених застосунків ще немає",
       },
       mcp: {
         chat: "У чаті",
@@ -10353,6 +10354,7 @@ export const uk = {
       },
     },
     jobs: {
+      ranTimes: "Запусків: {count}",
       lastFailed: "Останній запуск не вдався",
       failed: "Помилка",
       history: "Історія",
@@ -10406,6 +10408,9 @@ export const uk = {
       quietHoursHint: "Між цими годинами перевірки не запускаються",
     },
     memory: {
+      allInLibrary: "Показати всі в бібліотеці",
+      noFiles: "Тут з’являться файли, які створює {name}",
+      fileFailed: "Не вдалося завантажити {file}",
       size: "{size} з {cap}, які читає {name}",
       overCap: "Понад ліміт: {name} бачить початок і кінець, але не середину.",
       tidy: "Попросити {name} навести лад",

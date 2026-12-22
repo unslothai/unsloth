@@ -164,6 +164,19 @@ export interface ClawRun {
   retry_at: number | null;
 }
 
+/** One job's runs on one day of the agent's zone. */
+export interface ClawJobDay {
+  slug: string;
+  title: string;
+  kind: ClawJob["kind"];
+  /** When the last of them started. */
+  at: number;
+  count: number;
+  /** Older runs of that day were dropped, so the count is a minimum. */
+  more: boolean;
+  last: ClawRun;
+}
+
 export type ClawSchedule = TaskSchedule | { kind: "interval"; minutes: number };
 
 export interface ClawJob {
@@ -230,6 +243,15 @@ export interface ClawMemoryFile {
   cap: number | null;
   etag: string;
   learned: string[];
+}
+
+/** A file the agent made, at `path` in its workspace. */
+export interface ClawMadeFile {
+  name: string;
+  size: number;
+  at: number;
+  mime: string;
+  path: string;
 }
 
 export interface ClawEvent {

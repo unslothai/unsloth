@@ -7,8 +7,10 @@ import type {
   ClawConversation,
   ClawConversationOpening,
   ClawJob,
+  ClawJobDay,
   ClawJobDetail,
   ClawJobs,
+  ClawMadeFile,
   ClawMemoryFile,
   ClawMenuPin,
   ClawPairing,
@@ -102,6 +104,7 @@ export const cancelTelegramPairing = () =>
   call<{ cancelled: boolean }>("/telegram/pairing", json("DELETE"));
 export const unpairTelegram = () => call<{ unpaired: true }>("/telegram/owner", json("DELETE"));
 
+export const getClawActivity = () => call<{ days: ClawJobDay[] }>("/activity");
 export const getClawJobs = () => call<ClawJobs>("/jobs");
 export const getClawJob = (slug: string) =>
   call<ClawJobDetail>(`/jobs/${encodeURIComponent(slug)}`);
@@ -125,6 +128,7 @@ export const patchClawJob = (
 export const deleteClawJob = (slug: string) =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}`, json("DELETE"));
 
+export const listClawMadeFiles = () => call<{ files: ClawMadeFile[] }>("/made-files");
 export const listClawFiles = () => call<{ files: ClawMemoryFile[] }>("/files");
 export const getClawFile = (name: string) =>
   call<{ name: string; text: string; etag: string; cap: number | null }>(

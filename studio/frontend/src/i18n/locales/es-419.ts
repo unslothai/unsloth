@@ -7270,6 +7270,8 @@ export const es419 = {
       },
     },
     empty: {
+      agentTitle: "Aún no hay archivos del agente",
+      agentDescription: "Aquí aparecen los archivos que crea tu agente.",
       suggestedTitle: "Tu biblioteca está vacía",
       suggestedDescription:
         "Los archivos que subas o crees en los chats aparecen aquí.",
@@ -7434,6 +7436,7 @@ export const es419 = {
       discardChanges: "Descartar cambios",
     },
     preview: {
+      viewInAgent: "Ver en Agent",
       code: "Código",
       preview: "Vista previa",
       fromChat: "Del chat",
@@ -10062,6 +10065,7 @@ export const es419 = {
       nameHint: "Cambia el nombre en Memoria › IDENTITY.md",
     },
     tabs: {
+      library: "Herramientas y archivos",
       label: "Secciones de Unsloth Agent",
       chat: "Chat",
       jobs: "Trabajos",
@@ -10200,6 +10204,7 @@ export const es419 = {
       nameFailed: "No se pudo guardar el nombre",
     },
     panel: {
+      seeAllJobs: "Ver todos los trabajos programados",
       customize: "Personalizar",
       activity: "Actividad",
       files: "Archivos",
@@ -10208,14 +10213,12 @@ export const es419 = {
       hide: "Ocultar actividad",
       summary: "Resumen",
       filterBy: "Filtrar por",
-      inProgress: "En curso",
-      attention: "Requiere atención",
-      completed: "Completado",
-      hideScheduled: "Ocultar programados",
       resize: "Resize or close the panel",
       hideUntitled: "Ocultar chats sin título",
     },
     approvals: {
+      needsYou: "Te necesita",
+      change: "Cambiar cuándo pregunta {name}",
       tray: "Esperando tu aprobación",
       trayButton: "{count} por aprobar",
       trayButtonOne: "1 por aprobar",
@@ -10279,7 +10282,6 @@ export const es419 = {
         label: "Modelo",
         hint: "Se carga cuando hace falta",
         hintChosen: "{name} carga este modelo al iniciarse y de nuevo siempre que haga falta. Si Unsloth tiene otro modelo cargado en su lugar, {name} responde con ese.",
-        useLoaded: "Usar el modelo que esté cargado",
       },
       access: {
         label: "Dónde se ejecutan las herramientas",
@@ -10292,7 +10294,6 @@ export const es419 = {
         confirmButton: "Dar acceso completo",
       },
       approvals: {
-        label: "Herramientas y aprobaciones",
         mode: "Preguntar antes de",
         modeRisky: "Acciones arriesgadas",
         modeRiskyHint: "Comandos y llamadas MCP que podrían cambiar o eliminar cosas, cuando el sandbox no puede contenerlos",
@@ -10312,9 +10313,9 @@ export const es419 = {
         timeoutHint: "De 1 a 240. Si nadie responde a tiempo, la acción no se ejecuta. Un trabajo deja de esperar cuando se agota su límite de tiempo.",
       },
       library: {
+        noApps: "Aún no hay apps conectadas",
         label: "Memoria y herramientas",
         memory: "Memoria",
-        noApps: "Aún no hay apps conectadas",
       },
       mcp: {
         chat: "En el chat",
@@ -10409,6 +10410,7 @@ export const es419 = {
       },
     },
     jobs: {
+      ranTimes: "Se ejecutó {count} veces",
       lastFailed: "La última ejecución falló",
       failed: "Falló",
       history: "Historial",
@@ -10462,6 +10464,9 @@ export const es419 = {
       quietHoursHint: "No se inicia ninguna revisión entre estas horas",
     },
     memory: {
+      allInLibrary: "Ver todo en la biblioteca",
+      noFiles: "Aquí aparecen los archivos que crea {name}",
+      fileFailed: "No se pudo descargar {file}",
       size: "{size} de los {cap} que lee {name}",
       overCap: "Supera el límite: {name} ve el inicio y el final, no la parte del medio.",
       tidy: "Pedirle a {name} que lo ordene",

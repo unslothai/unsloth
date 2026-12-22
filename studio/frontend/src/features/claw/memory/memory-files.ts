@@ -4,10 +4,10 @@
 import "@/i18n/en/surfaces";
 import {
   FavouriteIcon,
+  JusticeScale01Icon,
   LaptopIcon,
   Note01Icon,
   SmileIcon,
-  TaskDone01Icon,
   UserAccountIcon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
@@ -29,7 +29,7 @@ export const MEMORY_ICONS: Record<string, IconSvgElement> = {
   "MEMORY.md": Note01Icon,
   "IDENTITY.md": UserAccountIcon,
   "SOUL.md": SmileIcon,
-  "AGENTS.md": TaskDone01Icon,
+  "AGENTS.md": JusticeScale01Icon,
   "TOOLS.md": LaptopIcon,
   "HEARTBEAT.md": FavouriteIcon,
 };

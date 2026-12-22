@@ -71,7 +71,11 @@ export function ClawGreeting({
             {t("claw.empty.about", { name: agent || t("claw.defaultName") })}
           </Bubble>
           <Bubble>{t("claw.empty.can")}</Bubble>
-          {running ? <ConnectApps /> : null}
+          {running ? (
+            <AppSuggestions
+              before={<Bubble>{t("claw.empty.apps")}</Bubble>}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
@@ -145,16 +149,24 @@ function useUnconnectedApps() {
   };
 }
 
-function ConnectApps(): ReactElement | null {
+/** Popular apps not connected yet; a press opens its sign-in. */
+export function AppSuggestions({
+  before,
+  fallback = null,
+}: {
+  before?: ReactNode;
+  /** Shown with nothing to suggest, as while the apps load. */
+  fallback?: ReactElement | null;
+}): ReactElement | null {
   const t = useT();
   const { apps, connect } = useUnconnectedApps();
   const fades = useScrollFades();
-  if (!apps.length) return null;
+  if (!apps.length) return fallback;
   return (
     <>
-      <Bubble>{t("claw.empty.apps")}</Bubble>
+      {before}
       <section
-        className="mt-2 w-full overflow-hidden rounded-3xl bg-muted/80 dark:bg-muted/50"
+        className={cn("w-full overflow-hidden rounded-3xl bg-muted/80 dark:bg-muted/50", before && "mt-2")}
         data-claw-connect=""
       >
         <h2 className="px-5 pt-4 pb-2 font-heading text-ui-16 font-medium">

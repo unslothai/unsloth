@@ -19,7 +19,6 @@ import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
 import { ClawAccessChoice } from "./access-select";
 import { NumberInput } from "./fields";
-import { LibrarySection } from "./library-section";
 import {
   ChoiceRow,
   SELECT_TRIGGER,
@@ -56,7 +55,7 @@ function NumberField({
   );
 }
 
-function SaveBadge({ state }: { state: SaveState }): ReactElement {
+export function SaveBadge({ state }: { state: SaveState }): ReactElement {
   const t = useT();
   const saving = state.state === "saving";
   return (
@@ -162,7 +161,7 @@ export function ClawSettingsPane(): ReactElement {
       data-claw-pane="settings"
     >
       <div className="settings-page">
-        <LibrarySection settings={settings} save={save} name={name} />
+        <ApprovalsSection settings={settings} save={save} name={name} />
         <SettingsSection
           title={t("claw.settings.claw.label")}
           anchor="claw"
@@ -197,7 +196,6 @@ export function ClawSettingsPane(): ReactElement {
           </SettingsRow>
         </SettingsSection>
         <StudioSection settings={settings} save={save} name={name} />
-        <ApprovalsSection settings={settings} save={save} name={name} />
         <SettingsSection
           title={t("settings.chat.menu.webSearch")}
           description={t("claw.settings.web.intro")}
@@ -297,7 +295,7 @@ function ApprovalsSection({
   const recommended = t("claw.settings.recommended");
   return (
     <SettingsSection
-      title={t("claw.settings.approvals.label")}
+      title={t("settings.general.permissions.sectionTitle")}
       anchor="approvals"
     >
       <ClawAccessChoice

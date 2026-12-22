@@ -39,6 +39,7 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
     suggested: "always",
     favorites: "always",
     folders: "always",
+    agent: "auto",
     images: "always",
     videos: "auto",
     audio: "auto",
@@ -55,6 +56,11 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   // Opt-in: every download already carries the recipe in its metadata.
   imageInfoStamp: false,
 };
+
+/** Settings saved before a tab existed have no entry for it. */
+export function tabVisibility(settings: Pick<LibrarySettings, "tabs">, tab: LibraryTab): LibraryTabVisibility {
+  return settings.tabs[tab] ?? DEFAULT_LIBRARY_SETTINGS.tabs[tab];
+}
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 

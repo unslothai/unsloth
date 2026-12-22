@@ -7202,6 +7202,8 @@ export const cs = {
       },
     },
     empty: {
+      agentTitle: "Zatím žádné soubory agenta",
+      agentDescription: "Zde se zobrazí soubory, které váš agent vytvoří.",
       suggestedTitle: "Vaše knihovna je prázdná",
       suggestedDescription:
         "Zde se zobrazují soubory, které nahrajete nebo vytvoříte v chatech.",
@@ -7368,6 +7370,7 @@ export const cs = {
       discardChanges: "Zahodit změny",
     },
     preview: {
+      viewInAgent: "Zobrazit v Agentovi",
       code: "Kód",
       preview: "Náhled",
       fromChat: "Z chatu",
@@ -9979,6 +9982,7 @@ export const cs = {
       nameHint: "Jméno změníte v Paměť › IDENTITY.md",
     },
     tabs: {
+      library: "Nástroje a soubory",
       label: "Sekce Unsloth Agent",
       chat: "Chat",
       jobs: "Úlohy",
@@ -10117,6 +10121,7 @@ export const cs = {
       nameFailed: "Jméno se nepodařilo uložit",
     },
     panel: {
+      seeAllJobs: "Zobrazit všechny naplánované úlohy",
       customize: "Přizpůsobit",
       activity: "Aktivita",
       files: "Soubory",
@@ -10125,14 +10130,12 @@ export const cs = {
       hide: "Skrýt aktivitu",
       summary: "Souhrn",
       filterBy: "Filtrovat podle",
-      inProgress: "Probíhá",
-      attention: "Vyžaduje pozornost",
-      completed: "Dokončeno",
-      hideScheduled: "Skrýt naplánované",
       resize: "Resize or close the panel",
       hideUntitled: "Skrýt chaty bez názvu",
     },
     approvals: {
+      needsYou: "Čeká na vás",
+      change: "Změnit, kdy se {name} ptá",
       tray: "Čeká na vaše schválení",
       trayButton: "Ke schválení: {count}",
       trayButtonOne: "1 ke schválení",
@@ -10196,7 +10199,6 @@ export const cs = {
         label: "Model",
         hint: "Načte se podle potřeby",
         hintChosen: "{name} tento model načte při spuštění a pak znovu, kdykoli bude potřeba. Pokud je v Unsloth místo něj načtený jiný model, {name} odpovídá tím.",
-        useLoaded: "Použít aktuálně načtený model",
       },
       access: {
         label: "Kde běží nástroje",
@@ -10209,7 +10211,6 @@ export const cs = {
         confirmButton: "Dát plný přístup",
       },
       approvals: {
-        label: "Nástroje a schválení",
         mode: "Ptát se před",
         modeRisky: "Rizikovými akcemi",
         modeRiskyHint: "Příkazy a volání MCP, které by mohly něco změnit nebo smazat, když je sandbox nedokáže omezit",
@@ -10229,9 +10230,9 @@ export const cs = {
         timeoutHint: "1 až 240. Pokud nikdo neodpoví včas, akce se neprovede. Úloha přestane čekat, když vyprší její časový limit.",
       },
       library: {
+        noApps: "Zatím žádné připojené aplikace",
         label: "Paměť a nástroje",
         memory: "Paměť",
-        noApps: "Zatím žádné připojené aplikace",
       },
       mcp: {
         chat: "V chatu",
@@ -10326,6 +10327,7 @@ export const cs = {
       },
     },
     jobs: {
+      ranTimes: "Počet běhů: {count}",
       lastFailed: "Poslední běh selhal",
       failed: "Selhalo",
       history: "Historie",
@@ -10379,6 +10381,9 @@ export const cs = {
       quietHoursHint: "Mezi těmito časy se žádná kontrola nespustí",
     },
     memory: {
+      allInLibrary: "Zobrazit vše v knihovně",
+      noFiles: "Zde se zobrazí soubory, které {name} vytvoří",
+      fileFailed: "Soubor {file} se nepodařilo stáhnout",
       size: "{size} z {cap}, které {name} čte",
       overCap: "Nad limitem: {name} vidí začátek a konec, ne prostředek.",
       tidy: "Požádat {name} o úklid",

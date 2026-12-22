@@ -6844,6 +6844,8 @@ export const ru = {
       },
     },
     empty: {
+      agentTitle: "Файлов агента пока нет",
+      agentDescription: "Здесь появятся файлы, которые создаёт ваш агент.",
       suggestedTitle: "Ваша библиотека пуста",
       suggestedDescription: "Здесь появляются файлы, которые вы загружаете или создаёте в чатах.",
       favoritesTitle: "В избранном пока пусто",
@@ -6999,6 +7001,7 @@ export const ru = {
       discardChanges: "Отменить изменения",
     },
     preview: {
+      viewInAgent: "Открыть в Agent",
       code: "Код",
       preview: "Просмотр",
       fromChat: "Из чата",
@@ -9590,6 +9593,7 @@ export const ru = {
       nameHint: "Имя меняется в разделе Память › IDENTITY.md",
     },
     tabs: {
+      library: "Инструменты и файлы",
       label: "Разделы Unsloth Agent",
       chat: "Чат",
       jobs: "Задачи",
@@ -9729,6 +9733,7 @@ export const ru = {
       nameFailed: "Не удалось сохранить имя",
     },
     panel: {
+      seeAllJobs: "Показать все запланированные задания",
       customize: "Настройка",
       activity: "Активность",
       files: "Файлы",
@@ -9737,14 +9742,12 @@ export const ru = {
       hide: "Скрыть активность",
       summary: "Сводка",
       filterBy: "Фильтр",
-      inProgress: "Выполняется",
-      attention: "Требует внимания",
-      completed: "Завершено",
-      hideScheduled: "Скрыть запланированные",
       resize: "Resize or close the panel",
       hideUntitled: "Скрыть чаты без названия",
     },
     approvals: {
+      needsYou: "Ждёт вашего ответа",
+      change: "Изменить, когда {name} спрашивает",
       tray: "Ждут вашего подтверждения",
       trayButton: "Ждут подтверждения: {count}",
       trayButtonOne: "Ждёт подтверждения: 1",
@@ -9808,7 +9811,6 @@ export const ru = {
         label: "Модель",
         hint: "Загружается при необходимости",
         hintChosen: "{name} загружает эту модель при запуске и снова каждый раз, когда она нужна. Если вместо неё в Unsloth загружена другая модель, {name} отвечает с её помощью.",
-        useLoaded: "Использовать любую загруженную модель",
       },
       access: {
         label: "Где работают инструменты",
@@ -9821,7 +9823,6 @@ export const ru = {
         confirmButton: "Дать полный доступ",
       },
       approvals: {
-        label: "Инструменты и подтверждения",
         mode: "Подтверждать",
         modeRisky: "Рискованные действия",
         modeRiskyHint: "Команды и вызовы MCP, которые могут что-то изменить или удалить, если песочница не может их изолировать",
@@ -9841,9 +9842,9 @@ export const ru = {
         timeoutHint: "От 1 до 240. Если никто не ответит вовремя, действие не будет выполнено. Задача перестаёт ждать, когда истекает её лимит времени.",
       },
       library: {
+        noApps: "Подключённых приложений пока нет",
         label: "Память и инструменты",
         memory: "Память",
-        noApps: "Подключённых приложений пока нет",
       },
       mcp: {
         chat: "В чате",
@@ -9938,6 +9939,7 @@ export const ru = {
       },
     },
     jobs: {
+      ranTimes: "Запусков: {count}",
       lastFailed: "Последний запуск не удался",
       failed: "Ошибка",
       history: "История",
@@ -9991,6 +9993,9 @@ export const ru = {
       quietHoursHint: "Между этими часами проверки не запускаются",
     },
     memory: {
+      allInLibrary: "Показать все в библиотеке",
+      noFiles: "Здесь появятся файлы, которые создаёт {name}",
+      fileFailed: "Не удалось скачать {file}",
       size: "{size} из {cap}, которые читает {name}",
       overCap: "Больше лимита: {name} видит начало и конец, но не середину.",
       tidy: "Попросить {name} навести порядок",

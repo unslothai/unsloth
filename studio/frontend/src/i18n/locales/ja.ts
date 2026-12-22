@@ -6748,6 +6748,8 @@ export const ja = {
       },
     },
     empty: {
+      agentTitle: "エージェントのファイルはまだありません",
+      agentDescription: "エージェントが作成したファイルがここに表示されます。",
       suggestedTitle: "ライブラリは空です",
       suggestedDescription: "アップロードしたファイルやチャットで作成したファイルがここに表示されます。",
       favoritesTitle: "お気に入りはまだありません",
@@ -6903,6 +6905,7 @@ export const ja = {
       discardChanges: "変更を破棄",
     },
     preview: {
+      viewInAgent: "Agentで表示",
       code: "コード",
       preview: "プレビュー",
       fromChat: "チャットから",
@@ -9459,6 +9462,7 @@ export const ja = {
       nameHint: "名前はメモリー › IDENTITY.md で変更できます",
     },
     tabs: {
+      library: "ツールとファイル",
       label: "Unsloth Agent のセクション",
       chat: "チャット",
       jobs: "タスク",
@@ -9596,6 +9600,7 @@ export const ja = {
       nameFailed: "名前を保存できませんでした",
     },
     panel: {
+      seeAllJobs: "スケジュール済みジョブをすべて表示",
       customize: "カスタマイズ",
       activity: "アクティビティ",
       files: "ファイル",
@@ -9604,14 +9609,12 @@ export const ja = {
       hide: "アクティビティを隠す",
       summary: "概要",
       filterBy: "絞り込み",
-      inProgress: "進行中",
-      attention: "要対応",
-      completed: "完了",
-      hideScheduled: "スケジュール済みを隠す",
       resize: "Resize or close the panel",
       hideUntitled: "無題のチャットを隠す",
     },
     approvals: {
+      needsYou: "対応が必要",
+      change: "{name}が確認するタイミングを変更",
       tray: "承認待ち",
       trayButton: "{count} 件の承認待ち",
       trayButtonOne: "1 件の承認待ち",
@@ -9675,7 +9678,6 @@ export const ja = {
         label: "モデル",
         hint: "必要なときに読み込み",
         hintChosen: "{name} は起動時と、必要になるたびにこのモデルを読み込みます。Unsloth で別のモデルが読み込まれている場合は、{name} はそのモデルで応答します。",
-        useLoaded: "その時に読み込まれているモデルを使う",
       },
       access: {
         label: "ツールの実行場所",
@@ -9688,7 +9690,6 @@ export const ja = {
         confirmButton: "フルアクセスを与える",
       },
       approvals: {
-        label: "ツールと承認",
         mode: "事前に確認",
         modeRisky: "危険な操作",
         modeRiskyHint: "変更や削除を行う可能性があるコマンドと MCP 呼び出しのうち、サンドボックスで制限できないもの",
@@ -9708,9 +9709,9 @@ export const ja = {
         timeoutHint: "1〜240。時間内に誰も回答しない場合、その操作は実行されません。タスクは制限時間が来ると待つのをやめます。",
       },
       library: {
+        noApps: "接続済みのアプリはまだありません",
         label: "メモリとツール",
         memory: "メモリ",
-        noApps: "接続済みのアプリはまだありません",
       },
       mcp: {
         chat: "チャットで",
@@ -9805,6 +9806,7 @@ export const ja = {
       },
     },
     jobs: {
+      ranTimes: "{count}回実行",
       lastFailed: "前回の実行に失敗",
       failed: "失敗",
       history: "履歴",
@@ -9858,6 +9860,9 @@ export const ja = {
       quietHoursHint: "この時間帯はチェックを開始しません",
     },
     memory: {
+      allInLibrary: "ライブラリですべて表示",
+      noFiles: "{name}が作成したファイルがここに表示されます",
+      fileFailed: "{file}をダウンロードできませんでした",
       size: "{name} が読み込む {cap} のうち {size}",
       overCap: "上限を超えています: {name} には先頭と末尾だけが見え、中間は見えません。",
       tidy: "{name} に整理を頼む",

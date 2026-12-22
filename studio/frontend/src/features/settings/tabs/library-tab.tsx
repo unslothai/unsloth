@@ -37,6 +37,7 @@ import {
   parentFolder,
   refreshLibraryStorage,
   revealLibraryLocation,
+  tabVisibility,
   useLibrarySettingsStore,
   useLibraryStorage,
   useLibraryViewStore,
@@ -74,6 +75,7 @@ const TAB_LABELS: Record<LibraryTabId, TranslationKey> = {
   models: STORAGE_LABELS.fineTunes,
   all: "settings.library.all",
   chats: "library.tabs.chats",
+  agent: "shell.navigation.claw",
 };
 
 const CHOICES: {
@@ -100,7 +102,7 @@ const CHOICES: {
   ],
 };
 
-const CONTENT_TABS = new Set<LibraryTabId>(["images", "videos", "audio", "models"]);
+const CONTENT_TABS = new Set<LibraryTabId>(["agent", "images", "videos", "audio", "models"]);
 
 const TAB_VISIBILITY: [LibraryTabVisibility, TranslationKey][] = [
   ["auto", "settings.library.tabAuto"],
@@ -490,7 +492,7 @@ export function LibraryTab() {
       >
         {LIBRARY_TABS.map((tab) => {
           const label = t(TAB_LABELS[tab]);
-          const visibility = settings.tabs[tab] ?? "always";
+          const visibility = tabVisibility(settings, tab);
           const setVisibility = (next: LibraryTabVisibility) =>
             settings.set({ tabs: { ...settings.tabs, [tab]: next } });
           return (

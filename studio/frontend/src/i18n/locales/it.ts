@@ -6886,6 +6886,8 @@ export const it = {
       },
     },
     empty: {
+      agentTitle: "Ancora nessun file dell'agente",
+      agentDescription: "I file creati dal tuo agente appaiono qui.",
       suggestedTitle: "La tua libreria è vuota",
       suggestedDescription: "I file che carichi o crei nelle chat compaiono qui.",
       favoritesTitle: "Ancora nessun preferito",
@@ -7041,6 +7043,7 @@ export const it = {
       discardChanges: "Annulla modifiche",
     },
     preview: {
+      viewInAgent: "Vedi in Agent",
       code: "Codice",
       preview: "Anteprima",
       fromChat: "Dalla chat",
@@ -9640,6 +9643,7 @@ export const it = {
       nameHint: "Cambia il nome in Memoria › IDENTITY.md",
     },
     tabs: {
+      library: "Strumenti e file",
       label: "Sezioni di Unsloth Agent",
       chat: "Chat",
       jobs: "Attività",
@@ -9780,6 +9784,7 @@ export const it = {
       nameFailed: "Impossibile salvare il nome",
     },
     panel: {
+      seeAllJobs: "Vedi tutti i processi pianificati",
       customize: "Personalizza",
       activity: "Novità",
       files: "File",
@@ -9788,14 +9793,12 @@ export const it = {
       hide: "Nascondi attività",
       summary: "Riepilogo",
       filterBy: "Filtra per",
-      inProgress: "In corso",
-      attention: "Richiede attenzione",
-      completed: "Completato",
-      hideScheduled: "Nascondi pianificati",
       resize: "Resize or close the panel",
       hideUntitled: "Nascondi chat senza titolo",
     },
     approvals: {
+      needsYou: "In attesa di te",
+      change: "Cambia quando {name} chiede",
       tray: "In attesa della tua approvazione",
       trayButton: "{count} da approvare",
       trayButtonOne: "1 da approvare",
@@ -9859,7 +9862,6 @@ export const it = {
         label: "Modello",
         hint: "Caricato quando serve",
         hintChosen: "{name} carica questo modello all'avvio e di nuovo ogni volta che serve. Se in Unsloth è invece caricato un altro modello, {name} risponde con quello.",
-        useLoaded: "Usa il modello caricato in quel momento",
       },
       access: {
         label: "Dove vengono eseguiti gli strumenti",
@@ -9872,7 +9874,6 @@ export const it = {
         confirmButton: "Dai accesso completo",
       },
       approvals: {
-        label: "Strumenti e approvazioni",
         mode: "Chiedi prima di",
         modeRisky: "Azioni rischiose",
         modeRiskyHint: "Comandi e chiamate MCP che potrebbero modificare o eliminare qualcosa, quando la sandbox non può contenerli",
@@ -9892,9 +9893,9 @@ export const it = {
         timeoutHint: "Da 1 a 240. Se nessuno risponde in tempo, l'azione non viene eseguita. Un'attività smette di aspettare quando scade il suo limite di tempo.",
       },
       library: {
+        noApps: "Nessuna app collegata",
         label: "Memoria e strumenti",
         memory: "Memoria",
-        noApps: "Nessuna app collegata",
       },
       mcp: {
         chat: "In chat",
@@ -9989,6 +9990,7 @@ export const it = {
       },
     },
     jobs: {
+      ranTimes: "Eseguito {count} volte",
       lastFailed: "Ultima esecuzione non riuscita",
       failed: "Non riuscita",
       history: "Cronologia",
@@ -10042,6 +10044,9 @@ export const it = {
       quietHoursHint: "Nessun controllo parte tra questi orari",
     },
     memory: {
+      allInLibrary: "Vedi tutti nella libreria",
+      noFiles: "I file creati da {name} appaiono qui",
+      fileFailed: "Impossibile scaricare {file}",
       size: "{size} dei {cap} che {name} legge",
       overCap: "Oltre il limite: {name} vede l'inizio e la fine, non la parte centrale.",
       tidy: "Chiedi a {name} di riordinarlo",

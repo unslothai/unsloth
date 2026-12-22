@@ -718,6 +718,38 @@ def recent_runs(job_id: str, limit: int = 10) -> list[dict]:
     return [_run_from_row(row) for row in rows]
 
 
+def runs_by_day(tz: str) -> list[dict]:
+    """The runs kept, one entry per job and day in `tz`, newest first."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT r.*, j.slug, j.title, j.kind, COALESCE(r.started_at, r.created_at) AS at"
+            " FROM claw_job_runs r JOIN claw_jobs j ON j.id = r.job_id ORDER BY at DESC"
+        ).fetchall()
+    days: dict[tuple[str, str], dict] = {}
+    kept: dict[str, int] = {}
+    oldest: dict[str, dict] = {}
+    for row in rows:
+        key = (row["job_id"], local_time(row["at"], tz).date().isoformat())
+        entry = days.get(key)
+        if entry is None:
+            entry = days[key] = {
+                "slug": row["slug"],
+                "title": row["title"],
+                "kind": row["kind"],
+                "at": row["at"],
+                "count": 0,
+                "more": False,
+                "last": _run_from_row(row),
+            }
+        entry["count"] += 1
+        kept[row["job_id"]] = kept.get(row["job_id"], 0) + 1
+        oldest[row["job_id"]] = entry
+    # Older runs are dropped at the limit, so the oldest day's count may be short.
+    for job_id, entry in oldest.items():
+        entry["more"] = kept[job_id] >= RUN_HISTORY_LIMIT
+    return list(days.values())
+
+
 def last_delivered_message(job_id: str) -> Optional[str]:
     with connect() as conn:
         row = conn.execute(

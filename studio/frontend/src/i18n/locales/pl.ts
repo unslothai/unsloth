@@ -7234,6 +7234,8 @@ export const pl = {
       },
     },
     empty: {
+      agentTitle: "Brak plików agenta",
+      agentDescription: "Tutaj pojawią się pliki utworzone przez agenta.",
       suggestedTitle: "Twoja biblioteka jest pusta",
       suggestedDescription:
         "Tutaj pojawiają się pliki przesłane lub utworzone w czatach.",
@@ -7401,6 +7403,7 @@ export const pl = {
       discardChanges: "Odrzuć zmiany",
     },
     preview: {
+      viewInAgent: "Pokaż w Agent",
       code: "Kod",
       preview: "Podgląd",
       fromChat: "Z czatu",
@@ -10019,6 +10022,7 @@ export const pl = {
       nameHint: "Zmień nazwę w Pamięć › IDENTITY.md",
     },
     tabs: {
+      library: "Narzędzia i pliki",
       label: "Sekcje Unsloth Agent",
       chat: "Czat",
       jobs: "Zadania",
@@ -10158,6 +10162,7 @@ export const pl = {
       nameFailed: "Nie udało się zapisać nazwy",
     },
     panel: {
+      seeAllJobs: "Zobacz wszystkie zaplanowane zadania",
       customize: "Dostosuj",
       activity: "Aktywność",
       files: "Pliki",
@@ -10166,14 +10171,12 @@ export const pl = {
       hide: "Ukryj aktywność",
       summary: "Podsumowanie",
       filterBy: "Filtruj według",
-      inProgress: "W toku",
-      attention: "Wymaga uwagi",
-      completed: "Ukończone",
-      hideScheduled: "Ukryj zaplanowane",
       resize: "Resize or close the panel",
       hideUntitled: "Ukryj czaty bez tytułu",
     },
     approvals: {
+      needsYou: "Czeka na Ciebie",
+      change: "Zmień, kiedy {name} pyta",
       tray: "Czeka na Twoje zatwierdzenie",
       trayButton: "Do zatwierdzenia: {count}",
       trayButtonOne: "1 do zatwierdzenia",
@@ -10237,7 +10240,6 @@ export const pl = {
         label: "Model",
         hint: "Wczytywany w razie potrzeby",
         hintChosen: "{name} wczytuje ten model przy uruchomieniu i ponownie za każdym razem, gdy jest potrzebny. Jeśli w Unsloth wczytany jest zamiast niego inny model, {name} odpowiada przy jego użyciu.",
-        useLoaded: "Użyj dowolnego wczytanego modelu",
       },
       access: {
         label: "Gdzie działają narzędzia",
@@ -10250,7 +10252,6 @@ export const pl = {
         confirmButton: "Daj pełny dostęp",
       },
       approvals: {
-        label: "Narzędzia i zatwierdzenia",
         mode: "Pytaj o",
         modeRisky: "Ryzykowne działania",
         modeRiskyHint: "Polecenia i wywołania MCP, które mogą coś zmienić lub usunąć, gdy piaskownica nie może ich ograniczyć",
@@ -10270,9 +10271,9 @@ export const pl = {
         timeoutHint: "Od 1 do 240. Jeśli nikt nie odpowie na czas, działanie nie zostanie wykonane. Zadanie przestaje czekać, gdy skończy się jego limit czasu.",
       },
       library: {
+        noApps: "Brak połączonych aplikacji",
         label: "Pamięć i narzędzia",
         memory: "Pamięć",
-        noApps: "Brak połączonych aplikacji",
       },
       mcp: {
         chat: "W czacie",
@@ -10367,6 +10368,7 @@ export const pl = {
       },
     },
     jobs: {
+      ranTimes: "Liczba uruchomień: {count}",
       lastFailed: "Ostatnie uruchomienie nie powiodło się",
       failed: "Niepowodzenie",
       history: "Historia",
@@ -10420,6 +10422,9 @@ export const pl = {
       quietHoursHint: "Między tymi godzinami nie zaczyna się żadne sprawdzenie",
     },
     memory: {
+      allInLibrary: "Zobacz wszystkie w bibliotece",
+      noFiles: "Tutaj pojawią się pliki utworzone przez {name}",
+      fileFailed: "Nie udało się pobrać {file}",
       size: "{size} z {cap}, które czyta {name}",
       overCap: "Ponad limit: {name} widzi początek i koniec, bez środka.",
       tidy: "Poproś {name} o uporządkowanie",

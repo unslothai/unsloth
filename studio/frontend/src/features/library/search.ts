@@ -11,6 +11,7 @@ export const LIBRARY_TABS = [
   "folders",
   // Chats show only here and in Favorites (when starred), never in All or file tabs.
   "chats",
+  "agent",
   "images",
   "videos",
   "audio",

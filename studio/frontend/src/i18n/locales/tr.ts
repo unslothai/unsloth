@@ -7178,6 +7178,8 @@ export const tr = {
       },
     },
     empty: {
+      agentTitle: "Henüz ajan dosyası yok",
+      agentDescription: "Ajanınızın oluşturduğu dosyalar burada görünür.",
       suggestedTitle: "Kitaplığınız boş",
       suggestedDescription:
         "Sohbetlerde yüklediğiniz veya oluşturduğunuz dosyalar burada görünür.",
@@ -7345,6 +7347,7 @@ export const tr = {
       discardChanges: "Değişiklikleri at",
     },
     preview: {
+      viewInAgent: "Agent'ta görüntüle",
       code: "Kod",
       preview: "Önizleme",
       fromChat: "Sohbetten",
@@ -9957,6 +9960,7 @@ export const tr = {
       nameHint: "Adı Bellek › IDENTITY.md içinde değiştirin",
     },
     tabs: {
+      library: "Araçlar ve dosyalar",
       label: "Unsloth Agent bölümleri",
       chat: "Sohbet",
       jobs: "İşler",
@@ -10096,6 +10100,7 @@ export const tr = {
       nameFailed: "Ad kaydedilemedi",
     },
     panel: {
+      seeAllJobs: "Tüm zamanlanmış işleri gör",
       customize: "Özelleştir",
       activity: "Etkinlik",
       files: "Dosyalar",
@@ -10104,14 +10109,12 @@ export const tr = {
       hide: "Etkinliği gizle",
       summary: "Özet",
       filterBy: "Filtrele",
-      inProgress: "Devam ediyor",
-      attention: "İlgi gerekiyor",
-      completed: "Tamamlandı",
-      hideScheduled: "Zamanlanmışları gizle",
       resize: "Resize or close the panel",
       hideUntitled: "Adsız sohbetleri gizle",
     },
     approvals: {
+      needsYou: "Sizi bekliyor",
+      change: "{name} için sorma zamanını değiştir",
       tray: "Onayınızı bekliyor",
       trayButton: "{count} onay bekliyor",
       trayButtonOne: "1 onay bekliyor",
@@ -10175,7 +10178,6 @@ export const tr = {
         label: "Model",
         hint: "Gerektiğinde yüklenir",
         hintChosen: "{name} bu modeli başlarken ve her gerektiğinde yeniden yükler. Unsloth'da bunun yerine başka bir model yüklüyse {name} o modelle yanıt verir.",
-        useLoaded: "Hangi model yüklüyse onu kullan",
       },
       access: {
         label: "Araçların çalıştığı yer",
@@ -10188,7 +10190,6 @@ export const tr = {
         confirmButton: "Tam erişim ver",
       },
       approvals: {
-        label: "Araçlar ve onaylar",
         mode: "Ne zaman sorulsun",
         modeRisky: "Riskli işlemlerden önce",
         modeRiskyHint: "Korumalı alanın sınırlayamadığı, bir şeyleri değiştirebilecek veya silebilecek komutlar ve MCP çağrıları",
@@ -10208,9 +10209,9 @@ export const tr = {
         timeoutHint: "1 ile 240 arası. Zamanında yanıt verilmezse işlem çalıştırılmaz. Bir iş, süre sınırı dolduğunda beklemeyi bırakır.",
       },
       library: {
+        noApps: "Henüz bağlı uygulama yok",
         label: "Bellek ve araçlar",
         memory: "Bellek",
-        noApps: "Henüz bağlı uygulama yok",
       },
       mcp: {
         chat: "Sohbette",
@@ -10305,6 +10306,7 @@ export const tr = {
       },
     },
     jobs: {
+      ranTimes: "{count} kez çalıştı",
       lastFailed: "Son çalıştırma başarısız oldu",
       failed: "Başarısız",
       history: "Geçmiş",
@@ -10358,6 +10360,9 @@ export const tr = {
       quietHoursHint: "Bu saatler arasında hiçbir kontrol başlamaz",
     },
     memory: {
+      allInLibrary: "Tümünü kitaplıkta gör",
+      noFiles: "{name} tarafından oluşturulan dosyalar burada görünür",
+      fileFailed: "{file} indirilemedi",
       size: "{size} / {name} ajanının okuduğu {cap}",
       overCap: "Sınır aşıldı: {name} başını ve sonunu görür, ortasını görmez.",
       tidy: "{name} toparlasın",

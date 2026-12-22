@@ -6825,6 +6825,8 @@ export const hi = {
       },
     },
     empty: {
+      agentTitle: "अभी एजेंट की कोई फ़ाइल नहीं",
+      agentDescription: "आपके एजेंट की बनाई फ़ाइलें यहाँ दिखती हैं।",
       suggestedTitle: "आपकी लाइब्रेरी खाली है",
       suggestedDescription: "आप जो फ़ाइलें अपलोड करते हैं या चैट में बनाते हैं, वे यहाँ दिखती हैं।",
       favoritesTitle: "अभी कोई पसंदीदा नहीं",
@@ -6980,6 +6982,7 @@ export const hi = {
       discardChanges: "बदलाव छोड़ें",
     },
     preview: {
+      viewInAgent: "Agent में देखें",
       code: "कोड",
       preview: "प्रीव्यू",
       fromChat: "चैट से",
@@ -9564,6 +9567,7 @@ export const hi = {
       nameHint: "नाम मेमोरी › IDENTITY.md में बदलें",
     },
     tabs: {
+      library: "टूल और फ़ाइलें",
       label: "Unsloth Agent के सेक्शन",
       chat: "चैट",
       jobs: "टास्क",
@@ -9703,6 +9707,7 @@ export const hi = {
       nameFailed: "नाम सहेजा नहीं जा सका",
     },
     panel: {
+      seeAllJobs: "सभी शेड्यूल किए गए जॉब देखें",
       customize: "अनुकूलित करें",
       activity: "गतिविधि",
       files: "फ़ाइलें",
@@ -9711,14 +9716,12 @@ export const hi = {
       hide: "गतिविधि छिपाएँ",
       summary: "सारांश",
       filterBy: "इसके अनुसार फ़िल्टर करें",
-      inProgress: "जारी है",
-      attention: "ध्यान चाहिए",
-      completed: "पूरा हुआ",
-      hideScheduled: "निर्धारित छिपाएँ",
       resize: "Resize or close the panel",
       hideUntitled: "बिना शीर्षक वाली चैट छिपाएँ",
     },
     approvals: {
+      needsYou: "आपका इंतज़ार है",
+      change: "बदलें कि {name} कब पूछे",
       tray: "आपकी मंज़ूरी की प्रतीक्षा में",
       trayButton: "मंज़ूरी के लिए {count}",
       trayButtonOne: "मंज़ूरी के लिए 1",
@@ -9782,7 +9785,6 @@ export const hi = {
         label: "मॉडल",
         hint: "ज़रूरत पर लोड होता है",
         hintChosen: "{name} यह मॉडल शुरू होते समय लोड करता है, और फिर जब भी ज़रूरत हो। अगर Unsloth में इसके बजाय कोई दूसरा मॉडल लोड है, तो {name} उसी से जवाब देता है।",
-        useLoaded: "जो भी मॉडल लोड हो, उसका उपयोग करें",
       },
       access: {
         label: "टूल कहाँ चलें",
@@ -9795,7 +9797,6 @@ export const hi = {
         confirmButton: "पूर्ण एक्सेस दें",
       },
       approvals: {
-        label: "टूल और मंज़ूरियाँ",
         mode: "इससे पहले पूछें",
         modeRisky: "जोखिम भरी कार्रवाइयाँ",
         modeRiskyHint: "ऐसी कमांड और MCP कॉल जो चीज़ें बदल या हटा सकती हैं, जब सैंडबॉक्स उन्हें रोक नहीं सकता",
@@ -9815,9 +9816,9 @@ export const hi = {
         timeoutHint: "1 से 240। अगर समय पर कोई जवाब नहीं देता, तो कार्रवाई नहीं चलाई जाती। टास्क की समय सीमा खत्म होने पर वह प्रतीक्षा करना बंद कर देता है।",
       },
       library: {
+        noApps: "अभी कोई ऐप कनेक्ट नहीं है",
         label: "मेमोरी और टूल",
         memory: "मेमोरी",
-        noApps: "अभी कोई ऐप कनेक्ट नहीं है",
       },
       mcp: {
         chat: "चैट में",
@@ -9912,6 +9913,7 @@ export const hi = {
       },
     },
     jobs: {
+      ranTimes: "{count} बार चला",
       lastFailed: "पिछला रन विफल रहा",
       failed: "विफल",
       history: "इतिहास",
@@ -9965,6 +9967,9 @@ export const hi = {
       quietHoursHint: "इन समयों के बीच कोई जाँच शुरू नहीं होती",
     },
     memory: {
+      allInLibrary: "लाइब्रेरी में सभी देखें",
+      noFiles: "{name} की बनाई फ़ाइलें यहाँ दिखती हैं",
+      fileFailed: "{file} डाउनलोड नहीं हो सकी",
       size: "{size}, {name} {cap} तक पढ़ता है",
       overCap: "सीमा से ज़्यादा: {name} शुरुआत और अंत देखता है, बीच का हिस्सा नहीं।",
       tidy: "{name} से इसे व्यवस्थित करने को कहें",

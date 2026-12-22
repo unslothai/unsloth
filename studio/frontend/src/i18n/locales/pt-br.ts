@@ -6845,6 +6845,8 @@ export const ptBR = {
       },
     },
     empty: {
+      agentTitle: "Nenhum arquivo do agente ainda",
+      agentDescription: "Os arquivos criados pelo seu agente aparecem aqui.",
       suggestedTitle: "Sua biblioteca está vazia",
       suggestedDescription: "Os arquivos que você envia ou cria nos chats aparecem aqui.",
       favoritesTitle: "Nenhum favorito ainda",
@@ -7000,6 +7002,7 @@ export const ptBR = {
       discardChanges: "Descartar alterações",
     },
     preview: {
+      viewInAgent: "Ver em Agent",
       code: "Código",
       preview: "Prévia",
       fromChat: "Do chat",
@@ -9593,6 +9596,7 @@ export const ptBR = {
       nameHint: "Altere o nome em Memória › IDENTITY.md",
     },
     tabs: {
+      library: "Ferramentas e arquivos",
       label: "Seções do Unsloth Agent",
       chat: "Chat",
       jobs: "Tarefas",
@@ -9731,6 +9735,7 @@ export const ptBR = {
       nameFailed: "Não foi possível salvar o nome",
     },
     panel: {
+      seeAllJobs: "Ver todos os trabalhos agendados",
       customize: "Personalizar",
       activity: "Atividade",
       files: "Arquivos",
@@ -9739,14 +9744,12 @@ export const ptBR = {
       hide: "Ocultar atividade",
       summary: "Resumo",
       filterBy: "Filtrar por",
-      inProgress: "Em andamento",
-      attention: "Precisa de atenção",
-      completed: "Concluído",
-      hideScheduled: "Ocultar agendados",
       resize: "Resize or close the panel",
       hideUntitled: "Ocultar chats sem título",
     },
     approvals: {
+      needsYou: "Precisa de você",
+      change: "Alterar quando {name} pergunta",
       tray: "Aguardando sua aprovação",
       trayButton: "{count} para aprovar",
       trayButtonOne: "1 para aprovar",
@@ -9810,7 +9813,6 @@ export const ptBR = {
         label: "Modelo",
         hint: "Carregado quando necessário",
         hintChosen: "{name} carrega este modelo ao iniciar e de novo sempre que for necessário. Se o Unsloth tiver outro modelo carregado no lugar dele, {name} responde com esse.",
-        useLoaded: "Usar o modelo que estiver carregado",
       },
       access: {
         label: "Onde as ferramentas rodam",
@@ -9823,7 +9825,6 @@ export const ptBR = {
         confirmButton: "Dar acesso total",
       },
       approvals: {
-        label: "Ferramentas e aprovações",
         mode: "Perguntar antes de",
         modeRisky: "Ações arriscadas",
         modeRiskyHint: "Comandos e chamadas MCP que podem alterar ou excluir algo, quando o sandbox não consegue contê-los",
@@ -9843,9 +9844,9 @@ export const ptBR = {
         timeoutHint: "De 1 a 240. Se ninguém responder a tempo, a ação não é executada. Uma tarefa para de aguardar quando o limite de tempo dela termina.",
       },
       library: {
+        noApps: "Nenhum app conectado ainda",
         label: "Memória e ferramentas",
         memory: "Memória",
-        noApps: "Nenhum app conectado ainda",
       },
       mcp: {
         chat: "No chat",
@@ -9940,6 +9941,7 @@ export const ptBR = {
       },
     },
     jobs: {
+      ranTimes: "Executado {count} vezes",
       lastFailed: "A última execução falhou",
       failed: "Falhou",
       history: "Histórico",
@@ -9993,6 +9995,9 @@ export const ptBR = {
       quietHoursHint: "Nenhuma verificação começa entre estes horários",
     },
     memory: {
+      allInLibrary: "Ver tudo na biblioteca",
+      noFiles: "Os arquivos criados por {name} aparecem aqui",
+      fileFailed: "Não foi possível baixar {file}",
       size: "{size} dos {cap} que {name} lê",
       overCap: "Acima do limite: {name} vê o começo e o fim, não o meio.",
       tidy: "Pedir para {name} organizar",

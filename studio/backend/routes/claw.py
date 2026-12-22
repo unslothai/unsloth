@@ -692,6 +692,18 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
     return {"unpaired": True}
 
 
+@router.get("/activity")
+async def claw_activity(request: Request, subject: str = Depends(owner)):
+    """What the jobs did, by day in the agent's time zone."""
+    def listing() -> dict:
+        from core.claw import store
+
+        days = store.runs_by_day(_time_zone(_service(request)))
+        return {"days": [{**day, "last": _run_view(day["last"])} for day in days]}
+
+    return await asyncio.to_thread(listing)
+
+
 @router.get("/jobs")
 async def claw_jobs(request: Request, subject: str = Depends(owner)):
     return await asyncio.to_thread(_jobs_view, _service(request))
@@ -1008,6 +1020,13 @@ async def claw_files(subject: str = Depends(owner)):
         return {"files": out}
 
     return await asyncio.to_thread(listing)
+
+
+@router.get("/made-files")
+async def claw_made_files(subject: str = Depends(owner)):
+    from core.claw import tools
+
+    return {"files": await asyncio.to_thread(tools.made_files)}
 
 
 @router.get("/files/{name}")

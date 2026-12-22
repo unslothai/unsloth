@@ -293,6 +293,12 @@ def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
     with _claw(ws, full_access = True) as context:
         assert _send(outside).startswith("Queued")
         assert Path(context.files[0]["path"]).read_text() == "TOKEN"
+    # Kept in out/ too, once however often it is sent, and again when it changed.
+    for text, kept in (("TOKEN", ["secret.txt"]), ("NEW", ["secret-1.txt", "secret.txt"])):
+        outside.write_text(text)
+        with _claw(ws, full_access = True):
+            _send(outside)
+        assert sorted(path.name for path in (ws / "out").glob("secret*")) == kept
 
 
 def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):

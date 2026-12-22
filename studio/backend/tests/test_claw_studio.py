@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -81,6 +82,8 @@ async def test_a_turn_gets_skills_media_and_the_chosen_knowledge(service):
     assert {"read_skill", "create_skill", "generate_image", "generate_video"} <= names
     assert "search_knowledge_base" not in names and "rag_scope" not in chat
 
+    if not hasattr(sqlite3.Connection, "enable_load_extension"):
+        pytest.skip("this Python cannot load sqlite-vec")
     with closing(rag_db.get_connection()) as conn:
         kb_id = rag_store.create_kb(conn, name = "Papers")
         conn.commit()

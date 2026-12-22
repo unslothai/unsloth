@@ -6894,6 +6894,8 @@ export const de = {
       },
     },
     empty: {
+      agentTitle: "Noch keine Dateien des Agenten",
+      agentDescription: "Hier erscheinen Dateien, die dein Agent erstellt.",
       suggestedTitle: "Ihre Bibliothek ist leer",
       suggestedDescription: "Dateien, die Sie hochladen oder in Chats erstellen, erscheinen hier.",
       favoritesTitle: "Noch keine Favoriten",
@@ -7049,6 +7051,7 @@ export const de = {
       discardChanges: "Änderungen verwerfen",
     },
     preview: {
+      viewInAgent: "In Agent anzeigen",
       code: "Code",
       preview: "Vorschau",
       fromChat: "Aus Chat",
@@ -9655,6 +9658,7 @@ export const de = {
       nameHint: "Ändere den Namen unter Gedächtnis › IDENTITY.md",
     },
     tabs: {
+      library: "Tools und Dateien",
       label: "Unsloth Agent-Bereiche",
       chat: "Chat",
       jobs: "Jobs",
@@ -9795,6 +9799,7 @@ export const de = {
       nameFailed: "Name konnte nicht gespeichert werden",
     },
     panel: {
+      seeAllJobs: "Alle geplanten Jobs anzeigen",
       customize: "Anpassen",
       activity: "Aktivität",
       files: "Dateien",
@@ -9803,14 +9808,12 @@ export const de = {
       hide: "Aktivität ausblenden",
       summary: "Übersicht",
       filterBy: "Filtern nach",
-      inProgress: "In Arbeit",
-      attention: "Braucht Aufmerksamkeit",
-      completed: "Abgeschlossen",
-      hideScheduled: "Geplante ausblenden",
       resize: "Resize or close the panel",
       hideUntitled: "Chats ohne Titel ausblenden",
     },
     approvals: {
+      needsYou: "Wartet auf dich",
+      change: "Ändern, wann {name} fragt",
       tray: "Wartet auf deine Freigabe",
       trayButton: "{count} freizugeben",
       trayButtonOne: "1 freizugeben",
@@ -9874,7 +9877,6 @@ export const de = {
         label: "Modell",
         hint: "Wird bei Bedarf geladen",
         hintChosen: "{name} lädt dieses Modell beim Start und danach jedes Mal, wenn es gebraucht wird. Ist in Unsloth stattdessen ein anderes Modell geladen, antwortet {name} mit diesem.",
-        useLoaded: "Das jeweils geladene Modell verwenden",
       },
       access: {
         label: "Wo Tools laufen",
@@ -9887,7 +9889,6 @@ export const de = {
         confirmButton: "Vollzugriff geben",
       },
       approvals: {
-        label: "Tools und Freigaben",
         mode: "Fragen vor",
         modeRisky: "Riskanten Aktionen",
         modeRiskyHint: "Befehle und MCP-Aufrufe, die etwas ändern oder löschen könnten, wenn die Sandbox sie nicht eingrenzen kann",
@@ -9907,9 +9908,9 @@ export const de = {
         timeoutHint: "1 bis 240. Wenn niemand rechtzeitig antwortet, wird die Aktion nicht ausgeführt. Ein Job wartet nicht mehr, wenn sein Zeitlimit abläuft.",
       },
       library: {
+        noApps: "Noch keine verbundenen Apps",
         label: "Gedächtnis und Tools",
         memory: "Gedächtnis",
-        noApps: "Noch keine verbundenen Apps",
       },
       mcp: {
         chat: "Im Chat",
@@ -10004,6 +10005,7 @@ export const de = {
       },
     },
     jobs: {
+      ranTimes: "{count}-mal ausgeführt",
       lastFailed: "Letzter Lauf fehlgeschlagen",
       failed: "Fehlgeschlagen",
       history: "Verlauf",
@@ -10057,6 +10059,9 @@ export const de = {
       quietHoursHint: "Zwischen diesen Zeiten startet keine Prüfung",
     },
     memory: {
+      allInLibrary: "Alle in der Bibliothek anzeigen",
+      noFiles: "Hier erscheinen Dateien, die {name} erstellt",
+      fileFailed: "{file} konnte nicht heruntergeladen werden",
       size: "{size} von den {cap}, die {name} liest",
       overCap: "Über dem Limit: {name} sieht Anfang und Ende, nicht die Mitte.",
       tidy: "{name} aufräumen lassen",

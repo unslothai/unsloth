@@ -22,12 +22,13 @@ test("the agent's Run settings leave out what does not reach it", async () => {
   assert.match(sheet, /\{inAgent \? null : \(\s*<>\s*\{showStudioToolLoopControls \? \(/);
 });
 
-test("the model is chosen in the message box alone, with its Run settings", async () => {
-  const [pane, composer] = await Promise.all(
-    ["settings/claw-settings-pane.tsx", "chat/claw-composer-model.tsx"].map((file) =>
+test("the model is chosen in the message box alone; Run settings is in the menu", async () => {
+  const [pane, picker, menu] = await Promise.all(
+    ["settings/claw-settings-pane.tsx", "pickers.tsx", "chat/claw-agent-menu.tsx"].map((file) =>
       readSrcAsync(`features/claw/${file}`),
     ),
   );
   assert.doesNotMatch(pane, /ClawModelPicker|ClawModelRow|settings\.model/);
-  assert.match(composer, /<ClawPickerFoot model=\{model\}/);
+  assert.doesNotMatch(picker, /runSettings/i);
+  assert.match(menu, /run: showAgentRunSettings/);
 });

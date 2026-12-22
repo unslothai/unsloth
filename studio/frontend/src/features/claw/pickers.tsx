@@ -2,17 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { ReloadIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ComponentProps, type ReactElement, Suspense, lazy, useEffect } from "react";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isExternalModelId, useChatRuntimeStore } from "@/features/chat";
+import { useChatRuntimeStore } from "@/features/chat";
 import { useT } from "@/i18n";
-import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { modelLabel } from "./chat/claw-state";
-import { showAgentRunSettings } from "./chat/panel-room";
 import { SettingsRow } from "./settings/settings-ui";
 import { refreshClawStatus, useClawStore } from "./store";
 
@@ -70,71 +66,12 @@ export function ClawModelRow({
   return (
     <SettingsRow
       label={t("claw.settings.model.label")}
-      description={
-        value ? (
-          <button
-            type="button"
-            onClick={() => onChange(null)}
-            className="cursor-pointer text-start underline decoration-muted-foreground/40 underline-offset-3 transition-colors hover:text-foreground hover:decoration-current"
-            data-claw-row-action="model-reset"
-          >
-            {t("claw.settings.model.useLoaded")}
-          </button>
-        ) : (
-          t("claw.settings.model.hint", { name })
-        )
-      }
+      description={t("claw.settings.model.hint", { name })}
       field={true}
     >
       <div className={cn("flex min-w-0 max-w-full items-center [&>*]:min-w-0 [&>*]:flex-1", FILLED_CHIP)}>
         <ClawModelPicker value={value} onChange={onChange} />
       </div>
     </SettingsRow>
-  );
-}
-
-const FOOT_ROW =
-  "flex h-[calc(32px*var(--ui-space-scale,1))] w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-start text-ui-14 outline-none transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent max-md:h-10";
-
-/** What the message box's picker adds: everything about the model in the one place it is chosen. */
-export function ClawPickerFoot({
-  model,
-  onReset,
-  close,
-}: {
-  model: string | null;
-  onReset: () => void;
-  close: () => void;
-}): ReactElement {
-  const t = useT();
-  const running = useClawStore((state) => state.status?.model?.id);
-  const cloud = isExternalModelId(model ?? running);
-  const row = (icon: IconSvgElement, label: string, run: () => void, rest?: ComponentProps<"button">) => (
-    <button
-      type="button"
-      className={FOOT_ROW}
-      onClick={() => {
-        close();
-        run();
-      }}
-      {...rest}
-    >
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4 shrink-0" />
-      <span className="truncate">{label}</span>
-    </button>
-  );
-  return (
-    <>
-      {model
-        ? row(ReloadIcon, t("claw.settings.model.useLoaded"), onReset, {
-            "data-claw-row-action": "model-reset",
-          } as ComponentProps<"button">)
-        : null}
-      {row(FilterHorizontalCircleIcon, t("runSettings.title"), showAgentRunSettings, {
-        disabled: cloud,
-        title: cloud ? t("claw.actions.runSettingsCloud") : undefined,
-        "data-claw-run-settings": "",
-      } as ComponentProps<"button">)}
-    </>
   );
 }

@@ -6905,6 +6905,8 @@ export const fr = {
       },
     },
     empty: {
+      agentTitle: "Aucun fichier de l'agent pour l'instant",
+      agentDescription: "Les fichiers créés par votre agent apparaissent ici.",
       suggestedTitle: "Votre bibliothèque est vide",
       suggestedDescription: "Les fichiers que vous importez ou créez dans les discussions apparaissent ici.",
       favoritesTitle: "Aucun favori pour l'instant",
@@ -7060,6 +7062,7 @@ export const fr = {
       discardChanges: "Abandonner les modifications",
     },
     preview: {
+      viewInAgent: "Voir dans Agent",
       code: "Code",
       preview: "Aperçu",
       fromChat: "Depuis la discussion",
@@ -9663,6 +9666,7 @@ export const fr = {
       nameHint: "Modifiez le nom dans Mémoire › IDENTITY.md",
     },
     tabs: {
+      library: "Outils et fichiers",
       label: "Sections de Unsloth Agent",
       chat: "Chat",
       jobs: "Tâches",
@@ -9803,6 +9807,7 @@ export const fr = {
       nameFailed: "Impossible d'enregistrer le nom",
     },
     panel: {
+      seeAllJobs: "Voir toutes les tâches planifiées",
       customize: "Personnaliser",
       activity: "Activité",
       files: "Fichiers",
@@ -9811,14 +9816,12 @@ export const fr = {
       hide: "Masquer l'activité",
       summary: "Résumé",
       filterBy: "Filtrer par",
-      inProgress: "En cours",
-      attention: "Requiert votre attention",
-      completed: "Terminé",
-      hideScheduled: "Masquer les tâches planifiées",
       resize: "Resize or close the panel",
       hideUntitled: "Masquer les chats sans titre",
     },
     approvals: {
+      needsYou: "En attente de vous",
+      change: "Modifier quand {name} demande",
       tray: "En attente de votre approbation",
       trayButton: "{count} à approuver",
       trayButtonOne: "1 à approuver",
@@ -9882,7 +9885,6 @@ export const fr = {
         label: "Modèle",
         hint: "Chargé au besoin",
         hintChosen: "{name} charge ce modèle au démarrage, puis à chaque fois que c'est nécessaire. Si Unsloth a un autre modèle chargé à la place, {name} répond avec celui-ci.",
-        useLoaded: "Utiliser le modèle chargé à ce moment-là",
       },
       access: {
         label: "Où les outils s'exécutent",
@@ -9895,7 +9897,6 @@ export const fr = {
         confirmButton: "Donner un accès complet",
       },
       approvals: {
-        label: "Outils et approbations",
         mode: "Demander avant",
         modeRisky: "Les actions risquées",
         modeRiskyHint: "Les commandes et appels MCP qui pourraient modifier ou supprimer quelque chose, quand le bac à sable ne peut pas les contenir",
@@ -9915,9 +9916,9 @@ export const fr = {
         timeoutHint: "De 1 à 240. Sans réponse à temps, l'action n'est pas exécutée. Une tâche cesse d'attendre quand sa limite de temps est atteinte.",
       },
       library: {
+        noApps: "Aucune application connectée",
         label: "Mémoire et outils",
         memory: "Mémoire",
-        noApps: "Aucune application connectée",
       },
       mcp: {
         chat: "Dans le chat",
@@ -10012,6 +10013,7 @@ export const fr = {
       },
     },
     jobs: {
+      ranTimes: "Exécutée {count} fois",
       lastFailed: "Dernière exécution échouée",
       failed: "Échec",
       history: "Historique",
@@ -10065,6 +10067,9 @@ export const fr = {
       quietHoursHint: "Aucune vérification ne démarre entre ces heures",
     },
     memory: {
+      allInLibrary: "Tout voir dans la bibliothèque",
+      noFiles: "Les fichiers créés par {name} apparaissent ici",
+      fileFailed: "Impossible de télécharger {file}",
       size: "{size} sur les {cap} que {name} lit",
       overCap: "Au-delà de la limite : {name} voit le début et la fin, pas le milieu.",
       tidy: "Demander à {name} de le ranger",

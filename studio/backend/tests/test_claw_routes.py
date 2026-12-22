@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from fastapi.testclient import TestClient
 import auth.policy
 import utils.account_context as account_context
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from core import library
 from core.claw import config as claw_config
 from core.claw import conversation, engine, store, tools, workspace
 from core.claw import service as claw_service
@@ -205,6 +207,20 @@ def test_files_go_in_and_out_but_never_from_outside_the_workspace(api, client, s
     secret = tmp_path / "secret.txt"
     secret.write_text("private")
     os.symlink(secret, os.path.join(root, "link.txt"))
+    os.makedirs(os.path.join(root, "out", "q4"), exist_ok = True)
+    os.symlink(secret, os.path.join(root, "out", "link.txt"))
+    Path(root, "out", "q4", "sales.csv").write_text("a,b")
+    Path(root, "out", ".hidden").write_text("x")
+    made = {file["name"]: file for file in api("GET", "made-files")["files"]}
+    assert "link.txt" not in made and ".hidden" not in made and "notes.txt" not in made
+    assert made["sales.csv"]["path"] == "out/q4/sales.csv" and made["sales.csv"]["size"] == 3
+    assert made["report.txt"]["path"] == "out/report.txt"
+
+    # The Library's Agent tab lists the same files, and no memory file or upload.
+    library.invalidate_listing()
+    listed = [item for item in library._sandbox_items() if item["agent"]]
+    assert {item["name"] for item in listed} == set(made)
+    assert not {"SOUL.md", "MEMORY.md", "notes.txt"} & {i["name"] for i in library._sandbox_items()}
     for path in ("../secret.txt", "inbox/../../secret.txt", "link.txt", "%2e%2e/secret.txt"):
         api("GET", f"attachments/workspace/{path}", status = 404)
     for path in ("a" * 32 + "/x.txt", "../x/secret.txt"):
@@ -305,6 +321,28 @@ def test_the_claw_project_stays_out_of_the_users_chats(api, client):
     message["content"] = [{"type": "text", "text": "sneaky"}]
     assert client.put(f"{url}/messages/m-1", json = message).status_code == 409
     assert client.patch(url, json = {"title": "Renamed"}).status_code == 200
+
+
+def test_activity_has_one_row_per_job_and_day(api, monkeypatch):
+    api("PATCH", "settings", {"timezone": "America/Los_Angeles"})
+    api("POST", "jobs", {"name": "News", "schedule": "every day at 9am", "goal": "News."}, status = 201)
+    assert api("GET", "activity") == {"days": []}
+    job_id = store.get_job("news")["id"]
+    noon = int(datetime(2026, 12, 21, 20, tzinfo = timezone.utc).timestamp() * 1000)
+    hour = 3_600_000
+    # The first two fall on the 21st in Los Angeles, though the second is the 22nd in UTC.
+    for at in (noon, noon + 6 * hour, noon + 15 * hour):
+        monkeypatch.setattr(store, "now_ms", lambda at = at: at)
+        run = store.request_run(job_id)
+        store.start_run(run["id"], f"t-{at}")
+        store.finish_run(run["id"], "succeeded", outcome = "finding", message = str(at))
+    latest, earlier = api("GET", "activity")["days"]
+    assert (latest["count"], earlier["count"]) == (1, 2) and latest["at"] > earlier["at"]
+    assert earlier["last"]["message"] == str(noon + 6 * hour) and earlier["slug"] == "news"
+    assert not earlier["more"]
+    monkeypatch.setattr(store, "RUN_HISTORY_LIMIT", 3)
+    latest, earlier = api("GET", "activity")["days"]
+    assert earlier["more"] and not latest["more"]
 
 
 def test_jobs_are_managed_from_the_window(api):

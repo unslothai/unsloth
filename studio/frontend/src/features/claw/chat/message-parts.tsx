@@ -19,11 +19,11 @@ import { AudioPlayer } from "@/components/assistant-ui/audio-player";
 import { authFetch } from "@/features/auth";
 import { useLocale, useT } from "@/i18n";
 import { useTimeFormat } from "@/lib/time-format";
-import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { TelegramLogo } from "../telegram-logo";
 import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
 import { useInClawThread } from "../claw-thread-context";
+import { downloadClawFile, sizeLabel } from "../file-download";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawFileView } from "../types";
@@ -68,22 +68,6 @@ function useClawFileUrl(url: string | null): string | null {
   return objectUrl;
 }
 
-async function download(url: string, name: string): Promise<void> {
-  const response = await authFetch(url);
-  if (!response.ok) return;
-  try {
-    await downloadFile(await response.blob(), name);
-  } catch (error) {
-    if (!isDownloadCancelled(error)) throw error;
-  }
-}
-
-function sizeLabel(bytes: number | undefined): string {
-  if (!bytes) return "";
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export const ClawChannelBadge: FC = () => {
   const t = useT();
   const meta = useClawMeta();
@@ -105,7 +89,7 @@ const FileChip: FC<{ name: string; detail: string; url: string }> = ({ name, det
   return (
     <button
       type="button"
-      onClick={() => void download(url, name)}
+      onClick={() => void downloadClawFile(url, name)}
       title={t("claw.message.download", { name })}
       className="flex max-w-64 items-center gap-2 rounded-md border border-border/70 bg-background px-3 py-2 text-left text-ui-13 transition-colors hover:bg-muted"
     >
@@ -129,7 +113,7 @@ const ImageTile: FC<{ url: string; name: string; caption?: string; align: "start
   return (
     <figure className={cn("flex max-w-72 flex-col gap-1", align === "end" ? "items-end" : "items-start")}>
       {src ? (
-        <button type="button" onClick={() => void download(url, name)} className="block">
+        <button type="button" onClick={() => void downloadClawFile(url, name)} className="block">
           <img
             src={src}
             alt={caption || name}

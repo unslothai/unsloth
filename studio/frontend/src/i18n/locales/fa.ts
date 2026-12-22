@@ -7155,6 +7155,8 @@ export const fa = {
       },
     },
     empty: {
+      agentTitle: "هنوز فایلی از عامل نیست",
+      agentDescription: "فایل‌هایی که عامل شما می‌سازد اینجا نمایش داده می‌شوند.",
       suggestedTitle: "کتابخانهٔ شما خالی است",
       suggestedDescription:
         "فایل‌هایی که در گفتگوها آپلود یا ایجاد می‌کنید اینجا نمایش داده می‌شوند.",
@@ -7321,6 +7323,7 @@ export const fa = {
       discardChanges: "دور ریختن تغییرات",
     },
     preview: {
+      viewInAgent: "مشاهده در Agent",
       code: "کد",
       preview: "پیش‌نمایش",
       fromChat: "از گفتگو",
@@ -9929,6 +9932,7 @@ export const fa = {
       nameHint: "نام را در حافظه › IDENTITY.md تغییر دهید",
     },
     tabs: {
+      library: "ابزارها و فایل‌ها",
       label: "بخش‌های Unsloth Agent",
       chat: "گفتگو",
       jobs: "کارها",
@@ -10068,6 +10072,7 @@ export const fa = {
       nameFailed: "ذخیرهٔ نام ممکن نشد",
     },
     panel: {
+      seeAllJobs: "دیدن همهٔ کارهای زمان‌بندی‌شده",
       customize: "سفارشی‌سازی",
       activity: "فعالیت",
       files: "فایل‌ها",
@@ -10076,14 +10081,12 @@ export const fa = {
       hide: "پنهان کردن فعالیت",
       summary: "خلاصه",
       filterBy: "فیلتر بر اساس",
-      inProgress: "در حال انجام",
-      attention: "نیازمند توجه",
-      completed: "تکمیل‌شده",
-      hideScheduled: "پنهان کردن زمان‌بندی‌شده‌ها",
       resize: "Resize or close the panel",
       hideUntitled: "پنهان کردن گفتگوهای بی‌عنوان",
     },
     approvals: {
+      needsYou: "منتظر شما",
+      change: "تغییر زمان پرسیدن {name}",
       tray: "در انتظار تأیید شما",
       trayButton: "{count} مورد برای تأیید",
       trayButtonOne: "یک مورد برای تأیید",
@@ -10147,7 +10150,6 @@ export const fa = {
         label: "مدل",
         hint: "هنگام نیاز بارگذاری می‌شود",
         hintChosen: "{name} این مدل را هنگام شروع به کار و دوباره هر وقت لازم باشد بارگذاری می‌کند. اگر به جای آن مدل دیگری در Unsloth بارگذاری شده باشد، {name} با همان مدل پاسخ می‌دهد.",
-        useLoaded: "استفاده از هر مدلی که بارگذاری شده باشد",
       },
       access: {
         label: "محل اجرای ابزارها",
@@ -10160,7 +10162,6 @@ export const fa = {
         confirmButton: "دادن دسترسی کامل",
       },
       approvals: {
-        label: "ابزارها و تأییدها",
         mode: "پرسیدن پیش از",
         modeRisky: "اقدامات پرخطر",
         modeRiskyHint: "فرمان‌ها و فراخوانی‌های MCP که ممکن است چیزی را تغییر دهند یا حذف کنند، وقتی سندباکس نتواند مهارشان کند",
@@ -10180,9 +10181,9 @@ export const fa = {
         timeoutHint: "1 تا 240. اگر کسی به‌موقع پاسخ ندهد، اقدام اجرا نمی‌شود. یک کار وقتی محدودیت زمانش تمام شود دیگر منتظر نمی‌ماند.",
       },
       library: {
+        noApps: "هنوز برنامه‌ای متصل نیست",
         label: "حافظه و ابزارها",
         memory: "حافظه",
-        noApps: "هنوز برنامه‌ای متصل نیست",
       },
       mcp: {
         chat: "در گفتگو",
@@ -10277,6 +10278,7 @@ export const fa = {
       },
     },
     jobs: {
+      ranTimes: "{count} بار اجرا شد",
       lastFailed: "آخرین اجرا ناموفق بود",
       failed: "ناموفق",
       history: "تاریخچه",
@@ -10330,6 +10332,9 @@ export const fa = {
       quietHoursHint: "میان این دو زمان هیچ بررسی‌ای شروع نمی‌شود",
     },
     memory: {
+      allInLibrary: "دیدن همه در کتابخانه",
+      noFiles: "فایل‌هایی که {name} می‌سازد اینجا نمایش داده می‌شوند",
+      fileFailed: "دانلود {file} ممکن نشد",
       size: "{size} از {cap} که {name} می‌خواند",
       overCap: "بیش از حد مجاز: {name} آغاز و پایان را می‌بیند، نه میانه را.",
       tidy: "از {name} بخواهید مرتبش کند",

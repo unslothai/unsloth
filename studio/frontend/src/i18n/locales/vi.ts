@@ -7175,6 +7175,8 @@ export const vi = {
       },
     },
     empty: {
+      agentTitle: "Chưa có tệp nào của tác nhân",
+      agentDescription: "Các tệp do tác nhân của bạn tạo sẽ xuất hiện ở đây.",
       suggestedTitle: "Thư viện của bạn đang trống",
       suggestedDescription:
         "Các tệp bạn tải lên hoặc tạo trong cuộc trò chuyện sẽ hiển thị tại đây.",
@@ -7340,6 +7342,7 @@ export const vi = {
       discardChanges: "Hủy bỏ thay đổi",
     },
     preview: {
+      viewInAgent: "Xem trong Agent",
       code: "Mã",
       preview: "Xem trước",
       fromChat: "Từ cuộc trò chuyện",
@@ -9961,6 +9964,7 @@ export const vi = {
       nameHint: "Đổi tên trong Bộ nhớ › IDENTITY.md",
     },
     tabs: {
+      library: "Công cụ và tệp",
       label: "Các mục của Unsloth Agent",
       chat: "Trò chuyện",
       jobs: "Tác vụ",
@@ -10100,6 +10104,7 @@ export const vi = {
       nameFailed: "Không lưu được tên",
     },
     panel: {
+      seeAllJobs: "Xem tất cả công việc đã lên lịch",
       customize: "Tùy chỉnh",
       activity: "Hoạt động",
       files: "Tệp",
@@ -10108,14 +10113,12 @@ export const vi = {
       hide: "Ẩn hoạt động",
       summary: "Tóm tắt",
       filterBy: "Lọc theo",
-      inProgress: "Đang thực hiện",
-      attention: "Cần chú ý",
-      completed: "Đã xong",
-      hideScheduled: "Ẩn mục đã lên lịch",
       resize: "Resize or close the panel",
       hideUntitled: "Ẩn các chat không tên",
     },
     approvals: {
+      needsYou: "Cần bạn xử lý",
+      change: "Thay đổi khi nào {name} hỏi",
       tray: "Đang chờ bạn phê duyệt",
       trayButton: "{count} cần phê duyệt",
       trayButtonOne: "1 cần phê duyệt",
@@ -10179,7 +10182,6 @@ export const vi = {
         label: "Mô hình",
         hint: "Tải khi cần",
         hintChosen: "{name} tải mô hình này khi khởi động và tải lại mỗi khi cần. Nếu Unsloth đã tải một mô hình khác thay vào đó, {name} sẽ trả lời bằng mô hình đó.",
-        useLoaded: "Dùng mô hình bất kỳ đang được nạp",
       },
       access: {
         label: "Nơi công cụ chạy",
@@ -10192,7 +10194,6 @@ export const vi = {
         confirmButton: "Cấp toàn quyền truy cập",
       },
       approvals: {
-        label: "Công cụ và phê duyệt",
         mode: "Khi nào cần hỏi",
         modeRisky: "Trước hành động rủi ro",
         modeRiskyHint: "Lệnh và lệnh gọi MCP có thể thay đổi hoặc xóa dữ liệu, khi sandbox không thể giới hạn chúng",
@@ -10212,9 +10213,9 @@ export const vi = {
         timeoutHint: "Từ 1 đến 240. Nếu không ai trả lời kịp, hành động sẽ không được chạy. Tác vụ ngừng chờ khi hết giới hạn thời gian của nó.",
       },
       library: {
+        noApps: "Chưa có ứng dụng nào được kết nối",
         label: "Bộ nhớ và công cụ",
         memory: "Bộ nhớ",
-        noApps: "Chưa có ứng dụng nào được kết nối",
       },
       mcp: {
         chat: "Trong trò chuyện",
@@ -10309,6 +10310,7 @@ export const vi = {
       },
     },
     jobs: {
+      ranTimes: "Đã chạy {count} lần",
       lastFailed: "Lần chạy gần nhất thất bại",
       failed: "Thất bại",
       history: "Lịch sử",
@@ -10362,6 +10364,9 @@ export const vi = {
       quietHoursHint: "Không có lượt kiểm tra nào bắt đầu trong khoảng này",
     },
     memory: {
+      allInLibrary: "Xem tất cả trong Thư viện",
+      noFiles: "Tệp do {name} tạo sẽ xuất hiện ở đây",
+      fileFailed: "Không thể tải xuống {file}",
       size: "{size} trên {cap} mà {name} đọc",
       overCap: "Vượt quá giới hạn: {name} thấy phần đầu và phần cuối, không thấy phần giữa.",
       tidy: "Nhờ {name} dọn gọn",

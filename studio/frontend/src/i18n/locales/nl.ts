@@ -7231,6 +7231,8 @@ export const nl = {
       },
     },
     empty: {
+      agentTitle: "Nog geen bestanden van de agent",
+      agentDescription: "Bestanden die je agent maakt, verschijnen hier.",
       suggestedTitle: "Je bibliotheek is leeg",
       suggestedDescription:
         "Bestanden die je in chats uploadt of maakt, verschijnen hier.",
@@ -7400,6 +7402,7 @@ export const nl = {
       discardChanges: "Wijzigingen negeren",
     },
     preview: {
+      viewInAgent: "Bekijken in Agent",
       code: "Code",
       preview: "Voorbeeld",
       fromChat: "Uit chat",
@@ -10033,6 +10036,7 @@ export const nl = {
       nameHint: "Wijzig de naam in Geheugen › IDENTITY.md",
     },
     tabs: {
+      library: "Tools en bestanden",
       label: "Unsloth Agent-onderdelen",
       chat: "Chat",
       jobs: "Taken",
@@ -10171,6 +10175,7 @@ export const nl = {
       nameFailed: "Naam kon niet worden opgeslagen",
     },
     panel: {
+      seeAllJobs: "Alle geplande taken bekijken",
       customize: "Aanpassen",
       activity: "Activiteit",
       files: "Bestanden",
@@ -10179,14 +10184,12 @@ export const nl = {
       hide: "Activiteit verbergen",
       summary: "Overzicht",
       filterBy: "Filteren op",
-      inProgress: "Bezig",
-      attention: "Vraagt aandacht",
-      completed: "Voltooid",
-      hideScheduled: "Geplande verbergen",
       resize: "Resize or close the panel",
       hideUntitled: "Chats zonder titel verbergen",
     },
     approvals: {
+      needsYou: "Wacht op jou",
+      change: "Wijzigen wanneer {name} iets vraagt",
       tray: "Wacht op je goedkeuring",
       trayButton: "{count} goed te keuren",
       trayButtonOne: "1 goed te keuren",
@@ -10250,7 +10253,6 @@ export const nl = {
         label: "Model",
         hint: "Wordt geladen als het nodig is",
         hintChosen: "{name} laadt dit model bij het starten, en opnieuw wanneer het nodig is. Als Unsloth in plaats daarvan een ander model geladen heeft, antwoordt {name} met dat model.",
-        useLoaded: "Het model gebruiken dat geladen is",
       },
       access: {
         label: "Waar tools draaien",
@@ -10263,7 +10265,6 @@ export const nl = {
         confirmButton: "Volledige toegang geven",
       },
       approvals: {
-        label: "Tools en goedkeuringen",
         mode: "Vragen voor",
         modeRisky: "Riskante acties",
         modeRiskyHint: "Opdrachten en MCP-aanroepen die iets kunnen wijzigen of verwijderen, als de sandbox ze niet kan insluiten",
@@ -10283,9 +10284,9 @@ export const nl = {
         timeoutHint: "1 tot 240. Als niemand op tijd antwoordt, wordt de actie niet uitgevoerd. Een taak stopt met wachten wanneer de tijdslimiet afloopt.",
       },
       library: {
+        noApps: "Nog geen verbonden apps",
         label: "Geheugen en tools",
         memory: "Geheugen",
-        noApps: "Nog geen verbonden apps",
       },
       mcp: {
         chat: "In de chat",
@@ -10380,6 +10381,7 @@ export const nl = {
       },
     },
     jobs: {
+      ranTimes: "{count} keer uitgevoerd",
       lastFailed: "Laatste run mislukt",
       failed: "Mislukt",
       history: "Geschiedenis",
@@ -10433,6 +10435,9 @@ export const nl = {
       quietHoursHint: "Tussen deze tijden start er geen controle",
     },
     memory: {
+      allInLibrary: "Alles bekijken in Bibliotheek",
+      noFiles: "Bestanden die {name} maakt, verschijnen hier",
+      fileFailed: "Kan {file} niet downloaden",
       size: "{size} van de {cap} die {name} leest",
       overCap: "Boven de limiet: {name} ziet het begin en het einde, niet het midden.",
       tidy: "{name} vragen het op te ruimen",

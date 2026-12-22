@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { browserTimeZone } from "@/lib/time-format";
-import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ArrowLeft01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { getClawJobs } from "../api";
@@ -79,8 +79,18 @@ export function ClawJobsPane(): ReactElement {
       data-claw-pane="jobs"
     >
       <div className="mb-2 flex min-h-8 items-center justify-between gap-3">
-        <h2 className="text-ui-15 text-muted-foreground">
-          {t("scheduledTasks.title")}
+        <h2>
+          <button
+            type="button"
+            onClick={() => setPane("chat")}
+            aria-label={`${t("browser.back")}: ${t("claw.panel.activity")}`}
+            title={t("claw.panel.activity")}
+            className="-ml-2 flex cursor-pointer items-center gap-1.5 rounded-full py-1 pr-3 pl-1.5 text-ui-15 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            data-claw-jobs-back=""
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-4 rtl:rotate-180" />
+            {t("scheduledTasks.title")}
+          </button>
         </h2>
         <Button
           size="sm"

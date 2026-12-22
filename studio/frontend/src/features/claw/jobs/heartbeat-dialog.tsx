@@ -58,7 +58,7 @@ export function HeartbeatDialog({
   return (
     <Dialog open={true} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
-        className="dialog-soft-surface flex flex-col gap-4 sm:max-w-md"
+        className="dialog-soft-surface flex flex-col gap-4 sm:max-w-lg"
         data-claw-heartbeat-dialog=""
       >
         <DialogHeader>

@@ -6786,6 +6786,8 @@ export const ko = {
       },
     },
     empty: {
+      agentTitle: "아직 에이전트 파일이 없습니다",
+      agentDescription: "에이전트가 만든 파일이 여기에 표시됩니다.",
       suggestedTitle: "라이브러리가 비어 있습니다",
       suggestedDescription: "업로드하거나 채팅에서 만든 파일이 여기에 표시됩니다.",
       favoritesTitle: "아직 즐겨찾기가 없습니다",
@@ -6941,6 +6943,7 @@ export const ko = {
       discardChanges: "변경 사항 버리기",
     },
     preview: {
+      viewInAgent: "Agent에서 보기",
       code: "코드",
       preview: "미리보기",
       fromChat: "채팅에서",
@@ -9498,6 +9501,7 @@ export const ko = {
       nameHint: "이름은 메모리 › IDENTITY.md에서 변경하세요",
     },
     tabs: {
+      library: "도구 및 파일",
       label: "Unsloth Agent 섹션",
       chat: "채팅",
       jobs: "작업",
@@ -9635,6 +9639,7 @@ export const ko = {
       nameFailed: "이름을 저장할 수 없습니다",
     },
     panel: {
+      seeAllJobs: "예약된 작업 모두 보기",
       customize: "사용자화",
       activity: "활동",
       files: "파일",
@@ -9643,14 +9648,12 @@ export const ko = {
       hide: "활동 숨기기",
       summary: "요약",
       filterBy: "필터",
-      inProgress: "진행 중",
-      attention: "확인 필요",
-      completed: "완료",
-      hideScheduled: "예약된 항목 숨기기",
       resize: "Resize or close the panel",
       hideUntitled: "제목 없는 채팅 숨기기",
     },
     approvals: {
+      needsYou: "확인 필요",
+      change: "{name}의 확인 시점 변경",
       tray: "승인 대기 중",
       trayButton: "승인 대기 {count}건",
       trayButtonOne: "승인 대기 1건",
@@ -9714,7 +9717,6 @@ export const ko = {
         label: "모델",
         hint: "필요할 때 불러옴",
         hintChosen: "{name}은(는) 시작할 때, 그리고 필요할 때마다 이 모델을 로드합니다. Unsloth에 대신 다른 모델이 로드되어 있으면 {name}은(는) 그 모델로 답변합니다.",
-        useLoaded: "로드되어 있는 모델 사용",
       },
       access: {
         label: "도구 실행 위치",
@@ -9727,7 +9729,6 @@ export const ko = {
         confirmButton: "전체 액세스 허용",
       },
       approvals: {
-        label: "도구와 승인",
         mode: "승인 요청 대상",
         modeRisky: "위험한 동작",
         modeRiskyHint: "샌드박스가 가둘 수 없을 때, 무언가를 변경하거나 삭제할 수 있는 명령과 MCP 호출",
@@ -9747,9 +9748,9 @@ export const ko = {
         timeoutHint: "1~240. 제시간에 아무도 응답하지 않으면 동작은 실행되지 않습니다. 작업은 시간 제한이 끝나면 기다리기를 멈춥니다.",
       },
       library: {
+        noApps: "아직 연결된 앱이 없습니다",
         label: "메모리 및 도구",
         memory: "메모리",
-        noApps: "아직 연결된 앱이 없습니다",
       },
       mcp: {
         chat: "채팅에서",
@@ -9844,6 +9845,7 @@ export const ko = {
       },
     },
     jobs: {
+      ranTimes: "{count}회 실행됨",
       lastFailed: "마지막 실행 실패",
       failed: "실패",
       history: "기록",
@@ -9897,6 +9899,9 @@ export const ko = {
       quietHoursHint: "이 시간 사이에는 확인을 시작하지 않습니다",
     },
     memory: {
+      allInLibrary: "라이브러리에서 모두 보기",
+      noFiles: "{name}이(가) 만든 파일이 여기에 표시됩니다",
+      fileFailed: "{file}을(를) 다운로드할 수 없습니다",
       size: "{size} / {name}이(가) 읽는 {cap}",
       overCap: "한도 초과: {name}은(는) 처음과 끝만 보고 중간은 보지 못합니다.",
       tidy: "{name}에게 정리 부탁하기",

@@ -6873,6 +6873,8 @@ export const zhTW = {
       },
     },
     empty: {
+      agentTitle: "尚無代理程式檔案",
+      agentDescription: "你的代理程式建立的檔案會顯示在這裡。",
       suggestedTitle: "您的檔案庫是空的",
       suggestedDescription: "您在聊天中上傳或建立的檔案會顯示在這裡。",
       favoritesTitle: "尚無我的最愛",
@@ -7030,6 +7032,7 @@ export const zhTW = {
       discardChanges: "捨棄變更",
     },
     preview: {
+      viewInAgent: "在 Agent 中檢視",
       code: "程式碼",
       preview: "預覽",
       fromChat: "來自聊天",
@@ -9571,6 +9574,7 @@ export const zhTW = {
       nameHint: "在 記憶 › IDENTITY.md 中變更名稱",
     },
     tabs: {
+      library: "工具和檔案",
       label: "Unsloth Agent 區段",
       chat: "聊天",
       jobs: "工作",
@@ -9708,6 +9712,7 @@ export const zhTW = {
       nameFailed: "無法儲存名稱",
     },
     panel: {
+      seeAllJobs: "查看所有排程工作",
       customize: "自訂",
       activity: "動態",
       files: "檔案",
@@ -9716,14 +9721,12 @@ export const zhTW = {
       hide: "隱藏動態",
       summary: "摘要",
       filterBy: "篩選",
-      inProgress: "進行中",
-      attention: "需要處理",
-      completed: "已完成",
-      hideScheduled: "隱藏排程任務",
       resize: "Resize or close the panel",
       hideUntitled: "隱藏無標題聊天",
     },
     approvals: {
+      needsYou: "需要你處理",
+      change: "變更 {name} 何時詢問",
       tray: "等候您的核准",
       trayButton: "{count} 項待核准",
       trayButtonOne: "1 項待核准",
@@ -9787,7 +9790,6 @@ export const zhTW = {
         label: "模型",
         hint: "需要時載入",
         hintChosen: "{name} 會在啟動時以及每次需要時載入這個模型。如果 Unsloth 載入的是其他模型，{name} 會改用那個模型回覆。",
-        useLoaded: "使用目前載入的任何模型",
       },
       access: {
         label: "工具執行位置",
@@ -9800,7 +9802,6 @@ export const zhTW = {
         confirmButton: "給予完整存取權",
       },
       approvals: {
-        label: "工具與核准",
         mode: "何時詢問",
         modeRisky: "有風險的動作之前",
         modeRiskyHint: "在沙箱無法限制時，可能變更或刪除內容的指令和 MCP 呼叫",
@@ -9820,9 +9821,9 @@ export const zhTW = {
         timeoutHint: "1 到 240。如果沒有人及時回覆，就不會執行該動作。工作的時間限制結束時，就會停止等候。",
       },
       library: {
+        noApps: "尚無已連結的應用程式",
         label: "記憶與工具",
         memory: "記憶",
-        noApps: "尚無已連結的應用程式",
       },
       mcp: {
         chat: "在聊天中",
@@ -9917,6 +9918,7 @@ export const zhTW = {
       },
     },
     jobs: {
+      ranTimes: "已執行 {count} 次",
       lastFailed: "上次執行失敗",
       failed: "失敗",
       history: "歷史記錄",
@@ -9970,6 +9972,9 @@ export const zhTW = {
       quietHoursHint: "這段時間內不會開始檢查",
     },
     memory: {
+      allInLibrary: "在檔案庫中檢視全部",
+      noFiles: "{name} 建立的檔案會顯示在這裡",
+      fileFailed: "無法下載 {file}",
       size: "{size} / {name} 讀取的 {cap}",
       overCap: "超過上限：{name} 只看得到開頭和結尾，看不到中間部分。",
       tidy: "請 {name} 整理",

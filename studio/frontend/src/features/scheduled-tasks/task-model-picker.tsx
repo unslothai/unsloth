@@ -26,7 +26,7 @@ import type {
 } from "@/features/model-picker";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type ReactElement, type ReactNode, useMemo, useState } from "react";
+import { type ReactElement, useMemo, useState } from "react";
 import {
   type TaskPickRejection,
   isHubRepoId,
@@ -85,7 +85,6 @@ export function TaskModelPicker({
   align = "end",
   gapAbove,
   ejects,
-  foot,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
@@ -96,7 +95,6 @@ export function TaskModelPicker({
   gapAbove?: number;
   /** Offers Eject for the models in memory, as Chat's picker does. */
   ejects?: Pick<ComposerModelPickerSource, "eject" | "ejectAll">;
-  foot?: (close: () => void) => ReactNode;
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
@@ -202,7 +200,6 @@ export function TaskModelPicker({
       loaded: false,
       downloadsDisabled: true,
       listsAudioChat: true,
-      foot: foot?.(() => setOpen(false)),
       selection: {
         ...taskModelSelection(value),
         ...(eject ? { loaded, ejectsAny: true } : {}),
@@ -223,7 +220,6 @@ export function TaskModelPicker({
       eject,
       ejectAll,
       loaded,
-      foot,
       t,
     ],
   );

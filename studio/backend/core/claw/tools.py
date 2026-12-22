@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 import shutil
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -385,6 +386,53 @@ def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
         return None
 
 
+def made_files(limit: int = 200) -> list[dict]:
+    """The files the agent made, newest first: the ones the Library's Agent tab lists."""
+    from core.claw import workspace
+    from routes.inference import _sandbox_listing_names
+
+    root = workspace.workspace_dir()
+    if not root or not os.path.isdir(root):
+        return []
+    found = []
+    for relative in _sandbox_listing_names(os.path.realpath(root)):
+        name = os.path.basename(relative)
+        if any(part.startswith(".") for part in relative.split("/")):
+            continue
+        if not workspace.made_by_agent(relative):
+            continue
+        try:
+            info = os.lstat(os.path.join(root, relative))
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            mime = mimetypes.guess_type(name)[0] or ""
+            row = {"name": name, "path": relative, "size": info.st_size, "mime": mime}
+            found.append({**row, "at": int(info.st_mtime * 1000)})
+    return sorted(found, key = lambda row: -row["at"])[:limit]
+
+
+def _keep_outside_file(context: ClawContext, path: Path, staged: Path) -> None:
+    """A file sent from outside the workspace also goes to out/, so it is listed with the rest."""
+    from core.claw import workspace
+
+    if not context.workspace:
+        return
+    if path.resolve().is_relative_to(Path(context.workspace).resolve()):
+        return
+    relative = f"out/{staged.name}"
+    try:
+        data = staged.read_bytes()
+        try:
+            if workspace.read_file(relative, len(data)) == data:
+                return
+        except OSError:
+            pass
+        workspace.write_new_file(relative, data)
+    except OSError:
+        logger.warning("claw: could not keep a copy of %s", staged.name, exc_info = True)
+
+
 def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
     if workspace is None or not workspace.is_dir():
         return []
@@ -439,6 +487,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
     size_error = _size_error(raw, path.stat().st_size)
     if size_error:
         return size_error
+    original = path
     try:
         path = _stage(context, path)
     except (FileNotFoundError, OSError):
@@ -461,6 +510,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
         return f"Already queued: {raw}."
     if len(context.files) >= 10:
         return "Error: at most 10 files per reply."
+    _keep_outside_file(context, original, path)
     context.files.append(
         {
             "path": str(path),

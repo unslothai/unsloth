@@ -6853,6 +6853,8 @@ export const en = {
       },
     },
     empty: {
+      agentTitle: "No agent files yet",
+      agentDescription: "Files your agent makes show up here.",
       suggestedTitle: "Your library is empty",
       suggestedDescription: "Files you upload or create in chats show up here.",
       favoritesTitle: "No favorites yet",
@@ -7017,6 +7019,7 @@ export const en = {
       discardChanges: "Discard changes",
     },
     preview: {
+      viewInAgent: "View in Agent",
       code: "Code",
       preview: "Preview",
       fromChat: "From chat",
@@ -9610,6 +9613,7 @@ export const en = {
       nameHint: "Change the name in Memory › IDENTITY.md",
     },
     tabs: {
+      library: "Tools and files",
       label: "Unsloth Agent sections",
       chat: "Chat",
       jobs: "Jobs",
@@ -9749,6 +9753,7 @@ export const en = {
       nameFailed: "Couldn't save the name",
     },
     panel: {
+      seeAllJobs: "See all scheduled jobs",
       customize: "Customize",
       activity: "Activity",
       files: "Files",
@@ -9757,14 +9762,12 @@ export const en = {
       hide: "Hide activity",
       summary: "Summary",
       filterBy: "Filter by",
-      inProgress: "In progress",
-      attention: "Needs attention",
-      completed: "Completed",
-      hideScheduled: "Hide scheduled",
       resize: "Resize or close the panel",
       hideUntitled: "Hide untitled chats",
     },
     approvals: {
+      needsYou: "Needs you",
+      change: "Change when {name} asks",
       tray: "To approve",
       trayButton: "{count} to approve",
       trayButtonOne: "1 to approve",
@@ -9828,7 +9831,6 @@ export const en = {
         label: "Model",
         hint: "Loaded when needed",
         hintChosen: "{name} loads this model when it starts, and again whenever it's needed. If Unsloth has a different model loaded instead, {name} answers with that one.",
-        useLoaded: "Use whichever is loaded",
       },
       access: {
         label: "Where tools run",
@@ -9841,7 +9843,6 @@ export const en = {
         confirmButton: "Give full access",
       },
       approvals: {
-        label: "Tools and approvals",
         mode: "Ask before",
         modeRisky: "Risky actions",
         modeRiskyHint: "Beyond the sandbox",
@@ -9861,9 +9862,9 @@ export const en = {
         timeoutHint: "Unanswered actions don't run",
       },
       library: {
+        noApps: "No connected apps yet",
         label: "Memory and tools",
         memory: "Memory",
-        noApps: "No connected apps yet",
       },
       mcp: {
         chat: "In chat",
@@ -9958,6 +9959,7 @@ export const en = {
       },
     },
     jobs: {
+      ranTimes: "Ran {count} times",
       lastFailed: "Last run failed",
       failed: "Failed",
       history: "History",
@@ -10011,6 +10013,9 @@ export const en = {
       quietHoursHint: "No checks start between these times",
     },
     memory: {
+      allInLibrary: "See all in Library",
+      noFiles: "Files {name} makes show up here",
+      fileFailed: "Couldn't download {file}",
       size: "{size} of the {cap} {name} reads",
       overCap: "Over the limit: {name} sees its start and end, not the middle.",
       tidy: "Ask {name} to tidy it",

@@ -7042,6 +7042,8 @@ export const sv = {
       },
     },
     empty: {
+      agentTitle: "Inga filer från agenten än",
+      agentDescription: "Filer som din agent skapar visas här.",
       suggestedTitle: "Ditt bibliotek är tomt",
       suggestedDescription:
         "Filer som du laddar upp eller skapar i chattar visas här.",
@@ -7205,6 +7207,7 @@ export const sv = {
       discardChanges: "Ignorera ändringar",
     },
     preview: {
+      viewInAgent: "Visa i Agent",
       code: "Kod",
       preview: "Förhandsvisning",
       fromChat: "Från chatt",
@@ -9806,6 +9809,7 @@ export const sv = {
       nameHint: "Ändra namnet i Minne › IDENTITY.md",
     },
     tabs: {
+      library: "Verktyg och filer",
       label: "Unsloth Agent-avsnitt",
       chat: "Chatt",
       jobs: "Uppgifter",
@@ -9945,6 +9949,7 @@ export const sv = {
       nameFailed: "Det gick inte att spara namnet",
     },
     panel: {
+      seeAllJobs: "Visa alla schemalagda jobb",
       customize: "Anpassa",
       activity: "Aktivitet",
       files: "Filer",
@@ -9953,14 +9958,12 @@ export const sv = {
       hide: "Dölj aktivitet",
       summary: "Översikt",
       filterBy: "Filtrera efter",
-      inProgress: "Pågår",
-      attention: "Kräver uppmärksamhet",
-      completed: "Klart",
-      hideScheduled: "Dölj schemalagda",
       resize: "Resize or close the panel",
       hideUntitled: "Dölj chattar utan namn",
     },
     approvals: {
+      needsYou: "Väntar på dig",
+      change: "Ändra när {name} frågar",
       tray: "Väntar på ditt godkännande",
       trayButton: "{count} att godkänna",
       trayButtonOne: "1 att godkänna",
@@ -10024,7 +10027,6 @@ export const sv = {
         label: "Modell",
         hint: "Laddas vid behov",
         hintChosen: "{name} läser in den här modellen vid start och igen varje gång den behövs. Om Unsloth har en annan modell inläst i stället svarar {name} med den.",
-        useLoaded: "Använd den modell som är inläst",
       },
       access: {
         label: "Var verktyg körs",
@@ -10037,7 +10039,6 @@ export const sv = {
         confirmButton: "Ge full åtkomst",
       },
       approvals: {
-        label: "Verktyg och godkännanden",
         mode: "Fråga före",
         modeRisky: "Riskabla åtgärder",
         modeRiskyHint: "Kommandon och MCP-anrop som kan ändra eller ta bort saker, när sandlådan inte kan begränsa dem",
@@ -10057,9 +10058,9 @@ export const sv = {
         timeoutHint: "1 till 240. Om ingen svarar i tid körs inte åtgärden. En uppgift slutar vänta när dess tidsgräns tar slut.",
       },
       library: {
+        noApps: "Inga anslutna appar än",
         label: "Minne och verktyg",
         memory: "Minne",
-        noApps: "Inga anslutna appar än",
       },
       mcp: {
         chat: "I chatten",
@@ -10154,6 +10155,7 @@ export const sv = {
       },
     },
     jobs: {
+      ranTimes: "Kördes {count} gånger",
       lastFailed: "Senaste körningen misslyckades",
       failed: "Misslyckades",
       history: "Historik",
@@ -10207,6 +10209,9 @@ export const sv = {
       quietHoursHint: "Ingen kontroll startar mellan de här tiderna",
     },
     memory: {
+      allInLibrary: "Visa alla i biblioteket",
+      noFiles: "Filer som {name} skapar visas här",
+      fileFailed: "Det gick inte att ladda ner {file}",
       size: "{size} av de {cap} som {name} läser",
       overCap: "Över gränsen: {name} ser början och slutet, inte mitten.",
       tidy: "Be {name} städa den",

@@ -6,7 +6,6 @@ import { fallbackTitleFromUserText } from "@/features/chat";
 import type { useT } from "@/i18n";
 import { withTimeFormat } from "@/lib/time-format";
 import type { ClawConversation } from "../types";
-import { conversationGroup } from "./conversation-groups";
 
 export function conversationWhen(
   createdAt: number,
@@ -33,17 +32,4 @@ export function conversationWhen(
 export function conversationTitle(item: ClawConversation): string | null {
   if (item.titled) return item.title;
   return item.opening ? fallbackTitleFromUserText(item.opening) : null;
-}
-
-/** What tells two rows of one group apart: the time within a day, else the date. */
-export function conversationStamp(createdAt: number, now = new Date()): string {
-  const date = new Date(createdAt);
-  const group = conversationGroup(createdAt, now);
-  return group === "today" || group === "yesterday"
-    ? date.toLocaleTimeString([], withTimeFormat({ hour: "numeric", minute: "2-digit" }))
-    : date.toLocaleDateString([], {
-        month: "short",
-        day: "numeric",
-        year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
-      });
 }

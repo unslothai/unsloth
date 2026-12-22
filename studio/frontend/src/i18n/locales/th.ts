@@ -6932,6 +6932,8 @@ export const th = {
       },
     },
     empty: {
+      agentTitle: "ยังไม่มีไฟล์จากเอเจนต์",
+      agentDescription: "ไฟล์ที่เอเจนต์ของคุณสร้างจะแสดงที่นี่",
       suggestedTitle: "คลังของคุณว่างเปล่า",
       suggestedDescription: "ไฟล์ที่คุณอัปโหลดหรือสร้างในแชทจะแสดงที่นี่",
       favoritesTitle: "ยังไม่มีรายการโปรด",
@@ -7088,6 +7090,7 @@ export const th = {
       discardChanges: "ละทิ้งการเปลี่ยนแปลง",
     },
     preview: {
+      viewInAgent: "ดูใน Agent",
       code: "โค้ด",
       preview: "ตัวอย่าง",
       fromChat: "จากแชท",
@@ -9666,6 +9669,7 @@ export const th = {
       nameHint: "เปลี่ยนชื่อได้ที่ หน่วยความจำ › IDENTITY.md",
     },
     tabs: {
+      library: "เครื่องมือและไฟล์",
       label: "ส่วนต่างๆ ของ Unsloth Agent",
       chat: "แชท",
       jobs: "งาน",
@@ -9805,6 +9809,7 @@ export const th = {
       nameFailed: "บันทึกชื่อไม่ได้",
     },
     panel: {
+      seeAllJobs: "ดูงานตามกำหนดเวลาทั้งหมด",
       customize: "ปรับแต่ง",
       activity: "กิจกรรม",
       files: "ไฟล์",
@@ -9813,14 +9818,12 @@ export const th = {
       hide: "ซ่อนกิจกรรม",
       summary: "สรุป",
       filterBy: "กรองตาม",
-      inProgress: "กำลังดำเนินการ",
-      attention: "ต้องการความสนใจ",
-      completed: "เสร็จแล้ว",
-      hideScheduled: "ซ่อนรายการที่ตั้งเวลาไว้",
       resize: "Resize or close the panel",
       hideUntitled: "ซ่อนแชทที่ไม่มีชื่อ",
     },
     approvals: {
+      needsYou: "รอคุณอยู่",
+      change: "เปลี่ยนเวลาที่ {name} จะถาม",
       tray: "รอการอนุมัติจากคุณ",
       trayButton: "รออนุมัติ {count} รายการ",
       trayButtonOne: "รออนุมัติ 1 รายการ",
@@ -9884,7 +9887,6 @@ export const th = {
         label: "โมเดล",
         hint: "โหลดเมื่อจำเป็น",
         hintChosen: "{name} จะโหลดโมเดลนี้เมื่อเริ่มทำงาน และโหลดอีกครั้งทุกครั้งที่ต้องใช้ หาก Unsloth โหลดโมเดลอื่นไว้แทน {name} จะตอบด้วยโมเดลนั้น",
-        useLoaded: "ใช้โมเดลใดก็ได้ที่โหลดอยู่",
       },
       access: {
         label: "ตำแหน่งที่เครื่องมือทำงาน",
@@ -9897,7 +9899,6 @@ export const th = {
         confirmButton: "ให้การเข้าถึงแบบเต็ม",
       },
       approvals: {
-        label: "เครื่องมือและการอนุมัติ",
         mode: "ถามเมื่อใด",
         modeRisky: "ก่อนการกระทำที่มีความเสี่ยง",
         modeRiskyHint: "คำสั่งและการเรียก MCP ที่อาจเปลี่ยนแปลงหรือลบข้อมูล เมื่อแซนด์บ็อกซ์จำกัดไว้ไม่ได้",
@@ -9917,9 +9918,9 @@ export const th = {
         timeoutHint: "1 ถึง 240 หากไม่มีใครตอบทันเวลา การกระทำนั้นจะไม่ถูกรัน งานจะหยุดรอเมื่อหมดเวลาจำกัดของงาน",
       },
       library: {
+        noApps: "ยังไม่มีแอปที่เชื่อมต่อ",
         label: "หน่วยความจำและเครื่องมือ",
         memory: "หน่วยความจำ",
-        noApps: "ยังไม่มีแอปที่เชื่อมต่อ",
       },
       mcp: {
         chat: "ในแชท",
@@ -10014,6 +10015,7 @@ export const th = {
       },
     },
     jobs: {
+      ranTimes: "รันแล้ว {count} ครั้ง",
       lastFailed: "การรันล่าสุดล้มเหลว",
       failed: "ล้มเหลว",
       history: "ประวัติ",
@@ -10067,6 +10069,9 @@ export const th = {
       quietHoursHint: "ไม่เริ่มการตรวจสอบใด ๆ ระหว่างเวลานี้",
     },
     memory: {
+      allInLibrary: "ดูทั้งหมดในคลัง",
+      noFiles: "ไฟล์ที่ {name} สร้างจะแสดงที่นี่",
+      fileFailed: "ดาวน์โหลด {file} ไม่สำเร็จ",
       size: "{size} จาก {cap} ที่ {name} อ่าน",
       overCap: "เกินขีดจำกัด: {name} เห็นเฉพาะส่วนต้นและส่วนท้าย ไม่เห็นส่วนกลาง",
       tidy: "ขอให้ {name} จัดระเบียบ",

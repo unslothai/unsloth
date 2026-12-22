@@ -6896,6 +6896,8 @@ export const he = {
       },
     },
     empty: {
+      agentTitle: "אין עדיין קבצים מהסוכן",
+      agentDescription: "קבצים שהסוכן שלך יוצר מופיעים כאן.",
       suggestedTitle: "הספרייה שלך ריקה",
       suggestedDescription: "קבצים שתעלה או תיצור בצ'אטים יופיעו כאן.",
       favoritesTitle: "אין עדיין מועדפים",
@@ -7053,6 +7055,7 @@ export const he = {
       discardChanges: "ביטול שינויים",
     },
     preview: {
+      viewInAgent: "הצגה ב-Agent",
       code: "קוד",
       preview: "תצוגה מקדימה",
       fromChat: "מצ'אט",
@@ -9631,6 +9634,7 @@ export const he = {
       nameHint: "שינוי השם: זיכרון › IDENTITY.md",
     },
     tabs: {
+      library: "כלים וקבצים",
       label: "אזורי Unsloth Agent",
       chat: "צ'אט",
       jobs: "משימות",
@@ -9769,6 +9773,7 @@ export const he = {
       nameFailed: "לא ניתן לשמור את השם",
     },
     panel: {
+      seeAllJobs: "הצגת כל המשימות המתוזמנות",
       customize: "התאמה אישית",
       activity: "פעילות",
       files: "קבצים",
@@ -9777,14 +9782,12 @@ export const he = {
       hide: "הסתר פעילות",
       summary: "סיכום",
       filterBy: "סינון לפי",
-      inProgress: "בתהליך",
-      attention: "דורש תשומת לב",
-      completed: "הושלם",
-      hideScheduled: "הסתר מתוזמנים",
       resize: "Resize or close the panel",
       hideUntitled: "הסתרת צ'אטים ללא שם",
     },
     approvals: {
+      needsYou: "ממתין לך",
+      change: "שינוי מתי {name} שואל",
       tray: "ממתין לאישור שלך",
       trayButton: "{count} ממתינים לאישור",
       trayButtonOne: "1 ממתין לאישור",
@@ -9848,7 +9851,6 @@ export const he = {
         label: "מודל",
         hint: "נטען בעת הצורך",
         hintChosen: "{name} טוען את המודל הזה כשהוא מופעל, ושוב בכל פעם שיש בו צורך. אם ב-Unsloth טעון במקומו מודל אחר, {name} עונה עם המודל ההוא.",
-        useLoaded: "שימוש במודל שטעון באותו רגע",
       },
       access: {
         label: "איפה הכלים רצים",
@@ -9861,7 +9863,6 @@ export const he = {
         confirmButton: "מתן גישה מלאה",
       },
       approvals: {
-        label: "כלים ואישורים",
         mode: "לשאול לפני",
         modeRisky: "פעולות מסוכנות",
         modeRiskyHint: "פקודות וקריאות MCP שעלולות לשנות או למחוק דברים, כשארגז החול לא יכול להכיל אותן",
@@ -9881,9 +9882,9 @@ export const he = {
         timeoutHint: "1 עד 240. אם אף אחד לא עונה בזמן, הפעולה לא מורצת. משימה מפסיקה להמתין כשמגבלת הזמן שלה מסתיימת.",
       },
       library: {
+        noApps: "אין עדיין אפליקציות מחוברות",
         label: "זיכרון וכלים",
         memory: "זיכרון",
-        noApps: "אין עדיין אפליקציות מחוברות",
       },
       mcp: {
         chat: "בצ'אט",
@@ -9978,6 +9979,7 @@ export const he = {
       },
     },
     jobs: {
+      ranTimes: "מספר הרצות: {count}",
       lastFailed: "ההרצה האחרונה נכשלה",
       failed: "נכשל",
       history: "היסטוריה",
@@ -10031,6 +10033,9 @@ export const he = {
       quietHoursHint: "שום בדיקה לא מתחילה בין השעות האלה",
     },
     memory: {
+      allInLibrary: "הצגת הכול בספרייה",
+      noFiles: "קבצים ש-{name} יוצר מופיעים כאן",
+      fileFailed: "לא ניתן להוריד את {file}",
       size: "{size} מתוך {cap} ש-{name} קורא",
       overCap: "מעבר למגבלה: {name} רואה את ההתחלה והסוף, לא את האמצע.",
       tidy: "לבקש מ-{name} לסדר",

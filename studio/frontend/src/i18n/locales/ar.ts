@@ -6815,6 +6815,8 @@ export const ar = {
       },
     },
     empty: {
+      agentTitle: "لا توجد ملفات من الوكيل بعد",
+      agentDescription: "تظهر هنا الملفات التي ينشئها وكيلك.",
       suggestedTitle: "مكتبتك فارغة",
       suggestedDescription: "تظهر هنا الملفات التي ترفعها أو تنشئها في المحادثات.",
       favoritesTitle: "لا توجد عناصر مفضلة بعد",
@@ -6970,6 +6972,7 @@ export const ar = {
       discardChanges: "تجاهل التغييرات",
     },
     preview: {
+      viewInAgent: "عرض في Agent",
       code: "الكود",
       preview: "معاينة",
       fromChat: "من المحادثة",
@@ -9546,6 +9549,7 @@ export const ar = {
       nameHint: "غيّر الاسم في الذاكرة › IDENTITY.md",
     },
     tabs: {
+      library: "الأدوات والملفات",
       label: "أقسام Unsloth Agent",
       chat: "المحادثة",
       jobs: "المهام",
@@ -9684,6 +9688,7 @@ export const ar = {
       nameFailed: "تعذّر حفظ الاسم",
     },
     panel: {
+      seeAllJobs: "عرض كل المهام المجدولة",
       customize: "تخصيص",
       activity: "النشاط",
       files: "الملفات",
@@ -9692,14 +9697,12 @@ export const ar = {
       hide: "إخفاء النشاط",
       summary: "الملخص",
       filterBy: "تصفية حسب",
-      inProgress: "قيد التنفيذ",
-      attention: "يحتاج إلى انتباه",
-      completed: "مكتمل",
-      hideScheduled: "إخفاء المجدول",
       resize: "Resize or close the panel",
       hideUntitled: "إخفاء المحادثات بلا عنوان",
     },
     approvals: {
+      needsYou: "بانتظارك",
+      change: "تغيير متى يسأل {name}",
       tray: "بانتظار موافقتك",
       trayButton: "بانتظار الموافقة: {count}",
       trayButtonOne: "طلب واحد بانتظار الموافقة",
@@ -9763,7 +9766,6 @@ export const ar = {
         label: "النموذج",
         hint: "يُحمَّل عند الحاجة",
         hintChosen: "يحمّل {name} هذا النموذج عند بدء تشغيله، ومرة أخرى كلما احتاج إليه. وإذا كان نموذج آخر محمّلًا في Unsloth بدلًا منه، فسيرد {name} باستخدامه.",
-        useLoaded: "استخدام أي نموذج محمّل",
       },
       access: {
         label: "مكان تشغيل الأدوات",
@@ -9776,7 +9778,6 @@ export const ar = {
         confirmButton: "منح وصول كامل",
       },
       approvals: {
-        label: "الأدوات والموافقات",
         mode: "اطلب الموافقة قبل",
         modeRisky: "الإجراءات الخطرة",
         modeRiskyHint: "الأوامر واستدعاءات MCP التي قد تغيّر أشياء أو تحذفها، عندما لا تستطيع البيئة المعزولة احتواءها",
@@ -9796,9 +9797,9 @@ export const ar = {
         timeoutHint: "من 1 إلى 240. إذا لم يرد أحد في الوقت المحدد، فلن يُنفَّذ الإجراء. تتوقف المهمة عن الانتظار عند انتهاء مهلتها الزمنية.",
       },
       library: {
+        noApps: "لا توجد تطبيقات متصلة بعد",
         label: "الذاكرة والأدوات",
         memory: "الذاكرة",
-        noApps: "لا توجد تطبيقات متصلة بعد",
       },
       mcp: {
         chat: "في المحادثة",
@@ -9893,6 +9894,7 @@ export const ar = {
       },
     },
     jobs: {
+      ranTimes: "مرات التشغيل: {count}",
       lastFailed: "فشل آخر تشغيل",
       failed: "فشل",
       history: "السجل",
@@ -9946,6 +9948,9 @@ export const ar = {
       quietHoursHint: "لا تبدأ أي عمليات تحقق بين هذين الوقتين",
     },
     memory: {
+      allInLibrary: "عرض الكل في المكتبة",
+      noFiles: "تظهر هنا الملفات التي ينشئها {name}",
+      fileFailed: "تعذّر تنزيل {file}",
       size: "{size} من أصل {cap} يقرؤها {name}",
       overCap: "تجاوز الحد: يرى {name} بدايته ونهايته، لا وسطه.",
       tidy: "اطلب من {name} ترتيبه",

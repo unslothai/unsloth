@@ -179,7 +179,7 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
   const back = async () => {
     if (!(await save())) return;
     useClawStore.setState({ libraryTab: "memory" });
-    setPane("settings");
+    setPane("library");
   };
 
   const bytes = parts ? new TextEncoder().encode(joinMemory(parts)).length : 0;

@@ -6695,6 +6695,8 @@ export const zhCN = {
       },
     },
     empty: {
+      agentTitle: "还没有智能体文件",
+      agentDescription: "你的智能体创建的文件会显示在这里。",
       suggestedTitle: "资料库为空",
       suggestedDescription: "你上传的文件或在聊天中创建的文件会显示在这里。",
       favoritesTitle: "还没有收藏",
@@ -6850,6 +6852,7 @@ export const zhCN = {
       discardChanges: "放弃更改",
     },
     preview: {
+      viewInAgent: "在 Agent 中查看",
       code: "代码",
       preview: "预览",
       fromChat: "来自聊天",
@@ -9395,6 +9398,7 @@ export const zhCN = {
       nameHint: "在 记忆 › IDENTITY.md 中修改名称",
     },
     tabs: {
+      library: "工具和文件",
       label: "Unsloth Agent 分区",
       chat: "聊天",
       jobs: "任务",
@@ -9532,6 +9536,7 @@ export const zhCN = {
       nameFailed: "无法保存名称",
     },
     panel: {
+      seeAllJobs: "查看所有定时任务",
       customize: "自定义",
       activity: "动态",
       files: "文件",
@@ -9540,14 +9545,12 @@ export const zhCN = {
       hide: "隐藏动态",
       summary: "摘要",
       filterBy: "筛选",
-      inProgress: "进行中",
-      attention: "需要处理",
-      completed: "已完成",
-      hideScheduled: "隐藏定时任务",
       resize: "Resize or close the panel",
       hideUntitled: "隐藏无标题聊天",
     },
     approvals: {
+      needsYou: "需要你处理",
+      change: "更改 {name} 何时询问",
       tray: "等待你的批准",
       trayButton: "{count} 项待批准",
       trayButtonOne: "1 项待批准",
@@ -9611,7 +9614,6 @@ export const zhCN = {
         label: "模型",
         hint: "需要时加载",
         hintChosen: "{name} 会在启动时以及每次需要时加载此模型。如果 Unsloth 加载的是其他模型，{name} 会使用那个模型回复。",
-        useLoaded: "使用当前已加载的任意模型",
       },
       access: {
         label: "工具运行位置",
@@ -9624,7 +9626,6 @@ export const zhCN = {
         confirmButton: "授予完全访问权限",
       },
       approvals: {
-        label: "工具与批准",
         mode: "何时询问",
         modeRisky: "有风险的操作前",
         modeRiskyHint: "可能更改或删除内容、且沙盒无法限制的命令和 MCP 调用",
@@ -9644,9 +9645,9 @@ export const zhCN = {
         timeoutHint: "1 到 240。如果没有人及时回答，该操作将不会运行。任务的时间限制结束时，它会停止等待。",
       },
       library: {
+        noApps: "尚无已连接的应用",
         label: "记忆与工具",
         memory: "记忆",
-        noApps: "尚无已连接的应用",
       },
       mcp: {
         chat: "在聊天中",
@@ -9741,6 +9742,7 @@ export const zhCN = {
       },
     },
     jobs: {
+      ranTimes: "已运行 {count} 次",
       lastFailed: "上次运行失败",
       failed: "失败",
       history: "历史记录",
@@ -9794,6 +9796,9 @@ export const zhCN = {
       quietHoursHint: "这段时间内不会开始检查",
     },
     memory: {
+      allInLibrary: "在资料库中查看全部",
+      noFiles: "{name} 创建的文件会显示在这里",
+      fileFailed: "无法下载 {file}",
       size: "{size} / {name} 读取的上限 {cap}",
       overCap: "超出上限：{name} 只能看到开头和结尾，看不到中间部分。",
       tidy: "让 {name} 整理",

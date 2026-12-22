@@ -50,7 +50,6 @@ interface ClawStore extends ClawEventState {
   /** Opened or closed here, or read from the agent: later status reads leave it alone. */
   panelChosen: boolean;
   replyQuote: string | null;
-  panelTab: "activity" | "chats";
   settingsSection: ClawSettingsSection | null;
   skillsOpen: boolean;
   /** The conversation the introduction showed in, where it stays until a reload. */
@@ -130,7 +129,6 @@ const INITIAL = {
   panelOpen: readPanelOpen(),
   panelChosen: false,
   replyQuote: null,
-  panelTab: "activity",
   settingsSection: null,
   skillsOpen: false,
   introIn: null,

@@ -92,7 +92,7 @@ export function useLibraryStorage(): LibraryStorage {
     for (const item of snapshot.items) {
       const bytes = item.storageBytes ?? item.sizeBytes ?? 0;
       diskBytes += bytesOnDisk(item, onDisk);
-      if (!includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))) {
+      if (!item.agent && !includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))) {
         hiddenBytes += bytes;
         continue;
       }
