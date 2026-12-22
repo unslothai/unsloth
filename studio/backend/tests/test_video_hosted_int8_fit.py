@@ -664,6 +664,18 @@ def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkey
     assert _planned_quant(monkeypatch) is None
 
 
+@pytest.mark.parametrize("cached, expect", [(None, None), (LTX[0], "int8")])
+def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, cached, expect):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    monkeypatch.setattr(V, "_can_download", lambda: False)
+    monkeypatch.setattr(
+        V.VideoBackend,
+        "_denoiser_prequant_cached_repo",
+        staticmethod(lambda *_a, **_k: cached),
+    )
+    assert _planned_quant(monkeypatch) == expect
+
+
 def test_int8_first_waits_for_the_last_loads_memory(monkeypatch):
     _unified_host(monkeypatch, free_gib = 30, total_gib = 120, int8_first = True)
     settled = DeviceMemory(

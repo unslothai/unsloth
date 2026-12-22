@@ -5863,6 +5863,7 @@ def _video_unified_auto_int8(
     reclaimable_mib: int = 0,
     hf_token: Optional[str] = None,
     ltx25_dev: bool = False,
+    local_files_only: bool = False,
 ) -> bool:
     """Whether an auto load runs as an explicit int8 one: on unified memory, where the hosted int8 file fits, read
     without its dense shards, and the dense bf16 DiT would be refused (no offload to fall back on) or is measured
@@ -5912,6 +5913,19 @@ def _video_unified_auto_int8(
 
         # "Load anyway" asks for bf16.
         faster = not _unified_oversize_override() and _video_unified_int8_first(fam, target)
+        if faster and (local_files_only or not _can_download()):
+            # Offline, only a file that is on disk may replace the bf16 shards.
+            faster = (
+                VideoBackend._denoiser_prequant_cached_repo(
+                    fam,
+                    TQ_INT8,
+                    base,
+                    online = False,
+                    hf_token = hf_token,
+                    readable = _convrot_safetensors_name,
+                )
+                is not None
+            )
         # An allowed oversized load reports no shortfall, so it keeps bf16.
         if not faster and _shortfall(None) is None:
             return False
@@ -9376,6 +9390,7 @@ class VideoBackend:
                 text_encoder_quant = te_planned,
                 gpu_ordinal = kwargs.get("gpu_ordinal"),
                 hf_token = kwargs.get("hf_token"),
+                local_files_only = local_files_only,
                 ltx25_dev = ltx25_dev,
             ):
                 kwargs["transformer_quant"] = TQ_INT8
