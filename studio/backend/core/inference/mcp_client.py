@@ -519,7 +519,9 @@ def _windows_batch_argument_is_unsafe(argument: str) -> bool:
 
 def _without_value(exe: str) -> str:
     """A pasted ``API_KEY=x npx ...``, or a whole command in the Command field, puts a key in the executable."""
-    cut = re.search(r"[=\s]", exe)
+    # A full path can hold spaces, as in "C:\\Program Files": there only an option ends it.
+    is_path = re.match(r"[/~\\]|[A-Za-z]:", exe)
+    cut = re.search(r"=|\s-" if is_path else r"[=\s]", exe)
     return f"{exe[: cut.end()]}..." if cut else exe
 
 
@@ -569,7 +571,7 @@ _NOT_A_KEY = re.compile(r"[a-z._-]+|--.*|.*[/\\@].*")
 
 
 def _hide_address(error: BaseException, url: str) -> None:
-    """Hides what could be a key. A URL with a query, or sharing a key-like piece with the app's address (a
+    """Hides what could be a key. A URL with a login or a query, or sharing a key-like piece with the app's address (a
     redirect can move one), keeps its host only, and the piece on its own is dropped. Other URLs stay: a
     docs link, or the address a redirect says to use instead."""
     exe = ""
@@ -589,7 +591,7 @@ def _hide_address(error: BaseException, url: str) -> None:
     private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
 
     def hide(match):
-        named = "?" in match[0] or any(piece in match[0] for piece in private)
+        named = re.search("[?@]", match[0]) or any(piece in match[0] for piece in private)
         return _host_only(match) if named else match[0]
 
     def rewrite(text):

@@ -1481,6 +1481,7 @@ def test_hiding_the_address_keeps_other_links():
         "Redirect location: '/s/SECRET'",
         "Redirect location: 'short/?k=1'",
         "Redirect to https://other.test/short?token=new not followed",
+        "https://me:short@app.test/mcp refused",
         "HTTPS://App.test/s/short?k=QUERYKEY refused",
         "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
         "http://app.te...ay?key=QUERYKEY refused",
@@ -1522,6 +1523,20 @@ def test_a_failed_resource_listing_keeps_the_server_address_out_of_the_log():
             )
         )
     assert "resources/list failed" in repr(logs) and "SECRET" not in repr(logs)
+
+
+@pytest.mark.parametrize(
+    "exe, shown",
+    [
+        (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files\nodejs\node.exe"),
+        ("/opt/My Apps/node", "/opt/My Apps/node"),
+        ("/opt/My Apps/node --api-key SECRET", "/opt/My Apps/node -..."),
+        ("npx some-server SECRET", "npx ..."),
+    ],
+)
+def test_an_executable_path_with_spaces_stays_readable(exe, shown):
+    from core.inference import mcp_client
+    assert mcp_client._without_value(exe) == shown
 
 
 def test_a_failed_launch_hides_a_key_assigned_before_the_command():
