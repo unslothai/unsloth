@@ -258,6 +258,9 @@ export function describeCall(
 
 const settled = new WeakMap<object, ToolActivity[]>();
 
+// A streamed token makes a new message out of the same parts, so each part is read once.
+const known = new WeakMap<object, ToolActivity>();
+
 function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
   const items: ToolActivity[] = [];
   message.content.forEach((raw, index) => {
@@ -268,10 +271,21 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       isHiddenTool(part.toolName)
     )
       return;
+    // Local tool ids ("call_0") restart each turn.
+    const id = `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`;
+    const waiting = live ? "running" : "stopped";
     const pending = part.result === undefined;
-    items.push({
-      // Local tool ids ("call_0") restart each turn.
-      id: `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`,
+    const last = known.get(part);
+    if (
+      last?.id === id &&
+      last.part === index &&
+      (!pending || last.state === waiting)
+    ) {
+      items.push(last);
+      return;
+    }
+    const item: ToolActivity = {
+      id,
       messageId: message.id,
       ...(typeof part.toolCallId === "string"
         ? { callId: part.toolCallId }
@@ -279,14 +293,10 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      state: pending
-        ? live
-          ? "running"
-          : "stopped"
-        : failed(part)
-          ? "failed"
-          : "done",
-    });
+      state: pending ? waiting : failed(part) ? "failed" : "done",
+    };
+    known.set(part, item);
+    items.push(item);
   });
   return items;
 }
