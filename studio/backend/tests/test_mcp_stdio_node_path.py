@@ -89,6 +89,24 @@ def test_stdio_env_keeps_server_env_and_extends_its_path(managed_node):
     assert env["PATH"] == f"{managed_node}{os.pathsep}/opt/bin"
 
 
+def test_stdio_env_expands_environment_references(managed_node, monkeypatch):
+    monkeypatch.setenv("LMSTUDIO_API_KEY", "secret-token")
+    env = mcp_client._stdio_env(
+        {
+            "API_KEY": "{env:LMSTUDIO_API_KEY}",
+            "ALT_KEY": "${env:LMSTUDIO_API_KEY}",
+            "FALLBACK": "{env:MISSING_VAR:-fallback}",
+            "MISSING": "x{env:MISSING_VAR}y",
+            "PATH": "/opt/bin",
+        }
+    )
+    assert env["API_KEY"] == "secret-token"
+    assert env["ALT_KEY"] == "secret-token"
+    assert env["FALLBACK"] == "fallback"
+    assert env["MISSING"] == "x{env:MISSING_VAR}y"
+    assert env["PATH"] == f"{managed_node}{os.pathsep}/opt/bin"
+
+
 def test_stdio_env_is_none_without_managed_node_or_vars(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.delenv("PATH", raising = False)

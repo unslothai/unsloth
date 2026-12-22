@@ -1466,9 +1466,32 @@ def _path_key(env: dict) -> str:
     return "PATH"
 
 
+_ENV_REFERENCE = re.compile(
+    r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}"
+    r"|\{env:([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}"
+)
+
+
+def _expand_env_value(value: str, env: Optional[dict] = None) -> str:
+    """Expand OpenCode/VS Code style environment references in a stdio env value."""
+    source = os.environ if env is None else env
+
+    def fill(match: re.Match) -> str:
+        name = match.group(1) or match.group(3)
+        default = match.group(2) if match.group(1) else match.group(4)
+        if name in source:
+            return source[name]
+        return default if default is not None else match.group(0)
+
+    return _ENV_REFERENCE.sub(fill, value)
+
+
 def _stdio_env(headers: Optional[dict], command: Optional[str] = None) -> Optional[dict]:
     """Stdio env: own vars plus the managed Node bin on PATH, so npx runs without system Node."""
-    env = dict(headers or {})
+    env = {
+        key: _expand_env_value(value) if isinstance(value, str) else value
+        for key, value in dict(headers or {}).items()
+    }
     for key, value in env.items():
         if not isinstance(key, str) or not isinstance(value, str):
             raise ValueError("stdio environment names and values must be strings")
