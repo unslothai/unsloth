@@ -53,7 +53,6 @@ import {
   useClawImagePick,
   useAgentMenuPrefsStore,
   useClawMentions,
-  useClawStore,
   useClawPromptQueue,
   useClawReplyDue,
   useClawTurnActive,
