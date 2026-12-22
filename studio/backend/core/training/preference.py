@@ -105,6 +105,8 @@ def _tool_calls(calls: Any) -> list[dict]:
     """Calls with JSON string arguments, so every tool fits one Arrow type."""
     from utils.datasets.chat_templates import _drop_none_values, _json_cell
 
+    # Only a JSON string can hold a null the dataset wrote; Arrow adds nulls to loaded dicts.
+    clean = (lambda value: value) if isinstance(calls, str) else _drop_none_values
     calls = _json_cell(calls)
     out = []
     for call in calls if isinstance(calls, list) else ():
@@ -113,9 +115,7 @@ def _tool_calls(calls: Any) -> list[dict]:
             continue
         arguments = function.get("arguments")
         if not isinstance(arguments, str):
-            arguments = json.dumps(
-                _drop_none_values(arguments or {}), ensure_ascii = False, default = _iso_text
-            )
+            arguments = json.dumps(clean(arguments or {}), ensure_ascii = False, default = _iso_text)
         out.append(
             {
                 "id": call.get("id"),

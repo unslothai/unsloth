@@ -360,6 +360,19 @@ def test_a_shared_tool_turn_matches_across_column_types():
     assert len(mapped["chosen"]) == len(mapped["rejected"]) == 1
 
 
+def test_a_json_string_of_calls_keeps_its_null_arguments():
+    calls = [_call("search", {"q": "x", "limit": None})]
+
+    def argument_text(cell):
+        chosen = [{"role": "assistant", "content": "ok", "tool_calls": cell}]
+        ds = _dataset([{"prompt": "q", "chosen": chosen, "rejected": "no"}])
+        turn = _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"][0]
+        return turn["tool_calls"][0]["function"]["arguments"]
+
+    assert argument_text(json.dumps(calls)) == '{"q": "x", "limit": null}'
+    assert argument_text(calls) == '{"q": "x"}'
+
+
 def test_tool_arguments_from_a_json_file_keep_their_dates(tmp_path):
     datasets = pytest.importorskip("datasets")
     sides = {
