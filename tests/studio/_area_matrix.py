@@ -362,13 +362,12 @@ DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar
 LAST = "last|"
 CODE_COPY = "js|(() => { const a = [...document.querySelectorAll('[data-role=\"assistant\"]')].pop(); const pre = a && a.querySelector('pre'); let n = pre; while (n && n !== a && !n.querySelector('button')) n = n.parentElement; return n && n !== a ? n.querySelector('button') : null; })()"
 PANE = '[aria-label="Browser tabs"]'
-# Second name: builds before the side panel (#24570), which long_thread_ab.py still compares with.
+# Pre-#24570 builds say "New tab"; long_thread_ab.py still compares against them.
 PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
 PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
 
 
 def pane_tab(name: str) -> dict:
-    """One side panel tab: opened from the new tab page, closed with its x, then the panel closed."""
     return {
         "setup": ("click", PANE_OPEN),
         "open": (
@@ -484,7 +483,7 @@ AREAS: dict[str, dict] = {
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
     "chat_summary": {
-        # A real press takes the focus off the composer, which would keep the Escape for itself.
+        # A real press moves focus off the composer, which would otherwise swallow Escape.
         "open": ("pclick", 'button[aria-label="Summary"]'),
         "ready": ("overlay",),
         "close": ("key", "Escape"),
