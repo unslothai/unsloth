@@ -108,6 +108,19 @@ def test_other_families_and_cards_are_unchanged(monkeypatch):
     assert not tpq.int8_convrot_te_runs_fp16(detect_family("", override = "krea-2"), bf16)
 
 
+@pytest.mark.parametrize("card", ["amd", "gtx16"])
+def test_amd_and_gtx_16_cards_without_bf16_keep_the_dense_encoder(monkeypatch, card):
+    _host(monkeypatch, HOST_31)
+    backend = "rocm" if card == "amd" else "cuda"
+    if card == "gtx16":
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda *_a: "NVIDIA GeForce GTX 1660")
+    for name in FAMILIES:
+        for dtype in (torch.float16, torch.float32):
+            target = types.SimpleNamespace(device = "cuda", dtype = dtype, backend = backend)
+            assert _file(name, "int8", target) is _file(name, AutoTeQuant("int8"), target) is None
+    assert not tpq._int8_convrot_only("int8", target)
+
+
 def test_the_planner_settles_one_pick_for_the_whole_load(monkeypatch):
     monkeypatch.setattr(D, "resolve_diffusion_device_target", lambda ordinal = None: CARD)
     _host(monkeypatch, HOST_31)
@@ -149,11 +162,11 @@ def test_a_float32_encoder_keeps_its_bf16_weights_stored_and_computes_the_same(
         if tensor.dtype == torch.float32 and not key.endswith(".weight_scale"):
             state[key] = tensor.to(torch.bfloat16)
     path = _container(path.parent, INT8_NAME, state, tpq.TE_PREQUANT_FORMAT_INT8_CONVROT, "int8")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    # never fake torch.cuda.is_available here: a first diffusers import under it fails and leaves duplicate classes
+    monkeypatch.setattr(tpq, "_keeps_bf16_weights_mapped", lambda: False)
     widened = _load(path)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(tpq, "_keeps_bf16_weights_mapped", lambda: True)
     stored = _load(path)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert stored.dtype == widened.dtype == torch.float32
     dense = [
         m

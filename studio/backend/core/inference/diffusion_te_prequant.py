@@ -693,12 +693,14 @@ def auto_int8_takes_file_only(te_quant_mode: Any, sources: dict) -> bool:
 
 
 def _int8_convrot_only(te_quant_mode: Optional[str], target: Any) -> bool:
-    """Whether this pick can ONLY take the int8 ConvRot file, because the device cannot run the fp8 one: Apple
-    Silicon and cards without bf16."""
+    """Whether this pick can ONLY take the int8 ConvRot file (no fp8 fallback): Apple Silicon and NVIDIA cards
+    without bf16."""
     try:
         from .diffusion_precision import TE_QUANT_FP8, normalize_te_quant, te_quant_supported
-        return normalize_te_quant(te_quant_mode) == "int8" and not te_quant_supported(
-            target, TE_QUANT_FP8
+        return (
+            normalize_te_quant(te_quant_mode) == "int8"
+            and not te_quant_supported(target, TE_QUANT_FP8)
+            and (int8_convrot_te_runs_on(target) or _no_bf16_card_tested(target))
         )
     except Exception:  # noqa: BLE001
         return False
@@ -878,7 +880,7 @@ _TE_INT8_FP32_FAMILIES = frozenset(
 
 # One encoder pick per load on a card without bf16: ``_run_load`` decides it before staging (the planner then skips the
 # dense shards only when it picked int8) and hands it to ``load_pipeline``, which runs under the same pick, so
-# assembly never re-reads host RAM. A direct ``load_pipeline`` call decides on first use and keeps that answer for the rest of the load. State:
+# assembly never re-reads host RAM. A direct ``load_pipeline`` call decides on first use and keeps that answer. State:
 # {"pick": Optional[bool], "supplied": tuple of components the load takes from elsewhere}.
 _FP16_TE_PICK: ContextVar[Optional[dict]] = ContextVar("unsloth_fp16_te_pick", default = None)
 
@@ -920,6 +922,17 @@ def _te_int8_switch(fam: Any) -> Optional[bool]:
     return True if raw in ("1", "true", "yes", "on") else None
 
 
+def _no_bf16_card_tested(target: Any) -> bool:
+    """An NVIDIA card other than a GTX 16: AMD cards without bf16 and GTX 16 keep the dense float32 encoder."""
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
+        return False
+    try:
+        import torch
+        return "GTX 16" not in torch.cuda.get_device_name(getattr(target, "ordinal", None))
+    except Exception:  # noqa: BLE001 - no readable name
+        return True
+
+
 def _no_bf16_compute_dtype(fam: Any, target: Any) -> Any:
     """float16 or float32, whichever ``fam`` computes in on a CUDA card without bf16; None on any other target. The
     download plan asks with the card's own float16 and the loader with the family's dtype: both get one answer."""
@@ -945,7 +958,9 @@ def _fp16_family_target(fam: Any, target: Any) -> bool:
         return False
     if dtype is None:
         return False
-    return name in (_TE_INT8_FP32_FAMILIES if dtype is torch.float32 else _TE_INT8_FP16_FAMILIES)
+    if dtype is torch.float32:
+        return name in _TE_INT8_FP32_FAMILIES and _no_bf16_card_tested(target)
+    return name in _TE_INT8_FP16_FAMILIES
 
 
 def _base_components(
@@ -2339,6 +2354,13 @@ def _dense_component_cached(
         return False
 
 
+def _keeps_bf16_weights_mapped() -> bool:
+    """Widening a float32 encoder's bf16 weights at load doubles them in host RAM (MOSS-Image: 6 GB), so on CUDA they
+    stay memory-mapped and widen on the card per call."""
+    import torch
+    return torch.cuda.is_available()
+
+
 def _build_int8_convrot_encoder(
     encoder_cls: Any,
     config: Any,
@@ -2432,9 +2454,7 @@ def _build_int8_convrot_encoder(
         return any(token in key.split(".") for token in keep_fp32)
 
     # Storage dtypes stay (int8 payload, float32 scales); every dense float tensor follows the compute dtype.
-    # A float32 encoder would double its bf16 tensors in host RAM (MOSS-Image: 6 GB of its 11.5 GB file), so its Linears
-    # and embeddings stay bf16, memory-mapped, and widen on the card per call, as the low-RAM route runs the dense one.
-    stream = dtype is torch.float32 and not keep_fp32 and torch.cuda.is_available()
+    stream = dtype is torch.float32 and not keep_fp32 and _keeps_bf16_weights_mapped()
     for key, tensor in list(state_dict.items()):
         if (
             tensor.is_floating_point()
