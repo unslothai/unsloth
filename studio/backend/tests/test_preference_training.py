@@ -131,6 +131,89 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
     assert row["rejected"] == [{"role": "assistant", "content": "5"}]
 
 
+def test_preference_prompt_keeps_the_alpaca_input():
+    build = _pref().build_preference_dataset
+    pairs = _dataset(
+        [
+            {"instruction": "Translate.", "input": "Good day", "chosen": "Salut", "rejected": "No"},
+            {"instruction": "Say hi.", "input": "", "chosen": "Hi", "rejected": "No"},
+            {"instruction": "Say bye.", "input": None, "chosen": "Bye", "rejected": "No"},
+        ]
+    )
+    labelled = _dataset(
+        [{"instruction": "Translate.", "input": "Good day", "output": "Salut", "label": True}]
+    )
+    joined = [{"role": "user", "content": "Translate.\n\nGood day"}]
+    for method in ("dpo", "orpo", "kto"):
+        mapped, cols = build(pairs, method)
+        prompts = list(mapped["prompt"])[:: 2 if method == "kto" else 1]
+        assert prompts[0] == joined
+        assert [p[0]["content"] for p in prompts[1:]] == ["Say hi.", "Say bye."]
+        assert cols["context"] == "input"  # named in the run's "Dataset ready" message
+    assert build(labelled, "kto")[0]["prompt"][0] == joined
+    # A prompt column the user names is used as it is.
+    chosen = build(pairs, "dpo", {"prompt_column": "instruction"})[0]
+    assert chosen["prompt"][0] == [{"role": "user", "content": "Translate."}]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"instruction": "Hi.", "input": 7},
+        {"instruction": "Hi.", "input": ["a", "b"]},
+        {"instruction": "Hi.", "input": {"id": 3}},
+        {"instruction": [{"role": "user", "content": "Hi."}], "input": "note"},
+        {"prompt": "Hi.", "instruction": "Other", "input": "note"},
+    ],
+)
+def test_input_that_is_not_alpaca_context_is_left_out(row):
+    pairs = _dataset([{**row, "chosen": "a", "rejected": "b"}])
+    for method in ("dpo", "orpo", "kto"):
+        mapped, cols = _pref().build_preference_dataset(pairs, method)
+        assert mapped[0]["prompt"] == [{"role": "user", "content": "Hi."}]
+        assert "context" not in cols
+
+
+def test_a_named_prompt_column_ignores_the_alpaca_input():
+    pairs = _dataset(
+        [{"instruction": "A", "input": "B", "mine": "C", "chosen": "a", "rejected": "b"}]
+    )
+    for column, text in (("instruction", "A"), ("input", "B"), ("mine", "C")):
+        for method in ("dpo", "orpo", "kto"):
+            mapped, cols = _pref().build_preference_dataset(
+                pairs, method, {"prompt_column": column}
+            )
+            assert mapped[0]["prompt"] == [{"role": "user", "content": text}]
+            assert "context" not in cols
+
+
+def test_alpaca_input_keeps_multi_turn_responses_that_repeat_the_instruction():
+    build = _pref().build_preference_dataset
+
+    def talk(first):
+        return [
+            {"role": "user", "content": "Translate."},
+            {"role": "assistant", "content": first},
+            {"role": "user", "content": "Why?"},
+            {"role": "assistant", "content": "It is French."},
+        ]
+
+    # Stray newlines around the cells must not hide the repeated prompt.
+    row = {"instruction": "Translate.\n", "input": "\nGood day\n"}
+    for prompt in ("Translate.", "Translate.\n\nGood day"):
+        good, bad = talk("Salut"), talk("No")
+        good[0]["content"] = bad[0]["content"] = prompt
+        pairs = _dataset([{**row, "chosen": good, "rejected": bad}])
+        for method in ("dpo", "orpo", "kto"):
+            mapped = build(pairs, method)[0]
+            if method == "kto":
+                assert [r["completion"] for r in mapped] == [good[1:], bad[1:]]
+            else:
+                assert (mapped[0]["chosen"], mapped[0]["rejected"]) == (good[1:], bad[1:])
+        labelled = _dataset([{**row, "output": good, "label": True}])
+        assert build(labelled, "kto")[0][0]["completion"] == good[1:]
+
+
 def test_preference_uses_the_row_system_message():
     build = _pref().build_preference_dataset
     rows = [
