@@ -1582,10 +1582,18 @@ def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments, k
     assert str(error) == f"Invalid API key: ... ({others})"
 
 
-def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog):
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://app.test/mcp-server/?key=SECRET",
+        "https://me:SECRET'1@app.test/mcp",
+        "https://app.test/s/1''SECRET/mcp",
+    ],
+)
+def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log_only(caplog, address):
     import logging
 
-    text = "Redirect to https://app.test/mcp-server/?key=SECRET not followed"
+    text = f"Redirect to {address} not followed"
     try:
         raise RuntimeError(text)
     except RuntimeError as error:
