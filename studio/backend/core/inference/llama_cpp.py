@@ -65808,6 +65808,7 @@ class LlamaCppBackend:
                             return None
                         if not _reset_price:
                             from core.inference.checkpoint import fit_checkpoint_context
+                            from core.inference.context_window import truncate_oldest_messages
                             try:
                                 pending = [*conversation, probe]
                                 if _compact_after_execution:
@@ -65835,11 +65836,27 @@ class LlamaCppBackend:
                                         headroom_ratio = compaction_headroom_ratio,
                                         force = True,
                                     )
-                                    _reset_price.append(
-                                        fitted[1]["prompt_tokens_after"]
-                                        if fitted is not None and fitted[1]
-                                        else None
-                                    )
+                                    if fitted is not None:
+                                        price = (fitted[1] or {}).get("prompt_tokens_after")
+                                    elif room is not None and (
+                                        room < _MIN_USEFUL_RESULT_TOKENS
+                                        or decision.tool_name == "search_conversation"
+                                    ):
+                                        # The turn's first call after a long chat: old turns make the room.
+                                        kept, dropped = truncate_oldest_messages(
+                                            pending,
+                                            0.0,
+                                            protected_message_ids = _rolling_anchor_ids,
+                                            estimate_message = self._estimate_countable_message,
+                                        )
+                                        price = (
+                                            _fit_count_tokens(kept, safe_tools, _reasoning_kw)
+                                            if dropped
+                                            else None
+                                        )
+                                    else:
+                                        price = None
+                                    _reset_price.append(price)
                                     return _reset_price[0]
                                 _, preview = fit_checkpoint_context(
                                     pending,
