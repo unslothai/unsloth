@@ -532,7 +532,10 @@ def _opt_in_sites() -> dict:
         if rel.startswith("tests/"):
             continue
         try:
-            tree = ast.parse(path.read_text(encoding = "utf-8"))
+            source = path.read_text(encoding = "utf-8")
+            if "gguf_header_delta" not in source:
+                continue  # a keyword argument is spelled out: nothing to parse for
+            tree = ast.parse(source)
         except (OSError, SyntaxError, UnicodeDecodeError):
             continue
         for node in ast.walk(tree):

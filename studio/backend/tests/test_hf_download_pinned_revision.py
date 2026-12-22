@@ -242,6 +242,21 @@ class _FakeHub:
         self.server.server_close()
 
 
+# The worker as the app starts it, but huggingface_hub's retry backoff (23 s of sleeps against a hub that
+# stays down) takes no time; every retry is still made.
+_WORKER_NO_BACKOFF = """
+import os, runpy, sys, time
+sleep = time.sleep
+def instant_backoff(seconds):
+    if sys._getframe(1).f_globals.get("__name__") != "huggingface_hub.utils._http":
+        sleep(seconds)
+time.sleep = instant_backoff
+sys.argv = sys.argv[1:]
+sys.path[0] = os.path.dirname(sys.argv[0])
+runpy.run_path(sys.argv[0], run_name = "__main__")
+"""
+
+
 def _run(
     hub: _FakeHub,
     tmp_path: Path,
@@ -268,7 +283,16 @@ def _run(
         env["HF_TOKEN"] = token
     hub.requests.clear()
     return subprocess.run(
-        [sys.executable, str(_WORKER), "--repo-id", _REPO, "--transport", "http", *extra],
+        [
+            sys.executable,
+            *(("-c", _WORKER_NO_BACKOFF) if hub.down else ()),
+            str(_WORKER),
+            "--repo-id",
+            _REPO,
+            "--transport",
+            "http",
+            *extra,
+        ],
         cwd = str(_BACKEND),
         env = env,
         capture_output = True,

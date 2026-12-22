@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
 import json
 import os
+import pickle
+import re
 import shutil
 import subprocess
 import sys
@@ -684,7 +687,6 @@ def cells(full = None):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
-        import re
         out = [c for c in out if re.search(pat, c["id"])]
     return out
 
@@ -1160,6 +1162,7 @@ def _fork_cell(cell, models_dir, out, studio):
         row["scan_maps"] = dict(_bs.map_counts)
         with open(out, "w") as f:
             json.dump(row, f)
+        _hand_over_patterns(out)
     except BaseException as e:  # noqa: BLE001
         import traceback
         with open(out, "w") as f:
@@ -1176,6 +1179,28 @@ def _fork_cell(cell, models_dir, out, studio):
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(code)
+
+
+def _hand_over_patterns(out):
+    """Write down the regexes this cell compiled, so its lane compiles each only once."""
+    new = [key[1:] for key in getattr(re, "_cache", ()) if key not in _KNOWN_PATTERNS]
+    if new:
+        with open(out + ".re", "wb") as f:
+            pickle.dump(new, f)
+
+
+def _take_patterns(out):
+    try:
+        with open(out + ".re", "rb") as f:
+            new = pickle.load(f)
+    except OSError:
+        return
+    for pattern, flags in new:
+        re.compile(pattern, flags)
+    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+
+
+_KNOWN_PATTERNS = set()
 
 
 def _cell_out(workdir, cell):
@@ -1287,6 +1312,8 @@ def _move_home(old, new):
 def _lane(run, lane, models_dir, tokens, queue, studio):
     """Plans one cell at a time in a home of its own, so no two running cells share Studio state."""
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
+    re._MAXCACHE = 1 << 14  # of the compiled patterns the cells inherit
+    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
     while True:
         token = os.read(tokens[0], 1)
         try:
@@ -1299,6 +1326,7 @@ def _lane(run, lane, models_dir, tokens, queue, studio):
                 _fork_cell(cell, models_dir, _cell_out(run["workdir"], cell), studio), 0
             )
             _progress(cell, t_start)
+            _take_patterns(_cell_out(run["workdir"], cell))
             if not os.path.exists(_cell_out(run["workdir"], cell)):
                 with open(_cell_out(run["workdir"], cell), "w") as f:
                     json.dump({"id": cell["id"], "error": f"child died: status={status}"}, f)
@@ -1383,8 +1411,6 @@ def serve(spec):
 def _fake_tool_run(real_run, args, pa, kw):
     """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
     kwargs and env, and each python -IS start costs more than the rest of a probe."""
-    import hashlib
-    import pickle
     import subprocess as sp
 
     env = kw.get("env")
@@ -1423,6 +1449,41 @@ def _fake_tool_run(real_run, args, pa, kw):
 
 
 _TOOL_ROOT = ""
+
+
+def _layout_memo(real):
+    """layout_from_gguf, read once per file set and group: it is a pure function of the fixture files."""
+    from core.inference.offload_layout import split_shard_paths
+
+    def layout(
+        path,
+        *,
+        all_shards = False,
+        files = None,
+    ):
+        read = list(files) if files else (split_shard_paths(path) or [path])
+        try:
+            stats = [os.stat(p) for p in read]
+        except OSError:
+            return real(path, all_shards = all_shards, files = files)
+        ids = [(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) for st in stats]
+        key = repr((path, all_shards, files, ids))
+        memo = os.path.join(
+            _TOOL_ROOT, "outputs", "layout_" + hashlib.sha256(key.encode()).hexdigest()
+        )
+        try:
+            with open(memo, "rb") as f:
+                return pickle.load(f)
+        except OSError:
+            pass
+        out = real(path, all_shards = all_shards, files = files)
+        os.makedirs(os.path.dirname(memo), exist_ok = True)
+        with open(f"{memo}.{os.getpid()}", "wb") as f:
+            pickle.dump(out, f)
+        os.replace(f.name, memo)
+        return out
+
+    return layout
 
 
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
@@ -1557,6 +1618,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         return _fake_tool_run(real_run, args, pa, kw)
 
     sp.run = guarded_run
+    from core.inference import offload_layout as OL
+
+    OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
     L._linux_math_core_count = lambda *x, **k: phys
     CQ._cgroup_cpu_limit = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
