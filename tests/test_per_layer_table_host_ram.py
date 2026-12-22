@@ -93,16 +93,73 @@ def _planner(room):
 
 
 @pytest.mark.parametrize(
-    "room, wanted, warned",
+    "room, wanted, said",
     [
-        (24, False, False),
-        (12, False, False),
-        (7, True, False),
-        (6, True, True),
-        (4, False, False),
-        (1, False, False),
+        (24, False, None),
+        (12, False, None),
+        (7, True, None),
+        (6, True, 'offload_layers = "auto"'),
+        (4, False, 'offload_layers = "auto"'),
+        (1, False, "smaller model"),
     ],
 )
-def test_tables_move_only_when_that_makes_the_model_fit(capsys, room, wanted, warned):
+def test_tables_move_only_when_that_makes_the_model_fit(capsys, room, wanted, said):
     assert _planner(room) is wanted
-    assert ('offload_layers = "auto"' in capsys.readouterr().out) is warned
+    out = capsys.readouterr().out
+    assert (said in out) if said else not out
+
+
+class _Decoder(torch.nn.Module):
+    def __init__(self, dtype = torch.float16):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(8, 4, dtype = dtype)
+        self.embed_tokens_per_layer = torch.nn.Embedding(8, 6, dtype = torch.bfloat16)
+        self.lm_head = torch.nn.Linear(4, 8, bias = False, dtype = dtype)
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+
+def _hooked(dtype = torch.float16):
+    from unsloth.models import vision
+
+    model = _Decoder(dtype)
+    table = model.embed_tokens_per_layer
+    vision._keep_mapped_dtype(table)
+    vision._install_offload_embedding_hooks(table, model.lm_head, torch.device("cpu"))
+    return model, table
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_the_table_keeps_its_dtype_and_its_rows_follow_the_model(dtype):
+    model, table = _hooked(dtype)
+    ids = torch.tensor([[1, 5, 1]])
+    assert table._pre_set_compute_dtype is torch.bfloat16
+    rows = table(ids)
+    assert rows.dtype is dtype and table.weight.dtype is torch.bfloat16
+    assert torch.equal(rows, table.weight[ids].to(dtype))
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        dict(modules_to_save = ["embed_tokens_per_layer"], target_modules = ["q_proj"]),
+        dict(modules_to_save = None, target_modules = ["q_proj", "embed_tokens_per_layer"]),
+        dict(
+            modules_to_save = None,
+            target_modules = "all-linear",
+            trainable_token_indices = {"embed_tokens_per_layer": [1]},
+        ),
+    ],
+)
+def test_training_a_table_in_host_ram_is_refused(asked):
+    from unsloth.models import vision
+
+    model, _ = _hooked()
+    with pytest.raises(ValueError, match = "kept in host RAM"):
+        vision.refuse_training_host_tables(model, **asked)
+    vision.refuse_training_host_tables(model, ["embed_tokens", "lm_head"], ["q_proj"])
+    vision.refuse_training_host_tables(_Decoder(), **asked)

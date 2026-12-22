@@ -1486,6 +1486,11 @@ def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
         return False
 
 
+def load_needs_host_tables(device_map, model_name, **plan_kwargs):
+    """True when the default load fits its GPU only with the model's token tables in host RAM, else None."""
+    return resolve_auto_block_swap(device_map, model_name, tables_only = True, **plan_kwargs)[2]
+
+
 def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
     """True when the model fits its card only with the token tables in host RAM: with a training step's reserve, or at
     least its weights (then training may still need offload_layers = "auto"). False leaves the load as it was."""
@@ -1502,13 +1507,25 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
     if full is not None and not full.layers:
         return bool(full.offload_embedding)
     weights = plan(reserve_bytes = 0)
-    if weights is None or weights.layers or not weights.offload_embedding:
+    fits = weights is not None and not weights.layers
+    if fits and not weights.offload_embedding:
         return False
+    if full is None:
+        hint = (
+            "Lower max_seq_length, load a smaller model, or free GPU memory held by other programs."
+        )
+    else:
+        hint = (
+            'Pass `offload_layers = "auto"` to from_pretrained: it also keeps '
+            f"{full.layers} decoder layers in host RAM and streams them in during training."
+        )
     print(
         "Unsloth: this GPU holds the model's weights but may be short of memory for training. "
-        'Pass `offload_layers = "auto"` to from_pretrained if training runs out of memory.'
+        f"If training runs out of memory: {hint[0].lower()}{hint[1:]}"
+        if fits
+        else f"Unsloth: this model does not fit this GPU, even with its token tables in host RAM. {hint}"
     )
-    return True
+    return fits
 
 
 def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
