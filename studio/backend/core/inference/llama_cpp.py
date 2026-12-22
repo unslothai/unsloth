@@ -9806,7 +9806,12 @@ def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) ->
     return _FIT_REFUSED_AT_CTX_MARKER in (output or "")
 
 
-def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
+def _halved_ctx_after_oom(
+    cmd: Sequence[str],
+    output: str,
+    is_memory_failure,
+    floor: int = _CTX_HALVE_FLOOR,
+) -> Optional[int]:
     """Half the -c after a memory or fit-refusal failure; callers pass only Studio-chosen contexts."""
     if "-c" not in cmd:
         return None
@@ -9819,7 +9824,7 @@ def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) ->
     except (IndexError, ValueError):
         return None
     half = (ctx // 2) // 256 * 256
-    return half if half >= _CTX_HALVE_FLOOR else None
+    return half if half >= floor else None
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -52510,12 +52515,14 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 _paged_headroom = []
+                _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
 
                 def _launch_fit_headroom(argv: list) -> list:
-                    nonlocal _paged_headroom_mib
+                    nonlocal _paged_headroom_mib, _ctx_halve_floor
+                    planned_mib = _paged_headroom_mib
                     flags, _paged_headroom_mib = self._paged_fit_headroom_with_lift(
                         argv,
                         env,
@@ -52525,6 +52532,9 @@ class LlamaCppBackend:
                         binary = argv[0],
                         is_vulkan_backend = is_vulkan_backend,
                     )
+                    if _paged_headroom_mib != planned_mib:
+                        # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                        _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
                     _paged_headroom.extend(flags)
                     return _paged_headroom
 
@@ -54299,6 +54309,7 @@ class LlamaCppBackend:
                                 run_cmd,
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_gpu_memory_start_failure,
+                                _ctx_halve_floor,
                             )
                             if (
                                 _studio_chose_ctx
@@ -55184,7 +55195,8 @@ class LlamaCppBackend:
                         )
 
                         def _retry_fit_headroom(argv: list) -> list:
-                            nonlocal _retry_headroom_mib
+                            nonlocal _retry_headroom_mib, _ctx_halve_floor
+                            planned_mib = _retry_headroom_mib
                             flags, _retry_headroom_mib = self._paged_fit_headroom_with_lift(
                                 argv,
                                 env,
@@ -55194,6 +55206,9 @@ class LlamaCppBackend:
                                 binary = argv[0],
                                 is_vulkan_backend = is_vulkan_backend,
                             )
+                            if _retry_headroom_mib != planned_mib:
+                                # Sized to the RAM an APU has: 8192 tokens may never fit, llama.cpp's own floor can.
+                                _ctx_halve_floor = _LLAMA_FIT_MIN_CTX
                             _retry_headroom.extend(flags)
                             return _retry_headroom
 
