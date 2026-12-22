@@ -288,18 +288,10 @@ test("the refetcher prune scans every chat, not just the closing tab's", () => {
   assert.ok(!hasRefetcher(openKey));
 });
 
-test("the chat adapter refreshes open tabs for every file a tool result names", () => {
-  // Source-level pin: the hook is the wiring; a refactor that drops it must fail here.
+test("the chat adapter dispatches sandbox changes with the tool session", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(
-    adapter,
-    /for \(const file of createdFiles\) refreshSandboxFileTabs\(fileSessionId, file\.name\);/,
-  );
-  assert.match(adapter, /const receipt = editedSandboxReceiptPath\(part\.toolName, rawResult\);/);
-  assert.match(adapter, /if \(edited\) refreshSandboxFileTabs\(fileSessionId, edited\);/);
-  // The session id must be the same expression the structured result uses, or the
-  // refresh key's <sid> drifts from the tab's and every refresh silently no-ops.
-  assert.match(adapter, /const fileSessionId = sandboxSessionId \|\| "_default";/);
+  assert.match(adapter, /changedSandboxFiles\(existing\.toolName, mergedArgs, rawResult, createdFiles\)/);
+  assert.match(adapter, /refreshSandboxFileTabs\(sandboxSessionId \|\| "_default", file\)/);
   assert.match(adapter, /sessionId: sandboxSessionId \|\| "_default",/);
 });
 
@@ -397,9 +389,7 @@ test("an out-of-order refresh fetch does not apply stale bytes last", async () =
 });
 
 test("a delayed tool refresh does not overwrite a just-reopened file", async () => {
-  // Imagineer99 finding: the reopen reads the file after the refresh fetch was claimed, so the
-  // refresh's bytes can only be older. The open moves the key's epoch; the delayed fetch must
-  // skip the key instead of clobbering the fresh bytes.
+  // The file reopened after this refresh started. Its new tab keeps the newer read.
   const key = "sandbox:s18:log.md";
   const first = openChatFile(key, "v1");
   const held: ((text: string) => void)[] = [];
@@ -410,7 +400,7 @@ test("a delayed tool refresh does not overwrite a just-reopened file", async () 
 
   refreshSandboxFileTabs("s18", "log.md"); // claims a token, fetch parked
   useBrowserStore.getState().closeTab(first);
-  const reopened = openChatFile(key, "fresh-from-reopen"); // reads the file, claims a newer token
+  const reopened = openChatFile(key, "fresh-from-reopen");
   assert.notEqual(reopened, first);
 
   held[0]("stale-disk-read"); // the delayed refresh lands last
@@ -458,9 +448,7 @@ test("a Reload in one chat updates the file's tab in another chat too", async ()
 });
 
 test("opening one variant of a file does not starve the other variant's refresh", async () => {
-  // Peer-review finding on the epoch fix: the open used to claim the file's whole token scope,
-  // which dropped an in-flight refresh for tabs the open never touched. Per-key epochs skip only
-  // the key that was opened; the untouched HTML preview still gets the new bytes.
+  // An open only orders reads on its own tab. The preview still needs the pending refresh.
   const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
   const previewKey = `file:html:${sandboxHtmlOpenKey("s20", "page.html")}`;
   useBrowserStore.getState().openFile({
@@ -477,7 +465,7 @@ test("opening one variant of a file does not starve the other variant's refresh"
     new Promise<Response>((resolve) => {
       held.push((text) => resolve(new Response(text)));
     });
-  refreshSandboxFileTabs("s20", "page.html"); // claims; snapshots the preview key's epoch
+  refreshSandboxFileTabs("s20", "page.html");
 
   // The source view of the same file opens while the refresh is in flight: a different key and
   // a fresh read, but the pending refresh must still reach the preview tab.
@@ -596,8 +584,7 @@ test("a Reload fan-out does not clobber an in-memory edit in the file's other vi
 });
 
 test("a Reload does not overwrite the other view reopened while its fetch was open", async () => {
-  // Per-key granularity: the reopen moves its own key's epoch, so the Reload drops its bytes for
-  // that key and the reopen keeps the read it did. The view that was not reopened still gets them.
+  // The reopened view has a newer read. The other view still needs the Reload.
   const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
   const previewKey = `html:${sandboxHtmlOpenKey("s28", "page.html")}`;
   useBrowserStore.getState().openFile({
@@ -620,7 +607,7 @@ test("a Reload does not overwrite the other view reopened while its fetch was op
   );
   useBrowserStore.getState().reload(source); // claims a token, fetch parked
   const previewNonce = preview.reloadKey;
-  // The preview is reopened from chat while that fetch is open: a fresh read, its key's epoch moves.
+  // The preview is reopened from chat while the Reload is in flight.
   useBrowserStore.getState().openFile({
     blob: new Blob(["<p>fresh-from-reopen</p>"], { type: "text/html" }),
     name: "page.html",
@@ -637,9 +624,7 @@ test("a Reload does not overwrite the other view reopened while its fetch was op
 });
 
 test("a Reload whose pressed view was reopened still updates the other view", async () => {
-  // The pressed key's epoch moved, so its own bytes are dropped — but the sibling's epoch did not,
-  // and the sibling's last read is older than this one, so it is owed these bytes. A wholesale bail
-  // on the pressed key would leave the sibling stale until the next tool result.
+  // Reopening the pressed tab supersedes the Reload only on that tab.
   const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
   useBrowserStore.getState().openFile({
     blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
@@ -771,10 +756,7 @@ test("a Reload re-renders both views even when the bytes are unchanged", async (
 });
 
 test("a delayed Reload does not overwrite a just-reopened file", async () => {
-  // The reopen's read is newer than the Reload's fetch. Same tab: clicking the file's chat link
-  // again while the reload fetch is open reuses the tab (focusExisting), so the tab-id guard
-  // cannot catch the stale bytes — only the epoch check does. The Reload drops itself and the
-  // fresh bytes survive.
+  // Clicking the link again reuses the tab, so its ID alone cannot identify the older read.
   const key = "sandbox:s22:log.md";
   const heldReload: ((text: string) => void)[] = [];
   const tabId = openChatFile(key, "v1", () =>
@@ -856,4 +838,56 @@ test("sandbox file links and chips pass a refetch so Reload re-reads the file", 
     readSrc("features/chat/artifacts/sandbox-html-card.tsx"),
     /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openPage: openHtmlInBrowser \}\)/,
   );
+});
+
+const { loadSandboxFile } = await import("../src/components/assistant-ui/sandbox-file-load.ts");
+
+for (const via of ["tool", "reload"]) {
+  for (const first of ["open", "refresh"]) {
+    test("a re-click started before " + via + " cannot win when " + first + " returns first", async () => {
+      const session = "race-" + via + "-" + first;
+      const key = "sandbox:" + session + ":log.md";
+      const read = () => loadSandboxFile(session, "log.md");
+      const tab = openChatFile(key, "v1", read);
+      const held: ((body: string) => void)[] = [];
+      globals.__authFetch = () =>
+        new Promise<Response>((resolve) => held.push((body) => resolve(new Response(body))));
+      const reopen = read().then((blob) =>
+        useBrowserStore.getState().openFile({ blob, key, name: "log.md", refetch: read }),
+      );
+      if (via === "tool") refreshSandboxFileTabs(session, "log.md");
+      else useBrowserStore.getState().reload(tab);
+      assert.equal(held.length, 2);
+      if (first === "open") {
+        held[0]("v1");
+        await reopen;
+        held[1]("v2");
+      } else {
+        held[1]("v2");
+        await flush();
+        assert.equal(await shownText(tab), "v2");
+        held[0]("v1");
+        await reopen;
+      }
+      await flush();
+      assert.equal(await shownText(tab), "v2");
+      assert.equal(useBrowserStore.getState().activeTabId, tab);
+    });
+  }
+}
+
+test("a later read of identical bytes still supersedes a delayed re-click", async () => {
+  const key = "sandbox:equal:log.md";
+  const tab = openChatFile(key, "v2");
+  const held: ((body: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => held.push((body) => resolve(new Response(body))));
+  const reopened = loadSandboxFile("equal", "log.md");
+  refreshSandboxFileTabs("equal", "log.md");
+  held[1]("v2");
+  await flush();
+  held[0]("v1");
+  useBrowserStore.getState().openFile({ blob: await reopened, key, name: "log.md" });
+  await flush();
+  assert.equal(await shownText(tab), "v2");
 });

@@ -168,6 +168,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             views.push([tab, patch]),
         }),
       },
+      fileReadId: () => 1,
       filesOpenInBrowser: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
       openFileInBrowser: (input: {
@@ -244,6 +245,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
       code: "<p>hi</p>",
+      readId: 1,
       diff: undefined,
       view: "preview",
     },

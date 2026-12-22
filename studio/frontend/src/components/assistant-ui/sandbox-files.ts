@@ -54,6 +54,21 @@ export const SANDBOX_FILE_TOOLS = new Set([
   ...MEDIA_CHAT_TOOLS,
 ]);
 
+/** Live and recovered tool completions use the same paths as chat file links. */
+export function changedSandboxFiles(
+  toolName: unknown,
+  args: unknown,
+  text: string,
+  files: readonly SandboxFile[],
+): string[] {
+  if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName)) return [];
+  const paths = files.map((file) => file.name);
+  const receipt = editedSandboxReceiptPath(toolName, text);
+  const edited = receipt && editedFilePath(receipt, args);
+  if (edited && !paths.includes(edited)) paths.push(edited);
+  return paths;
+}
+
 /**
  * The tools that emit the image envelope: the sandbox ones, and the provider's hosted
  * code execution, which attaches its plots the same way. The backend keeps a

@@ -38,6 +38,7 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  fileReadId,
   filesOpenInBrowser,
   openFileInBrowser,
   openHtmlInBrowser,
@@ -267,6 +268,7 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
       sandbox: sandboxTarget && { sessionId: sandboxTarget.sessionId, file: sandboxTarget.name },
       key,
       name: file.name,
+      readId: fileReadId(blob),
       code: await blob.text(),
       diff,
       refetch,

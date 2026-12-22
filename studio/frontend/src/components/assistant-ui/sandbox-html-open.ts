@@ -3,6 +3,7 @@
 
 // Each open re-reads the file, so a page the model edited shows the edit.
 
+import { fileReadId } from "../../features/browser/file-read-order.ts";
 import {
   type SandboxOpenFailure,
   sandboxHtmlLabels,
@@ -17,6 +18,7 @@ export type SandboxHtmlPorts = {
   openPage: (page: {
     sandbox: SandboxHtmlTarget;
     code: string;
+    readId?: number;
     name: string;
     key: string;
     view: HtmlView;
@@ -68,6 +70,7 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
         ports.openPage({
           sandbox: { sessionId: target.sessionId, file: target.file },
           code,
+          readId: fileReadId(blob),
           name: sandboxHtmlLabels(target.file).title,
           key: sandboxHtmlOpenKey(target.sessionId, target.file),
           view: target.view,

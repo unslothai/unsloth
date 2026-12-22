@@ -10,7 +10,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
-import { filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
+import { fileReadId, filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
 import { SandboxHtmlPreviews } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
 import { isTauri } from "@/lib/api-base";
@@ -59,6 +59,7 @@ function SandboxFileRow({
           sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
+          readId: fileReadId(blob),
           code: await blob.text(),
           refetch,
         });

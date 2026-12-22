@@ -23,6 +23,7 @@ export {
 export { BookmarksFileError, exportBookmarksFile, importBookmarksFile } from "./bookmarks-io";
 export { MAX_BOOKMARKS } from "./bookmarks-store";
 export { canScreenshot } from "./screenshot-support";
+export { fileReadId } from "./file-read-order";
 export { browserTabType, fileBarKind, textFileKind } from "./file-kind";
 export { SEARCH_ENGINES, type SearchEngineId } from "./address";
 export { HistoryFileError, importHistoryFile } from "./history-import";
@@ -83,6 +84,7 @@ export function openHtmlInBrowser({
   key,
   name,
   code,
+  readId,
   view = "preview",
   diff,
   refetch,
@@ -90,6 +92,7 @@ export function openHtmlInBrowser({
   key: string;
   name: string;
   code: string;
+  readId?: number;
   view?: FileViewMode;
   sandbox?: SandboxHtmlTarget;
   diff?: string;
@@ -103,6 +106,7 @@ export function openHtmlInBrowser({
     blob,
     name,
     contentType: "text/html",
+    readId,
     diff,
     key: `html:${key}`,
     refetch,

@@ -7,6 +7,7 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { create } from "zustand";
 import { localOriginOf, unwrapRedirect } from "./address";
 import type { BrowserPage } from "./api";
+import { fileReadId, nextFileReadId } from "./file-read-order.ts";
 import { PageCache, cacheLimits, reportedDeviceMemory } from "./page-cache";
 import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
@@ -115,6 +116,8 @@ export function chatKeyOfThread(threadId: string): string {
 
 export type OpenFileInput = {
   blob: Blob;
+  /** Original read when an HTML preview rebuilds the blob from source. */
+  readId?: number;
   name: string;
   contentType?: string;
   plainText?: boolean;
@@ -153,11 +156,10 @@ export function hasRefetcher(openKey: string): boolean {
 // Tokens come from one counter that never resets, so a scope entry deleted on success can never be
 // handed a token an older in-flight fetch already holds.
 const refreshTokens = new Map<string, number>();
-let refreshTokenCounter = 0;
 
 /** Claim the next refresh token for `scope`; the caller checks it with isLatestRefreshToken when the fetch lands. */
 export function nextRefreshToken(scope: string): number {
-  const token = ++refreshTokenCounter;
+  const token = nextFileReadId();
   refreshTokens.set(scope, token);
   return token;
 }
@@ -194,23 +196,12 @@ export function siblingFileOpenKey(openKey: string): string | undefined {
   return undefined;
 }
 
-// Per openKey, how many times a keyed file tab has been opened. An open (re)reads the file, so
-// its bytes are fresh as of now — true while a read the open supersedes was issued before the
-// open's own read; a refresh or reload in flight snapshots the epoch when it issues and compares
-// it when it lands, dropping its own bytes if the epoch moved in between. Never pruned: pruning
-// could hand a reopened key the epoch value an in-flight read snapshotted, and the match would
-// revive the very overwrite the epoch prevents.
-//
-// Granularity is the key, not the tab: one key can be open in two chats, so a re-click inside a
-// fetch window skips the whole key, and the tabs that did not re-click — another chat's tab, or
-// the tab a manual Reload was pressed on — wait for the next tool result or another Reload.
-// That is a stale-until-next-read wait, never a clobber, and the complete fix is per-tab open
-// generations; per-key keeps the guard where the clobber actually happens.
-const openEpochs = new Map<string, number>();
+// Record successful reads when queued, even if their bytes compare equal. A failed
+// read must not suppress a good one, and a re-click only orders its own tab.
+const lastFileRead = new Map<string, number>();
 
-/** How many times `openKey` has been opened; moves on every keyed open, including a reopen. */
-export function openKeyEpoch(openKey: string): number {
-  return openEpochs.get(openKey) ?? 0;
+function canApplyFileRead(tabId: string, readId: number): boolean {
+  return readId >= (lastFileRead.get(tabId) ?? 0);
 }
 
 type PageDownload = { blob: Blob; name: string; contentType: string };
@@ -461,7 +452,7 @@ type BrowserState = {
   ) => void;
   openFile: (input: OpenFileInput) => void;
   /** Swaps new bytes into every tab showing `openKey`, in any chat; no panel focus. */
-  refreshFile: (openKey: string, blob: Blob) => void;
+  refreshFile: (openKey: string, blob: Blob, readId?: number) => void;
   editFile: (tabId: string, blob: Blob) => void;
   navigate: (
     tabId: string,
@@ -888,14 +879,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff, refetch }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, diff, refetch, readId }) => {
       const openKey = key ? `file:${key}` : null;
+      const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
+      const order = readId ?? fileReadId(blob) ?? nextFileReadId();
+      if (openKey && existing) {
+        focusExisting(openKey);
+        if (page) get().setFileView(existing.id, { pageTarget: { page } });
+        if (!canApplyFileRead(existing.id, order)) return;
+      }
       if (openKey && refetch) refetchers.set(openKey, refetch);
-      // Move this key's epoch: a refresh or reload in flight drops its bytes for a key opened
-      // after it issued, so a delayed read cannot overwrite the just-opened tab. Per key, not a
-      // whole-scope token claim: opening one variant (or one chat's tab) must not drop the
-      // pending read for the other tabs showing the file under a different key.
-      if (openKey) openEpochs.set(openKey, openKeyEpoch(openKey) + 1);
       const fileId = newId("file");
       files.set(fileId, blob);
       const type = contentType || blob.type;
@@ -910,22 +903,22 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
         ...(diff ? { diff } : {}),
       };
-      const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
-      if (openKey && existing) {
-        focusExisting(openKey);
-        if (page) get().setFileView(existing.id, { pageTarget: { page } });
+      if (existing) {
+        lastFileRead.set(existing.id, order);
         queueFileRefresh(existing.id, entry, blob);
         return;
       }
       const tab = createTab(entry, openKey);
+      if (openKey) lastFileRead.set(tab.id, order);
       openTab(tab);
       if (page) get().setFileView(tab.id, { pageTarget: { page } });
     },
-    refreshFile: (openKey, blob) => {
+    refreshFile: (openKey, blob, readId = nextFileReadId()) => {
       for (const tab of get().tabs) {
         if (tab.openKey !== openKey) continue;
         const shown = currentEntry(tab);
-        if (shown.kind !== "file") continue;
+        if (shown.kind !== "file" || !canApplyFileRead(tab.id, readId)) continue;
+        lastFileRead.set(tab.id, readId);
         const fileId = newId("file");
         files.set(fileId, blob);
         copySandboxOrigin(shown.fileId, blob);
@@ -1014,11 +1007,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const token = nextRefreshToken(scope);
         // The file's views: this Reload claims the file's token, so it owes both of them its bytes.
         const siblingKey = siblingFileOpenKey(sourceKey);
-        // An open after this point read the file after this fetch did; its fresh bytes win. Both
-        // keys are snapshotted, so neither view is handed a read older than its own open.
-        const epochAtIssue = new Map<string, number>(
-          (siblingKey ? [sourceKey, siblingKey] : [sourceKey]).map((key) => [key, openKeyEpoch(key)]),
-        );
+        const keys = siblingKey ? [sourceKey, siblingKey] : [sourceKey];
         void refetch()
           .then((blob) => {
             if (!isLatestRefreshToken(scope, token)) return;
@@ -1028,25 +1017,17 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
             // edit or a navigation made while the fetch was open keeps its bytes on its own terms.
             // The other views of the file are owed this read regardless of how that tab moved on.
             if (shown?.kind === "file" && shown.openKey === sourceKey) pageCache.delete(shown);
-            // This read is owed to every key whose epoch has not moved: one that moved was opened
-            // after the fetch started, so its own read is the newer one. That reaches every tab and
-            // view showing the file — another chat's tab, the HTML preview beside the source view,
-            // and the source view beside the preview — which this Reload has to cover because it
-            // claimed the file's shared token and superseded any in-flight tool-result refresh. An
-            // in-memory edit needs no check here: refreshFile matches on the tab's openKey, which
-            // an edit detaches.
-            const owed = [...epochAtIssue].filter(([openKey, epoch]) => openKeyEpoch(openKey) === epoch);
             // A reload re-renders even when the bytes match, so "Run again" restarts the preview;
             // unchanged bytes swap no entry, so the nonce is what restarts it. One notify for all
             // of them, so a two-view landing does not wake listeners twice.
             set((state) => ({
               tabs: state.tabs.map((candidate) =>
-                owed.some(([openKey]) => candidate.openKey === openKey)
+                candidate.openKey && keys.includes(candidate.openKey) && canApplyFileRead(candidate.id, token)
                   ? { ...candidate, reloadKey: candidate.reloadKey + 1 }
                   : candidate,
               ),
             }));
-            for (const [openKey] of owed) get().refreshFile(openKey, blob);
+            for (const key of keys) get().refreshFile(key, blob, token);
           })
           .catch((error) => {
             // Gone or unreadable: the tab keeps its last good bytes.
@@ -1102,6 +1083,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         );
         if (!stillReached) refetchers.delete(openKey);
       }
+      lastFileRead.delete(tabId);
       releaseFiles(remaining);
       pageDownloads.delete(tabId);
       dropTabPageStorage(tabId);

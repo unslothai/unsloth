@@ -3,6 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 
+import { readFileBlob } from "../../features/browser/file-read-order.ts";
 import { sandboxFilePath } from "./sandbox-files.ts";
 
 /** The response body, or an error for a non-ok status. */
@@ -13,10 +14,10 @@ function asBlob(response: Response): Promise<Blob> {
 
 /** Fetches a chat-folder file with the session's credentials. */
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
-  return authFetch(sandboxFilePath(sessionId, file)).then(asBlob);
+  return readFileBlob(() => authFetch(sandboxFilePath(sessionId, file)).then(asBlob));
 }
 
 /** Fetches a backend-served file with the session's credentials. */
 export function loadBackendFile(path: string): Promise<Blob> {
-  return authFetch(path).then(asBlob);
+  return readFileBlob(() => authFetch(path).then(asBlob));
 }

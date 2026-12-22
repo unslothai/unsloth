@@ -220,6 +220,7 @@ import {
   subscribeThreadSwitchRecovery,
 } from "./utils/saved-history-reconciliation";
 import { watchRemoteHistory } from "./utils/remote-history-watch";
+import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import { createGenerationToolRecovery } from "./utils/generation-tool-recovery";
 import { providerCompactionConnectionKey } from "./utils/provider-compaction";
 import {
@@ -1613,7 +1614,7 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
-    });
+    }, refreshSandboxFileTabs);
     // Settled before disarmAll so an arm cannot land after the run is over.
     let seededApprovals: Promise<void> | null = null;
     let { raw, reasoningOpen } = stored;
