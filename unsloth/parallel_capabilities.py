@@ -774,15 +774,17 @@ _CP_TP = {
     "pp": (1,),
     "attention": ("sdpa", "eager"),
     "memory": _WITH_UNSLOTH_GC,
-    "kernels": (False,),
-    "loss": ("standard",),
+    # CUDA trains these families through Unsloth's fast attention and fused loss (_CP_TP_CUDA), gloo CPU ranks do not.
+    "kernels": (False, True),
+    "loss": ("standard", "fused_ce"),
     "vllm": (False,),
     "moe": (False,),
     "block_swap": (False,),
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
+_CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
-_CP_DP.update(family = ("llama",), tp = (1,), moe = (False,))
+_CP_DP.update(family = ("llama",), kernels = (False,), loss = ("standard",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
 _HYBRID_FSDP2_CP = _GLOO + "test_hybrid_qwen3_5_cp_with_native_fsdp2_matches_one_process"
 # Packed rows under generic Ulysses (HF attention, DDP over cp).
@@ -900,7 +902,7 @@ CELLS = (
     Cell(
         "cp x tp (DDP dp), eager",
         {**_CP_TP, "fsdp2": (False,), "compile": ("eager",), "dp": (1, 2), "tp": (2,), "cp": (2,)},
-        parity = _PARITY + "[cp2_tp2|dp2_cp2_tp2]",
+        parity = _PARITY + "[cp2_tp2|dp2_cp2_tp2]; " + _CP_TP_CUDA,
         note = _UNSLOTH_GC
         + "test_cp_x_tp_with_unsloth_checkpointing_matches_one_process[cp2_tp2|dp2_cp2_tp2]",
         engagement = _PARITY
@@ -910,7 +912,7 @@ CELLS = (
     Cell(
         "cp x tp (FSDP2 dp), eager",
         {**_CP_TP, "fsdp2": (True,), "compile": ("eager",), "dp": (2,), "tp": (2,), "cp": (2,)},
-        parity = _PARITY + "[fsdp2_cp2_tp2]",
+        parity = _PARITY + "[fsdp2_cp2_tp2]; " + _CP_TP_CUDA,
         note = _UNSLOTH_GC
         + "test_cp_x_tp_with_unsloth_checkpointing_matches_one_process[fsdp2_cp2_tp2]",
         engagement = _PARITY
@@ -927,13 +929,29 @@ CELLS = (
             "tp": (2,),
             "cp": (2,),
         },
-        parity = _GLOO + "test_block_compile_composes_like_one_process",
+        parity = _GLOO + "test_block_compile_composes_like_one_process; " + _CP_TP_CUDA,
         engagement = _GLOO
         + "test_block_compile_composes_like_one_process (compiled classes, seq / cp tokens)",
         compile = _GLOO
         + "test_block_compile_composes_like_one_process (graph breaks / recompiles <= one process)",
         note = _UNSLOTH_GC
         + "test_block_compile_with_unsloth_checkpointing_composes_like_one_process",
+        min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "cp x tp, 4-bit",
+        {
+            **_CP_TP,
+            "mode": ("qlora",),
+            "fsdp2": (False,),
+            "compile": ("eager", "block"),
+            "dp": (1,),
+            "tp": (2,),
+            "cp": (2,),
+        },
+        parity = _CP_TP_CUDA + "[cp2_tp2_4bit]",
+        engagement = _CP_TP_CUDA + "[cp2_tp2_4bit] (Linear4bit layers, tokens per rank)",
+        compile = _CP_TP_CUDA + "[cp2_tp2_4bit] (block compile on)",
         min_torch = BLOCK_COMPILE_TORCH,
     ),
     Cell(

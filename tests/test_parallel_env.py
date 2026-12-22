@@ -824,9 +824,9 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
     [
         # unsloth_offload (Unsloth's checkpoint) is measured in the cp x tp cells; the legacy shim is not.
         (dict(memory = "unsloth_gc"), "memory='unsloth_gc'"),
-        (dict(mode = "qlora"), "mode='qlora'"),
-        (dict(kernels = True), "kernels=True"),
-        (dict(family = "qwen3"), "family='qwen3'"),
+        (dict(mode = "qlora", dp = 2), "mode='qlora'"),
+        (dict(loss = "chunked"), "loss='chunked'"),
+        (dict(family = "mistral"), "family='mistral'"),
         (dict(dp = 4), "dp=4"),
     ],
 )
@@ -849,6 +849,22 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
+        # What FastLanguageModel gives Llama and Qwen3 on CUDA (tests/test_cp_tp_cuda.py).
+        *(
+            _q(
+                tp = 2,
+                cp = 2,
+                cp_backend = "ulysses",
+                compile = "block",
+                kernels = True,
+                loss = "fused_ce",
+                memory = "unsloth_offload",
+                family = family,
+                mode = mode,
+            )
+            for family in ("llama", "qwen3")
+            for mode in ("lora", "qlora")
+        ),
     ):
         assert caps.cell_status(query)[0] == "supported", query
         caps.check(query)
