@@ -78,7 +78,9 @@ import {
   getPresetSource,
 } from "../presets/preset-policy";
 import {
+  modelIdsMatch,
   normalizeModelIdentity,
+  servedCheckpoint,
   withoutNamedQuant,
 } from "../../hub/lib/model-identity";
 import { normalizePresetLoadConfig } from "../presets/preset-load-config";
@@ -3119,6 +3121,22 @@ export type FailedModelLoad = {
   meta: ModelSelectorChangeMeta;
 };
 
+type NewChatModel = {
+  modelId: string;
+  ggufVariant: string | null;
+  loadId: string | null;
+  nativePathToken: string | null;
+  nativePathExpiresAtMs: number | null;
+};
+
+const NO_NEW_CHAT_MODEL: NewChatModel = {
+  modelId: "",
+  ggufVariant: null,
+  loadId: null,
+  nativePathToken: null,
+  nativePathExpiresAtMs: null,
+};
+
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
   threadScopedSettingsPending: boolean;
@@ -3149,6 +3167,8 @@ type ChatRuntimeStore = {
   // Last local load that failed, so Run settings can edit its settings with nothing loaded.
   failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
+  newChatModel: NewChatModel;
+  chatOwnsModel: boolean;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
   loadedModels: LoadedModelSummary[];
@@ -3478,6 +3498,7 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       persist?: boolean;
       maxTokensCap?: number;
+      pickedInChat?: boolean;
     },
   ) => void;
   setActiveThreadId: (
@@ -5346,6 +5367,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   lastModelLoadError: null,
   failedModelLoad: null,
   activeGgufVariant: null,
+  newChatModel: { ...NO_NEW_CHAT_MODEL, modelId: loadLastExternalCheckpoint() ?? "" },
+  chatOwnsModel: false,
   residentCheckpoint: undefined,
   loadedModels: [],
   activeModelIsLocal: false,
@@ -6145,14 +6168,21 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     modelId = withoutNamedQuant(modelId, ggufVariant);
     let scheduleQwenMigration = false;
     set((state) => {
-      // Only external selections persist; a stale local id would race the freshly loaded model.
-      saveLastExternalCheckpoint(isExternalModelId(modelId) ? modelId : null);
       // Only disarm research for a connection that cannot drive it: the id prefix alone switched
       // it off for capable providers.
       const clampsDeepResearch =
         isExternalModelId(modelId) && !externalModelSupportsStudioTools(modelId);
       // Clear stale per-turn usage on model change, or the relaxed external render gate shows it.
       const checkpointChanged = state.params.checkpoint !== modelId;
+      const newChatModelId = state.newChatModel.modelId;
+      const setsNewChatModel = (options?.pickedInChat ?? state.chatOwnsModel)
+        ? newChatModelId === "" && !isExternalModelId(modelId)
+        : checkpointChanged ||
+          (newChatModelId === modelId &&
+            (state.newChatModel.ggufVariant === null ||
+              state.newChatModel.ggufVariant === state.activeGgufVariant));
+      // A stale local id would race the freshly loaded model.
+      if (setsNewChatModel) saveLastExternalCheckpoint(isExternalModelId(modelId) ? modelId : null);
       if (checkpointChanged && !state.settingsHydrated) {
         unownedCheckpointBeforeHydration = modelId;
       }
@@ -6293,6 +6323,28 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             : state.loadingModelPick,
         ...getReplayStatePatch(state, nextParams, outgoing, baseParams),
         activeGgufVariant: nextGgufVariant,
+        ...(isExternalModelId(modelId)
+          ? {}
+          : {
+              supportsBuiltinWebSearch: false,
+              supportsBuiltinCodeExecution: false,
+              supportsBuiltinImageGeneration: false,
+              supportsBuiltinWebFetch: false,
+            }),
+        ...(setsNewChatModel
+          ? {
+              newChatModel: {
+                ...(newChatModelId === modelId
+                  ? state.newChatModel
+                  : {
+                      ...NO_NEW_CHAT_MODEL,
+                      loadId: isExternalModelId(modelId) ? null : state.activeLoadId,
+                    }),
+                modelId,
+                ggufVariant: nextGgufVariant,
+              },
+            }
+          : {}),
         ...(queuedSettingsChanged
           ? { queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }
           : {}),
@@ -6641,7 +6693,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
   clearCheckpoint: (options) => {
-    if (options?.persist !== false) saveLastExternalCheckpoint(null);
+    if (options?.persist !== false && isOnNewChatModel(get())) forgetNewChatModel();
     const restoredEffort = pinHoldsLiveEffort()
       ? takeEffortDisplacedByPin()
       : null;
@@ -8589,6 +8641,60 @@ export function syncKeepModelsLoaded(mode: unknown): void {
   }
 }
 
+export function isOnNewChatModel(
+  state: Pick<ChatRuntimeStore, "params" | "activeGgufVariant" | "newChatModel">,
+): boolean {
+  const { modelId, ggufVariant } = state.newChatModel;
+  return (
+    state.params.checkpoint === modelId &&
+    (ggufVariant === null || ggufVariant === state.activeGgufVariant)
+  );
+}
+
+/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first. */
+export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {
+  const current = useChatRuntimeStore.getState().newChatModel;
+  const same = current.modelId === model.modelId && current.ggufVariant === model.ggufVariant;
+  if (pickedInChat && current.modelId !== "" && !same) return;
+  saveLastExternalCheckpoint(null);
+  useChatRuntimeStore.setState({ newChatModel: model });
+}
+
+export async function readLoadedStatus(
+  read: () => Promise<void>,
+  pickedInChat: boolean,
+): Promise<void> {
+  const kept = useChatRuntimeStore.getState().newChatModel;
+  await read();
+  if (pickedInChat && useChatRuntimeStore.getState().newChatModel.modelId === kept.modelId) {
+    useChatRuntimeStore.setState({ newChatModel: kept });
+  }
+}
+
+export function forgetNewChatModel(gone: (modelId: string) => boolean = () => true): void {
+  const { modelId } = useChatRuntimeStore.getState().newChatModel;
+  if (!(modelId && gone(modelId))) return;
+  if (isExternalModelId(modelId)) saveLastExternalCheckpoint(null);
+  useChatRuntimeStore.setState({ newChatModel: NO_NEW_CHAT_MODEL });
+}
+
+/** Call before an eject and its result after: unloading one quant renames the other. */
+export function trackNewChatModelEject(): (ejected: readonly string[]) => void {
+  const { loadedModels, newChatModel } = useChatRuntimeStore.getState();
+  const { modelId, ggufVariant } = newChatModel;
+  const served = servedCheckpoint(loadedModels, modelId, ggufVariant);
+  const copies = loadedModels.filter((m) =>
+    modelIdsMatch(withoutNamedQuant(m.checkpoint ?? m.id, m.quant), modelId),
+  );
+  return (ejected) =>
+    forgetNewChatModel(
+      (id) =>
+        id === modelId &&
+        !isExternalModelId(id) &&
+        ejected.some((name) => (copies.length > 1 ? name === served : modelIdsMatch(id, name))),
+    );
+}
+
 /** Forget the live and remembered picker selections when their connection was removed. */
 export function clearDeletedProviderSelection(providerId: string): void {
   const saved = parseExternalModelId(loadLastExternalCheckpoint());
@@ -8596,6 +8702,9 @@ export function clearDeletedProviderSelection(providerId: string): void {
     saveLastExternalCheckpoint(null);
   }
   const runtime = useChatRuntimeStore.getState();
+  if (parseExternalModelId(runtime.newChatModel.modelId)?.providerId === providerId) {
+    useChatRuntimeStore.setState({ newChatModel: NO_NEW_CHAT_MODEL });
+  }
   if (parseExternalModelId(runtime.params.checkpoint)?.providerId === providerId) {
     runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });
   }

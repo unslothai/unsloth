@@ -30,7 +30,7 @@ import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { trackNewChatModelEject, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ApiMonitorEntry, useChatModelRuntime } from "@/features/chat";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import { isExternalModelId } from "@/features/chat/external-providers";
@@ -1170,6 +1170,7 @@ export function ApiMonitorPage(): ReactElement {
     setUnloading(true);
     try {
       let decision: StopRunningChatsDecision | null = null;
+      const noteEjected = trackNewChatModelEject();
       const { unloadedAliases, stillResident, declined } = await unloadResident({
         confirmUnload: async (checkpoint) => {
           decision = await confirmStopRunningChatsIfNeeded("Unloading this model", "unloadOne", checkpoint);
@@ -1197,6 +1198,7 @@ export function ApiMonitorPage(): ReactElement {
       // Only clear when the store holds the model just unloaded: an external provider may be selected.
       const store = useChatRuntimeStore.getState();
       const selected = store.params.checkpoint;
+      noteEjected(unloadedAliases);
       if (
         selected &&
         !isExternalModelId(selected) &&
