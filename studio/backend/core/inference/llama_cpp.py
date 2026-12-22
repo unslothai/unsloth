@@ -14726,7 +14726,15 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
     return frozenset().union(*(p[0] for p in parts)), frozenset().union(*(p[1] for p in parts))
 
 
-_LOOP_ARCH = "inkling2_loop"
+# Both looped layouts store each repeated layer once, under its physical index.
+_LOOP_KEYS = {
+    "loop.start": "start",
+    "loop.end": "end",
+    "loop.count": "count",
+    "loop.core_start": "start",
+    "loop.core_end": "end",
+    "num_loops": "count",
+}
 # Not the fix itself: an env read by the looped expert copies, which need the fix and ship with it.
 _MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
 
@@ -14746,9 +14754,9 @@ def _gguf_lone_loop_layers(shards: tuple) -> tuple:
             for _ in range(n_kv):
                 key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
                 vtype = struct.unpack("<I", f.read(4))[0]
-                name = key.removeprefix(f"{_LOOP_ARCH}.loop.")
-                if name != key and name in loop and vtype == 4:  # UINT32
-                    loop[name] = struct.unpack("<I", f.read(4))[0]
+                arch, _, field = key.partition(".")
+                if arch in _INKLING2_ARCHS and field in _LOOP_KEYS and vtype == 4:  # UINT32
+                    loop[_LOOP_KEYS[field]] = struct.unpack("<I", f.read(4))[0]
                 else:
                     LlamaCppBackend._gguf_skip_value(f, vtype)
             for _ in range(n_tensors):
@@ -14765,7 +14773,9 @@ def _gguf_lone_loop_layers(shards: tuple) -> tuple:
     if loop["count"] < 2:
         return ()
     looped = {
-        il: frozenset(layouts[il]) for il in range(loop["start"], loop["end"]) if il in layouts
+        il: frozenset(layout)
+        for il, layout in sorted(layouts.items())
+        if loop["start"] <= il < loop["end"]
     }
     seen = list(looped.values())
     return tuple(il for il, layout in looped.items() if seen.count(layout) == 1)
@@ -15405,7 +15415,7 @@ _PIN_OPT_INS = (
         "LLAMA_MOE_CACHE_SEED",
         "UNSLOTH_INKLING_CACHE_REFILL_GUARD",
         _LLAMA_LIB_GLOBS,
-        frozenset({_LOOP_ARCH}),
+        _INKLING2_ARCHS,
         backends = frozenset(),
         single_gpu = False,
         when = _moe_cache_lone_loop_layer,
