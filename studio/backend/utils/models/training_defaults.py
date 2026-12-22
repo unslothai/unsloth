@@ -25,7 +25,12 @@ def language_model_params(model_config: Optional[dict]) -> Optional[int]:
     try:
         from utils.hardware.vram_estimation import compute_total_params, extract_arch_config
 
-        arch = extract_arch_config(namespace(model_config))
+        config = namespace(model_config)
+        text = getattr(config, "text_config", None) or config
+        # Google's Gemma 3 configs omit vocab_size: count the layers alone rather than nothing.
+        if getattr(text, "vocab_size", None) is None:
+            text.vocab_size = 0
+        arch = extract_arch_config(config)
         tables = (
             arch.vocab_size_per_layer_input
             * arch.hidden_size_per_layer_input

@@ -52,6 +52,19 @@ QWEN3_5_9B = {
     "model_type": "qwen3_5",
     "text_config": _config(4096, 32, 32, 8, 12288, 248320, head_dim = 128),
 }
+# As google/gemma-3-27b-it ships it: no vocab_size.
+GEMMA_3_27B = {
+    "model_type": "gemma3",
+    "text_config": {
+        "model_type": "gemma3_text",
+        "hidden_size": 5376,
+        "intermediate_size": 21504,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 62,
+        "num_key_value_heads": 16,
+        "head_dim": 128,
+    },
+}
 
 
 @pytest.fixture
@@ -113,6 +126,7 @@ def picked_rate(monkeypatch):
         ("unsloth/mistral-7b-v0.3-bnb-4bit", MISTRAL_7B, False),
         ("someone/llama-2-7b-finetune", LLAMA_2_7B, False),
         ("unsloth/Qwen3.5-9B", QWEN3_5_9B, True),
+        ("google/gemma-3-27b-it", GEMMA_3_27B, True),
     ],
 )
 def test_7b_and_more_start_at_5e_4_without_another_read(picked_rate, model, config, vision):
