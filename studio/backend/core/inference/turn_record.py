@@ -18,7 +18,7 @@ import math
 import os
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import zip_longest
 from typing import NamedTuple, Optional
 
@@ -32,6 +32,9 @@ _MIN_TOKENS = 48
 _FREE_TOKENS = 1024
 _MIN_CALLS = 10
 _CALLS_SHARE = 0.4
+# Share of the text room for the newest removed results; quotes that match the request get the rest.
+_RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.6"))
+_RECENT_MIN_CHARS = 240
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
@@ -43,6 +46,7 @@ _HEADER = (
     "list replaces {them}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
+_RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
@@ -51,6 +55,7 @@ _TOKEN = re.compile(rf"[{_CJK}]+|[^\W_]+(?:['’][^\W_]+)?")
 _CJK_RUN = re.compile(rf"[{_CJK}]+")
 _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+_OWN = "You wrote:"
 # What separates the things one request asks for.
 _ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
@@ -70,6 +75,14 @@ class _Unit(NamedTuple):
     where: Optional[int]
     text: str
     features: frozenset
+    own: bool = False
+
+
+class _Recent(NamedTuple):
+    source: int
+    where: Optional[int]
+    text: str
+    cut: bool
 
 
 def token_budget(prompt_target: int) -> int:
@@ -314,7 +327,13 @@ def _blocks(body: str):
             offset += len(line) + 1
 
 
-def _units(dropped: list[_Exchange], source_of: list[int], wanted: frozenset) -> list[_Unit]:
+def _units(
+    dropped: list[_Exchange],
+    source_of: list[int],
+    wanted: frozenset,
+    visible: frozenset = frozenset(),
+) -> list[_Unit]:
+    """The passages of the dropped results. Lines in ``visible`` are in the prompt already."""
     rows: list[tuple[int, Optional[int], str, str]] = []
     scanned = 0
     for exchange, source in reversed(list(zip(dropped, source_of))):
@@ -328,20 +347,90 @@ def _units(dropped: list[_Exchange], source_of: list[int], wanted: frozenset) ->
             for offset, lead, text in _blocks(body)
         ]
         if exchange.note:
-            found += [(source, None, "You wrote:", text) for _, _, text in _blocks(exchange.note)]
+            found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
     # A line most passages repeat says nothing about any one of them.
     repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
     units: list[_Unit] = []
     seen: set[str] = set()
     for source, where, lead, text in rows:
-        kept = [line for line in text.split("\n") if repeated[line] < 3 or len(line) < 24]
+        kept = [
+            line
+            for line in text.split("\n")
+            if (repeated[line] < 3 or len(line) < 24) and line.strip() not in visible
+        ]
+        if not any(line.strip() for line in kept):
+            continue
         text = "\n".join([lead, *kept] if lead and lead not in kept else kept).strip()
         if not text or text in seen:
             continue
         seen.add(text)
-        units.append(_Unit(source, len(units), where, text, _features(text, wanted)))
+        units.append(_Unit(source, len(units), where, text, _features(text, wanted), lead == _OWN))
     return units
+
+
+def _lines(texts) -> frozenset:
+    """The lines of ``texts`` long enough to tell where they came from."""
+    return frozenset(
+        line.strip() for text in texts for line in text.split("\n") if len(line.strip()) >= 12
+    )
+
+
+def _recent(
+    dropped: list[_Exchange], source_of: list[int], chars: float, focus: frozenset, seen: frozenset
+) -> list[_Recent]:
+    """The newest dropped results as they were, newest first, until ``chars`` are used. The next step
+    of a run mostly needs what the last few showed. A result that is mostly ``seen`` is passed over."""
+    found: list[_Recent] = []
+    for exchange, source in reversed(list(zip(dropped, source_of))):
+        chars -= 24
+        if chars < _RECENT_MIN_CHARS:
+            break
+        read = _page_read(exchange)
+        body = (read[3] if read else exchange.body).strip("\n")
+        if not body.strip() or not _reply_shows_execution(exchange.body):
+            continue
+        own = _lines([body])
+        if own and len(own & seen) > 0.6 * len(own):
+            continue
+        start, text = _window(body, int(chars), focus, last = _status(exchange).startswith("failed"))
+        found.append(
+            _Recent(source, read[0] + start if read else None, text, len(text) < len(body))
+        )
+        seen = seen | own
+        chars -= len(text)
+    return found
+
+
+def _window(body: str, size: int, focus: frozenset, *, last: bool) -> tuple[int, str]:
+    """The run of whole lines, at most ``size`` characters, that says most about ``focus``."""
+    if len(body) <= size:
+        return 0, body
+    lines = body.splitlines(keepends = True)
+    if max(map(len, lines)) > size:
+        return (len(body) - size, body[-size:]) if last else (0, body[:size])
+    offsets, values = [0], []
+    counts: Counter = Counter()
+    matched = [_features(line, focus) for line in lines]
+    for features in matched:
+        counts.update(features)
+    for line, features in zip(lines, matched):
+        offsets.append(offsets[-1] + len(line))
+        values.append(sum(1 / counts[feature] for feature in features))
+    best = (-1.0, 0, 0)
+    end, total = 0, 0.0
+    for start in range(len(lines)):
+        while end < len(lines) and offsets[end + 1] - offsets[start] <= size:
+            total += values[end]
+            end += 1
+        # The first of equal windows, or for a failed command the last.
+        if total > best[0] + 1e-9 or (last and total >= best[0] - 1e-9):
+            best = (total, start, end)
+        if end == len(lines):
+            break
+        total -= values[start]
+    _, start, end = best
+    return offsets[start], body[offsets[start] : offsets[end]].rstrip("\n")
 
 
 def _items(request: str) -> list[frozenset]:
@@ -372,8 +461,9 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
             value = sum(weight[feature] for feature in shared)
             if value and value >= whole * 0.5:
                 # Of two passages naming the item, the one that adds fewer words of its own.
-                scored.append((-value, _extra_words(unit.text, item), unit.order, unit))
-        columns.append([row[3] for row in sorted(scored, key = lambda row: row[:3])[:8]])
+                extra = _extra_words(unit.text, item)
+                scored.append((unit.own, -value, extra, unit.order, unit))
+        columns.append([row[4] for row in sorted(scored, key = lambda row: row[:4])[:8]])
     turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
     return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64]
 
@@ -394,7 +484,8 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
     floor = 0.0
 
     def gain(unit: _Unit) -> float:
-        return sum(
+        # What a result says counts for more than what the model said about it.
+        return (0.5 if unit.own else 1.0) * sum(
             weight[feature]
             * (
                 1.0
@@ -432,7 +523,14 @@ def _listed(lines: list[str], room: float) -> int:
     return listed
 
 
-def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool, listed: int) -> str:
+def _render(
+    count: int,
+    lines: list[str],
+    units: list[_Unit],
+    searchable: bool,
+    listed: int,
+    recent: Sequence[_Recent] = (),
+) -> str:
     many = count != 1
     out = [
         _HEADER.format(
@@ -443,7 +541,7 @@ def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool, 
         )
     ]
     first = max(0, len(lines) - listed)
-    cited = {unit.source for unit in units}
+    cited = {unit.source for unit in (*units, *recent)}
     hidden = [index for index in range(first) if index not in cited]
     if hidden:
         out.append(f"({len(hidden)} older calls are not listed.)")
@@ -454,6 +552,12 @@ def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool, 
         for unit in sorted(units, key = lambda unit: unit.order):
             where = f", character {unit.where}" if unit.where is not None else ""
             out.append(f"[{unit.source + 1}{where}] {unit.text}")
+    if recent:
+        out.append(_RECENT.format(cut = ", cut where marked" if any(r.cut for r in recent) else ""))
+        for part in reversed(recent):
+            where = f", character {part.where}" if part.where is not None else ""
+            cut = ", cut" if part.cut else ""
+            out.append(f"[{part.source + 1}{where}{cut}]\n{part.text}")
     if searchable:
         out.append(_SEARCHABLE)
     return "\n".join(out)
@@ -590,32 +694,43 @@ class _Draft:
             return projected, tokens
         lines, source_of = _progress(dropped, live)
         listed = _listed(lines, room)
-        ranked = _ranked(_units(dropped, source_of, self._wanted), self._items)
+        visible = _lines([m.body for m in live] + [m.note for m in live])
+        ranked = _ranked(_units(dropped, source_of, self._wanted, visible), self._items)
         host = self._host(dropped)
         name = dropped[-1].name
+        doing = " ".join(
+            [live[-1].note, *(str(value)[:2000] for value in live[-1].arguments.values())]
+            if live
+            else []
+        )
+        focus = self._wanted | _features(doing[:8000])
 
-        def trial(picked: list[_Unit]) -> tuple[list[dict], tuple]:
+        def trial(picked: list[_Unit], recent: list[_Recent]) -> tuple[list[dict], tuple]:
             pair = (
                 host,
                 {
                     "role": "tool",
                     "tool_call_id": host["tool_calls"][0]["id"],
                     **({"name": name} if name else {}),
-                    "content": _render(len(dropped), lines, picked, searchable, listed),
+                    "content": _render(len(dropped), lines, picked, searchable, listed, recent),
                 },
             )
             return [*projected[:at], *pair, *projected[at:]], pair
 
         spare = room * _CHARS_PER_TOKEN - len(_render(len(dropped), lines, [], searchable, listed))
-        size = 0
-        for unit in ranked:
-            spare -= len(unit.text) + 24
-            if spare < 0:
-                break
-            size += 1
         best = None
-        for _ in range(4):
-            candidate, pair = trial(ranked[:size])
+        for _ in range(5):
+            # Quotes take their share first; what they leave unused goes to the newest results.
+            picked, left = [], spare * (1 - _RECENT_SHARE)
+            for unit in ranked:
+                left -= len(unit.text) + 24
+                if left < 0:
+                    break
+                picked.append(unit)
+            used = sum(len(unit.text) + 24 for unit in picked)
+            shown = visible | _lines(unit.text for unit in picked)
+            recent = _recent(dropped, source_of, spare - used - 40, focus, shown)
+            candidate, pair = trial(picked, recent)
             try:
                 cost = count_tokens(candidate)
             except (RuntimeError, ValueError):
@@ -623,9 +738,9 @@ class _Draft:
             if 0 < cost <= tokens + room:
                 best = candidate, pair, cost
                 break
-            if not size:
+            if not picked and not recent:
                 break
-            size = min(size - 1, int(size * room / max(1, cost - tokens)))
+            spare = spare * min(0.9, room / max(1, cost - tokens)) - 40
         if best is None:
             return projected, tokens
         candidate, pair, cost = best

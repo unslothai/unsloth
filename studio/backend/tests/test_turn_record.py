@@ -481,3 +481,80 @@ def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
     [quoted] = shown(record, prompts[-1])
     for winner in ("Southern Rock Star", "Eastern Rap Star", "Tundra Krill"):
         assert winner in quoted
+
+
+def listing(name, lines = 24):
+    return "\n".join(f"    {name}_{index} = compute({name!r}, {index})" for index in range(lines))
+
+
+def test_the_newest_dropped_result_is_kept_as_text_not_only_as_a_match():
+    """What the next step needs is mostly in the last few results, whatever the request says."""
+    record, prompts, _ = loop(
+        "Fix the failing test.",
+        [
+            *(call(i, "terminal", listing(f"old{i}", 60), command = f"cat {i}.py") for i in range(5)),
+            call(5, "terminal", listing("rates"), command = "cat rates.py"),
+            call(6, "terminal", listing("other", 230), command = "cat other.py"),
+        ],
+    )
+
+    text = shown(record, prompts[-1])[0]
+    assert "The newest removed results" in text
+    assert text.index("rates_0 = ") < text.index("rates_12 = ")
+
+
+def test_a_result_shown_again_below_is_not_repeated_in_the_record():
+    view = listing("rates")
+    record, prompts, _ = loop(
+        "Fix the failing test.",
+        [
+            *(call(i, "terminal", listing(f"old{i}", 60), command = f"cat {i}.py") for i in range(5)),
+            call(5, "terminal", view, command = "cat rates.py"),
+            call(6, "terminal", view + "\n" + listing("other", 80), command = "cat -A rates.py"),
+        ],
+    )
+
+    prompt = prompts[-1]
+    assert "rates_12 = " in prompt[-1]["content"]
+    assert "rates_12 = " not in shown(record, prompt)[0]
+
+
+def test_a_cut_result_keeps_the_part_the_running_step_is_about():
+    body = "\n".join(listing(name) for name in ("alpha", "beta", "gamma", "delta"))
+    exchange = turn_record._exchanges(call(1, "terminal", body, command = "cat rates.py"))
+    focus = turn_record._features("rewrite gamma_7 = compute")
+
+    (part,) = turn_record._recent(exchange, [0], 700, focus, frozenset())
+
+    assert part.cut and "gamma_7 = " in part.text and "alpha_0 = " not in part.text
+    assert len(part.text) <= 700 and set(part.text.split("\n")) <= set(body.split("\n"))
+
+
+def test_a_cut_failure_keeps_its_end():
+    body = "Exit code 1:\n" + listing("step", 60) + "\nAssertionError: 3 != 4"
+    exchange = turn_record._exchanges(call(1, "terminal", body, command = "pytest"))
+
+    (part,) = turn_record._recent(exchange, [0], 500, frozenset(), frozenset())
+
+    assert part.cut and part.text.endswith("AssertionError: 3 != 4")
+
+
+def test_a_result_quotes_before_the_models_own_note_about_it():
+    noted = call(
+        100,
+        body = "Harbour fee: 412 euros\n\n" + "z" * 1500,
+        note = "The harbour fee may be about 400 euros.",
+        query = "fees",
+    )
+
+    record, prompts, _ = loop("What is the harbour fee?", [noted, *reads(8)])
+
+    text = shown(record, prompts[-1])[0]
+    assert "Harbour fee: 412 euros" in text
+    ranked = turn_record._ranked(
+        turn_record._units(
+            turn_record._exchanges(noted), [0], turn_record._features("the harbour fee")
+        ),
+        turn_record._items("the harbour fee"),
+    )
+    assert not ranked[0].own
