@@ -15086,7 +15086,9 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     if matches and messages[-1].get("role") == "user":
         exchange = build_synthetic_search_exchange(
             tool_name = MCP_TOOL_SEARCH_NAME,
-            call_prefix = "mcp_auto_",
+            # Mistral's templates refuse any id but nine alphanumerics.
+            call_prefix = "mcp",
+            id_digits = 6,
             status_label = "Finding MCP tools",
             query = _mcp_summary(_last_user_text(messages), _MCP_TOOL_SEARCH_SUMMARY_CHARS),
             text = _mcp_search_result(matches),
@@ -16971,12 +16973,13 @@ def build_synthetic_search_exchange(
     query: str,
     text: str,
     sources: list[dict] | None,
+    id_digits: int = 12,
 ) -> dict:
     """Forced retrieval as tool exchange; sources None when replay cannot strip the source map."""
     import json as _json
     import uuid as _uuid
 
-    call_id = call_prefix + _uuid.uuid4().hex[:12]
+    call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
     args = {"query": query}
     full_result = (
         text
