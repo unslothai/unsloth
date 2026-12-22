@@ -447,6 +447,7 @@ from . import diffusion_cuda_graph as cuda_graph
 from . import diffusion_batch_trace as batch_trace
 from . import diffusion_int8_cutlass_defer as int8_defer
 from . import diffusion_batch_idle_race as batch_idle_race
+from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
 from .diffusion_postprocess import install as install_device_postprocess
@@ -13564,7 +13565,10 @@ class DiffusionBackend:
                                     lora_active = _has_active_lora(loras),
                                     local_files_only = local_files_only,
                                 )
-                                with _custom_pipeline_pread(dtype, None, _load_device(target)):
+                                with (
+                                    _custom_pipeline_pread(dtype, None, _load_device(target)),
+                                    host_bnb_load(plan, _load_device(target), logger) as bnb_host,
+                                ):
                                     if fam.name == IDEOGRAM4_FAMILY_NAME:
                                         pipe = load_ideogram4_pipeline(
                                             _ideogram_source,
@@ -13593,6 +13597,7 @@ class DiffusionBackend:
                                             fp8_storage = ideogram_fp8_storage,
                                             **_ideogram_local_kw,
                                         )
+                                bnb_host.settle(pipe, logger)
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -14274,8 +14279,13 @@ class DiffusionBackend:
                                         else None
                                     )
                                     try:
-                                        with _converted_shards_pread(
-                                            dtype, small_host, _load_device(target)
+                                        with (
+                                            _converted_shards_pread(
+                                                dtype, small_host, _load_device(target)
+                                            ),
+                                            host_bnb_load(
+                                                plan, _load_device(target), logger
+                                            ) as bnb_host,
                                         ):
                                             pipe = pipeline_cls.from_pretrained(
                                                 _base_local_dir or fetch_base,
@@ -14287,6 +14297,7 @@ class DiffusionBackend:
                                                     pipeline_cls = pipeline_cls,
                                                 ),
                                             )
+                                        bnb_host.settle(pipe, logger)
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
@@ -15852,6 +15863,7 @@ class DiffusionBackend:
                     from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
 
                     forward_mm_token_type_ids(pipe, logger = logger)
+                    match_prompt_dtype(pipe, logger = logger)
 
                     # After the TE quant, so the cache key reflects the encoders that run.
                     cond_cache.install(
