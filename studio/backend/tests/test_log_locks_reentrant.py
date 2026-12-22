@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A finalizer that logs, collected while its own thread holds a lock on the logging path, must not hang Studio.
+"""A finalizer that logs, collected while its thread holds a lock on the logging path, must not hang Studio.
 
 Each case forces the collection inside the lock, in a subprocess: with a plain Lock the thread waits for itself."""
 
@@ -156,6 +156,49 @@ def work():
 run(work)
 """
 
+# The writer thread collects under its own lock while another thread prints and waits for that lock.
+_CROSSED = """
+import time
+import run as studio_run
+
+
+def printing():
+    if config._STDOUT_LOCK.acquire(blocking = False):
+        config._STDOUT_LOCK.release()
+        return False
+    return True
+
+
+class Queue(collections.deque):
+    def __iter__(self):
+        if gc.garbage_pending:
+            threading.Thread(target = log.info, args = ("second",), daemon = True).start()
+            while not printing():
+                time.sleep(0.01)
+            time.sleep(0.1)
+            collect_once()
+        return super().__iter__()
+
+
+out, real = io.StringIO(), sys.stdout
+writer = studio_run._AsyncLogFile(out)
+with writer._cond:
+    writer._queue = Queue()
+sys.stdout = studio_run._TeeStream(None, writer)
+leave(lambda: log.info("finalizer"))
+
+
+def work():
+    log.info("first")
+    while out.getvalue().count("\\n") < 3:
+        time.sleep(0.01)
+
+
+run(work)
+real.write(out.getvalue())
+real.flush()
+"""
+
 # The last batch after a close() that timed out on a stuck disk.
 _CLOSED = """
 import run as studio_run
@@ -246,7 +289,7 @@ def _events(script):
         timeout = 120,
     )
     assert "HUNG" not in done.stderr, (
-        "a thread waits for a lock it holds itself:\n" + done.stderr[-3000:]
+        "threads wait for each other or for themselves:\n" + done.stderr[-3000:]
     )
     assert done.returncode == 0, done.stderr[-2000:]
     return [json.loads(line)["event"] for line in done.stdout.splitlines()]
@@ -260,16 +303,26 @@ def _events(script):
         'WHERE = "caller"\n' + _FILE,
         'WHERE = "writer"\n' + _FILE,
         _WAIT,
+        _CROSSED,
         _CLOSED,
         _GATED_CLIENT,
     ],
-    ids = ["stdout", "redaction", "file_caller", "file_writer", "wait", "closed", "gated_client"],
+    ids = [
+        "stdout",
+        "redaction",
+        "file_caller",
+        "file_writer",
+        "wait",
+        "crossed",
+        "closed",
+        "gated_client",
+    ],
 )
 def test_a_finalizer_that_logs_inside_the_lock_does_not_hang(script):
     events = [event.replace(" <native_path>", "") for event in _events(script)]
     assert sorted(events) == ["finalizer", "first", "second"]
     assert events.index("first") < events.index("second")
-    if script is _CLOSED:
+    if script in (_CROSSED, _CLOSED):
         assert events[-1] == "finalizer"
 
 

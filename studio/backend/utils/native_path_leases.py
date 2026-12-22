@@ -32,8 +32,7 @@ _WINDOWS_STAT_USES_FILE_ID_INFO = os.name == "nt" and sys.version_info >= (3, 12
 
 _REPLAY_LOCK = threading.Lock()
 _USED_NONCES: dict[str, int] = {}
-# Reentrant: every log line takes it, so a finalizer that logs can need it on the thread that holds it.
-_REDACTION_LOCK = threading.RLock()
+_REDACTION_LOCK = threading.Lock()
 _NATIVE_PATH_REDACTIONS: list[str] = []
 _NATIVE_PATH_LABELS: dict[str, str] = {}
 _NATIVE_PATH_ENV_LOCK = threading.RLock()
@@ -280,11 +279,9 @@ def _native_path_log_spellings(path: str) -> tuple[str, ...]:
 
 
 def redact_native_paths(value: str) -> str:
-    # Read without the lock: the list never shrinks to empty.
-    if not _NATIVE_PATH_REDACTIONS:
-        return value
-    with _REDACTION_LOCK:
-        paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
+    # No lock: a finalizer that logs could need it on the thread that holds it. sorted() copies the list in one step,
+    # and writers only append and trim.
+    paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
     redacted = value
     for path in paths:
         for variant in _native_path_log_spellings(path):

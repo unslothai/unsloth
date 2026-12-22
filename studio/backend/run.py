@@ -1769,6 +1769,7 @@ class _AsyncLogFile:
     ):
         import collections
         import threading
+        from loggers.config import stdout_file_writers
 
         self._fh = fh
         self._max_chars = max_queued_chars or self._MAX_QUEUED_CHARS
@@ -1780,6 +1781,7 @@ class _AsyncLogFile:
         self._dropped_total = 0
         # Condition's own lock is reentrant: a finalizer collected under it can write to stderr on this thread.
         self._cond = threading.Condition()
+        stdout_file_writers.append(self)
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
         self._worker.start()
         if hasattr(os, "register_at_fork"):
@@ -1793,6 +1795,9 @@ class _AsyncLogFile:
                     writer._reset_after_fork()
 
             os.register_at_fork(after_in_child = _after_fork_in_child)
+
+    def holds_lock(self):
+        return self._cond._is_owned()
 
     def _reset_after_fork(self):
         # The writer thread does not survive a fork; the parent still writes its own queue.
