@@ -54402,8 +54402,12 @@ class LlamaCppBackend:
                             and self._is_projector_incompatibility("\n".join(self._stdout_lines))
                             and not self._is_gpu_memory_start_failure("\n".join(self._stdout_lines))
                         )
-                        if _startup_crashed and self._leave_native_cuda_runtime(
-                            binary, env, "\n".join(self._stdout_lines)
+                        if (
+                            _startup_crashed
+                            and not _capability_crash
+                            and self._leave_native_cuda_runtime(
+                                binary, env, "\n".join(self._stdout_lines)
+                            )
                         ):
                             continue
                         if (
