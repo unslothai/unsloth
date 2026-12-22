@@ -13,9 +13,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-"""PEFT reads `.weight` of a LoRA base 20 times or more for its shape, dtype and device only. A packed linear decodes
-the whole matrix on each read, so inside those readers it answers with a stand-in that holds one element."""
-
 import functools
 import threading
 
@@ -32,8 +29,7 @@ def weight_metadata(
     dtype,
     device = None,
 ):
-    """The stand-in while PEFT reads metadata (values are not real), else None. `device`: the layer's card when the
-    blocks wait in host RAM. A sharded weight decodes as before: PEFT needs its DTensor type."""
+    """`device`: layer's card when blocks sit in host RAM. Sharded weights decode: PEFT needs their DTensor type."""
     if not getattr(_READING, "depth", 0) or hasattr(packed, "device_mesh"):
         return None
     return torch.zeros((), dtype = dtype, device = device or packed.device).expand(tuple(shape))

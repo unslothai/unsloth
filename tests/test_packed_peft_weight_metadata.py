@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT reads a packed base's `.weight` for its shape, dtype and device: no such read decodes the matrix, and an adapter
-added while the layer is swapped out lands on the layer's own device. CPU only."""
-
 import os
 import sys
 
@@ -67,7 +64,6 @@ def _count_decodes(monkeypatch, module):
 
 
 def _swap_out(module):
-    """What BlockSwap leaves of an evicted layer: empty placeholders on its card. Returns the undo."""
     held = [(p, p.data) for p in module.parameters()]
     for p, data in held:
         p.data = torch.empty(0, dtype = data.dtype, device = data.device)
@@ -87,7 +83,6 @@ def test_get_peft_model_decodes_no_packed_weight(monkeypatch, kind):
     assert len(decodes) == 0
     layer = model.base_model.model.q_proj
     assert (layer.in_features, layer.out_features) == (COLS, ROWS)
-    # Outside PEFT's readers a read is still the real weight.
     assert block.q_proj.get_base_layer().weight.abs().sum() > 0 and len(decodes) == 1
 
 
@@ -116,12 +111,12 @@ def test_adapter_added_while_a_layer_is_swapped_out_trains(tmp_path, kind, how):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_fp8_peft_patches_do_not_read_a_packed_weight(monkeypatch, kind):
-    """An fp8 model loaded earlier in the process leaves its adapter-dtype patch on PEFT for every later model."""
     from peft.tuners.tuners_utils import BaseTunerLayer
 
     from unsloth.models import loader_utils
 
     name = "_move_adapter_to_device_of_base_layer"
+    # No-op set: monkeypatch restores the original hook at teardown, undoing the fp8 patch installed below.
     monkeypatch.setattr(BaseTunerLayer, name, getattr(BaseTunerLayer, name))
     loader_utils._patch_peft_adapter_dtype_for_fp8()
     block = _Block(kind)
