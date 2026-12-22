@@ -61127,8 +61127,13 @@ async def _wait_image_load_tail(stopped = None) -> Optional[bool]:
     while await asyncio.to_thread(_image_load_in_flight):
         if stopped is not None and stopped():
             return None
-        if time.monotonic() >= deadline or not await asyncio.to_thread(_image_load_tail_only):
+        if time.monotonic() >= deadline:
             return False
+        if not await asyncio.to_thread(_image_load_tail_only):
+            # The tail may have ended between the two reads: refuse only a load that is still in flight.
+            if await asyncio.to_thread(_image_load_in_flight):
+                return False
+            break
         await asyncio.sleep(_IMAGE_LOAD_TAIL_POLL_S)
     if stopped is not None and stopped():
         return None
