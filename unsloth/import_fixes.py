@@ -15326,6 +15326,7 @@ class _CompactList(list):
 
 
 def fix_slow_tokenizer_pickling():
+    """transformers 5 keeps `_vocab` and `_merges` in Python; datasets and dill walk every entry for each map."""
     try:
         from transformers.tokenization_utils_tokenizers import TokenizersBackend
     except Exception:
