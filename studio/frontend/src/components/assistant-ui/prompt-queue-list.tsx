@@ -47,10 +47,8 @@ const IME_STUCK_TIMEOUT_MS = 2500;
 type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
-  /** No reply is running to steer. */
   sendsNow: boolean;
   onEdit: (id: string, prompt: string) => boolean;
-  /** Holds the prompt while it is edited; null lets it go. */
   onEditDraft: (id: string, draft: string | null) => boolean;
   onRemove: (id: string) => boolean;
   onMove: (id: string, targetId: string) => boolean;
@@ -63,7 +61,6 @@ const MENU_OR_TRIGGER = "[data-slot='dropdown-menu-content'], [data-queue-menu]"
 const HEADER_BUTTON_CLASS =
   "h-6 px-2 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:bg-accent pointer-coarse:h-11";
 
-/** Its button is gone after the click, so a keyboard user would lose their place. */
 function focusComposerAfterKey(event: { detail: number }) {
   if (event.detail === 0) {
     document.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR)?.focus();
@@ -77,7 +74,6 @@ function PromptQueueHeader({
   onClear,
 }: Pick<PromptQueueListProps, "entry" | "items" | "onResume" | "onClear">) {
   const t = useT();
-  // Tied to the prompts it asked about, so one queued meanwhile is never cleared unseen.
   const itemsKey = items.map((item) => item.id).join();
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
   const confirming = confirmingKey === itemsKey;
@@ -136,7 +132,7 @@ function PromptQueueHeader({
       >
         {t("promptQueue.clearAll")}
       </Button>
-      {/* Last, so a double click on Clear all lands here. */}
+      {/* Last: a double click on Clear all lands here. */}
       {confirming && (
         <Button
           key="cancel"
@@ -199,7 +195,6 @@ export function PromptQueueList({
     (item) => item.id === editingId && item.canEdit,
   );
   const activeEditingId = editingItem?.id;
-  // The header says so when the whole queue waits.
   const firstPausedId = entry.held
     ? undefined
     : items.find((item) => item.status === "paused")?.id;

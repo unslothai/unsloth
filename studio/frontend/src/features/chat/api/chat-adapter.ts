@@ -8159,7 +8159,6 @@ export function createOpenAIStreamAdapter(
                 if (!(error instanceof ChatGenerationStalledError)) throw error;
                 // End rather than rethrow to keep replayed output; a stalled run is non-terminal.
                 generationStalled = true;
-                // Ends without throwing, so the wrapper below cannot report it.
                 notifyPromptQueueRunFailed(resolvedThreadId);
                 // Without `incomplete`, assistant-ui treats the partial reply as finished with no Continue.
                 incompleteReason = "interrupted";

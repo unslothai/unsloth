@@ -16,7 +16,6 @@ type ChannelMessage =
   | { type: "held"; threadId: string };
 
 const tabId = `${Date.now()}-${Math.random()}`;
-/** This tab's queues, by thread id. */
 const savedQueues = new Map<string, string>();
 const pendingClaims = new Map<
   string,
@@ -41,7 +40,7 @@ function queueChannel(): BroadcastChannel | null {
       }
     } else if (
       savedQueues.has(message.threadId) ||
-      // Two tabs asking at once: one wins, even if it missed the other's question.
+      // Two tabs asking at once: one wins.
       (claim && tabId < message.tabId)
     ) {
       channel?.postMessage({ type: "held", threadId: message.threadId });
@@ -57,7 +56,7 @@ function writeStorage(threadId: string, value: string | null): void {
     if (value === null) window.localStorage.removeItem(KEY_PREFIX + threadId);
     else window.localStorage.setItem(KEY_PREFIX + threadId, value);
   } catch {
-    // An older copy would bring back prompts that were already sent.
+    // An older copy would resend prompts.
     if (value !== null) writeStorage(threadId, null);
   }
 }
@@ -81,7 +80,6 @@ export function savePromptQueues(
   queues: ReadonlyMap<string, readonly (StoredQueuedPrompt & { id: string })[]>,
 ): void {
   for (const [threadId, items] of queues) {
-    // Attachments never change under an id, and can run to megabytes.
     const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
     if (savedQueues.get(threadId) === signature) continue;
     savedQueues.set(threadId, signature);
@@ -98,7 +96,6 @@ export function savePromptQueues(
   }
 }
 
-/** Without ids, forgets every saved queue. */
 export function forgetPromptQueues(threadIds?: readonly string[]): void {
   if (threadIds) {
     for (const threadId of threadIds) {
@@ -117,7 +114,7 @@ export function forgetPromptQueues(threadIds?: readonly string[]): void {
   }
 }
 
-/** Chats with a queue waiting to be restored. Asks without claiming, so a chat being opened wins. */
+/** Asks without claiming, so a tab opening the chat still wins. */
 export async function findSavedPromptQueues(): Promise<string[]> {
   let threadIds: string[] = [];
   try {
@@ -140,7 +137,7 @@ export async function findSavedPromptQueues(): Promise<string[]> {
   return threadIds.filter((threadId) => !heldElsewhere.has(threadId));
 }
 
-/** The queue a reload or closed tab left. Empty while another tab holds it: both would send it. */
+/** Empty while another tab holds the queue: both would send it. */
 export function claimPromptQueue(
   threadId: string,
 ): Promise<StoredQueuedPrompt[]> {

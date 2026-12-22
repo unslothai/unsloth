@@ -697,9 +697,7 @@ type PromptQueueItem = QueuedPrompt & {
   target: PromptQueueTarget;
   dispatched: boolean;
   dispatchRetries: number;
-  /** waits for Resume after a Stop, a failure or a model change. */
   held?: boolean;
-  /** open editor's text; the prompt waits for it. */
   editDraft?: string;
 };
 
@@ -713,7 +711,6 @@ type PromptQueueRun = {
   paused: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   deepResearchConsumed: boolean;
-  /** a reloaded queue captures its settings again at Resume. */
   restored?: {
     target: PromptQueueTarget;
     recapture: () => Promise<PromptQueueTarget | null>;
@@ -1228,7 +1225,6 @@ function findPromptQueueEntry(
   return null;
 }
 
-/** A held queue sends nothing by itself, so a new message must not line up behind it. */
 function isPromptQueueSending(state: PromptQueueUIState, threadIds: string[]) {
   const entry = findPromptQueueEntry(state, threadIds);
   return Boolean(entry && !entry.held);
@@ -1422,7 +1418,7 @@ function removePromptQueueItem(itemId: string) {
 
 function clearPromptQueue(runId: string) {
   const run = promptQueueRuns.get(runId);
-  // Last first, so no removal makes a later prompt the next to send.
+  // Last first: removing the active prompt would schedule the next.
   for (const item of [...(run?.items ?? [])].reverse()) {
     removePromptQueueItem(item.id);
   }
@@ -1653,7 +1649,6 @@ function steerPromptQueueTarget(target: PromptQueueTarget) {
   requestPromptQueuePumpIfReady();
 }
 
-/** Sends one prompt next. Held prompts stay held. */
 function steerPromptQueueItem(itemId: string, recaptured = false) {
   const match = findPromptQueueRunByItemId(itemId);
   if (!match) return false;
@@ -1691,7 +1686,6 @@ function steerPromptQueueItem(itemId: string, recaptured = false) {
   return true;
 }
 
-/** Moves a paused run's hold onto its prompts, so one of them or a new one can go out alone. */
 function holdPausedPromptQueueItems(run: PromptQueueRun) {
   if (!run.paused) return;
   for (const item of run.items.slice(Math.max(run.index, 0))) {
@@ -1700,7 +1694,7 @@ function holdPausedPromptQueueItems(run: PromptQueueRun) {
   unpausePromptQueueRun(run);
 }
 
-/** A Stop holds what was queued before it, not what is sent after: new prompts go ahead of held ones. */
+/** Ahead of held prompts: Stop holds only what was queued before it. */
 function promptQueueFollowUpIndex(run: PromptQueueRun) {
   const activeIndex = Math.max(run.index, 0);
   holdPausedPromptQueueItems(run);
@@ -2047,7 +2041,6 @@ function retainPendingPromptQueueItemsAfterFailure(run: PromptQueueRun) {
     deletePromptQueueRun(run);
     return true;
   }
-  // The rest would likely fail the same way.
   holdPromptQueueRun(run);
   return true;
 }
@@ -2143,7 +2136,6 @@ if (typeof window !== "undefined") {
     }
     if (threadIds && threadIds.length > 0) {
       stopPromptQueueRunForThreadIds(threadIds);
-      // Deleted chats this tab never opened can still have a saved queue.
       if (!temporaryOnly) {
         forgetPromptQueues(threadIds);
         dropSavedPromptQueueMarks(threadIds);
@@ -6707,8 +6699,7 @@ const Composer: FC<{
     resumePromptQueueRun(promptQueueThreadIds);
   }, [promptQueueThreadIds]);
 
-  // assistant-ui's Escape only cancels the reply, which sends the next prompt: pause first, as Stop
-  // does. Window capture runs before its document listener.
+  // assistant-ui's Escape cancels the reply, which would send the next prompt: pause first.
   const escapeCancels = !(declineMounted && declineOwnsEscape);
   useEffect(() => {
     if (!escapeCancels) return;
@@ -8386,7 +8377,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
       key={queueEntry.runId}
       entry={queueEntry}
       items={visibleItems}
-      // Not between two prompts, or the label would flicker.
+      // Not between prompts: the label would flicker.
       sendsNow={!replyRunning && (queueEntry.held || queueEntry.editing)}
       onEdit={editPromptQueueItem}
       onEditDraft={setPromptQueueItemEditDraft}

@@ -28,7 +28,6 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** A reply rebuilt from its server run names the connection apart from the model. */
 function detailsModelId(details: Record<string, unknown> | undefined): string | undefined {
   const modelId = text(details?.modelId);
   const providerId = text(details?.providerId);

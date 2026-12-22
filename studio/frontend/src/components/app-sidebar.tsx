@@ -5996,7 +5996,6 @@ export function AppSidebar() {
     );
     const hasUnreadActivity =
       !isGenerating && !hasQueuedActivity && alreadyUnread;
-    // Ahead of the unread dot: these prompts wait for the user.
     const showPausedMark =
       !showWorkSpinner &&
       threadIds.some(

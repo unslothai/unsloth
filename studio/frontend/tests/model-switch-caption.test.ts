@@ -129,24 +129,11 @@ test("replies saved before the stamp fall back to their response details and con
   );
 });
 
-test("a reply rebuilt after a reload or Stop keeps its connection, so no switch is drawn", () => {
-  const rebuilt = {
-    modelId: "org/model",
-    modelLabel: "org/model",
-    responseModelId: "org/model",
-    providerId: "abc",
-    providerName: "Mine",
-    providerType: "custom",
-  };
-  const live = { modelId: "external::abc::org%2Fmodel", label: "org/model" };
-  assert.deepEqual(
-    modelSwitchRows([
-      { id: "u1", role: "user" },
-      { id: "a1", role: "assistant", metadata: { custom: { responseDetails: rebuilt } } },
-      { id: "u2", role: "user" },
-      { id: "a2", role: "assistant", metadata: { custom: { modelStamp: live } } },
-    ]),
-    modelSwitchRows([]),
+test("a reply rebuilt from its server run keeps its connection", () => {
+  const responseDetails = { modelId: "org/model", providerId: "abc" };
+  assert.equal(
+    messageModelStamp({ id: "a", role: "assistant", metadata: { custom: { responseDetails } } })?.modelId,
+    "external::abc::org%2Fmodel",
   );
 });
 

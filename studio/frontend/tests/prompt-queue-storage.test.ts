@@ -3,139 +3,112 @@ import { afterEach, test } from "node:test";
 
 type Listener = (event: { data: unknown }) => void;
 const channels = new Set<FakeChannel>();
-/** Delivers to every other channel, like the browser's. */
 class FakeChannel {
-  listeners: Listener[] = [];
+  listeners = new Set<Listener>();
   constructor() {
     channels.add(this);
   }
   addEventListener(_type: string, listener: Listener) {
-    this.listeners.push(listener);
+    this.listeners.add(listener);
   }
   removeEventListener(_type: string, listener: Listener) {
-    this.listeners = this.listeners.filter((each) => each !== listener);
+    this.listeners.delete(listener);
   }
   postMessage(data: unknown) {
     for (const channel of channels) {
       if (channel === this) continue;
-      for (const listener of channel.listeners) {
-        queueMicrotask(() => listener({ data }));
-      }
+      for (const listener of channel.listeners) queueMicrotask(() => listener({ data }));
     }
   }
 }
 
 let full = false;
-const localStorage: Record<string, unknown> = Object.create({
-  getItem: (key: string) => (localStorage[key] as string) ?? null,
+const store: Record<string, string> = Object.create({
+  getItem: (key: string) => store[key] ?? null,
   setItem: (key: string, value: string) => {
-    if (full) throw new DOMException("full", "QuotaExceededError");
-    localStorage[key] = value;
+    if (full) throw new Error("full");
+    store[key] = value;
   },
-  removeItem: (key: string) => {
-    delete localStorage[key];
-  },
+  removeItem: (key: string) => delete store[key],
 });
-Object.assign(globalThis, {
-  window: { localStorage },
-  BroadcastChannel: FakeChannel,
-});
+Object.assign(globalThis, { window: { localStorage: store }, BroadcastChannel: FakeChannel });
 
 let tabs = 0;
 /** A fresh module instance is a separate tab. */
-const openTab = () => {
-  tabs += 1;
-  return import(`../src/features/chat/utils/prompt-queue-storage.ts?tab=${tabs}`) as Promise<
-    typeof import("../src/features/chat/utils/prompt-queue-storage.ts")
-  >;
-};
+const openTab = (): Promise<typeof import("../src/features/chat/utils/prompt-queue-storage.ts")> =>
+  import(`../src/features/chat/utils/prompt-queue-storage.ts?tab=${(tabs += 1)}`);
 const queue = (threadId: string, ...prompts: string[]) =>
   new Map([[threadId, prompts.map((prompt) => ({ id: prompt, prompt }))]]);
-const texts = (items: { prompt: string }[]) => items.map((item) => item.prompt);
+async function leaveBehind(...prompts: string[]) {
+  (await openTab()).savePromptQueues(queue("chat", ...prompts));
+  channels.clear();
+}
 
 afterEach(() => {
   full = false;
   channels.clear();
-  for (const key of Object.keys(localStorage)) delete localStorage[key];
+  for (const key of Object.keys(store)) delete store[key];
 });
 
-test("a reload finds the prompts the last page left, attachments included", async () => {
-  const before = await openTab();
-  const attachments = [{ id: "a", type: "document", name: "notes.txt", content: [], status: { type: "complete" } }];
-  before.savePromptQueues(
-    new Map([["chat", [{ id: "1", prompt: "one", attachments: attachments as never }]]]),
-  );
+test("a reload finds the queue, attachments included, and shares repeat claims", async () => {
+  const item = { prompt: "one", attachments: [{ id: "a", name: "notes.txt" }] as never };
+  (await openTab()).savePromptQueues(new Map([["chat", [{ id: "1", ...item }]]]));
   channels.clear();
-  const after = await openTab();
-  assert.deepEqual(await after.claimPromptQueue("chat"), [{ prompt: "one", attachments }]);
-  assert.deepEqual(await after.claimPromptQueue("other"), []);
+  const tab = await openTab();
+  const claims = await Promise.all([tab.claimPromptQueue("chat"), tab.claimPromptQueue("chat")]);
+  assert.deepEqual(claims, [[item], [item]]);
+  assert.deepEqual(await tab.claimPromptQueue("other"), []);
 });
 
-test("a queue another tab still holds is left to it", async () => {
+test("a queue another tab holds is neither claimed nor found", async () => {
   const holder = await openTab();
   holder.savePromptQueues(queue("chat", "one"));
-  const second = await openTab();
-  assert.deepEqual(await second.claimPromptQueue("chat"), []);
-  assert.deepEqual(await holder.claimPromptQueue("chat"), [], "the holder has it in memory");
-});
-
-test("two tabs asking at once do not both restore the queue", async () => {
-  (await openTab()).savePromptQueues(queue("chat", "one"));
-  channels.clear();
-  const [a, b] = [await openTab(), await openTab()];
-  const claims = await Promise.all([a.claimPromptQueue("chat"), b.claimPromptQueue("chat")]);
-  assert.deepEqual(claims.map((claim) => claim.length).sort(), [0, 1]);
-});
-
-test("a second claim in the same tab shares the first one's answer", async () => {
-  (await openTab()).savePromptQueues(queue("chat", "one"));
-  channels.clear();
-  const tab = await openTab();
-  const [first, second] = await Promise.all([tab.claimPromptQueue("chat"), tab.claimPromptQueue("chat")]);
-  assert.deepEqual([texts(first), texts(second)], [["one"], ["one"]]);
-});
-
-test("edits are saved, and a queue that empties or is forgotten is removed", async () => {
-  const tab = await openTab();
-  tab.savePromptQueues(queue("chat", "one", "two"));
-  tab.savePromptQueues(new Map([["chat", [{ id: "two", prompt: "edited" }]]]));
-  assert.match(String(Object.values(localStorage)[0]), /edited/);
-  tab.savePromptQueues(new Map());
-  assert.deepEqual(Object.keys(localStorage), []);
-  localStorage["unsloth_prompt_queue:never-opened"] = "[]";
-  localStorage.unrelated = "kept";
-  tab.forgetPromptQueues(["never-opened"]);
-  localStorage["unsloth_prompt_queue:other"] = "[]";
-  tab.forgetPromptQueues();
-  assert.deepEqual(Object.keys(localStorage), ["unrelated"]);
-});
-
-test("a full store drops the older copy, whose prompts may already be sent", async () => {
-  const tab = await openTab();
-  tab.savePromptQueues(queue("chat", "sent", "next"));
-  full = true;
-  tab.savePromptQueues(queue("chat", "next"));
-  assert.deepEqual(Object.keys(localStorage), []);
-});
-
-test("unreadable saved data restores nothing", async () => {
-  localStorage["unsloth_prompt_queue:chat"] = "{broken";
-  localStorage["unsloth_prompt_queue:mixed"] = JSON.stringify([null, { prompt: 1 }, { prompt: "ok" }]);
   const tab = await openTab();
   assert.deepEqual(await tab.claimPromptQueue("chat"), []);
-  assert.deepEqual(texts(await tab.claimPromptQueue("mixed")), ["ok"]);
+  assert.deepEqual(await tab.findSavedPromptQueues(), []);
+  assert.deepEqual(await holder.claimPromptQueue("chat"), []);
 });
 
-test("saved queues are found without taking them, skipping one another tab holds", async () => {
-  (await openTab()).savePromptQueues(queue("closed", "one"));
-  channels.clear();
-  const holder = await openTab();
-  holder.savePromptQueues(queue("open", "two"));
+for (const listening of [false, true]) {
+  test(`only one of two tabs asking at once gets the queue, already listening: ${listening}`, async () => {
+    await leaveBehind("one");
+    const pair = [await openTab(), await openTab()];
+    if (listening) await Promise.all(pair.map((tab) => tab.findSavedPromptQueues()));
+    const claims = await Promise.all(pair.map((tab) => tab.claimPromptQueue("chat")));
+    assert.deepEqual(claims.map((claim) => claim.length).sort(), [0, 1]);
+  });
+}
+
+test("finding saved queues does not refuse a tab claiming one", async () => {
+  await leaveBehind("one");
+  const [finder, opener] = [await openTab(), await openTab()];
+  const [found, claimed] = await Promise.all([finder.findSavedPromptQueues(), opener.claimPromptQueue("chat")]);
+  assert.deepEqual([found, claimed.length], [["chat"], 1]);
+});
+
+test("edits are saved; emptied, forgotten and unsaveable queues are removed", async () => {
   const tab = await openTab();
-  const [found, claimed] = await Promise.all([
-    tab.findSavedPromptQueues(),
-    (await openTab()).claimPromptQueue("closed"),
-  ]);
-  assert.deepEqual(found, ["closed"]);
-  assert.deepEqual(texts(claimed), ["one"], "looking must not refuse the tab that opens the chat");
+  tab.savePromptQueues(queue("chat", "one"));
+  tab.savePromptQueues(new Map([["chat", [{ id: "one", prompt: "edited" }]]]));
+  assert.match(Object.values(store)[0], /edited/);
+  full = true;
+  tab.savePromptQueues(queue("chat", "next"));
+  assert.deepEqual(Object.keys(store), []);
+  full = false;
+  tab.savePromptQueues(queue("chat", "one"));
+  tab.savePromptQueues(new Map());
+  assert.deepEqual(Object.keys(store), []);
+  Object.assign(store, { "unsloth_prompt_queue:a": "[]", "unsloth_prompt_queue:b": "[]", unrelated: "kept" });
+  tab.forgetPromptQueues(["a"]);
+  assert.deepEqual(Object.keys(store), ["unsloth_prompt_queue:b", "unrelated"]);
+  tab.forgetPromptQueues();
+  assert.deepEqual(Object.keys(store), ["unrelated"]);
+});
+
+test("unreadable saved data is ignored", async () => {
+  store["unsloth_prompt_queue:bad"] = "{broken";
+  store["unsloth_prompt_queue:mixed"] = JSON.stringify([null, { prompt: 1 }, { prompt: "ok" }]);
+  const tab = await openTab();
+  assert.deepEqual(await tab.claimPromptQueue("bad"), []);
+  assert.equal((await tab.claimPromptQueue("mixed")).length, 1);
 });

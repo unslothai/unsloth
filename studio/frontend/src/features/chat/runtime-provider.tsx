@@ -2686,7 +2686,7 @@ function createPersistedRunAdapter(
           releasePreStreamRunReservation(reservationToken);
         }
         // The history write ignores abortSignal, so a rejection here is a real failure (or clear-all)
-        // even after a steer. Queued prompts are kept, paused.
+        // even after a steer.
         notifyPromptQueueRunFailed(
           options.unstable_threadId ?? persistedRunThreadIds[0] ?? null,
         );

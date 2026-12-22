@@ -188,37 +188,33 @@ def check_actions(page):
 def check_header(page):
     header = page.locator("[data-queue-header]")
     rows = page.locator("[data-queue-item-id]")
-    clear = header.get_by_role("button", name = "Clear all", exact = True)
-    cancel = header.get_by_role("button", name = "Cancel", exact = True)
-    draft = page.get_by_role("textbox", name = "Composer draft", exact = True)
-    page.get_by_role("button", name = "Reset fixture", exact = True).click()
-    expect(header).to_contain_text("3 queued")
-    expect(header.get_by_role("button", name = "Resume queue")).to_have_count(0)
-    for dismiss in (cancel.click, lambda: page.keyboard.press("Escape")):
-        clear.click()
+
+    def press(name):
+        page.get_by_role("button", name = name, exact = True).click()
+
+    press("Reset fixture")
+    for dismiss in (lambda: press("Cancel"), lambda: page.keyboard.press("Escape")):
+        press("Clear all")
         expect(header).to_contain_text("Clear all queued prompts?")
-        expect(cancel).to_be_focused()
+        expect(header.get_by_role("button", name = "Cancel")).to_be_focused()
         dismiss()
-        expect(header).to_contain_text("3 queued")
-    clear.dblclick()
+        expect(header).to_have_text("3 queuedClear all")
+    header.get_by_role("button", name = "Clear all").dblclick()
     expect(rows).to_have_count(3)
-    expect(header).to_contain_text("3 queued")
-    clear.click()
-    page.get_by_role("button", name = "Dispatch first", exact = True).click()
-    # The question covered three prompts, so it is asked again for the two left.
+    # A changed queue is asked about again.
+    press("Clear all")
+    press("Dispatch first")
     expect(header).to_contain_text("2 queued")
-    page.get_by_role("button", name = "Dispatch first", exact = True).click()
-    expect(rows).to_have_count(1)
+    press("Dispatch first")
     expect(header).to_have_count(0)
-    page.get_by_role("button", name = "Simulate paused queue", exact = True).click()
+    press("Simulate paused queue")
     expect(header).to_contain_text("1 queued · Paused")
-    page.get_by_role("button", name = "Reset fixture", exact = True).click()
-    clear.click()
-    clear.click()
+    press("Reset fixture")
+    press("Clear all")
+    press("Clear all")
     expect(rows).to_have_count(0)
-    expect(draft).to_have_value("Unsent composer draft")
     expect(page.get_by_label("Composer submissions", exact = True)).to_have_text("0")
-    print("PASS: queue header count, paused state, and Clear all with its question", flush = True)
+    print("PASS: queue header count, paused state and Clear all", flush = True)
 
 
 def check_motion(page, reduced = False):

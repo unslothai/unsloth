@@ -239,7 +239,6 @@ def test_composer_only_queues_behind_the_current_chat():
     terminal_failure = append_failure.split(
         "if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES)", 1
     )[1]
-    # Giving up keeps the prompts, paused; a cancelled target could never send them.
     assert "holdPromptQueueRun(run);" in terminal_failure
     assert "deletePromptQueueRun(" not in append_failure
     assert "item.target.cancel();" not in append_failure
@@ -540,7 +539,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert retained_failure.index("activeItem.target.complete();") < retained_failure.index(
         "run.items.splice(activeIndex, 1);"
     )
-    # The rest of the queue would fail the same way, so it waits for Resume.
     assert "holdPromptQueueRun(run);" in retained_failure
     local_queue_stop = _between(
         THREAD,
@@ -716,7 +714,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "const trackedRunStartThreadIds = runStartThreadIdsForMessages(" in persisted_adapter
     assert "isPreStreamRunReservationCancelled(reservationToken)" in persisted_adapter
     assert persisted_adapter.count("throwIfReservationCancelled();") == 2
-    # A message that could not be saved pauses the queue; deleting it lost every later prompt.
     assert "notifyPromptQueueRunFailed(" in persisted_adapter
     assert "requestPromptQueueStop(" not in persisted_adapter
     assert "pendingRunStartThreadIdsByMessageId" in RUNTIME_PROVIDER
