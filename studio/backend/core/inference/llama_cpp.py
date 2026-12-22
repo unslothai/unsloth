@@ -8937,9 +8937,8 @@ _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 # Q8_0 sibling on the GPU, else the CPU. A user --mmproj is pinned, never replaced.
 # UNSLOTH_MMPROJ_DRAFTER_FLOOR: unset / "q8" default, "0" / "off" stock, "1" / "cpu" skips Q8_0.
 _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
-# Under this context the projector also gives way (to the CPU) when the context at least doubles without it.
 _MMPROJ_MIN_CTX = 65536
-# Not a projector file above this: Muse Glimmer's 3.9 GB needs about 25 s per picture on the CPU.
+# Projectors above this stay on the GPU: Muse Glimmer's 3.9 GB needs about 25 s per picture on the CPU.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
@@ -42248,7 +42247,6 @@ class LlamaCppBackend:
                         )
 
                     def _own_vram(_ids: list) -> bool:
-                        """Whether every one of these GPUs has memory apart from host RAM."""
                         return bool(
                             _ids
                             and _integrated_gpus.isdisjoint(_ids)
@@ -42266,7 +42264,6 @@ class LlamaCppBackend:
                     def _host_input_bytes_now(
                         weights: int, on: Optional[Iterable[int]] = None
                     ) -> int:
-                        # ``on``: the launch's devices (default all); an excluded APU does not count.
                         _ids = [i for i, _f in gpus] if on is None else list(on)
                         if not _own_vram(_ids):
                             return 0
@@ -42619,8 +42616,6 @@ class LlamaCppBackend:
                                 return False
 
                             def _mm_plan_ctx(proj: int) -> int:
-                                """Auto's context beside a ``proj`` byte projector, with the drafter and the
-                                slots it would keep there."""
                                 drafter = _mm_mtp_on_gpu and (
                                     _mm_df_kind is None or _mm_keeps_drafter(proj)
                                 )
@@ -42631,8 +42626,6 @@ class LlamaCppBackend:
                                 )
 
                             def _mm_ctx_cost(proj: int) -> Optional[tuple]:
-                                """(context with the projector on the GPU, without it) where it costs at
-                                least half of a context under _MMPROJ_MIN_CTX, else None."""
                                 # The plan may still drop the drafter for a longer context.
                                 _on = max(_mm_plan_ctx(proj), _mm_max_ctx(proj, False, n_parallel))
                                 if _on >= _MMPROJ_MIN_CTX:
@@ -42641,7 +42634,6 @@ class LlamaCppBackend:
                                 return (_on, _off) if _off >= max(1, _on) * 2 else None
 
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
-                                """A smaller projector file (path, bytes) that leaves a useful context, or None."""
                                 if not (
                                     _mmproj_small_sibling_enabled()
                                     and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
