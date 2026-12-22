@@ -1781,15 +1781,13 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
     assert len(duplicate_nudges) == 1
 
 
-@pytest.mark.parametrize("deduplicate", [True, False])
-def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
-    monkeypatch, deduplicate
-):
-    # #10379: a second identical build command after no file edit is a duplicate by default.
+@pytest.mark.parametrize(("deduplicate", "runs"), [(True, 3), (False, 4)])
+def test_a_repeated_command_runs_until_its_output_has_settled(monkeypatch, deduplicate, runs):
+    # #10379: a rebuild, a poll or a flaky test is a real second look; the same output again and
+    # again is a duplicate, unless deduplication is off.
     build = {"command": "./gradlew build"}
     streams = [
-        [_tool_call_sse("terminal", build, "call_build_1"), _done()],
-        [_tool_call_sse("terminal", build, "call_build_2"), _done()],
+        *([_tool_call_sse("terminal", build, f"call_build_{n}"), _done()] for n in range(4)),
         [_sse({"content": "Built."}), _done()],
     ]
     backend = _make_backend(monkeypatch, streams, [])
@@ -1797,13 +1795,13 @@ def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
 
     _run_tool_loop(
         backend,
-        [{"role": "user", "content": "build it twice"}],
+        [{"role": "user", "content": "build it until it settles"}],
         [{"type": "function", "function": {"name": "terminal"}}],
-        max_tool_iterations = 3,
+        max_tool_iterations = 5,
         deduplicate_tool_calls = deduplicate,
     )
 
-    assert calls == [("terminal", build)] * (1 if deduplicate else 2)
+    assert calls == [("terminal", build)] * runs
 
 
 def _duplicate_after_a_fit(monkeypatch, context_length):

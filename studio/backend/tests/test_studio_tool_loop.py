@@ -815,7 +815,10 @@ def test_sharing_the_attached_image_asks_even_with_bypass(executed, monkeypatch)
 
 
 def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed, monkeypatch):
+    from core.inference import tool_loop_controller
     from core.inference.mcp_image import ATTACHED_IMAGE, McpImage
+
+    monkeypatch.setattr(tool_loop_controller, "_SETTLED_RESULTS", 1)
 
     image = McpImage(mime = "image/png", data = b"IMG")
     shared = {
