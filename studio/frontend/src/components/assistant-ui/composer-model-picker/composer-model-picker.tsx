@@ -2951,7 +2951,9 @@ export function ComposerModelPicker({
   }, [online, everOpened, rows, scanVersion, cachedModelById]);
   // A row's quants are read once per refresh of the list it came from, whoever asked for that.
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
-  const quantsReadFor = useRef(new Map<string, unknown>());
+  const quantsReadFor = useRef(
+    new Map<string, { refresh: unknown; queue: Row[] }>(),
+  );
   const quantsFailed = useRef(new Set<string>());
   // Not every host of this picker refreshes loraModels on open, so local rows also age out.
   const localQuantsReadAt = useRef(new Map<string, number>());
@@ -2975,18 +2977,20 @@ export function ComposerModelPicker({
     }
     const refreshOf = (row: Row) =>
       row.kind === "localGguf" ? loraModels : cachedRefresh;
-    // Also false once a later refresh has asked for the row again: that read replaces this one.
-    const isRead = (row: Row) =>
-      quantsReadFor.current.has(row.key) &&
-      quantsReadFor.current.get(row.key) === refreshOf(row);
     const queue = rows.filter(
       (row) =>
         (row.kind === "gguf" || row.kind === "localGguf") &&
         !row.partial &&
-        !isRead(row),
+        !(
+          quantsReadFor.current.has(row.key) &&
+          quantsReadFor.current.get(row.key)?.refresh === refreshOf(row)
+        ),
     );
+    // False once a later read has asked for the row again: that read replaces this one.
+    const isCurrent = (row: Row) =>
+      quantsReadFor.current.get(row.key)?.queue === queue;
     for (const row of queue) {
-      quantsReadFor.current.set(row.key, refreshOf(row));
+      quantsReadFor.current.set(row.key, { refresh: refreshOf(row), queue });
       quantsFailed.current.delete(row.key);
       if (row.kind === "localGguf") {
         localQuantsReadAt.current.set(row.key, Date.now());
@@ -3023,7 +3027,7 @@ export function ComposerModelPicker({
       const missed: { row: Row; target: QuantTarget }[] = [];
       for (let at = 0; at < queue.length; at += QUANT_READ_CHUNK) {
         const wanted = queue.slice(at, at + QUANT_READ_CHUNK).flatMap((row) => {
-          const target = isRead(row) ? quantTarget(row) : null;
+          const target = isCurrent(row) ? quantTarget(row) : null;
           return target ? [{ row, target }] : [];
         });
         const listed = await listLocalGgufVariants(
@@ -3035,7 +3039,7 @@ export function ComposerModelPicker({
           const res = listed[i];
           if (!res) {
             missed.push({ row, target });
-          } else if (isRead(row)) {
+          } else if (isCurrent(row)) {
             const { quants, partials } = parseQuants(target, res);
             found.push([row.key, quants, partials]);
           }
@@ -3046,10 +3050,10 @@ export function ComposerModelPicker({
         missed,
         QUANT_READ_WORKERS,
         async ({ row, target }) => {
-          const read = isRead(row)
+          const read = isCurrent(row)
             ? await rowQuants(target).catch(() => null)
             : null;
-          if (isRead(row)) {
+          if (isCurrent(row)) {
             if (!read) {
               quantsFailed.current.add(row.key);
             }

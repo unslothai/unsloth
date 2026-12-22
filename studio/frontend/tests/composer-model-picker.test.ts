@@ -31,6 +31,7 @@ import {
   pickerWidth,
   pickerZoomOut,
   quantUpdateCachePath,
+  readBounded,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -504,7 +505,7 @@ test("quants are read once per refresh of their list, and each open refreshes a 
   );
   assert.match(picker, /if \(!read\) \{\s+quantsFailed\.current\.add\(row\.key\);/);
   // A read a later refresh replaced must not land over it.
-  assert.match(picker, /\} else if \(isRead\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
+  assert.match(picker, /\} else if \(isCurrent\(row\)\) \{\s+const \{ quants, partials \} = parseQuants\(target, res\);/);
   assert.match(picker, /\}, \[open, prefetch, rows, cachedRefresh, loraModels\]\);/);
 });
 
@@ -523,6 +524,9 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
   );
 
   const requested: string[][] = [];
+  let shown = new Map<string, string[]>();
+  let answer: string[] | null = ["Q4"];
+  let landStalled = (_quants: string[]) => {};
   const refs: { current: unknown }[] = [];
   const seen: unknown[][] = [];
   const loraModels: unknown[] = [];
@@ -558,12 +562,23 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
         if (targets.length > 0) {
           requested.push(targets.map(({ id }) => id));
         }
-        return targets.map(() => ({}));
+        return targets.map(() => answer);
       },
-      parseQuants: () => ({ quants: [], partials: [] }),
-      readBounded: async () => undefined,
+      parseQuants: (_target: unknown, quants: string[]) => ({
+        quants,
+        partials: [],
+      }),
+      rowQuants: () =>
+        new Promise((resolve) => {
+          landStalled = (quants) => resolve({ quants, partials: [] });
+        }),
+      readBounded,
       useHfTokenStore: { getState: () => ({ token: "" }) },
-      setDiskQuants: () => undefined,
+      setDiskQuants: (
+        update: (prev: Map<string, string[]>) => Map<string, string[]>,
+      ) => {
+        shown = update(shown);
+      },
       setDevicePartials: () => undefined,
     });
     await new Promise((resolve) => setImmediate(resolve));
@@ -578,6 +593,20 @@ test("a reopened picker rereads local GGUF quants its host never refreshed", asy
   t.mock.timers.tick(30_000);
   await show(true);
   assert.deepEqual(requested, [["export", "repo"], ["export"]]);
+
+  // A read still stalled when the next one answers must not land over it.
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = null;
+  await show(true);
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = ["Q8"];
+  await show(true);
+  assert.deepEqual(shown.get("export"), ["Q8"]);
+  landStalled(["Q4"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown.get("export"), ["Q8"]);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {
