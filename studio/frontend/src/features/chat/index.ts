@@ -112,6 +112,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export {
