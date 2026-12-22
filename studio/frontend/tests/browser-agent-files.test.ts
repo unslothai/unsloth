@@ -297,3 +297,52 @@ test("an edited sandbox page still resolves its images against the sandbox file"
   assert.notEqual(edited, blob);
   assert.equal(sandboxHtmlOrigins.get(edited!), origin);
 });
+
+test("browser_reload reports the refetched file even when the read outlasts the page-load delay", async () => {
+  endBrowserAgentRun(RUN);
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["v1"]),
+    name: "notes.txt",
+    key: "sandbox:s:notes.txt",
+    refetch: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return new Blob(["v2"]);
+    },
+  });
+
+  const result = await act("reload");
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.file, "notes.txt");
+  assert.equal(result.text, "1\tv2");
+});
+
+test("browser_reload does not report the previous text when a file read fails", async () => {
+  endBrowserAgentRun(RUN);
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["previous"]),
+    name: "missing.txt",
+    key: "sandbox:s:missing.txt",
+    refetch: async () => { throw new Error("HTTP 404"); },
+  });
+
+  const result = await act("reload");
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /reload/);
+  assert.equal(result.text, undefined);
+  assert.equal(await shownText(), "previous");
+});
+
+test("browser_reload stops waiting for a pending file read when the action expires", async () => {
+  endBrowserAgentRun(RUN);
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["previous"]),
+    name: "slow.txt",
+    key: "sandbox:s:slow.txt",
+    refetch: () => new Promise<Blob>(() => {}),
+  });
+
+  const result = await act("reload", { timeoutS: 2.1 });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /ran out of time/);
+  assert.equal(result.text, undefined);
+});

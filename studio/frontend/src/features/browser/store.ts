@@ -477,7 +477,7 @@ type BrowserState = {
   ) => void;
   openFile: (input: OpenFileInput) => void;
   /** Swaps new bytes into every tab showing `openKey`, in any chat; no panel focus. */
-  refreshFile: (openKey: string, blob: Blob, readId?: number) => void;
+  refreshFile: (openKey: string, blob: Blob, readId?: number, reload?: boolean) => Promise<void>;
   editFile: (tabId: string, blob: Blob) => void;
   navigate: (
     tabId: string,
@@ -488,7 +488,8 @@ type BrowserState = {
   leaveDownload: (tabId: string, entry: BrowserEntry) => void;
   goBack: (tabId: string) => void;
   goForward: (tabId: string) => void;
-  reload: (tabId: string) => void;
+  /** Resolves after the file read and comparison. A failed or superseded read is not a successful Reload. */
+  reload: (tabId: string) => Promise<boolean>;
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string, forget?: boolean) => void;
   closed: ClosedTab[];
@@ -659,7 +660,13 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
   };
 
   // Refresh changed files in order per tab so the last reopen wins; one that failed doesn't skip the next.
-  const queueFileRefresh = (tabId: string, entry: Extract<BrowserEntry, { kind: "file" }>, blob: Blob): void => {
+  const queueFileRefresh = (
+    tabId: string,
+    entry: Extract<BrowserEntry, { kind: "file" }>,
+    blob: Blob,
+    reload = false,
+  ): Promise<void> => {
+    const order = lastFileRead.get(tabId);
     const previous = (refreshes.get(tabId) ?? Promise.resolve()).catch(() => undefined);
     queuedFiles.add(entry.fileId);
     const next = previous.then(async () => {
@@ -677,26 +684,42 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return;
       }
 
-      if (await sameBytes(files.get(shown.fileId), blob)) {
+      const unchanged = await sameBytes(files.get(shown.fileId), blob);
+      // A newer read, navigation or edit may have taken over during the comparison.
+      const current = get().tabs.find((candidate) => candidate.id === tabId);
+      if (!current || currentEntry(current) !== shown || lastFileRead.get(tabId) !== order) {
         files.delete(entry.fileId);
-        // Same bytes can still bring a diff the open tab lacks.
-        if (entry.diff && shown.diff !== entry.diff) {
-          const withDiff = { ...shown, diff: entry.diff };
-          set({
-            tabs: patchTab(get().tabs, tab.id, (current) => ({
-              ...current,
-              history: current.history.map((item) => (item === shown ? withDiff : item)),
-            })),
-          });
-        }
         return;
       }
 
-      const tabs = patchTab(get().tabs, tab.id, (current) => ({
-        ...current,
-        history: current.history.map((item) => (item === shown ? entry : item)),
+      if (unchanged) {
+        files.delete(entry.fileId);
+        // Only an unchanged entry needs a nonce to run again. A changed file mounts its own viewer.
+        const addDiff = entry.diff && entry.diff !== shown.diff;
+        if (!reload && !addDiff) return;
+        set({
+          tabs: patchTab(get().tabs, tabId, (tab) => ({
+            ...tab,
+            reloadKey: reload ? tab.reloadKey + 1 : tab.reloadKey,
+            history: addDiff ? tab.history.map((item) => (item === shown ? { ...shown, diff: entry.diff } : item)) : tab.history,
+          })),
+        });
+        return;
+      }
+
+      const { fileViews } = get();
+      const view = fileViews[tabId];
+      const tabs = patchTab(get().tabs, tabId, (tab) => ({
+        ...tab,
+        history: tab.history.map((item) => (item === shown ? entry : item)),
       }));
-      set({ tabs });
+      // A diff belongs to one version. Without fresh hunks, show the source without running a preview.
+      set({
+        tabs,
+        ...(view?.mode === "changes" && !entry.diff
+          ? { fileViews: { ...fileViews, [tabId]: { ...view, mode: "source" as const } } }
+          : {}),
+      });
 
       // Not releaseFiles: a later reopen's blob is stored but not referenced yet.
       const kept = [...tabs, ...get().closed.map((item) => item.tab)];
@@ -706,7 +729,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (!shownElsewhere) files.delete(shown.fileId);
     });
     refreshes.set(tabId, next);
-    void next.finally(() => {
+    return next.finally(() => {
       queuedFiles.delete(entry.fileId);
       // Only the newest chain entry may clear the slot; an older finally would let a later refresh skip the queue.
       if (refreshes.get(tabId) === next) refreshes.delete(tabId);
@@ -942,7 +965,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       };
       if (existing) {
         lastFileRead.set(existing.id, order);
-        queueFileRefresh(existing.id, entry, blob);
+        void queueFileRefresh(existing.id, entry, blob);
         return;
       }
       const tab = createTab(entry, openKey);
@@ -950,7 +973,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab(tab);
       if (page) get().setFileView(tab.id, { pageTarget: { page } });
     },
-    refreshFile: (openKey, blob, readId = nextFileReadId()) => {
+    refreshFile: async (openKey, blob, readId = nextFileReadId(), reload = false) => {
+      const pending: Promise<void>[] = [];
       for (const tab of get().tabs) {
         if (tab.openKey !== openKey) continue;
         const shown = currentEntry(tab);
@@ -959,8 +983,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const fileId = newId("file");
         files.set(fileId, blob);
         copySandboxOrigin(shown.fileId, blob);
-        queueFileRefresh(tab.id, { ...shown, fileId }, blob);
+        pending.push(queueFileRefresh(tab.id, { ...shown, fileId, diff: undefined }, blob, reload));
       }
+      await Promise.all(pending);
     },
     editFile: (tabId, blob) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
@@ -1028,9 +1053,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           tab.index < tab.history.length - 1 ? moveTo(tab, tab.index + 1) : tab,
         ),
       })),
-    reload: (tabId) => {
+    reload: async (tabId) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
-      if (!tab) return;
+      if (!tab) return false;
       const shown = currentEntry(tab);
 
       // A chat file tab re-reads from disk; re-showing its snapshot would be the same stale bytes.
@@ -1045,32 +1070,20 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         // The file's views: this Reload claims the file's token, so it owes both of them its bytes.
         const siblingKey = siblingFileOpenKey(sourceKey);
         const keys = siblingKey ? [sourceKey, siblingKey] : [sourceKey];
-        void refetch()
-          .then((blob) => {
-            if (!isLatestRefreshToken(scope, token)) return;
-            const current = get().tabs.find((candidate) => candidate.id === tabId);
-            const shown = current && currentEntry(current);
-            // What the pressed tab shows now decides its own page-cache entry, and nothing else: an
-            // edit or a navigation made while the fetch was open keeps its bytes on its own terms.
-            // The other views of the file are owed this read regardless of how that tab moved on.
-            if (shown?.kind === "file" && shown.openKey === sourceKey) pageCache.delete(shown);
-            // A reload re-renders even when the bytes match, so "Run again" restarts the preview;
-            // unchanged bytes swap no entry, so the nonce is what restarts it. One notify for all
-            // of them, so a two-view landing does not wake listeners twice.
-            set((state) => ({
-              tabs: state.tabs.map((candidate) =>
-                candidate.openKey && keys.includes(candidate.openKey) && canApplyFileRead(candidate.id, token)
-                  ? { ...candidate, reloadKey: candidate.reloadKey + 1 }
-                  : candidate,
-              ),
-            }));
-            for (const key of keys) get().refreshFile(key, blob, token);
-          })
-          .catch((error) => {
-            // Gone or unreadable: the tab keeps its last good bytes.
-            console.debug("[file-reload] file reload failed:", error);
-          });
-        return;
+        try {
+          const blob = await refetch();
+          if (!isLatestRefreshToken(scope, token)) return false;
+          // A navigation or edit in the pressed tab must not prevent its sibling from updating.
+          await Promise.all(keys.map((key) => get().refreshFile(key, blob, token, true)));
+          const current = get().tabs.find((candidate) => candidate.id === tabId);
+          if (current?.openKey !== sourceKey || lastFileRead.get(tabId) !== token) return false;
+          pageCache.delete(shown);
+          return true;
+        } catch (error) {
+          // Gone or unreadable: the tab keeps its last good bytes.
+          console.debug("[file-reload] file reload failed:", error);
+          return false;
+        }
       }
 
       pageCache.delete(shown);
@@ -1085,6 +1098,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           return { ...next, history: [...next.history, ...tab.history.slice(tab.index + 1)], reloadKey: tab.reloadKey + 1 };
         }),
       }));
+      return true;
     },
     activateTab: (tabId) => set({ activeTabId: tabId, annotateTabId: null }),
     moveTab: (tabId, index) =>

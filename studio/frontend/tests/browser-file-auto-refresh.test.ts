@@ -155,6 +155,73 @@ test("Reload bumps the nonce even when the fetched bytes are unchanged", async (
   assert.equal(await shownText(tabId), "v1");
 });
 
+test("Reload waits for comparison without restarting the old HTML preview", async () => {
+  const key = "html:sandbox:slow-compare:page.html";
+  let start!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const next = new Blob(["<p>v2</p>"]);
+  const slice = next.slice.bind(next);
+  next.slice = (...args) => {
+    const chunk = slice(...args);
+    const read = chunk.arrayBuffer.bind(chunk);
+    chunk.arrayBuffer = async () => {
+      start();
+      await held;
+      return read();
+    };
+    return chunk;
+  };
+  const store = useBrowserStore.getState();
+  store.openFile({ key, name: "page.html", blob: new Blob(["<p>v1</p>"]), refetch: async () => next });
+  const before = tabFor("file:" + key)!;
+  let done = false;
+  const reload = Promise.resolve(store.reload(before.id)).then((ok) => { done = true; return ok; });
+  await started;
+  try {
+    assert.equal(tabFor("file:" + key)?.reloadKey, before.reloadKey);
+    assert.equal(done, false);
+    assert.equal(await shownText(before.id), "<p>v1</p>");
+  } finally {
+    release();
+  }
+  assert.equal(await reload, true);
+  assert.equal(await shownText(before.id), "<p>v2</p>");
+  assert.equal(tabFor("file:" + key)?.reloadKey, before.reloadKey);
+});
+
+for (const via of ["Reload", "tool"] as const) {
+  test(via + " drops a stale diff only when the tracked file changes", async () => {
+    const key = "sandbox:tracked-" + via + ":log.md";
+    const diff = "@@ -1 +1 @@\n-a\n+b";
+    const state = useBrowserStore.getState;
+    let bytes = "b";
+    const refetch = async () => new Blob([bytes]);
+    state().openFile({ key, name: "log.md", blob: await refetch(), diff, refetch });
+    const tab = () => tabFor("file:" + key)!;
+    const id = tab().id;
+    state().setFileView(id, { mode: "changes", wrap: true });
+    const shownDiff = () => {
+      const entry = currentEntry(tab());
+      return entry.kind === "file" ? entry.diff : undefined;
+    };
+    const refresh = async () => {
+      if (via === "Reload") await state().reload(id);
+      else await state().refreshFile("file:" + key, await refetch());
+    };
+    await refresh();
+    assert.equal(shownDiff(), diff);
+    assert.equal(state().fileViews[id].mode, "changes");
+    bytes = "c";
+    await refresh();
+    assert.equal(await shownText(id), "c");
+    assert.equal(shownDiff(), undefined);
+    assert.equal(state().fileViews[id].mode, "source");
+    assert.equal(state().fileViews[id].wrap, true);
+  });
+}
+
 test("a stale Reload does not clobber an in-memory edit", async () => {
   // Codex finding: editFile detaches the entry's openKey; a Reload still in flight must not
   // replace that edited entry when its fetch lands. The refetcher is the held promise itself.

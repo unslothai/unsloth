@@ -39,7 +39,7 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
     loadSandboxFile(sessionId, file)
       .then((blob) => {
         if (!isLatestRefreshToken(scope, token)) return;
-        for (const key of keys) useBrowserStore.getState().refreshFile(key, blob, token);
+        return Promise.all(keys.map((key) => useBrowserStore.getState().refreshFile(key, blob, token)));
       })
       .catch((error) => {
         // Gone or unreadable: keep the tab's last good bytes.
