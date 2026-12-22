@@ -187,3 +187,51 @@ def test_the_trainer_template_still_formats():
     }
     assert all(field.isidentifier() for field in fields), fields
     assert "Training is complete" in rl.RLTrainer_replacement.format(**{f: "" for f in fields})
+
+
+_BUILD_EVERY_TRAINER = """
+import sys
+import unsloth
+from unsloth.models import rl
+
+# Without a GPU Unsloth keeps TRL's own SFT trainer: put it back, so SFT and the trainers built on it are generated too.
+import trl
+
+cpu = getattr(trl, "SFTTrainer")
+if getattr(cpu, "_unsloth_cpu", False):
+    own = cpu.__mro__[1]
+    cpu._unsloth_cpu = False
+    for module in list(sys.modules.values()):
+        if getattr(module, "__name__", "").startswith("trl") and module.__dict__.get("SFTTrainer") is cpu:
+            module.SFTTrainer = own
+rl.PATCHED_TRAINER_BUILD_ERRORS.clear()
+rl.patch_trl_rl_trainers()
+assert not rl.PATCHED_TRAINER_BUILD_ERRORS, rl.PATCHED_TRAINER_BUILD_ERRORS
+built = sorted(name for name in sys.modules if name.startswith("Unsloth") and name.endswith("Trainer"))
+print("BUILT", *built)
+"""
+
+
+def test_every_trainer_builds_from_the_template(tmp_path):
+    """A failed build only warns and trains with TRL's own trainer, so it is checked by its record."""
+    import os
+    import subprocess
+    import sys
+
+    import trl
+
+    # The parent's UNSLOTH_* switches (set by its own import and the test setup) must not steer this import.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("UNSLOTH_")}
+    env["UNSLOTH_COMPILE_LOCATION"] = str(tmp_path / "compiled")
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (os.getcwd(), *sys.path) if p)
+    run = subprocess.run(
+        [sys.executable, "-c", _BUILD_EVERY_TRAINER],
+        cwd = tmp_path,
+        env = env,
+        capture_output = True,
+        text = True,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    built = next(line for line in run.stdout.splitlines() if line.startswith("BUILT")).split()[1:]
+    for name in ("SFT", "DPO", "GRPO", "KTO", "Reward", "RLOO", "ORPO", "CPO"):
+        assert f"Unsloth{name}Trainer" in built, (trl.__version__, built)
