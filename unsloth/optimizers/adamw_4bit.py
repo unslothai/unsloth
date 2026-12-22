@@ -748,6 +748,10 @@ def _from_local_keep_device(local, mesh, placements, shape, stride):
 
 
 class AdamW4bit(torch.optim.Optimizer):
+    _unsloth_rounds_bf16 = (
+        True  # every step path, so automatic bfloat16 LoRA adapters stay bfloat16
+    )
+
     def __init__(
         self,
         params,
