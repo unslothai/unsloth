@@ -29,6 +29,15 @@ test("a one-segment link with a file type, or a path under a folder, is a file",
   }
 });
 
+test("link paths skip empty and dot segments while preserving the recorded session", () => {
+  assert.equal(sandboxFileForHref("sub//notes.md"), "sub/notes.md");
+  assert.equal(sandboxFileForHref("./sub///%2E/notes%20v2.md"), "sub/notes v2.md");
+  assert.equal(
+    markdownSandboxLinkHref("/api/inference/sandbox/other/sub//notes.md", scope),
+    "/api/inference/sandbox/other/sub/notes.md",
+  );
+});
+
 test("a route link keeps the session it records", () => {
   assert.equal(sandboxFileForHref("/api/inference/sandbox/other/plot.csv"), "plot.csv");
   assert.equal(
@@ -46,6 +55,11 @@ test("web links, anchors, words, app routes and escapes are not files", () => {
     "/assets/app.js",
     "../other/secret.txt",
     "outputs/%2e%2e/x.txt",
+    "sub//../notes.md",
+    "notes.md/",
+    "sub/notes.md//",
+    "sub//%2Fnotes.md",
+    "sub//%5Cnotes.md",
     "//evil.example/x.txt",
     "www.example.com",
     "docs.unsloth.ai/get-started",

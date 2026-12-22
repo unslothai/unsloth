@@ -11,6 +11,11 @@ const FILES_MARKER = "\n__FILES__:";
 /** The tools that run code in the sandbox. Their result is always wrapped: the session is the only record of where it ran. */
 export const SANDBOX_RUN_TOOLS = new Set(["python", "terminal"]);
 
+// Match the sandbox route so links and edit receipts identify the same file.
+function isSandboxPathPart(part: string): boolean {
+  return part !== "" && part !== ".";
+}
+
 /** The backend's successful edit receipt carries the resolved ./path (older versions used the basename). */
 export function editedSandboxReceiptPath(toolName: unknown, text: unknown): string | undefined {
   if (toolName !== "edit_file" || typeof text !== "string") return undefined;
@@ -33,7 +38,7 @@ export function editedFilePath(receipt: string, args: unknown): string | null {
   if (raw.startsWith("/") || /[\\\r\n]/.test(raw) || (!canonical && /^[A-Za-z]:/.test(raw))) {
     return null;
   }
-  const parts = raw.split("/").filter((part) => part !== "" && part !== ".");
+  const parts = raw.split("/").filter(isSandboxPathPart);
   if (!parts.length || parts.includes("..") || (!canonical && parts.at(-1) !== receipt)) {
     return null;
   }
@@ -257,7 +262,7 @@ function sandboxPathForSrc(src: string): string | null {
     return null;
   }
   const path = trimmed.split("?")[0].split("#")[0];
-  if (path.startsWith("/") && !path.startsWith(SANDBOX_ROUTE_PREFIX)) {
+  if (path.endsWith("/") || (path.startsWith("/") && !path.startsWith(SANDBOX_ROUTE_PREFIX))) {
     return null;
   }
   const segments = path.startsWith(SANDBOX_ROUTE_PREFIX)
@@ -270,7 +275,7 @@ function sandboxPathForSrc(src: string): string | null {
   if (decoded.some((segment) => segment === ".." || /[/\\]/.test(segment))) {
     return null;
   }
-  const parts = decoded.filter((segment) => segment !== ".");
+  const parts = decoded.filter(isSandboxPathPart);
   return parts.length > 0 ? parts.join("/") : null;
 }
 

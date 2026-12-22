@@ -417,6 +417,24 @@ test("the refresh key's path form matches what chips and links open under", asyn
   assert.equal(editedFilePath("./my notes.md", {}), "my notes.md");
 });
 
+test("an edit refreshes the same tab opened through a link with repeated separators", async () => {
+  const { changedSandboxFiles, sandboxFileForHref } = await import("../src/components/assistant-ui/sandbox-files.ts");
+  const file = sandboxFileForHref("sub//notes.md");
+  assert.ok(file);
+  const id = openChatFile("sandbox:link-path:" + file, "v1");
+  const reads: string[] = [];
+  globals.__authFetch = async (url: string) => {
+    reads.push(url);
+    return new Response("v2");
+  };
+  for (const path of changedSandboxFiles("edit_file", {}, "Edited ./sub/notes.md (1 replacement)", [])) {
+    refreshSandboxFileTabs("link-path", path);
+  }
+  await flush();
+  assert.deepEqual(reads, ["/api/inference/sandbox/link-path/sub/notes.md"]);
+  assert.equal(await shownText(id), "v2");
+});
+
 test("a refresh token is superseded by a newer claim and consumed when it wins", () => {
   // The token lets a stale fetch drop itself; consuming on success keeps the scope map bounded.
   const first = nextRefreshToken("unit:scope");
