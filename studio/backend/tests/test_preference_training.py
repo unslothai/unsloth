@@ -432,6 +432,52 @@ def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, ex
     assert vars(tokenizer) == {}
 
 
+@pytest.mark.parametrize(
+    "use_calls, call_only, same_calls, same_text",
+    [
+        # Llama 3: a call hides the text next to it.
+        (lambda turn: bool(turn.get("tool_calls")), "f", "refused", "f"),
+        # DeepSeek R1: a call shows only with null content.
+        (lambda turn: turn["content"] is None, "f", "a", "refused"),
+    ],
+)
+@pytest.mark.parametrize("method", ["dpo", "kto"])
+def test_templates_that_render_either_the_call_or_its_text(
+    method, use_calls, call_only, same_calls, same_text
+):
+    pref = _pref()
+    tokenizer = SimpleNamespace(
+        apply_chat_template = lambda turns, **kwargs: "".join(
+            "".join(
+                call["function"]["name"] + json.dumps(call["function"]["arguments"])
+                for call in turn["tool_calls"]
+            )
+            if use_calls(turn)
+            else turn["content"] or ""
+            for turn in turns
+        )
+    )
+
+    def rendered(chosen, rejected):
+        chosen, rejected = (
+            [{"role": "assistant", "content": text, "tool_calls": [_call(name, {})]}]
+            for text, name in (chosen, rejected)
+        )
+        row = {"prompt": "q", "chosen": chosen, "rejected": rejected}
+        mapped = pref.build_preference_dataset(_dataset([row]), method)[0]
+        try:
+            with pref.tool_call_rendering(tokenizer, mapped):
+                reply = mapped[0]["completion" if method == "kto" else "chosen"]
+                return tokenizer.apply_chat_template(reply).removesuffix("{}")
+        except pref.PreferenceConfigError as exc:
+            assert "differ only" in str(exc)
+            return "refused"
+
+    assert rendered((None, "f"), (None, "g")) == call_only
+    assert rendered(("a", "f"), ("b", "f")) == same_calls
+    assert rendered(("a", "f"), ("a", "g")) == same_text
+
+
 def test_call_ids_a_mistral_template_refuses_are_rewritten():
     pref = _pref()
 

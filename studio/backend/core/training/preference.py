@@ -160,9 +160,18 @@ def _nine_char_call_ids(turns: list[dict]) -> list[dict]:
     return out
 
 
+def _null_call_content(turns: list[dict]) -> list[dict]:
+    return [
+        {**turn, "content": None}
+        if turn.get("tool_calls") and not _content_text(turn.get("content")).strip()
+        else turn
+        for turn in turns
+    ]
+
+
 def _tool_call_form(render):
-    """How this chat template takes tool calls: arguments as objects, as strings, or one call per
-    message (Llama 3, gpt-oss). None when it renders no tool calls."""
+    """How this chat template takes tool calls: arguments as objects, as strings, one call per
+    message (Llama 3, gpt-oss), or with null content (DeepSeek R1). None when it renders no tool calls."""
     from core.inference.chat_template_helpers import (
         _normalize_tool_call_arguments,
         _split_parallel_tool_calls,
@@ -185,6 +194,8 @@ def _tool_call_form(render):
         _normalize_tool_call_arguments,
         lambda turns: turns,
         lambda turns: _split_parallel_tool_calls(_normalize_tool_call_arguments(turns)),
+        lambda turns: _null_call_content(_normalize_tool_call_arguments(turns)),
+        _null_call_content,
     ):
         try:
             text = render(form(probe), tokenize = False)
@@ -210,8 +221,37 @@ def _without_tool_calls(turns: list[dict]) -> list[dict]:
     return [{k: v for k, v in turn.items() if k != "tool_calls"} for turn in turns]
 
 
-def _differ_only_in_tool_calls(dataset) -> bool:
-    """Whether a chosen and rejected reply are the same once their tool calls are dropped."""
+def _rendered_parts(render, form):
+    """Turns cut to what the chat template renders: some drop the text next to a call (Llama 3),
+    others the call next to a text (DeepSeek R1). None when it renders everything."""
+    if form is None:
+        return _without_tool_calls
+    function = {"name": "unslothname", "arguments": "{}"}
+    call = {"id": "call00000", "type": "function", "function": function}
+    probe = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "unslothtext", "tool_calls": [call]},
+    ]
+    try:
+        text = render(form(probe), tokenize = False)
+    except Exception:
+        return None
+    dropped = {
+        key
+        for key, mark in (("content", "unslothtext"), ("tool_calls", "unslothname"))
+        if mark not in text
+    }
+    if not dropped:
+        return None
+    return lambda turns: [
+        {k: v for k, v in turn.items() if k not in dropped}
+        if turn.get("tool_calls") and turn["content"].strip()
+        else turn
+        for turn in turns
+    ]
+
+
+def _has_pair_that_renders_the_same(dataset, rendered) -> bool:
     previous: dict = {}
     for row in dataset:
         if "chosen" in row:
@@ -221,9 +261,8 @@ def _differ_only_in_tool_calls(dataset) -> bool:
             pair = previous["completion"], row["completion"]
         else:
             pair = None
-        if pair and pair[0] != pair[1]:
-            if _without_tool_calls(pair[0]) == _without_tool_calls(pair[1]):
-                return True
+        if pair and pair[0] != pair[1] and rendered(pair[0]) == rendered(pair[1]):
+            return True
         previous = row
     return False
 
@@ -240,10 +279,11 @@ def tool_call_rendering(tokenizer, dataset):
     own = vars(tokenizer).get("apply_chat_template")
     render = tokenizer.apply_chat_template
     form = _tool_call_form(render)
-    if form is None and _differ_only_in_tool_calls(dataset):
+    rendered = _rendered_parts(render, form)
+    if rendered is not None and _has_pair_that_renders_the_same(dataset, rendered):
         raise PreferenceConfigError(
-            "A chosen and rejected response differ only in their tool calls, which this model's "
-            "chat template does not render."
+            "A chosen and rejected response differ only in their tool calls or the text next to "
+            "them, which this model's chat template does not render."
         )
 
     def apply_chat_template(conversation, *args, **kwargs):
