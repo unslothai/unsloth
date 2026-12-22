@@ -138,7 +138,6 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
         ...(location && { location }),
         ...pictures.marks.get(id),
       }));
-      // Another chat is open by now: the marks wait in their own.
       if (useBrowserStore.getState().chat !== chat) return [];
       if (!(await sendAnnotations({ ...about, items }, files))) return [];
       const sent = outgoing.map(({ mark }) => mark);

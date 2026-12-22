@@ -47,7 +47,6 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
   return kept.get(key)!;
 }
 
-/** The files to keep: those shown, and those `refused` a place for now that the draft still holds. */
 export function unsentFiles(key: string, shown: readonly File[], refused: readonly File[]): File[] {
   const saved = kept.get(key) ?? [];
   return [...shown, ...refused.filter((file) => saved.includes(file) && !shown.some((other) => sameFile(other, file)))];

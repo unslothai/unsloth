@@ -12,7 +12,6 @@ async function projectFile(projectId: string, path: string): Promise<File> {
   return new File([blob], name, { type: libraryFileType(name, blob.type) });
 }
 
-/** Project files on their way to a message, which no card shows yet, and how many never got there. */
 export const useProjectFilesLoading = create(() => ({ loading: 0, failed: 0 }));
 
 /** `attach` resolves false when the message could not take the file. */

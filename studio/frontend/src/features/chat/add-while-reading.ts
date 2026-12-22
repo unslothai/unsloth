@@ -8,7 +8,7 @@ import { noteAttachmentLength } from "./attachment-length";
 
 export type ReadingTexts = Map<string, Promise<string>>;
 
-/** Shows the file while it is read, so Send waits for it. `read` throws the message the user sees. */
+/** `read` throws the message the user sees. */
 export async function* addWhileReading(file: File, texts: ReadingTexts, read: () => Promise<string>): AsyncGenerator<PendingAttachment, void> {
   const attachment = {
     id: crypto.randomUUID(),

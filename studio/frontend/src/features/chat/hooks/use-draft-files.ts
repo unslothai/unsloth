@@ -9,7 +9,6 @@ import { pastedTextOf } from "../utils/pasted-text";
 // Storage that never answers must not hold Send for good.
 const MAX_WAIT_MS = 3000;
 
-/** `onRestoring` is told while the draft's files are on their way back, for Send to wait. */
 export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void): void {
   const aui = useAui();
   const latestScope = useRef(scope);
@@ -17,7 +16,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   // Until this scope's files are back, the box looks emptier than the draft.
   const restored = useRef<string | null>(null);
   const restoring = useRef<{ scope: string } | null>(null);
-  // Turned away for now, as a .zip is before a model with tools loads: kept until the draft is sent.
+  // A .zip is turned away until a model with tools loads.
   const refused = useRef<File[]>([]);
   const shown = useCallback(
     () =>
