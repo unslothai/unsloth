@@ -399,9 +399,17 @@ def _plain_expert(expert, dtype):
     return all(
         type(getattr(expert, name, None)) is torch.nn.Linear
         and getattr(expert, name).bias is None
+        and getattr(expert, name)._parameters.get("weight")
+        is not None  # unset in DataParallel replicas
         and getattr(expert, name).weight.dtype == dtype
         for name in names
     ) and hasattr(expert, "act_fn")
+
+
+def _weights_are_distinct(experts):
+    # A shared Parameter can alias only one slice of the stack.
+    weights = [getattr(expert, name).weight for expert in experts for name in _EXPERT_PROJECTIONS]
+    return len({*map(id, weights)}) == len(weights)
 
 
 def _torch_grouped_mm(inputs, weight, offsets):
@@ -556,12 +564,15 @@ def _stack_experts(block):
         first is not None
         and isinstance(getattr(first, "gate_proj", None), torch.nn.Linear)
         and all(_plain_expert(expert, first.gate_proj.weight.dtype) for expert in experts)
+        and _weights_are_distinct(experts)
     ):
         grouped_mm = _grouped_mm_for((first.gate_proj.weight, first.down_proj.weight))
         if grouped_mm is _NO_VERDICT:
             return None  # the loop for this call; not cached, so the next call probes again
     elif first is not None and any(p.is_cuda for p in first.parameters()):
-        _log_fallback("experts are not plain bias-free nn.Linear layers (quantized or adapters)")
+        _log_fallback(
+            "experts are not plain bias-free nn.Linear layers (quantized, adapters or shared weights)"
+        )
     if grouped_mm is not None:
         stacked = []
         for name in _EXPERT_PROJECTIONS:

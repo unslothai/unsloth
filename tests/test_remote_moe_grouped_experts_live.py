@@ -129,3 +129,32 @@ def test_grouped_experts_invalidates_when_a_weight_is_parametrized(monkeypatch):
         block.experts[1].gate_proj, "weight", nn.Identity()
     )
     assert rms._grouped_experts(block) is None
+
+
+def test_experts_sharing_a_weight_keep_the_loop(monkeypatch):
+    # One Parameter cannot alias two slices of the stack, so an in-place update would miss one.
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    block.experts[1].gate_proj.weight = block.experts[0].gate_proj.weight
+    assert rms._grouped_experts(block) is None
+
+
+def test_data_parallel_replicas_keep_the_loop(monkeypatch):
+    # nn.DataParallel replicas hold `weight` as a plain attribute, not in _parameters.
+    monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
+
+    block = _TinyMoE(num_experts = 4)
+    stacked = rms._grouped_experts(block)
+    replica = block._replicate_for_data_parallel()
+    replica.experts = block.experts._replicate_for_data_parallel()
+    for index, expert in enumerate(block.experts):
+        copied = expert._replicate_for_data_parallel()
+        for name, linear in expert.named_children():
+            child = linear._replicate_for_data_parallel()
+            if isinstance(linear, nn.Linear):
+                child.weight = linear.weight.detach().clone()
+            copied._modules[name] = child
+        replica.experts._modules[str(index)] = copied
+    assert rms._grouped_experts(replica) is None
+    assert rms._grouped_experts(block) is stacked
