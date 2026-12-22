@@ -1483,6 +1483,8 @@ def test_hiding_the_address_keeps_other_links():
         "HTTPS://App.test/s/short?k=QUERYKEY refused",
         "unknown path /gateway/s/SECRET/mcp?key=QUERYKEY&a=1",
         "http://app.te...ay?key=QUERYKEY refused",
+        "Invalid API key: QUERYKEY",
+        "unknown session SECRET",
     ],
 )
 def test_a_redirect_that_moves_the_key_is_still_hidden(text):
@@ -1527,6 +1529,26 @@ def test_a_failed_launch_hides_a_key_assigned_before_the_command():
     error = FileNotFoundError(2, "No such file or directory", "API_KEY=SECRET")
     mcp_client._hide_address(error, "API_KEY=SECRET npx some-server")
     assert str(error) == "[Errno 2] No such file or directory: 'API_KEY=...'"
+
+
+def test_an_error_that_quotes_the_decoded_key_hides_it():
+    from core.inference import mcp_client
+
+    error = RuntimeError("Invalid API key: SECRET+1=, sent as SECRET%2B1%3D")
+    mcp_client._hide_address(error, "https://app.test/mcp?key=SECRET%2B1%3D")
+    assert str(error) == "Invalid API key: ..., sent as ..."
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["--api-key SECRET1", "--api-key=SECRET1", "--header 'Authorization: Bearer SECRET1'"],
+)
+def test_an_error_that_quotes_a_command_argument_hides_the_key_only(arguments):
+    from core.inference import mcp_client
+
+    error = RuntimeError("Invalid API key: SECRET1 (some-server, /home/Me/docs)")
+    mcp_client._hide_address(error, f"npx -y some-server /home/Me/docs {arguments}")
+    assert str(error) == "Invalid API key: ... (some-server, /home/Me/docs)"
 
 
 def test_an_sdk_traceback_keeps_the_server_address_out_of_the_log(caplog):

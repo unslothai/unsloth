@@ -29,7 +29,7 @@ import uuid
 from contextlib import aclosing, contextmanager
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
-from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from loggers import get_logger
@@ -564,35 +564,41 @@ def _rewrite_error(error: BaseException, rewrite) -> None:
             data.message = rewrite(data.message)
 
 
+# Words such as "mcp-server", flags, files and packages.
+_NOT_A_KEY = re.compile(r"[a-z._-]+|-.*|.*[/\\@].*")
+
+
 def _hide_address(error: BaseException, url: str) -> None:
     """Hides what could be a key: a URL sharing a key-like piece with the app's address (a redirect can move
-    one), or on the app's host with a query, keeps its host only. A bare path or query value is dropped.
+    one), or on the app's host with a query, keeps its host only. The piece on its own is dropped.
     Other URLs stay: a docs link, or the address a redirect says to use instead."""
+    exe = host = ""
     if is_stdio(url):
         try:
-            exe = parse_stdio_command(url)[0]
-        except (ValueError, IndexError):
+            exe, *args = parse_stdio_command(url)
+        except ValueError:
             return
-        _rewrite_error(error, lambda text: text.replace(exe, _without_value(exe)))
-        return
-    parts = urlsplit(url)
-    userinfo, _, host = parts.netloc.rpartition("@")
-    # Lowercase words such as "mcp-server" are not keys.
-    path = [p for p in parts.path.split("/") if len(p) >= 6 and not re.fullmatch(r"[a-z._-]+", p)]
-    private = path + [p for p in re.split(r"[&=:]", f"{userinfo}&{parts.query}") if len(p) >= 6]
+        words, values = [word for arg in args for word in re.split(r"[=:\s]", arg)], []
+    else:
+        parts = urlsplit(url)
+        userinfo, _, host = parts.netloc.rpartition("@")
+        words = parts.path.split("/")
+        values = [p.partition("=")[2] or p for p in parts.query.split("&")] + userinfo.split(":")
+    values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
+    # A server quotes a key decoded.
+    private = [v for value in values for v in {value, unquote(value)} if len(v) >= 6]
 
     def hide(match):
         ours = match[2] is None or match[2].lower() == host.lower()
         named = (ours and "?" in match[0]) or any(piece in match[0] for piece in private)
         return _host_only(match) if named else match[0]
 
-    bare = [parts.path] if path else []
-    bare += [f"={value}" for value in re.findall(r"=([^&]{6,})", parts.query)]
-
     def rewrite(text):
+        if exe:
+            text = text.replace(exe, _without_value(exe))
         text = _URL_IN_TEXT.sub(hide, text)
-        for part in bare:
-            text = text.replace(part, "...")
+        for piece in private:
+            text = text.replace(piece, "...")
         return text
 
     _rewrite_error(error, rewrite)
