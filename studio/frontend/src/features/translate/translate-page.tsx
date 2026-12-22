@@ -1870,7 +1870,10 @@ export function TranslatePage() {
                 ) : (
                   <IconAction
                     label={t("translate.dictate")}
-                    onClick={dictation.start}
+                    onClick={() => {
+                      stopReading();
+                      dictation.start();
+                    }}
                     disabled={readingFile !== null}
                     className={FOOTER_ICON}
                   >

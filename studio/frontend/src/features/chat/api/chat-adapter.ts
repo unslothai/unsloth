@@ -8180,6 +8180,7 @@ export function createOpenAIStreamAdapter(
                 if (!(error instanceof ChatGenerationStalledError)) throw error;
                 // End rather than rethrow to keep replayed output; a stalled run is non-terminal.
                 generationStalled = true;
+                notifyPromptQueueRunFailed(resolvedThreadId);
                 // Without `incomplete`, assistant-ui treats the partial reply as finished with no Continue.
                 incompleteReason = "interrupted";
               }
@@ -10302,7 +10303,9 @@ export function createOpenAIStreamAdapter(
       } finally {
         if (
           reservationToken &&
-          releasePreStreamRunReservation(reservationToken)
+          releasePreStreamRunReservation(reservationToken) &&
+          // Stopped, not failed: pausing would hold a message sent since.
+          !args.abortSignal.aborted
         ) {
           notifyPromptQueueRunFailed(args.unstable_threadId ?? null);
         }

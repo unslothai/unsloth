@@ -3921,7 +3921,8 @@ html[data-chat-font] .aui-root {
 			gap: calc(0.375rem * var(--ui-space-scale, 1));
 		}
 
-		.unsloth-dictation-actions > button {
+		.unsloth-dictation-discard,
+		.unsloth-dictation-actions > button:not([data-retry]) {
 			width: calc(1.75rem * var(--ui-space-scale, 1));
 			height: calc(1.75rem * var(--ui-space-scale, 1));
 			min-height: calc(1.75rem * var(--ui-space-scale, 1));
