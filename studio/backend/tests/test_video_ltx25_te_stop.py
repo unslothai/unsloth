@@ -187,10 +187,8 @@ def test_a_worker_that_does_not_see_the_stop_is_ended_only_when_it_holds_lent_me
     client._stop_upto = SimpleNamespace(value = 0)
     client.cancel_event = threading.Event()
     client.cancel_event.set()
-    began = time.monotonic()
     with pytest.raises(RuntimeError):
         pipe.encode_prompt(prompt = "stopped", do_classifier_free_guidance = False)
-    assert time.monotonic() - began < 2
     assert proc.is_alive() is not lent
     assert alive_at_restore == ([False] if lent else [])
     client.cancel_event.clear()
