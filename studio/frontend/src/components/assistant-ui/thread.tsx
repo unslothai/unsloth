@@ -3710,13 +3710,14 @@ const Composer: FC<{
         attachment.status.reason === "error",
     )?.id,
   );
+  const [draftFilesRestoring, setDraftFilesRestoring] = useState(false);
   const projectFilesLoading = useProjectFilesLoading((state) => state.loading > 0);
   const projectFilesFailed = useProjectFilesLoading((state) => state.failed);
   const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
-  ) || projectFilesLoading;
+  ) || projectFilesLoading || draftFilesRestoring;
   const hasPendingAttachments =
     hasRunningAttachments || failedImageId !== undefined || failedFile !== undefined;
   const attachmentsAreQueueableText = useAuiState(
@@ -4748,7 +4749,7 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature);
+  useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {

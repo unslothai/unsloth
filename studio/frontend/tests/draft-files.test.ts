@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAnnotationsFile } from "../src/features/chat/utils/document-annotations.ts";
-import { draftFiles, keepDraftFiles, sameFile, unsentFiles } from "../src/features/chat/utils/draft-files.ts";
+import { draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../src/features/chat/utils/draft-files.ts";
 import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-transition.ts";
 
 const file = (name: string, text = "x", lastModified = 1) => new File([text], name, { lastModified });
@@ -14,7 +14,9 @@ test("a draft's files are kept per chat, and cleared on an account switch", asyn
   const kept = [file("a.txt"), file("b.pdf")];
   await keepDraftFiles("one", kept);
   assert.deepEqual(await draftFiles("one"), kept);
+  assert.equal(draftFilesRead("two"), false);
   assert.deepEqual(await draftFiles("two"), []);
+  assert.equal(draftFilesRead("two"), true);
   await keepDraftFiles("one", []);
   assert.deepEqual(await draftFiles("one"), []);
   assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(DRAFT_FILES_DATABASE));

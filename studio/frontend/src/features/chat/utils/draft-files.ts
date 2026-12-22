@@ -26,6 +26,10 @@ function drafts(): Database["drafts"] {
 const kept = new Map<string, readonly File[]>();
 let writes: Promise<unknown> = Promise.resolve();
 
+export function draftFilesRead(key: string): boolean {
+  return kept.has(key);
+}
+
 export async function draftFiles(key: string): Promise<readonly File[]> {
   const mine = kept.get(key);
   if (mine) return mine;

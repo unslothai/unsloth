@@ -258,6 +258,7 @@ function SheetGrid({
   uiScale,
   place,
   target,
+  onTargetShown,
   drawn,
   onRest,
 }: {
@@ -267,6 +268,7 @@ function SheetGrid({
   uiScale: number;
   place: SheetPlace;
   target?: SheetSpot;
+  onTargetShown: () => void;
   drawn: RefObject<DrawnGrid | null>;
   onRest: () => void;
 }) {
@@ -320,12 +322,14 @@ function SheetGrid({
   const start = columnItems[0]?.index ?? 0;
   const end = (columnItems.at(-1)?.index ?? -1) + 1;
   useEffect(() => {
-    if (!target) return;
+    if (!target || !scroller) return;
     const row = visibleRows ? visibleRows.indexOf(target.row) : target.row;
     const column = visibleColumns.indexOf(target.column);
     if (row >= 0) virtualizer.scrollToIndex(row, { align: "center" });
     if (column >= 0) columnVirtualizer.scrollToIndex(column, { align: "auto" });
-  }, [target, visibleRows, visibleColumns, virtualizer, columnVirtualizer]);
+    // Or the next zoom, which remounts the grid, would go back to it.
+    onTargetShown();
+  }, [target, onTargetShown, scroller, visibleRows, visibleColumns, virtualizer, columnVirtualizer]);
   useEffect(() => {
     if (!scroller) return;
     const at = virtualizer.getVirtualItemForOffset(scroller.scrollTop + rowHeight)?.index ?? 0;
@@ -436,6 +440,7 @@ function SheetView({
   const uiScale = useUiSpaceScale();
   const [active, setActive] = useState(() => (startAt?.sheet && startAt.sheet < sheets.length ? startAt.sheet : 0));
   const [target, setTarget] = useState<SheetSpot | undefined>(undefined);
+  const onTargetShown = useCallback(() => setTarget(undefined), []);
   const drawn = useRef<DrawnGrid | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -490,6 +495,7 @@ function SheetView({
         uiScale={uiScale}
         place={places[active] ?? places[0]!}
         target={target?.sheet === active ? target : undefined}
+        onTargetShown={onTargetShown}
         drawn={drawn}
         onRest={report}
       />

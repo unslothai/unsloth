@@ -126,6 +126,7 @@ async function harness(
     createPastedTextFile: (paste: string) => ({ paste }),
     keepDraftFiles: () => Promise.resolve(),
     useDraftFiles: () => {},
+    setDraftFilesRestoring: () => {},
     aui: {
       composer: () => composer,
       threadListItem: () => ({
