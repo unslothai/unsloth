@@ -2098,7 +2098,11 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
     ).id
     cdn = "https://cdn.discordapp.com/attachments/456/9/q3-report.pdf?ex=6a&is=6b&hm=" + "c" * 64
 
-    def message(i, content = "", **extra):
+    def message(
+        i,
+        content = "",
+        **extra,
+    ):
         return {
             "id": str(i),
             "timestamp": f"2026-12-21T10:0{i}:00+00:00",
@@ -2233,20 +2237,29 @@ def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
             {"video": {**file, "duration": 12, "width": 640, "file_name": "demo.mp4"}},
             {"type": "video", "file_name": "demo.mp4", "duration": 12},
         ),
-        ({"video_note": {**file, "length": 240, "duration": 5}}, {"type": "video_note", "duration": 5}),
+        (
+            {"video_note": {**file, "length": 240, "duration": 5}},
+            {"type": "video_note", "duration": 5},
+        ),
         ({"audio": {**file, **song}}, {"type": "audio", **song}),
         (
             {"animation": {**gif, "width": 320}, "document": gif},
             {"type": "animation", "file_name": "cat.mp4", "duration": 3},
         ),
-        ({"sticker": {**file, "type": "regular", "emoji": "👍"}}, {"type": "sticker", "emoji": "👍"}),
+        (
+            {"sticker": {**file, "type": "regular", "emoji": "👍"}},
+            {"type": "sticker", "emoji": "👍"},
+        ),
         (
             {"contact": {"phone_number": "+15550100", "first_name": "Cy", "user_id": 5}},
             {"type": "contact", "first_name": "Cy", "phone_number": "+15550100"},
         ),
         ({"location": {**place, "horizontal_accuracy": 9.5}}, {"type": "location", **place}),
         (
-            {"venue": {"location": place, "title": "HQ", "address": "1 Main St"}, "location": place},
+            {
+                "venue": {"location": place, "title": "HQ", "address": "1 Main St"},
+                "location": place,
+            },
             {"type": "venue", "title": "HQ", "address": "1 Main St"},
         ),
         (
@@ -2256,7 +2269,10 @@ def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
     ]
     chat = {"id": 4242, "type": "private", "first_name": "Ann", "username": "ann_l"}
     updates = [
-        {"update_id": i, "message": {"message_id": i, "date": i, "chat": chat, "from": chat, **body}}
+        {
+            "update_id": i,
+            "message": {"message_id": i, "date": i, "chat": chat, "from": chat, **body},
+        }
         for i, (body, _) in enumerate(kinds, 1)
     ]
     original = provider_api.handle
