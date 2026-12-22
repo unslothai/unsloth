@@ -10279,7 +10279,9 @@ export function createOpenAIStreamAdapter(
       } finally {
         if (
           reservationToken &&
-          releasePreStreamRunReservation(reservationToken)
+          releasePreStreamRunReservation(reservationToken) &&
+          // Stopped, not failed: pausing would hold a message sent since.
+          !args.abortSignal.aborted
         ) {
           notifyPromptQueueRunFailed(args.unstable_threadId ?? null);
         }

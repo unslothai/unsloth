@@ -370,10 +370,11 @@ export {
 } from "./utils/prompt-queue-reorder";
 export {
   claimPromptQueue,
-  dropClaimedPromptQueue,
   findSavedPromptQueues,
   forgetPromptQueues,
+  isPromptQueueTakenOver,
   savePromptQueues,
+  takeClaimedPromptQueue,
 } from "./utils/prompt-queue-storage";
 export {
   PROMPT_QUEUE_DRAG_TYPE,

@@ -54,6 +54,7 @@ const names = [
   "parkUntilTargetIdle",
   "waitForPromptQueueTargetIdle",
   "dispatchQueuedPrompt",
+  "dropTakenOverPrompts",
   "isPromptQueueRunReadyToDispatch",
   "handlePromptQueueRunState",
   "isPromptQueueRunTargetRunning",
@@ -138,6 +139,7 @@ function world() {
   const scopedCancels: string[][] = [];
   let serial = 0;
   let modelLoading = false;
+  let takenOver = false;
   let dispatchRetries = 0;
   let targetPolls = 0;
   const errors: string[] = [];
@@ -180,6 +182,7 @@ function world() {
     discardQueuedChatRunSettingsForThread: noop,
     targetHasIndexingDocuments: () => indexing(),
     groupRoundPending: () => false,
+    isPromptQueueTakenOver: () => takenOver,
     appendQueuedPrompt: (_run: Run, item: Item) => {
       appended.push(item.prompt);
       item.dispatched = true;
@@ -235,6 +238,9 @@ function world() {
     setModelLoading: (loading: boolean) => {
       modelLoading = loading;
     },
+    setTakenOver: (taken: boolean) => {
+      takenOver = taken;
+    },
     dispatchRetries: () => dispatchRetries,
     targetPolls: () => targetPolls,
     setIndexing: (probe: () => Promise<boolean>) => {
@@ -261,6 +267,22 @@ test("a pending question holds the next prompt without polling", async () => {
   assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
   await w.dispatchQueuedPrompt(run, run.items[0]);
   assert.deepEqual(w.appended, ["later"]);
+});
+
+test("prompts another tab took over are dropped, not sent twice", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  w.startPromptQueue(["taken A", "taken B"], target);
+  w.setTakenOver(true);
+  await w.dispatchQueuedPrompt(w.run(), w.run().items[0]);
+  assert.deepEqual([w.appended, w.runs.size], [[], 0]);
+
+  w.setTakenOver(false);
+  w.startPromptQueue(["active", "taken C"], target);
+  w.run().items[0].dispatched = true;
+  w.setTakenOver(true);
+  w.startPromptQueue(["typed here"], target);
+  assert.deepEqual(w.run().items.map((item) => item.prompt), ["active", "typed here"]);
 });
 
 test("steer interrupts the dispatched prompt, preserves later prompts and completed history", async () => {

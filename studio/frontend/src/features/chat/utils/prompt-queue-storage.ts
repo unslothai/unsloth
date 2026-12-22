@@ -24,10 +24,11 @@ type SavedKey = { key: string; tabId: string; threadId: string };
 
 const tabId = `${Date.now()}-${Math.random()}`;
 const savedQueues = new Map<string, string>();
+const writtenThreads = new Set<string>();
 const claimedKeys = new Map<string, string[]>();
 const pendingClaims = new Map<
   string,
-  { refuse: () => void; result: Promise<QueuedPrompt[]> }
+  { refuse: () => void; result: Promise<boolean> }
 >();
 let channel: BroadcastChannel | null | undefined;
 
@@ -74,13 +75,25 @@ function savedKeys(): SavedKey[] {
   }
 }
 
-function writeStorage(key: string, value: string | null): void {
+function writeStorage(key: string, value: string | null): boolean {
   try {
     if (value === null) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, value);
+    return true;
   } catch {
     // An older copy would resend prompts.
     if (value !== null) writeStorage(key, null);
+    return false;
+  }
+}
+
+/** Another tab took this tab's copy while it could not answer, or deleted the chat. */
+export function isPromptQueueTakenOver(threadId: string): boolean {
+  if (!writtenThreads.has(threadId)) return false;
+  try {
+    return window.localStorage.getItem(ownKey(threadId)) === null;
+  } catch {
+    return false;
   }
 }
 
@@ -125,9 +138,10 @@ export function savePromptQueues(
   for (const [threadId, items] of queues) {
     const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
     if (savedQueues.get(threadId) === signature) continue;
+    if (isPromptQueueTakenOver(threadId)) continue;
     savedQueues.set(threadId, signature);
     queueChannel();
-    writeStorage(
+    const written = writeStorage(
       ownKey(threadId),
       JSON.stringify(
         items.map(({ prompt, attachments, attachmentFiles }) => ({
@@ -137,18 +151,24 @@ export function savePromptQueues(
         })),
       ),
     );
+    if (written) writtenThreads.add(threadId);
+    else writtenThreads.delete(threadId);
   }
   for (const threadId of [...savedQueues.keys()]) {
     if (queues.has(threadId)) continue;
     savedQueues.delete(threadId);
+    writtenThreads.delete(threadId);
     writeStorage(ownKey(threadId), null);
   }
 }
 
-/** Once the claimed prompts are in this tab's queue, which saves them itself. */
-export function dropClaimedPromptQueue(threadId: string): void {
-  for (const key of claimedKeys.get(threadId) ?? []) writeStorage(key, null);
+/** Reads and removes at once, so what an owner sent since the claim is not sent again. */
+export function takeClaimedPromptQueue(threadId: string): QueuedPrompt[] {
+  const keys = claimedKeys.get(threadId) ?? [];
   claimedKeys.delete(threadId);
+  const prompts = keys.flatMap(parseStoredQueue);
+  for (const key of keys) writeStorage(key, null);
+  return prompts;
 }
 
 export function forgetPromptQueues(threadIds?: readonly string[]): void {
@@ -157,6 +177,7 @@ export function forgetPromptQueues(threadIds?: readonly string[]): void {
   }
   for (const threadId of threadIds ?? [...savedQueues.keys()]) {
     savedQueues.delete(threadId);
+    writtenThreads.delete(threadId);
   }
 }
 
@@ -186,19 +207,19 @@ export async function findSavedPromptQueues(): Promise<string[]> {
   return [...new Set(saved.map(({ threadId }) => threadId))];
 }
 
-export function claimPromptQueue(threadId: string): Promise<QueuedPrompt[]> {
+export function claimPromptQueue(threadId: string): Promise<boolean> {
   const pending = pendingClaims.get(threadId);
   if (pending) return pending.result;
   let refused = false;
   const result = abandonedKeys({ type: "claim", threadId, tabId }).then(
     (saved) => {
       pendingClaims.delete(threadId);
-      if (refused) return [];
+      if (refused) return false;
       const keys = saved
         .filter((item) => item.threadId === threadId)
         .map(({ key }) => key);
       claimedKeys.set(threadId, keys);
-      return keys.flatMap(parseStoredQueue);
+      return keys.length > 0;
     },
   );
   pendingClaims.set(threadId, {

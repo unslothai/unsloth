@@ -389,10 +389,11 @@ import {
   addQueuedChatRunSettingsThreadIds,
   adoptPreStreamRunReservation,
   claimPromptQueue,
-  dropClaimedPromptQueue,
   dropSavedPromptQueueMarks,
   forgetPromptQueues,
+  isPromptQueueTakenOver,
   savePromptQueues,
+  takeClaimedPromptQueue,
   chatHistoryClearBoundary,
   deleteStoredChatThreads,
   discardQueuedChatRunSettings,
@@ -1128,7 +1129,25 @@ async function dispatchQueuedPrompt(
     waitForPromptQueueTargetIdle(run, false);
     return;
   }
+  if (dropTakenOverPrompts(run)) {
+    return;
+  }
   appendQueuedPrompt(run, item);
+}
+
+/** Another tab now holds the unsent prompts, and would send them too. */
+function dropTakenOverPrompts(run: PromptQueueRun) {
+  const threadId = getActivePromptQueueItem(run)?.target.getDocumentThreadId();
+  if (!threadId || !isPromptQueueTakenOver(threadId)) {
+    return false;
+  }
+  if (getActivePromptQueueItem(run)?.dispatched) {
+    run.items = run.items.filter((item) => item.dispatched);
+    syncPromptQueueUI();
+  } else {
+    deletePromptQueueRun(run);
+  }
+  return true;
 }
 
 function createQueuedPrompt(prompt: QueuedPrompt, target: PromptQueueTarget) {
@@ -1720,6 +1739,8 @@ function startPromptQueue(
   if (steering && targetIds.length === 0) {
     throw new Error(translate("chatComposer.toast.steerUnavailable"));
   }
+  const openRun = findPromptQueueRunByTarget(target);
+  if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
   if (existingRun) {
     if (existingRun.deepResearchConsumed) {
@@ -6730,13 +6751,15 @@ const Composer: FC<{
     let left = false;
     const openRun = findPromptQueueRunByThreadIds([threadListItemRemoteId]);
     if (openRun?.restored) openRun.restored.recapture = createPromptQueueTarget;
-    void claimPromptQueue(threadListItemRemoteId).then(async (prompts) => {
+    void claimPromptQueue(threadListItemRemoteId).then(async (found) => {
       if (left) return;
-      if (prompts.length > 0) {
+      if (found) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
-        dropClaimedPromptQueue(threadListItemRemoteId);
-        restorePromptQueue(prompts, target, createPromptQueueTarget);
+        const prompts = takeClaimedPromptQueue(threadListItemRemoteId);
+        if (prompts.length > 0) {
+          restorePromptQueue(prompts, target, createPromptQueueTarget);
+        }
       }
       dropSavedPromptQueueMarks([threadListItemRemoteId]);
     });
