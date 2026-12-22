@@ -460,11 +460,11 @@ def plan_import(
         incoming.update(sections.get("machine_specific", {}))
     preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
     if isinstance(preferences, dict) and isinstance(stored, dict):
-        # Group by group, as Studio updates them: a group the file lacks keeps its value.
+        # Field by field in each group, as Studio saves them: what the file lacks keeps its value.
         merged = {**stored, **preferences}
-        own, translate = stored.get("translate"), merged.get("translate")
-        if isinstance(translate, dict) and isinstance(own, dict) and own.get("customModel"):
-            merged["translate"] = {"customModel": own["customModel"], **translate}
+        for name, group in preferences.items():
+            if isinstance(group, dict) and isinstance(stored.get(name), dict):
+                merged[name] = {**stored[name], **group}
         incoming["client_preferences"] = merged
     if "rag_embedding_model" in incoming:
         # A stored resolution wins over the legacy rows, so none may outlive the model it was for.

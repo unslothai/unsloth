@@ -609,3 +609,15 @@ def test_import_applies_nothing_when_studio_saves_during_the_prompt(tmp_path, mo
     result = runner.invoke(app, ["import", str(out), "--studio-home", str(home)])
     assert result.exit_code == 1 and "changed in the meantime" in result.output
     assert _rows(home) == saved
+
+
+def test_fields_a_preference_group_in_the_file_does_not_carry_are_kept(tmp_path):
+    source = {"client_preferences": {"browser": {"defaultZoom": 125}, "updatedAt": 9}}
+    browser = {"saveHistory": False, "defaultZoom": 100}
+    dest = {"client_preferences": {"browser": browser, "updatedAt": 5}}
+    assert _transfer(tmp_path, source, dest) == {
+        "client_preferences": {
+            "browser": {"saveHistory": False, "defaultZoom": 125},
+            "updatedAt": 9,
+        }
+    }
