@@ -8618,6 +8618,8 @@ export const nl = {
     previous: "Vorige",
     next: "Volgende",
     scrollToBottom: "Naar beneden scrollen",
+    newRepliesOne: "1 nieuw antwoord",
+    newRepliesMany: "{count} nieuwe antwoorden",
     cancelled: "Geannuleerd.",
     continuingAutomatically: "Gaat automatisch verder.",
     forkedFrom: "Afgesplitst van {title}",

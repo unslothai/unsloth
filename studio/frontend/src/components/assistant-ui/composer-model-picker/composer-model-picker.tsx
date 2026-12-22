@@ -3534,6 +3534,7 @@ export function ComposerModelPicker({
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
+  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
       setExpanded(true);

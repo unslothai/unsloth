@@ -8165,6 +8165,8 @@ export const zhTW = {
     previous: "上一個",
     next: "下一個",
     scrollToBottom: "捲動到底部",
+    newRepliesOne: "1 則新回覆",
+    newRepliesMany: "{count} 則新回覆",
     cancelled: "已取消。",
     continuingAutomatically: "正在自動繼續。",
     forkedFrom: "分支自 {title}",

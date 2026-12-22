@@ -8593,6 +8593,8 @@ export const uk = {
     previous: "Попередній",
     next: "Наступний",
     scrollToBottom: "Прокрутити донизу",
+    newRepliesOne: "1 нова відповідь",
+    newRepliesMany: "Нових відповідей: {count}",
     cancelled: "Скасовано.",
     continuingAutomatically: "Продовжується автоматично.",
     forkedFrom: "Відгалужено від чату «{title}»",

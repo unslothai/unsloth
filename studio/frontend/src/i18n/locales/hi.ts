@@ -8153,6 +8153,8 @@ export const hi = {
     previous: "पिछला",
     next: "आगे",
     scrollToBottom: "सबसे नीचे जाएँ",
+    newRepliesOne: "1 नया जवाब",
+    newRepliesMany: "{count} नए जवाब",
     cancelled: "रद्द किया गया।",
     continuingAutomatically: "अपने आप जारी है।",
     forkedFrom: "{title} से फ़ोर्क किया गया",

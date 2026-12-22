@@ -8136,6 +8136,8 @@ export const ar = {
     previous: "السابق",
     next: "التالي",
     scrollToBottom: "التمرير إلى الأسفل",
+    newRepliesOne: "رد جديد واحد",
+    newRepliesMany: "ردود جديدة: {count}",
     cancelled: "أُلغي.",
     continuingAutomatically: "تجري المتابعة تلقائيًا.",
     forkedFrom: "متفرّعة من {title}",
