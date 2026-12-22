@@ -67,3 +67,10 @@ test("a chat filed in a sidebar section or a project stays saved", () => {
   assert.match(between(library, "const newChatIn =", "\n  };\n"), /setIncognito\(!id && newChatsStartTemporary\(\)\)/);
   assert.match(readSrc("features/chat/projects-page.tsx"), /function newChatInProject[\s\S]{0,120}setIncognito\(false\)/);
 });
+
+test("Start chat on the Copilot connection applies the default before it opens the chat", () => {
+  assert.match(
+    readSrc("features/chat/chat-providers-dialog.tsx"),
+    /async function startCopilotChat\(\) \{[\s\S]*?applyTemporaryChatDefault\(\);\s*await navigate\(\{ to: "\/chat", search: \{ new: newChat \} \}\);/,
+  );
+});

@@ -189,6 +189,7 @@ import {
   parseAutoCompactPercentByModel,
   type ProviderCompactionMode,
 } from "./utils/auto-compaction";
+import { applyTemporaryChatDefault } from "./utils/temporary-chat-default";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import {
   compactHaystackHasTerms,
@@ -1077,6 +1078,7 @@ export function ChatProvidersSettings({
       checkpoint: buildExternalModelId(editingProviderId, copilotModel),
       newChat,
     });
+    applyTemporaryChatDefault();
     await navigate({ to: "/chat", search: { new: newChat } });
     if (onClose) onClose();
     else useSettingsDialogStore.getState().closeDialog();
