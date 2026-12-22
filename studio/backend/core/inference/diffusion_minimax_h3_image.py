@@ -2339,6 +2339,8 @@ class ModuleListStreamer:
         self.handles = []
         self.streamed = 0
         self.keeps_parameters = True
+        self.staged_uploads = False
+        self._stage: Any = None
         self._host: dict = {}
         self._blocks: dict = {}
         self.left_gemm = 0
@@ -2394,9 +2396,31 @@ class ModuleListStreamer:
                     owner._buffers[name] = moved
                 continue
             # copied on the current stream, which the block's compute follows: no event to wait on
-            moved = _to_device(host, self.device)
+            moved = self._staged_copy(host) if self.staged_uploads else None
+            if moved is None:
+                moved = _to_device(host, self.device)
             if not _point(tensor, moved):
                 self._to_legacy(owner, kind, name, moved)
+
+    def _staged_copy(self, host: Any) -> Any:
+        """``host`` on the device through one reused pinned buffer, or None for the direct copy."""
+        import torch
+
+        size = host.numel() * host.element_size()
+        if type(host) is not torch.Tensor or size < 1 << 16 or not host.is_contiguous():
+            return None
+        try:
+            if self._stage is None or self._stage.numel() < size:
+                self._stage = None
+                self._stage = _pinned_bytes(size)
+        except RuntimeError as exc:
+            logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
+            self.staged_uploads = False
+            return None
+        staged = self._stage[:size].view(host.dtype).view(host.shape)
+        staged.copy_(host)
+        # blocking: the next tensor reuses the buffer
+        return staged.to(self.device, copy = True)
 
     def _to_legacy(
         self,
@@ -2456,6 +2480,11 @@ class ModuleListStreamer:
                     (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
                 elif not _point_back(tensor, host):
                     self._to_legacy(owner, kind, name, host, rehome = True)
+
+
+def _pinned_bytes(size: int) -> Any:
+    import torch
+    return torch.empty(size, dtype = torch.uint8, pin_memory = True)
 
 
 def _host_snapshot(tensor: Any) -> Any:
@@ -6215,6 +6244,9 @@ def _log_te_mapped_share(encoder: Any) -> None:
 
 
 TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
+# A direct ROCm copy out of the encoder's file mapping never completes on a host too short to cache the file: RX 9060 XT,
+# 31 GB host, no picture in 33 minutes. A host with room keeps the encoder in RAM and never gets here.
+TE_STAGED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_TE_STAGED_UPLOAD"
 # Headroom so the kept head fits the cache: an oversized head is evicted whole.
 TE_PAGE_KEEP_MARGIN_GB = 2.0
 
@@ -7473,7 +7505,7 @@ def _place_text_encoder(
                 child.to(device)
         keep = te_page_keep_bytes(plan) if per_prompt else None
         sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
-        stream_list(
+        te_streamer = stream_list(
             pipe,
             encoder.model.language_model,
             layers,
@@ -7489,7 +7521,26 @@ def _place_text_encoder(
         if keep is not None:
             # after the streamer's hooks, so each tail layer is back on its host views
             install_te_page_drop(layers, keep, sizes)
+            _stage_encoder_uploads(te_streamer)
     return encoder
+
+
+def _stage_encoder_uploads(streamer: Any) -> bool:
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    if (
+        not isinstance(streamer, ModuleListStreamer)
+        or not is_rocm_torch(torch)
+        or _env_off(TE_STAGED_UPLOAD_ENV)
+    ):
+        return False
+    streamer.staged_uploads = True
+    logger.info(
+        "diffusion.minimax_h3_image: encoder layers upload through a pinned buffer (host RAM is short)"
+    )
+    return True
 
 
 def stage_minimax_h3_image_downloads(
