@@ -42,7 +42,9 @@ from core.inference.context_window import (
     _counted_overflow,
     clamp_compaction_headroom_ratio,
     compact_completed_tool_arguments,
+    context_length_for_prompt_budget,
     estimate_message_tokens,
+    estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
     prompt_budget,
@@ -54,6 +56,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
+_INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 
 # Oversized instructions are excluded whole: half an instruction reads as complete.
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
@@ -80,6 +83,11 @@ _CUMULATIVE_RULE = re.compile(
     re.IGNORECASE,
 )
 
+_TASK_UPDATE = re.compile(
+    r"^(?:correction|change of plan|actually|pending|todo|blocked|constraint|error)\b"
+    r"|\sinstead[.!?]?$",
+    re.IGNORECASE,
+)
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
@@ -267,7 +275,9 @@ def _pick(
     if reserve_leading:
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
-    chosen = _walk(recent[:1] + spend + recent[1:])
+    # Preserve explicit changes and open work through unrelated follow-ups.
+    updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
+    chosen = _walk(recent[:1] + spend + updates + recent[1:])
     if len(unit) < 2:
         return chosen
     opening_text = _item(unit[0])[0]
@@ -342,12 +352,19 @@ def _resolved(value):
     return value() if callable(value) else value
 
 
-def render_checkpoint(items: list[str], *, searchable: bool = True) -> str:
+def render_checkpoint(
+    items: list[str],
+    *,
+    searchable: bool = True,
+    client_history: bool = False,
+) -> str:
     if not items:
         return ""
     # Indented so a multi-line instruction stays one bullet when read back by `_block_items`.
     lines = "\n".join("- " + item.replace("\n", "\n" + _CONTINUATION) for item in items)
     tail = _SEARCHABLE if searchable else _NOT_SEARCHABLE
+    if client_history:
+        tail = "The client is responsible for retaining the original transcript."
     return f"{_OPEN}\n{_HEADER}{tail}\n\n{lines}\n{_CLOSE}"
 
 
@@ -384,6 +401,7 @@ def _recap(
     max_tokens: int,
     max_items: int,
     carried: int = 0,
+    client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
     """Re-caps a merged list; the leading carried block is held whole or loses its first bullet."""
@@ -391,7 +409,8 @@ def _recap(
         [(item, estimate_message({"role": "user", "content": item})) for item in items],
         max_tokens = max_tokens,
         max_items = max_items,
-        reserve_leading = carried,
+        reserve_oldest = client_history,
+        reserve_leading = 0 if client_history else carried,
     )
 
 
@@ -512,6 +531,35 @@ def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]
     return request, *range(call, answer + 1)
 
 
+def _older_exchanges(messages: list[dict], span: tuple[int, ...]) -> list[int]:
+    if len(span) <= 2:
+        return []
+    starts = []
+    end = span[1]
+    while end > span[0] + 1 and len(starts) < MAX_ITEMS:
+        start = end
+        while start > span[0] + 1 and messages[start - 1].get("role") == "tool":
+            start -= 1
+        if start == end or start == span[0] + 1:
+            break
+        call = messages[start - 1]
+        results = messages[start:end]
+        if call.get("role") != "assistant" or any(
+            _has_non_text_part(row) or len(_text_of(row)) > _RESTATED_RESULT_CHARS
+            for row in results
+        ):
+            break
+        calls = call.get("tool_calls") or []
+        if len(calls) != len(results) or not all(isinstance(item, dict) for item in calls):
+            break
+        ids = [item.get("id") for item in calls]
+        if not all(ids) or ids != [row.get("tool_call_id") for row in results]:
+            break
+        end = start - 1
+        starts.append(end)
+    return starts
+
+
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
     """A recap whole, then smaller: arguments can stay large after compaction, and a long reply
     must not cost its picture the place."""
@@ -600,12 +648,21 @@ _RESTATED_RESULT_CHARS = 1024
 _RESTATED_RESULT = "[Output compacted to save room; the answer that follows was written from it.]"
 
 
+def _result_excerpt(message: dict) -> str:
+    if _has_non_text_part(message):
+        return _RESTATED_RESULT
+    tail = _text_of(message)[-384:]
+    if re.search(r"(?i)(?:error\b|failed\b|\.unsloth_tool_output/)", tail):
+        return _RESTATED_RESULT + "\n[End of output]\n" + tail
+    return _RESTATED_RESULT
+
+
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
     copies = [dict(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
         copies[1:-1] = [
-            {**message, "content": _RESTATED_RESULT}
+            {**message, "content": _result_excerpt(message)}
             if message.get("role") == "tool"
             and (_has_non_text_part(message) or len(_text_of(message)) > _RESTATED_RESULT_CHARS)
             else dict(message)
@@ -614,7 +671,12 @@ def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, di
     return list(zip(span, copies))
 
 
-def _with_turns(messages: list[dict], kept: list[dict], spans: list[tuple[int, ...]]) -> list[dict]:
+def _with_turns(
+    messages: list[dict],
+    kept: list[dict],
+    spans: list[tuple[int, ...]],
+    gap: str = _OMITTED_TOOL_EXCHANGE,
+) -> list[dict]:
     """Copies: the originals still count as compacted, so the boundary keeps the reset's depth."""
     order = {id(message): index for index, message in enumerate(messages)}
     rows: list[tuple[int, int, dict]] = []
@@ -632,7 +694,7 @@ def _with_turns(messages: list[dict], kept: list[dict], spans: list[tuple[int, .
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
         if out and out[-1].get("role") == "user" and message.get("role") == "user":
             # Strict chat templates reject adjacent user turns.
-            out.append({"role": "assistant", "content": _OMITTED_TOOL_EXCHANGE})
+            out.append({"role": "assistant", "content": gap})
         out.append(message)
     return out
 
@@ -650,13 +712,17 @@ def fit_checkpoint_context(
     keeps_boundary: bool = False,
     can_reset: bool = False,
     searchable: bool = True,
+    client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
     # Spent only on the turn in progress a reset holds, so the next tool call does not reset and re-prefill it again.
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
+    recovering_thought: bool | str = False,
     sticky_manual: bool = False,
+    sticky_exchanges: Optional[int] = None,
     # The request as the client sent it, when ``messages`` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
+    retain_tool_receipts: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
@@ -688,13 +754,28 @@ def fit_checkpoint_context(
         prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
     )
 
+    # Both adding and stripping a block would rewrite a pinned instruction.
+    pinned_instruction = (
+        client_history
+        and protected_message_ids
+        and next((id(m) for m in messages if m.get("role") in ("system", "developer")), None)
+        in protected_message_ids
+    )
+
     def _project(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
         with_block: bool = True,
     ) -> tuple[list[dict], str]:
         if spans:
-            kept = _with_turns(messages, kept, spans)
+            gap = (
+                _INTERRUPTED_THOUGHT
+                if recovering_thought and force_reset
+                else _OMITTED_TOOL_EXCHANGE
+            )
+            kept = _with_turns(messages, kept, spans, gap)
+        if pinned_instruction:
+            return kept, ""
         if not with_block:
             return _without_block(kept), ""
         alive = {id(message) for message in kept}
@@ -714,18 +795,21 @@ def fit_checkpoint_context(
             )
         )
         if prior:
-            # Re-cap could drop a correction; rendered text cannot re-pair, so keep it whole.
+            # Client resubmissions can span many epochs. Rank their updates alongside fresh ones.
             items = _recap(
                 prior + items,
                 max_tokens = budget,
                 max_items = MAX_ITEMS,
                 carried = len(prior),
+                client_history = client_history,
                 estimate_message = estimate_message,
             )
         if not items:
             # The old block must still go: `_append_to_system` returns early on an empty block.
             return _without_block(kept), ""
-        text = render_checkpoint(items, searchable = _resolved(searchable))
+        text = render_checkpoint(
+            items, searchable = _resolved(searchable), client_history = client_history
+        )
         return _append_to_system(kept, text), text
 
     def _settle(
@@ -734,16 +818,55 @@ def fit_checkpoint_context(
         *,
         restate: bool,
         with_block: bool = True,
-    ) -> tuple[list[dict], str, int, int]:
+        exchanges: Optional[int] = None,
+    ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
+        if recovering_thought and force_reset and not restate:
+            users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
+            note = next(users, None)
+            task = next(users, None)
+            if task is not None:
+                text = _text_of(messages[task])
+                if (
+                    text
+                    and not _has_non_text_part(messages[task])
+                    and len(text) <= 16 * prompt_target
+                    and text not in _text_of(messages[note])
+                    and all(m is not messages[task] for m in kept)
+                ):
+                    spans = [(task,)]
+                    line = prompt_target
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
+                if (
+                    force_reset
+                    and isinstance(recovering_thought, str)
+                    and len(variant) == 1
+                    and candidate[-1] is messages[-1]
+                    and _text_of(candidate[-1]) == recovering_thought
+                    and candidate[-2].get("content") == _INTERRUPTED_THOUGHT
+                    and all(
+                        m.get("role") in ("system", "developer")
+                        and isinstance(m.get("content"), str)
+                        for m in candidate[:-3]
+                    )
+                ):
+                    # Leave the real request last. Only the server notice belongs in system.
+                    candidate = candidate[:-2]
+                    if len(candidate) == 1:
+                        candidate.insert(0, {"role": "system", "content": recovering_thought})
+                    else:
+                        first = candidate[0]
+                        candidate[0] = {
+                            **first,
+                            "content": f"{_text_of(first)}\n\n{recovering_thought}",
+                        }
                 try:
                     candidate_tokens = count_tokens(candidate)
                 except (RuntimeError, ValueError):
@@ -753,7 +876,31 @@ def fit_checkpoint_context(
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-        return settled
+        retained = 0
+        if chosen and chosen[0] == spans[0] and exchanges != 0:
+            span = chosen[0]
+            starts = _older_exchanges(messages, span)
+            if exchanges is None:
+                low, high = 0, len(starts)
+                limit = min(line, settled[2] + prompt_target // 6)
+            else:
+                low, high = exchanges - 1, min(exchanges, len(starts))
+                limit = line
+            while low < high:
+                mid = (low + high) // 2
+                grown = (span[0], *range(starts[mid], span[-1] + 1))
+                candidate, text = _project(kept, [grown, *chosen[1:]], with_block)
+                try:
+                    cost = count_tokens(candidate)
+                except (RuntimeError, ValueError):
+                    break
+                if 0 < cost <= limit:
+                    settled = candidate, text, cost, len(chosen)
+                    retained = mid + 1
+                    low = mid + 1
+                else:
+                    high = mid
+        return *settled, retained
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
@@ -795,9 +942,11 @@ def fit_checkpoint_context(
         replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
     ) and not dropped
     if skip_settle:
-        projected, block, current_tokens, turns = messages, "", initial_tokens, 0
+        projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
-        projected, block, current_tokens, turns = _settle(fitted, prompt_target, restate = restate)
+        projected, block, current_tokens, turns, retained = _settle(
+            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
+        )
         if (
             dropped
             and block
@@ -805,11 +954,18 @@ def fit_checkpoint_context(
             and _opening_overflows(fitted, block)
         ):
             # Else X outranks the epoch in force: a new one starts below and carries it.
-            bare = _settle(fitted, prompt_target, restate = restate, with_block = False)
+            bare = _settle(
+                fitted, prompt_target, restate = restate, with_block = False, exchanges = sticky_exchanges
+            )
             if bare[2] <= prompt_target:
-                projected, block, current_tokens, turns = bare
+                projected, block, current_tokens, turns, retained = bare
 
     if replay_only:
+        if retain_tool_receipts and dropped and not sticky_manual:
+            from core.inference.completed_tools import with_tool_receipts
+            projected, current_tokens = with_tool_receipts(
+                messages, projected, current_tokens, prompt_target, count_tokens
+            )
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
@@ -828,11 +984,13 @@ def fit_checkpoint_context(
     # Full epoch: start anew; keep_ratio 0.0 evicts every evictable group, protecting system,
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
     # Newest first: the turn in progress outranks the recap turns, which take the room left.
-    if (current_tokens > prompt_target or force_reset) and _resolved(can_reset):
+    lost_tail = dropped and sticky_exchanges and not retained
+    if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         restate = not force_reset
         live = _live_turn_groups(messages)
+        fallback = None
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
@@ -846,10 +1004,22 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
-            projected, block, current_tokens, turns = _settle(fitted, hold_target, restate = restate)
+            projected, block, current_tokens, turns, retained = _settle(
+                fitted, hold_target, restate = restate
+            )
             measured = projected
             if current_tokens <= hold_target:
+                if restate and not turns and released < len(live) and fallback is None:
+                    recaps = _recap_turns(messages, fitted, checkpoint_source)
+                    if recaps and len(recaps[0]) > 2:
+                        fallback = fitted, dropped, projected, block, current_tokens
+                        continue
+                if turns:
+                    fallback = None
                 break
+        if fallback:
+            fitted, dropped, projected, block, current_tokens = fallback
+            measured, turns, retained = projected, 0, 0
 
     if dropped == 0 and skip_settle and proof is not None:
         initial_tokens = current_tokens = count_tokens(list(messages))
@@ -865,10 +1035,11 @@ def fit_checkpoint_context(
     if current_tokens > prompt_target and block:
         # One turn plus X still does not fit: drop X and re-measure before giving up, since X is a convenience and the
         # user's actual message is not. A recap turn may fit where X did not.
-        projected, block, current_tokens, turns = _settle(
+        projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
             restate = restate,
+            exchanges = None if is_new_epoch else sticky_exchanges,
             with_block = False,
         )
         measured = projected
@@ -888,6 +1059,17 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
+        from core.inference.completed_tools import with_tool_receipts
+
+        receipt_limit = prompt_target
+        if is_new_epoch:
+            receipt_limit = (
+                hold_target if ratio is not None else prompt_target - prompt_target // 16
+            )
+        projected, current_tokens = with_tool_receipts(
+            messages, projected, current_tokens, receipt_limit, count_tokens
+        )
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
@@ -898,7 +1080,57 @@ def fit_checkpoint_context(
         "checkpoint": True,
         "checkpoint_started": is_new_epoch,
         "kept_turns": turns,
+        "boundary_exchanges": retained,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),
+    }
+
+
+def compact_client_history(
+    messages: list[dict],
+    window: int,
+    max_tokens: int,
+    preserve_indices = (),
+) -> dict:
+    """Stateless projection. Client keeps the complete source branch, including shortened tool results."""
+    if any(_has_non_text_part(message) for message in messages):
+        raise ValueError("Only text and tool messages can be estimated for client compaction.")
+    target = window - max_tokens
+    # Track source positions through recap copies, even for byte-identical messages.
+    indexed = [dict(row, _source_index = i) for i, row in enumerate(messages)]
+    if any(i < 0 or i >= len(indexed) for i in preserve_indices):
+        raise ValueError("preserve_indices must reference messages in this request.")
+    required = {id(indexed[i]) for i in preserve_indices}
+
+    def count(rows):
+        return estimate_messages_tokens_conservative(
+            [{k: v for k, v in row.items() if k != "_source_index"} for row in rows]
+        )
+
+    fitted, report = fit_checkpoint_context(
+        indexed,
+        context_length = context_length_for_prompt_budget(target, max_tokens),
+        max_tokens = max_tokens,
+        count_tokens = count,
+        protected_message_ids = required,
+        estimate_message = lambda row: count([row]),
+        can_reset = True,
+        searchable = False,
+        client_history = True,
+    )
+    after = count(fitted)
+    if after > target or (report and not report["fits"]):
+        raise ValueError("The retained messages exceed the prompt budget.")
+    indices = [row.pop("_source_index", None) for row in fitted]
+    retained = dict(zip(indices, fitted))
+    if any(retained.get(i) != messages[i] for i in preserve_indices):
+        raise ValueError("The selected messages cannot be retained exactly within the budget.")
+    return {
+        "messages": fitted,
+        "context_length": window,
+        "estimated_tokens_before": estimate_messages_tokens_conservative(messages),
+        "estimated_tokens_after": after,
+        "source_indices": indices,
+        "omitted_indices": sorted(set(range(len(messages))) - set(indices)),
     }

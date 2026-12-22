@@ -2616,7 +2616,7 @@ _setup_install_uv_pinned() {
     [ -n "${HOME:-}" ] || return 1
 
     # astral's full destination priority, including XDG_DATA_HOME.
-    _siup_dest="${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}"
+    _siup_dest="${_SETUP_UV_PRIVATE_DIR:-${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}}"
     if [ -z "$_siup_dest" ] && [ -n "${XDG_DATA_HOME:-}" ]; then _siup_dest="$XDG_DATA_HOME/../bin"; fi
     [ -n "$_siup_dest" ] || _siup_dest="$HOME/.local/bin"
     _siup_work=$(mktemp -d 2>/dev/null) || return 1
@@ -2884,6 +2884,20 @@ _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
 # compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
+_SETUP_UV_CAP_VERSION="0.14.0"
+_SETUP_UV_TOO_NEW=""
+_SETUP_UV_PRIVATE_DIR=""
+
+_setup_uv_at_cap() {
+    _setup_uv_version_at_least "$(printf '%s\n' "$1" | awk 'NR == 1 { sub(/[-+].*$/, "", $2); print $1, $2 }')" "$_SETUP_UV_CAP_VERSION"
+}
+
+_setup_uv_mark_too_new() {
+    _SETUP_UV_TOO_NEW="$1"
+    [ -n "${STUDIO_HOME:-}" ] || return 0
+    _SETUP_UV_PRIVATE_DIR="$STUDIO_HOME/uv"
+    export UV_UNMANAGED_INSTALL="$_SETUP_UV_PRIVATE_DIR"
+}
 
 # Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.
 _setup_uv_is_astral() {
@@ -2974,6 +2988,10 @@ _setup_find_installed_uv() {
                 fi
                 continue
             fi
+            if _setup_uv_at_cap "$_sfu_ver"; then
+                _setup_uv_mark_too_new "$_sfu_dir/uv"
+                continue
+            fi
             if _setup_uv_version_at_least "$_sfu_ver" "$_SETUP_UV_MIN_VERSION"; then
                 _SETUP_UV_DIR="$_sfu_dir"
                 if [ -n "$_sfu_ver_file" ]; then rm -f "$_sfu_ver_file" 2>/dev/null || :; fi
@@ -3010,7 +3028,11 @@ if command -v uv &>/dev/null && command -v mktemp >/dev/null 2>&1; then
         fi
         case "$_spu_ver" in
             "uv "*) _setup_uv_version_at_least "$_spu_ver" "$_SETUP_UV_MIN_VERSION" \
-                        || _SETUP_UV_PATH_OLD=$(command -v uv) ;;
+                        || _SETUP_UV_PATH_OLD=$(command -v uv)
+                    if [ -z "$_SETUP_UV_PATH_FOREIGN" ] && _setup_uv_at_cap "$_spu_ver"; then
+                        _SETUP_UV_PATH_OLD=$(command -v uv)
+                        _setup_uv_mark_too_new "$_SETUP_UV_PATH_OLD"
+                    fi ;;
             *) _SETUP_UV_PATH_OLD=$(command -v uv) ;;
         esac
     elif [ -n "$_spu_file" ]; then
@@ -3037,8 +3059,10 @@ elif _setup_find_installed_uv; then
 elif [ -n "$STAGE_ROOT" ]; then
     [ -n "$_SETUP_UV_PATH_OLD" ] || step "uv" "using pip inside the staged environment"
 elif {
-    [ -n "${_SETUP_UV_TOO_OLD:-}" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
-    if [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
+    [ -n "${_SETUP_UV_TOO_OLD:-}" ] || [ "$_SETUP_UV_PATH_OLD" = "$_SETUP_UV_TOO_NEW" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
+    if [ -n "$_SETUP_UV_TOO_NEW" ] && [ -z "${_SETUP_UV_TOO_OLD:-}" ]; then
+        step "uv" "the uv at $_SETUP_UV_TOO_NEW is $_SETUP_UV_CAP_VERSION or newer, which rejects AMD ROCm wheels; installing the pinned release beside Studio"
+    elif [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
         _setup_uv_why="is a different program"
         [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
         step "uv" "the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why; installing the pinned release beside Studio"
@@ -3059,7 +3083,13 @@ elif {
     # Only for astral's installer, which writes to ~/.local/bin. The pinned path already put its
     # own destination first, and prepending here would let a stale ~/.local/bin/uv shadow the
     # pinned uv we just verified, so the rest of setup would run the wrong one.
-    [ "$_SETUP_UV_PINNED_OK" = true ] || export PATH="$HOME/.local/bin:$PATH"
+    if [ "$_SETUP_UV_PINNED_OK" = true ]; then
+        :
+    elif [ -n "$_SETUP_UV_PRIVATE_DIR" ]; then
+        [ ! -x "$_SETUP_UV_PRIVATE_DIR/uv" ] || export PATH="$_SETUP_UV_PRIVATE_DIR:$PATH"
+    else
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
     command -v uv &>/dev/null && USE_UV=true
 fi
 # No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
@@ -3133,7 +3163,7 @@ cd "$SCRIPT_DIR"
 
 if [ "$_COLAB_NO_VENV" = true ]; then
     step "python" "backend deps installed into system Python"
-    substep "continuing to llama.cpp install for GGUF inference support"
+    substep "continuing to Unsloth optimized llama.cpp install for GGUF inference support"
 fi
 
 # ── Check if Python deps need updating ──
@@ -4795,9 +4825,9 @@ else
             substep "existing install was restored"
         fi
         substep "close Unsloth or other llama.cpp users and retry"
-        setup_fail 3 "llama.cpp install is blocked by an active llama.cpp process"
+        setup_fail 3 "Unsloth optimized llama.cpp install is blocked by an active llama.cpp process"
     elif [ "$_PREBUILT_STATUS" -eq 4 ]; then
-        step "llama.cpp" "not enough disk space to install llama.cpp" "$C_WARN"
+        step "llama.cpp" "not enough disk space to install Unsloth optimized llama.cpp" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
         rm -f "$_PREBUILT_LOG"
         substep "free up disk or move UNSLOTH_STUDIO_HOME/TMPDIR to a larger volume, then re-run"
@@ -4816,7 +4846,7 @@ else
             substep "prebuilt update failed; existing install restored"
         fi
         substep "check the error above, choose another backend, or retry"
-        setup_fail 1 "The selected llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
+        setup_fail 1 "The selected Unsloth optimized llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
     elif [ "$_PREBUILT_STATUS" -eq 2 ]; then
         step "llama.cpp" "prebuilt install failed" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
@@ -4840,7 +4870,7 @@ else
             substep "existing install was restored or left unchanged"
         fi
         substep "source build was not started because it cannot repair an unexpected helper or permissions error"
-        setup_fail 1 "llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
+        setup_fail 1 "Unsloth optimized llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
     fi
 fi
 
@@ -5632,9 +5662,9 @@ if [ "$_LLAMA_ONLY" = "1" ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "llama.cpp update finished (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished (limited: GGUF inference unavailable)"
     else
-        printf "  ${C_TITLE}%s${C_RST}\n" "llama.cpp update finished"
+        printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished"
     fi
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     _print_llama_gpu_notes
@@ -5642,7 +5672,7 @@ elif [ "$IS_COLAB" = true ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Setup Complete"
     fi
@@ -5653,7 +5683,7 @@ elif [ "$IS_COLAB" = true ]; then
 else
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Installed"
     fi
@@ -5690,7 +5720,7 @@ if [ "$_LLAMA_CPP_DEGRADED" = true ] && [ "${SKIP_STUDIO_BASE:-0}" = "1" ]; then
     case "${UNSLOTH_TAURI_MODE:-0}" in
         1|true)
             printf '[TAURI:PROGRESS] %s\n' \
-                "llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
+                "Unsloth optimized llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
             printf '[TAURI:DIAG] %s\n' "llama_cpp=unavailable"
             ;;
         *)

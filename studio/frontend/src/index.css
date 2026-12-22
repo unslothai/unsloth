@@ -471,7 +471,7 @@
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
 	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
 	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
-	--studio-chat-header-padding-top: calc(11px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
@@ -503,7 +503,7 @@
 :root:not([data-palette], .dark) {
 	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.02), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
-:root:not([data-palette], .dark) .plus-announcement-surface {
+:root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 }
 
@@ -2043,16 +2043,17 @@ html.pointer-cursors
 }
 
 /* JS-driven springs are handled via MotionConfig in the provider.
-   0s, not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration transitions
-   every property of every element (Chromium: thousands of no-op scrollbar-color transitions per
-   restyle in a long chat). Class-declared transitions and the overlays native-view.ts follows
-   keep 0.01ms so transitionend still fires. */
+   initial (0s), not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration
+   transitions every property of every element (Chromium: thousands of no-op scrollbar-color
+   transitions per restyle in a long chat). initial, not a written 0s: both compute to 0s, but a
+   written 0s on every element makes WebKit's restyles far slower. Class-declared transitions and
+   the overlays native-view.ts follows keep 0.01ms so transitionend still fires. */
 html.force-reduced-motion *,
 html.force-reduced-motion *::before,
 html.force-reduced-motion *::after {
 	animation-duration: 0.01ms !important;
 	animation-iteration-count: 1 !important;
-	transition-duration: 0s !important;
+	transition-duration: initial !important;
 	scroll-behavior: auto !important;
 }
 html.force-reduced-motion :is([class*="transition"], [data-sonner-toast], .find-bar-surface, [data-native-clickable], [data-native-rail] > *) {
@@ -3400,6 +3401,15 @@ html[data-chat-font] .aui-root {
 		background-color: var(--dropdown-lift-surface) !important;
 	}
 
+	.pill-menu-items[data-slot],
+	:is(.browser-menu, [data-pill-menu]):is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
+		border-radius: calc(21.5px * var(--ui-space-scale, 1)) !important;
+	}
+	:is(.browser-menu, [data-pill-menu]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]),
+	.pill-menu-items :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"]) {
+		border-radius: 9999px !important;
+	}
+
 	/* Browser menus in dark: the toolbar pills' colour, with one shadow colour.
 	   The surface resolves on <html> so --accent can be reassigned below. */
 	.dark {
@@ -3907,7 +3917,8 @@ html[data-chat-font] .aui-root {
 			gap: calc(0.375rem * var(--ui-space-scale, 1));
 		}
 
-		.unsloth-dictation-actions > button {
+		.unsloth-dictation-discard,
+		.unsloth-dictation-actions > button:not([data-retry]) {
 			width: calc(1.75rem * var(--ui-space-scale, 1));
 			height: calc(1.75rem * var(--ui-space-scale, 1));
 			min-height: calc(1.75rem * var(--ui-space-scale, 1));
@@ -4221,6 +4232,60 @@ html[data-chat-font] .aui-root {
 		--composer-picker-w: clamp(calc(360px * var(--ui-space-scale, 1)), 30vw, calc(520px * var(--ui-space-scale, 1) * var(--picker-zoom-out, 1)));
 		/* A --picker-floor default here (after Tailwind, same layer) would beat the upward utility. */
 		--composer-picker-min-h: min(calc(var(--picker-min-base, 440px) * var(--ui-space-scale, 1) * var(--picker-zoom-out, 1)), var(--picker-floor, calc(100dvh - 16px)));
+	}
+
+	/* Element size: root scale tokens redeclared against it (pinned by tests). */
+	.composer-model-picker[data-picker-scaled] {
+		--ui-font-scale: calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * var(--picker-element-scale, 1));
+		--ui-space-scale: calc(var(--ui-font-scale, 1) / 0.9375);
+		--spacing: calc(0.25rem * var(--ui-space-scale, 1));
+		--slider-track-height: calc(0.15625rem * var(--ui-space-scale, 1));
+		--slider-thumb-size: calc(1.125rem * var(--ui-space-scale, 1));
+		--ui-icon-size: calc(1rem * var(--ui-font-scale, 1));
+		--icon-size: var(--ui-icon-size);
+		--ui-icon-size-sm: calc(0.875rem * var(--ui-font-scale, 1));
+		--ui-icon-size-hint: calc(0.75rem * var(--ui-font-scale, 1));
+		--ui-title-cap-inset: calc(0.875rem * 0.35 * var(--ui-font-scale, 1));
+		--picker-control-h: calc(1.125rem * var(--ui-space-scale, 1) + 1.125rem * var(--ui-font-scale, 1));
+		--picker-control-pad: calc(1.5rem * var(--ui-space-scale, 1));
+		--picker-tab-pad: calc(0.5rem * var(--ui-space-scale, 1));
+		--picker-control-w: calc(2.25rem * var(--ui-space-scale, 1) + var(--picker-control-pad) + 2 * var(--ui-icon-size-sm) + 2.875rem * var(--ui-font-scale, 1));
+		--picker-panel-w: calc(6.25rem * var(--ui-space-scale, 1) + 2 * var(--picker-tab-pad) + 2 * var(--ui-icon-size-sm) + 9.875rem * var(--ui-font-scale, 1) + 2 * var(--picker-control-w));
+		--picker-panel-w-external: calc(var(--picker-panel-w) + var(--picker-tab-pad) + 4rem * var(--ui-space-scale, 1) + 2.75rem * var(--ui-font-scale, 1));
+		--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
+		--text-xs: calc(0.75rem * var(--ui-font-scale, 1));
+		--text-sm: calc(0.875rem * var(--ui-font-scale, 1));
+		--text-base: calc(1rem * var(--ui-font-scale, 1));
+		--text-lg: calc(1.125rem * var(--ui-font-scale, 1));
+		--text-xl: calc(1.25rem * var(--ui-font-scale, 1));
+		--text-2xl: calc(1.5rem * var(--ui-font-scale, 1));
+		--text-3xl: calc(1.875rem * var(--ui-font-scale, 1));
+		--text-4xl: calc(2.25rem * var(--ui-font-scale, 1));
+		--text-ui-8: calc(0.5rem * var(--ui-font-scale, 1));
+		--text-ui-9: calc(0.5625rem * var(--ui-font-scale, 1));
+		--text-ui-10: calc(0.625rem * var(--ui-font-scale, 1));
+		--text-ui-10p5: calc(0.65625rem * var(--ui-font-scale, 1));
+		--text-ui-11: calc(0.6875rem * var(--ui-font-scale, 1));
+		--text-ui-11p5: calc(0.71875rem * var(--ui-font-scale, 1));
+		--text-ui-12: calc(0.75rem * var(--ui-font-scale, 1));
+		--text-ui-12p5: calc(0.78125rem * var(--ui-font-scale, 1));
+		--text-ui-13: calc(0.8125rem * var(--ui-font-scale, 1));
+		--text-ui-13p5: calc(0.84375rem * var(--ui-font-scale, 1));
+		--text-ui-14: calc(0.875rem * var(--ui-font-scale, 1));
+		--text-ui-14p5: calc(0.90625rem * var(--ui-font-scale, 1));
+		--text-ui-15: calc(0.9375rem * var(--ui-font-scale, 1));
+		--text-ui-15p5: calc(0.96875rem * var(--ui-font-scale, 1));
+		--text-ui-16: calc(1rem * var(--ui-font-scale, 1));
+		--text-ui-17: calc(1.0625rem * var(--ui-font-scale, 1));
+		--text-ui-18: calc(1.125rem * var(--ui-font-scale, 1));
+		--text-ui-19: calc(1.1875rem * var(--ui-font-scale, 1));
+		--text-ui-20: calc(1.25rem * var(--ui-font-scale, 1));
+		--text-ui-21: calc(1.3125rem * var(--ui-font-scale, 1));
+		--text-ui-25: calc(1.5625rem * var(--ui-font-scale, 1));
+		--text-ui-28: calc(1.75rem * var(--ui-font-scale, 1));
+		--text-ui-30: calc(1.875rem * var(--ui-font-scale, 1));
+		--text-ui-34: calc(2.125rem * var(--ui-font-scale, 1));
+		--text-ui-50: calc(3.125rem * var(--ui-font-scale, 1));
 	}
 
 	.unsloth-plus-menu.composer-model-picker[data-slot] {
@@ -4645,6 +4710,73 @@ html[data-chat-font] .aui-root {
 		background-color: rgb(255 255 255 / calc(0.1 * var(--contrast-wash-gain, 1)));
 	}
 
+	.unsloth-plus-menu.workspace-picker-menu[data-slot] {
+		--pick-s: var(--ui-space-scale, 1);
+		--pick-pad: calc(6px * var(--pick-s));
+		--pick-row: calc(31px * var(--pick-s));
+		--ui-icon-size: calc(17px * var(--pick-s));
+		padding: 0;
+		border-radius: calc(var(--pick-row) / 2 + var(--pick-pad)) !important;
+	}
+	.workspace-picker-menu > [data-slot="dropdown-menu-viewport"] {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		padding: var(--pick-pad);
+	}
+	.workspace-picker-menu :is([role="menuitem"], .workspace-picker-search, .workspace-picker-note) {
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
+		gap: calc(9px * var(--pick-s));
+		min-height: var(--pick-row);
+		margin-block: 0;
+		padding: 0 calc(10px * var(--pick-s));
+		font-size: var(--text-ui-14);
+		line-height: 1.35;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"] {
+		border-radius: 9999px;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"]:is(:hover, :focus, [data-highlighted], [data-first-match]) {
+		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.dark .unsloth-plus-menu.workspace-picker-menu [role="menuitem"]:is(:hover, :focus, [data-highlighted], [data-first-match]) {
+		background-color: rgb(255 255 255 / calc(0.11 * var(--contrast-wash-gain, 1))) !important;
+	}
+	.workspace-picker-menu .workspace-picker-icon {
+		width: var(--ui-icon-size);
+		height: var(--ui-icon-size);
+		flex-shrink: 0;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] .workspace-picker-path {
+		color: var(--muted-foreground) !important;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] [data-folder-gone] :is(svg, span) {
+		color: inherit !important;
+	}
+	.unsloth-plus-menu.workspace-picker-menu [role="menuitem"][data-slot] [data-folder-gone] {
+		color: #d97706 !important;
+	}
+	.workspace-picker-menu [data-slot="dropdown-menu-separator"] {
+		flex-shrink: 0;
+		margin: calc(3px * var(--pick-s)) calc(10px * var(--pick-s));
+	}
+	.workspace-picker-scroll {
+		position: relative;
+		display: flex;
+		min-height: 0;
+		flex-direction: column;
+		margin-inline-end: calc(-1 * var(--pick-pad));
+	}
+	.workspace-picker-list {
+		--list-fade: calc(6px * var(--pick-s));
+		min-height: 0;
+		overflow-y: auto;
+		padding-inline-end: var(--pick-pad);
+		max-height: calc(7.5 * var(--pick-row));
+	}
+
 	/* Permission menu tick, 2px above the icons. Outranks the rule above. */
 	:is([data-slot="dropdown-menu-content"], .unsloth-plus-menu)
 		[data-slot="dropdown-menu-item"]
@@ -4752,7 +4884,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	/* Transform-only so it stays on the compositor (a background-clip: text sweep restyles every
-	   frame); lighten/darken with the page colour are no-ops over the background. */
+	   frame). No mix-blend-mode: it would redraw the page behind it on every frame. */
 	.generating-glint {
 		position: relative;
 		display: inline-block;
@@ -4779,13 +4911,8 @@ html[data-chat-font] .aui-root {
 			color-mix(in oklab, var(--background) 8%, transparent) 72.5%,
 			transparent 80%
 		);
-		mix-blend-mode: lighten;
 		transform: translateX(-100%);
 		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-	}
-
-	.dark .generating-glint::after {
-		mix-blend-mode: darken;
 	}
 
 	@keyframes generating-glint {
@@ -5775,13 +5902,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .composer-model-list,
 .composer-run-settings,
 .composer-tab-strip,
-.chat-files-list {
+.chat-files-list,
+.workspace-picker-list {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
 .composer-tab-strip::-webkit-scrollbar,
-.chat-files-list::-webkit-scrollbar {
+.chat-files-list::-webkit-scrollbar,
+.workspace-picker-list::-webkit-scrollbar {
 	display: none;
 }
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */
@@ -6089,18 +6218,18 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	font-size: var(--text-ui-11);
 	line-height: 1.375;
 }
-.composer-model-list[data-fade-top] {
-	mask-image: linear-gradient(to bottom, transparent, #000 14px);
+:is(.composer-model-list, .workspace-picker-list)[data-fade-top] {
+	mask-image: linear-gradient(to bottom, transparent, #000 var(--list-fade, 14px));
 }
-.composer-model-list[data-fade-bottom] {
-	mask-image: linear-gradient(to top, transparent, #000 14px);
+:is(.composer-model-list, .workspace-picker-list)[data-fade-bottom] {
+	mask-image: linear-gradient(to top, transparent, #000 var(--list-fade, 14px));
 }
-.composer-model-list[data-fade-top][data-fade-bottom] {
+:is(.composer-model-list, .workspace-picker-list)[data-fade-top][data-fade-bottom] {
 	mask-image: linear-gradient(
 		to bottom,
 		transparent,
-		#000 14px,
-		#000 calc(100% - 14px),
+		#000 var(--list-fade, 14px),
+		#000 calc(100% - var(--list-fade, 14px)),
 		transparent
 	);
 }
@@ -6347,6 +6476,16 @@ html.dark .translate-page .hub-tab-toggle-pill {
 /* The browser's tabs scroll sideways once they're at their narrowest, with no bar. */
 .browser-tablist {
 	scrollbar-width: none;
+}
+
+.browser-tablist[data-overflow="end"] {
+	mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="start"] {
+	mask-image: linear-gradient(to left, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="both"] {
+	mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
 }
 
 .browser-tablist::-webkit-scrollbar {
@@ -6816,7 +6955,7 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	html:not(.force-motion) *::after {
 		animation-duration: 0.01ms !important;
 		animation-iteration-count: 1 !important;
-		transition-duration: 0s !important;
+		transition-duration: initial !important;
 		scroll-behavior: auto !important;
 	}
 	/* Same split as the html.force-reduced-motion block above. */
@@ -7146,6 +7285,42 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 @media (max-width: 639px) {
 	[data-slot="tooltip-content"] {
 		max-width: calc(100vw - 1rem);
+	}
+}
+
+[data-diff-view] {
+	--diff-add: #2f9e44;
+	--diff-remove: #d6454c;
+}
+.dark [data-diff-view] {
+	--diff-add: #5baa50;
+	--diff-remove: #ee797e;
+}
+[data-diff-row="add"] {
+	background: color-mix(in srgb, var(--diff-add) 16%, transparent);
+}
+[data-diff-row="remove"] {
+	background: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+}
+[data-diff-row="add"] > .diff-edge {
+	background: var(--diff-add);
+}
+[data-diff-row="remove"] > .diff-edge {
+	background: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
+}
+.diff-words-add {
+	background: color-mix(in srgb, var(--diff-add) 24%, transparent);
+}
+.diff-words-remove {
+	background: color-mix(in srgb, var(--diff-remove) 24%, transparent);
+}
+
+.edits-row {
+	background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+@media (hover: hover) {
+	.edits-row:hover {
+		background: color-mix(in srgb, var(--foreground) 8%, var(--background));
 	}
 }
 

@@ -16,4 +16,7 @@ export const useMcpServersDialogStore = create<McpServersDialogState>(
   }),
 );
 
-export const useEnabledMcpServersStore = create<{ count: number }>(() => ({ count: 0 }));
+export const useEnabledMcpServersStore = create<{ count: number; names: string[] }>(() => ({
+  count: 0,
+  names: [],
+}));

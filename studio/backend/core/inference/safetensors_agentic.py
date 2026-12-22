@@ -100,6 +100,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -751,7 +752,7 @@ def run_safetensors_tool_loop(
     unrestricted_tools = not tools
     # Gate telling a genuine NAME[ARGS] rehearsal from inactive-name prose; built from the
     # ORIGINAL tools list so a spent one-shot still reads as a tool name. None = unrestricted.
-    from core.inference.tools import mcp_loadable_specs
+    from core.inference.tools import mcp_loadable_specs, result_reader_for
 
     # Plus the MCP tools a search can load mid-turn (#10997).
     _loadable_mcp = [] if unrestricted_tools else mcp_loadable_specs(tools)
@@ -1726,6 +1727,8 @@ def run_safetensors_tool_loop(
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirm
+            if connection:
+                start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirm:
@@ -1869,6 +1872,13 @@ def run_safetensors_tool_loop(
                         )
                     # No rolling fit downstream, so cap every tool result, not just retrieval.
                     if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
+                        if _accepts_kwarg(execute_tool, "result_reader"):
+                            kwargs["result_reader"] = result_reader_for(
+                                _active_tool_names(tool_controller.active_tools())
+                                if _forced_turn
+                                else _enabled_tool_names,
+                                client_tool_names,
+                            )
                         from core.inference.context_window import (
                             estimate_messages_tokens_conservative as _spent_tokens,
                             estimate_messages_tokens_dense as _dense_tokens,
@@ -2017,6 +2027,8 @@ def run_safetensors_tool_loop(
                 caller_images = trim_image_turns(conversation, images_sink, keep = caller_images)
 
         yield {"type": "status", "text": ""}
+        if tool_controller.asked_user:
+            return
         forced_resolved = forced_resolved or tool_denied
 
         if tool_controller.force_final_answer:

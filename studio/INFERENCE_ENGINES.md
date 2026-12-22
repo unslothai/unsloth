@@ -397,6 +397,25 @@ and Maya from their `/health` reply, reads the served chat template from `/props
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
 
+### Use a connected chat model from another app
+
+1. In **Settings > Connections**, enable the model on its server or API provider.
+2. As the installation owner, select **Manage API access**. You can also open
+   **API > Connected models**.
+3. Choose an Unsloth API key and turn on just the models that app needs.
+   Use an inference-only key if the app only needs to send requests.
+4. In the app, use the base URL on the API page and the same Unsloth key.
+   Refresh its model list (`GET /v1/models`) or copy the model ID beside the switch.
+
+Studio forwards requests to the provider using the connection's saved credentials.
+Prompts and attachments go to that server and the provider may bill the account.
+No local model needs to be loaded. Chat Completions, Responses and Messages work
+with these IDs. Subscription sign-ins and decision models are excluded.
+
+Turn the switch off to revoke that key's grant for new requests. Turning off chat
+connections on one device does not revoke API access. A replacement API key starts
+with no grants. If you change the connection's destination, enable its new ID.
+
 ### Tool-call healing
 
 Every self-hosted upstream (managed engines, custom servers, llama.cpp, vLLM, Ollama

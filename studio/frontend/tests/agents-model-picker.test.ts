@@ -234,10 +234,16 @@ test("the Agents tab uses the shared agent list and copy blocks", () => {
 });
 
 test("every agent whose unsloth start supports --as-subagent shows the subagent setup", () => {
-  assert.match(
-    TAB,
-    /const SUBAGENT_AGENT_IDS = new Set\(\["claude", "codex", "opencode", "pi"\]\);/,
+  const cli = readFileSync(
+    new URL("../../../unsloth_cli/commands/start.py", import.meta.url),
+    "utf-8",
   );
+  const workers = [...cli.matchAll(/^def (\w+)\(\n([^)]*)\):/gm)]
+    .filter(([, , args]) => args.includes("as_subagent: bool = _AS_SUBAGENT_OPTION"))
+    .map(([, name]) => name);
+  const ids = TAB.match(/const SUBAGENT_AGENT_IDS = new Set\(\[([^\]]+)\]/)?.[1];
+  assert.ok(ids && workers.length);
+  assert.deepEqual([...ids.matchAll(/"(\w+)"/g)].map(([, id]) => id).sort(), workers.sort());
 });
 
 test("every listed agent is findable from settings search", async () => {

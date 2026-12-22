@@ -34,6 +34,7 @@ import {
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
 import { ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
+import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
 import { PlusSignIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -649,7 +650,7 @@ export function ConnectorsPage() {
         await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false });
       } else {
         await updateEditorMcp(app.builtin_id as EditorMcpId, {
-          port: app.port,
+          port: app.port || null,
           project_path: app.project_path ?? "",
           is_enabled: enabled,
           consent: false,
@@ -741,6 +742,7 @@ export function ConnectorsPage() {
       const signInKey = signInKeyFor(signIn.states, server.id);
       if (signIn.states[signInKey]) await signIn.cancel(signInKey);
       await deleteMcpServer(server.id);
+      useProviderIconsStore.getState().forget(appIconKey(server.id));
       resetConnection(server.id);
       setServers((current) => current.filter((row) => row.id !== server.id));
       loadLocal();
@@ -818,6 +820,12 @@ export function ConnectorsPage() {
     }
   }
 
+  function applyIcon(serverId: string, values: ConnectValues) {
+    const icons = useProviderIconsStore.getState();
+    if (values.icon !== undefined) icons.setIcon(appIconKey(serverId), values.icon);
+    if (values.iconShape) icons.setShape(appIconKey(serverId), values.iconShape);
+  }
+
   async function connect(
     entry: ConnectorEntry | null, values: ConnectValues, editing: McpServerConfig | null, origin = viewRef.current,
   ) {
@@ -834,6 +842,7 @@ export function ConnectorsPage() {
     const clientId = values.clientId.trim() || null;
     const clientSecret = values.clientSecret || undefined;
 
+    if (editing) applyIcon(editing.id, values);
     if (editing) {
       const edits = connectorEdits(editing, {
         name, url: entry ? editing.url : url, auth, headers, clientId, clientSecret, catalog: Boolean(entry),
@@ -903,6 +912,7 @@ export function ConnectorsPage() {
         connectorId: entry?.id ?? "custom",
         create: async () => {
           const created = await createMcpServer(payload);
+          applyIcon(created.id, values);
           newServers.current.set(created.id, created.updated_at);
           addServer(created);
           return created.id;
@@ -919,6 +929,7 @@ export function ConnectorsPage() {
         return;
       }
       const created = await createMcpServer(payload);
+      applyIcon(created.id, values);
       addServer(created);
       recordProbe(created.id, newProbe(true, probe.tool_count));
       toast.success(`${name} · ${t("settings.connectors.connected")}`);

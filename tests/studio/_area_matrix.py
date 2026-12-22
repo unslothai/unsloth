@@ -21,7 +21,7 @@ the renderer's main thread, the longest main-thread task, and the CPU time of ev
       LENGTH_RATIO (healthy: 1x; restyling the thread on open: ~LONG/SHORT x).
   (b) appearance: an area's CPU, or elements restyled, in a mode over the same area in the default
       appearance above MAX_RATIO (settings that exist only on glass compare with plain glass).
-  (c) ambient: while idle or with a reply pending, every endless animation must use steps() (#24446).
+  (c) ambient: idle or reply pending, endless animations must use steps() (#24446) and no mix-blend-mode.
 A failure is measured again on fresh pages before the verdict, and names the area, the mode, the
 counters and the threads; for (b) the worst one is re-run with backdrop-filter, box-shadow and
 filter switched off to name the property responsible.
@@ -294,9 +294,12 @@ AMBIENT_AUDIT = """() => document.getAnimations().filter((a) => a.playState === 
   const names = cs.animationName.split(','), fns = cs.animationTimingFunction.split(/,(?![^(]*\\))/);
   const i = Math.max(0, names.map((n) => n.trim()).indexOf(a.animationName || ''));
   const fn = (a.animationName ? fns[i % fns.length] : fx.getTiming().easing).trim();
-  if (fn.startsWith('steps(')) return [];
+  let blend = cs.mixBlendMode;
+  for (let e = fx.pseudoElement ? el : el.parentElement; e && blend === 'normal'; e = e.parentElement)
+    blend = getComputedStyle(e).mixBlendMode;
+  if (fn.startsWith('steps(') && blend === 'normal') return [];
   const where = el.tagName.toLowerCase() + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '');
-  return [{ name: a.animationName || a.id || 'script', easing: fn, where }];
+  return [{ name: a.animationName || a.id || 'script', easing: fn, blend, where }];
 })"""
 # Polled inside the measured window: no DOM walk until the shim has sent its last frame.
 STREAMED = """(end) => {
@@ -1921,7 +1924,11 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
             )
     for (turns, mode), page in sorted(pages.items()):
         for area, cell in (page.get("cells") or {}).items():
-            bad = [a for a in cell.get("ambient") or [] if a["name"] not in AMBIENT_ALLOWED]
+            bad = [
+                a
+                for a in cell.get("ambient") or []
+                if a["name"] not in AMBIENT_ALLOWED or a.get("blend", "normal") != "normal"
+            ]
             if bad:
                 out.append(
                     {
@@ -1931,7 +1938,13 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                         "area": area,
                         "fail": True,
                         "why": "; ".join(
-                            f"{a['name']} on {a['where']} ({a['easing']})" for a in bad[:4]
+                            f"{a['name']} on {a['where']} ({a['easing']}"
+                            + (
+                                f", mix-blend-mode: {a['blend']})"
+                                if a.get("blend", "normal") != "normal"
+                                else ")"
+                            )
+                            for a in bad[:4]
                         ),
                     }
                 )
@@ -2130,39 +2143,37 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args = result["launch_args"])
             try:
-                page = Page(browser, base, turns, result["modes"][mode], [])
-                try:
-                    run = with_deps([area])
+                run = with_deps([area])
 
-                    def cpu() -> float:
+                def cpu(css: str = "") -> float:
+                    page = Page(browser, base, turns, result["modes"][mode], [])
+                    try:
+                        if css:
+                            page.page.evaluate(OVERRIDE, css)
+                            page.page.wait_for_timeout(300)
                         cell = page.sweep(run)[area]
                         if "cpu_ms" not in cell:
                             raise RuntimeError(f"{area} did not run again: {cell.get('status')}")
                         return cell["cpu_ms"]
+                    finally:
+                        page.close()
 
-                    shipped = min(cpu() for _ in range(2))
+                shipped = min(cpu() for _ in range(2))
+                out.append(
+                    f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                )
+                found = []
+                for prop, css in OFF.items():
+                    ms = min(cpu(css) for _ in range(2))
                     out.append(
-                        f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                        f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
                     )
-                    found = []
-                    for prop, css in OFF.items():
-                        page.page.evaluate(OVERRIDE, css)
-                        page.page.wait_for_timeout(300)
-                        ms = min(cpu() for _ in range(2))
-                        page.page.evaluate(OVERRIDE, "")
-                        out.append(
-                            f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
-                        )
-                        if ms <= 0.8 * shipped:
-                            found.append((ms, prop))
-                    for _, prop in sorted(found):
-                        out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
-                    if not found:
-                        out.append(
-                            "    no single paint property explains it; see the threads above"
-                        )
-                finally:
-                    page.close()
+                    if ms <= 0.8 * shipped:
+                        found.append((ms, prop))
+                for _, prop in sorted(found):
+                    out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
+                if not found:
+                    out.append("    no single paint property explains it; see the threads above")
             finally:
                 browser.close()
     finally:
@@ -2250,9 +2261,10 @@ def run(
             failures.append(f"area {v['area']} ({v['mode']}, {v['turns']} turns): {v['why']}")
         elif v["kind"] == "ambient":
             failures.append(
-                f"area {v['area']} ({v['mode']}): an endless animation runs unstepped while nothing happens: {v['why']}. "
+                f"area {v['area']} ({v['mode']}): an endless animation runs unstepped or blended while nothing happens: {v['why']}. "
                 "It redraws at the display rate, re-blurring any glass over it; give it steps() "
-                "(see the .animate-spin rule in studio/frontend/src/index.css) or list it in AMBIENT_ALLOWED with why"
+                "(see the .animate-spin rule in studio/frontend/src/index.css) or list it in AMBIENT_ALLOWED with why. "
+                "A mix-blend-mode is never allowed there: it redraws the page behind it on every frame"
             )
         elif v["kind"] == "length" and v["metric"] in ("paint_ms", "main_ms"):
             what = "paint" if v["metric"] == "paint_ms" else "main-thread CPU"

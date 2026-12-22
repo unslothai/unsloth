@@ -83,7 +83,10 @@ import {
   getGgufVariantsCacheVersion,
   subscribeGgufVariantsCache,
 } from "@/features/hub/inventory/gguf-variants-cache-events";
-import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
+import {
+  useAvatarImageRetry,
+  useAvatarImageUrl,
+} from "@/features/hub/catalog/owner-avatar";
 import {
   checkpointQuantFormat,
   hasMlxCardTag,
@@ -174,6 +177,7 @@ import {
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
 import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
+import { useModelPickerSizeStore } from "@/features/settings/stores/model-picker-size-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
@@ -708,17 +712,24 @@ function hubParts(
 
 type Maker = NonNullable<ReturnType<typeof resolveOwnerProviderLogo>>;
 
-function rowMaker(
+function rowHubParts(
   row?: Pick<Row, "kind"> & { id?: string; lora?: LoraModelOption },
-): Maker | null {
+) {
   if (!row || row.kind === "external") {
     return null;
   }
   // A cache snapshot path names its repo, so the logo shows before rows load.
-  const parts =
+  return (
     hubParts(row.id) ??
     hubParts(row.lora?.baseModel) ??
-    hubParts(row.id ? (hfCacheRepoId(row.id) ?? undefined) : undefined);
+    hubParts(row.id ? (hfCacheRepoId(row.id) ?? undefined) : undefined)
+  );
+}
+
+function rowMaker(
+  row?: Pick<Row, "kind"> & { id?: string; lora?: LoraModelOption },
+): Maker | null {
+  const parts = rowHubParts(row);
   return parts ? resolveOwnerProviderLogo(parts.owner, parts.name) : null;
 }
 
@@ -821,12 +832,17 @@ function opticalStyle(id: string | undefined): CSSProperties | undefined {
   return k ? { scale: String(k) } : undefined;
 }
 
-function providerLogo(providerType: string, name?: string): ReactNode {
+function providerLogo(
+  providerType: string,
+  name?: string,
+  providerId?: string,
+): ReactNode {
   return (
     <span className="flex shrink-0" style={opticalStyle(providerType)}>
       <ApiProviderLogo
         providerType={providerType}
         name={name}
+        providerId={providerId}
         className="size-[calc(15px*var(--ui-space-scale,1))]"
       />
     </span>
@@ -890,10 +906,20 @@ type RowMarkRow = Pick<Row, "kind" | "providerType" | "providerName"> & {
   npu?: Pick<NpuModel, "hf_repo">;
 };
 
-function NpuOwnerMark({ owner, name }: { owner: string; name?: string }) {
-  const src = useAvatarImageUrl(owner);
-  const [failed, setFailed] = useState<string | null>(null);
-  if (!src || failed === src) {
+function OwnerImageMark({
+  owner,
+  repoName,
+  name,
+  remote = true,
+}: {
+  owner: string;
+  repoName?: string;
+  name?: string;
+  remote?: boolean;
+}) {
+  const src = useAvatarImageUrl(owner, repoName, remote);
+  const image = useAvatarImageRetry(src);
+  if (!src || !image.show) {
     return (
       <ApiProviderLogo
         providerType={null}
@@ -908,7 +934,8 @@ function NpuOwnerMark({ owner, name }: { owner: string; name?: string }) {
       alt=""
       aria-hidden={true}
       decoding="async"
-      onError={() => setFailed(src)}
+      onLoad={image.onLoad}
+      onError={image.onError}
       className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 rounded-[3px] object-cover"
     />
   );
@@ -926,6 +953,15 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
+export function LoadedModelMark({
+  modelId,
+  label,
+  fallback,
+}: { modelId: string; label: string; fallback: ReactNode }) {
+  const row: RowMarkRow = { kind: "loaded", id: modelId, label };
+  return hasRowMark(row) ? <RowMark row={row} /> : fallback;
+}
+
 export function RecordedModelMark({
   modelId,
   label,
@@ -936,7 +972,7 @@ export function RecordedModelMark({
     <RowMark
       row={
         isExternalModelId(modelId)
-          ? { kind: "external", providerType, providerName }
+          ? { kind: "external", id: modelId, providerType, providerName }
           : { kind: "loaded", id: modelId, label }
       }
     />
@@ -945,13 +981,16 @@ export function RecordedModelMark({
 
 function RowMark({ row }: { row?: RowMarkRow }) {
   const size = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
-  const provider = rowMaker(row);
+  const parts = rowHubParts(row);
+  const provider = parts
+    ? resolveOwnerProviderLogo(parts.owner, parts.name)
+    : null;
   if (provider) {
     return <MakerMark provider={provider} className={size} />;
   }
   const npuOwner = npuMarkOwner(row);
   if (npuOwner) {
-    return <NpuOwnerMark owner={npuOwner} name={rowMarkName(row)} />;
+    return <OwnerImageMark owner={npuOwner} name={rowMarkName(row)} />;
   }
   if (row?.kind === "external" && row.providerType) {
     return (
@@ -959,12 +998,24 @@ function RowMark({ row }: { row?: RowMarkRow }) {
         <ApiProviderLogo
           providerType={row.providerType}
           name={row.providerName}
+          providerId={parseExternalModelId(row.id)?.providerId}
           className={size}
         />
       </span>
     );
   }
   const name = row?.kind === "external" ? undefined : rowMarkName(row);
+  if (parts?.owner) {
+    return (
+      <OwnerImageMark
+        owner={parts.owner}
+        repoName={parts.name}
+        name={name ?? parts.name}
+        // Discover search rows list any owner on HF: cached logos only, like the Hub.
+        remote={row?.kind !== "hub"}
+      />
+    );
+  }
   // 2px over the slot: a solid disc reads smaller than the logos.
   return name ? (
     <ApiProviderLogo
@@ -3056,7 +3107,7 @@ export function ComposerModelPicker({
         brand: true,
         movable: true,
         logo: providerLogoPath(m.providerType),
-        icon: providerLogo(m.providerType, m.providerName),
+        icon: providerLogo(m.providerType, m.providerName, m.providerId),
       });
     }
     const logos = new Map<string, number>();
@@ -3473,20 +3524,21 @@ export function ComposerModelPicker({
     },
   });
   // No thinking controls: nothing to collapse to, whatever the quants.
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const noThinking =
-    !(pane || modelLoading) &&
-    !(
-      reasoning.supportsReasoning ||
-      reasoning.supportsPreserve ||
-      reasoning.supportsFast
-    );
+    !modelLoading &&
+    !(pane
+      ? ownsReasoning && reasoning.supportsReasoning
+      : reasoning.supportsReasoning ||
+        reasoning.supportsPreserve ||
+        reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
-  // Stored, so the next pick does not load into the collapsed view.
+  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
-    if (noThinking && !expanded) {
+    if (!pane && noThinking && !expanded) {
       setExpanded(true);
     }
-  }, [noThinking, expanded, setExpanded]);
+  }, [pane, noThinking, expanded, setExpanded]);
   useAnimatedListHeight(listEl);
 
   const resetView = useCallback(() => {
@@ -3517,7 +3569,7 @@ export function ComposerModelPicker({
   // Runs once the load settles, when the store holds the new model's reasoning.
   const closeIfNoThinking = useRef(() => {});
   closeIfNoThinking.current = () => {
-    if (noThinking) {
+    if (!pane && noThinking) {
       setOpen(false);
     }
   };
@@ -4102,6 +4154,7 @@ export function ComposerModelPicker({
   const [alignOffset, setAlignOffset] = useState(0);
   const [pickerZoomOutState, setPickerZoomOutState] = useState(1);
   const [pickerMinBase, setPickerMinBase] = useState(440);
+  const pickerSize = useModelPickerSizeStore((s) => s.size);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [dropOffset, setDropOffset] = useState(PICKER_GAP);
   const dropsDown = openSide === "bottom";
@@ -4187,7 +4240,12 @@ export function ComposerModelPicker({
         pickerAlignOffset(
           align,
           rect,
-          pickerWidth(window.innerWidth, scale, zoomOut),
+          pickerWidth(
+            window.innerWidth,
+            (scale * pickerSize.scale) / 100,
+            zoomOut,
+            pickerSize.width,
+          ),
           window.innerWidth,
         ),
       );
@@ -4311,7 +4369,6 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const showEffort =
     ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
@@ -6289,6 +6346,15 @@ export function ComposerModelPicker({
           {
             "--picker-zoom-out": pickerZoomOutState,
             "--picker-min-base": `${pickerMinBase}px`,
+            ...(pickerSize.scale !== 100 && {
+              "--picker-element-scale": pickerSize.scale / 100,
+            }),
+            ...(pickerSize.width !== null && {
+              "--composer-picker-w": `min(calc(${pickerSize.width}px * var(--picker-zoom-out, 1)), calc(100vw - 32px))`,
+            }),
+            ...(pickerSize.height !== null && {
+              "--composer-picker-min-h": `min(calc(${pickerSize.height}px * var(--picker-zoom-out, 1)), var(--picker-floor, calc(100dvh - 16px)))`,
+            }),
           } as CSSProperties
         }
         data-tour="chat-model-selector-popover"
@@ -6296,6 +6362,7 @@ export function ComposerModelPicker({
           isExpanded && !hasFoot && !configTarget ? "" : undefined
         }
         data-run-settings={configTarget ? "" : undefined}
+        data-picker-scaled={pickerSize.scale === 100 ? undefined : ""}
         aria-label={
           configTarget
             ? t("composerModelPicker.row.runSettingsFor", { name: configTarget.displayName })
@@ -6310,6 +6377,7 @@ export function ComposerModelPicker({
             ? "h-(--composer-picker-min-h) max-h-[var(--picker-floor,calc(100dvh-16px))]"
             : "max-h-[var(--picker-floor,calc(100dvh-16px))]",
           configTarget &&
+            pickerSize.height === null &&
             "has-[[role=switch][aria-checked=true][data-advanced-settings-switch]]:h-[calc(640px*var(--ui-space-scale,1))]",
         )}
         onOpenAutoFocus={(event) => {

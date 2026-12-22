@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -127,6 +128,7 @@ export interface LocalModelInfo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -312,6 +314,21 @@ export async function listCachedGguf(
   hfToken?: string | null,
 ): Promise<CachedGgufRepo[]> {
   return (await fetchCachedGgufInventory(hfToken)).cached;
+}
+
+export interface CachedLoraAdapter {
+  repo_id: string;
+  filename: string;
+  /** Path on the server, as llama-server's --lora takes it. */
+  path: string;
+}
+
+export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
+  const response = await withHubTimeout(INVENTORY_TIMEOUT_MS, (signal) =>
+    authFetch("/api/hub/cached-lora-adapters", { signal }),
+  );
+  return (await parseJsonOrThrow<{ adapters: CachedLoraAdapter[] }>(response))
+    .adapters;
 }
 
 export async function fetchCachedModelsInventory(

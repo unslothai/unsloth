@@ -51,7 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
-from core.inference.chat_template_helpers import append_assistant_turn
+from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -88,6 +88,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
@@ -111,6 +112,7 @@ from core.inference.tool_stream_exec import (
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
+    result_reader_for,
     PythonCallAnalyses,
     is_high_risk_tool_call,
     mcp_image_share,
@@ -124,6 +126,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -190,7 +193,11 @@ _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
+    "The model was asked to make it again.",
 }
+
+_ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
 
 # Verbatim from the local loops: the last pass answers instead of asking for more.
 _BUDGET_EXHAUSTED_NUDGE = (
@@ -452,6 +459,8 @@ class ToolLoopRun:
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
     loaded_mcp_tools: tuple = ()
+    # None declares deferred schemas on the wire. An empty exchange keeps the listing fixed.
+    mcp_match_exchange: dict | None = None
 
 
 @dataclass(frozen = True)
@@ -666,6 +675,8 @@ class _Turn:
     healed: list[dict[str, Any]] = field(default_factory = list)
     text: list[str] = field(default_factory = list)
     reasoning: list[str] = field(default_factory = list)
+    # Kept even when not replayed: a turn that only thought is nudged.
+    thought: list[str] = field(default_factory = list)
     reasoning_extra: dict[str, Any] | None = None
     finish_reason: str | None = None
     # Provider-run tool results keyed by call id, so a repeated end event cannot record one twice.
@@ -1655,6 +1666,21 @@ async def _stream_with_studio_tools(
             yield _sse(event)
         conversation.extend(autoinject["messages"])
 
+    exchange = run.mcp_match_exchange
+    if (
+        exchange
+        and exchange.get("messages")
+        and tool_choice != "none"
+        and not forced_tool_name(tool_choice)
+        and not run.continue_final_message
+        and (unlimited or remaining > 0)
+        # A knowledge-base search already ends the prompt in a tool result.
+        and (autoinject or not exchange.get("costs_thinking"))
+    ):
+        for event in exchange["events"]:
+            yield _sse(event)
+        conversation.extend(exchange["messages"])
+
     round_id = 0
     executed_any = False
     model_name = run.model or "external"
@@ -1675,6 +1701,7 @@ async def _stream_with_studio_tools(
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    thought_nudged = False
     provider_turns = 0
     used_call_ids: set[str] = _replayed_call_ids(conversation)
     # The client keeps one card list across rounds, so numbering carries over.
@@ -1704,10 +1731,16 @@ async def _stream_with_studio_tools(
         provider_error_line: str | None = None
         provider_error: Any = None
 
-        # External APIs cannot separate decoding schemas from the prompt's tools.
-        active_tools = controller.active_tools(include_deferred = True)
+        # A model that searches again and finds nothing new is not using the found tools, so declare them.
+        held = exchange is not None and not controller.release_mcp_listing
+        controller.mcp_listing_held = held
+        # Text healing still needs the schemas delivered in search results.
+        active_tools = controller.active_tools(include_deferred = not held)
+        decoding_tools = controller.active_tools(include_deferred = True) if held else active_tools
+        if hasattr(transport, "grammar_tools"):
+            transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None
         loaded = (
-            [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
+            [t for t in decoding_tools if (t.get("function") or {}).get("name") not in heal_names]
             if heal_names
             else []
         )
@@ -1801,8 +1834,10 @@ async def _stream_with_studio_tools(
                     reasoning = delta.get("reasoning")
                 if healer is not None and isinstance(reasoning, str):
                     healer.separate_reasoning_seen()
-                if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
-                    turn.reasoning.append(reasoning)
+                if isinstance(reasoning, str):
+                    turn.thought.append(reasoning)
+                    if getattr(transport, "preserves_reasoning", False):
+                        turn.reasoning.append(reasoning)
                 content = delta.get("content")
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
@@ -1908,6 +1943,11 @@ async def _stream_with_studio_tools(
                 except (RuntimeError, GeneratorExit):
                     pass
 
+        anchor = getattr(transport, "prompt_usage", None)
+        if anchor is not None:
+            anchor.record(
+                transport.sent_messages, turn.usage if provider_error_line is None else None
+            )
         if turn.usage is not None:
             parts = _usage_int(turn.usage, "prompt_tokens") + _usage_int(
                 turn.usage, "completion_tokens"
@@ -2019,6 +2059,9 @@ async def _stream_with_studio_tools(
                 break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
+            # A turn that only thought leaves a blank reply (#23890): nudged once.
+            thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
+            intent_text = "".join(turn.thought) if thought_only else visible_answer
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2026,11 +2069,16 @@ async def _stream_with_studio_tools(
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
                 and reprompts < max_reprompts
-                and is_short_intent_without_action(visible_answer)
-                and not is_reprompt_repeat(visible_answer, last_reprompt_text)
+                and (
+                    not thought_nudged
+                    if thought_only
+                    else is_short_intent_without_action(visible_answer)
+                )
+                and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
-                last_reprompt_text = visible_answer
+                thought_nudged = thought_nudged or thought_only
+                last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted:
                     # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
@@ -2131,7 +2179,12 @@ async def _stream_with_studio_tools(
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call."),
+                    result = (
+                        _ASK_USER_SKIPPED
+                        if decision.tool_name == ASK_USER_TOOL_NAME
+                        and decision.action == "render_html_repeat"
+                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
+                    ),
                     provenance = decision.provenance,
                 ):
                     yield card_line
@@ -2189,6 +2242,8 @@ async def _stream_with_studio_tools(
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
+            if connection:
+                start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:
@@ -2300,11 +2355,13 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    if accepts_kwarg(execute_tool, "result_reader"):
+                        kwargs["result_reader"] = result_reader_for(allowed_tool_names)
                     kwargs["result_budget_tokens"] = _result_budget_tokens(
                         window,
                         run.max_tokens,
                         getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = True),
+                        controller.active_tools(include_deferred = not held),
                         turn,
                         calls,
                         tool_messages,
@@ -2523,12 +2580,15 @@ async def _stream_with_studio_tools(
                 loop_mcp_image_parts,
                 _lead,
             )
+        if controller.asked_user:
+            break
 
         if turn_executed_real_tool:
             max_reprompts = _MAX_POST_TOOL_REPROMPTS
             reprompts = 0
             fruitless_turns = 0
-        else:
+        # A listing released in this round still owes the model the declared tools.
+        elif not (held and controller.release_mcp_listing):
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.

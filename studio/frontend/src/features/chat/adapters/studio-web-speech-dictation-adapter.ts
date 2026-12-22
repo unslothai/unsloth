@@ -8,6 +8,7 @@ import {
   resolveDictationLanguage,
   useVoiceSettingsStore,
 } from "@/features/settings/stores/voice-settings-store";
+import { translate } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
@@ -15,9 +16,11 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { startDictationLevelMeter } from "./dictation-level";
 import {
   beginDictationSession,
+  focusDictationOutcome,
   markDictationFailed,
   markDictationTranscript,
 } from "./dictation-outcome";
+import { type DictationProgress, createDictationProgress } from "./dictation-progress";
 
 export function activeDictationChatId(): string | undefined {
   return useChatRuntimeStore.getState().activeThreadId ?? undefined;
@@ -40,7 +43,39 @@ const STOP_FINALIZATION_GRACE_MS = 350;
 /** onEnd lets non-runtime callers reset when the session ends by itself. */
 export type StudioDictationSession = DictationAdapter.Session & {
   onEnd?: (callback: () => void) => () => void;
+  progress?: DictationProgress;
+  retry?: () => void;
+  pause?: () => void;
+  resume?: () => void;
 };
+
+export async function openDictationMicrophone(
+  wanted: () => boolean,
+): Promise<MediaStream> {
+  const { micDeviceId } = useVoiceSettingsStore.getState();
+  const audio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  if (!micDeviceId || micDeviceId === "default") {
+    return navigator.mediaDevices.getUserMedia({ audio });
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { ...audio, deviceId: { exact: micDeviceId } },
+    });
+  } catch (error) {
+    // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
+    if (!isMissingDeviceError(error) || !wanted()) throw error;
+    return navigator.mediaDevices.getUserMedia({ audio });
+  }
+}
+
+export function onMicrophoneLost(stream: MediaStream, lost: () => void): void {
+  for (const track of stream.getTracks()) {
+    track.addEventListener?.("ended", lost, { once: true });
+  }
+}
 
 const getSpeechRecognitionAPI = ():
   | SpeechRecognitionConstructor
@@ -134,13 +169,14 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     );
   }
 
-  listen(): DictationAdapter.Session {
+  listen(): StudioDictationSession {
     const SpeechRecognitionAPI = getSpeechRecognitionAPI();
     if (!SpeechRecognitionAPI || !navigator.mediaDevices?.getUserMedia) {
       throw new Error("Speech recognition is not supported in this browser.");
     }
 
-    beginDictationSession();
+    const outcome = beginDictationSession();
+    const progress = createDictationProgress();
     const recognition = new SpeechRecognitionAPI();
     recognition.lang = this.language ?? resolveDictationLanguage();
     recognition.continuous = this.continuous;
@@ -162,6 +198,11 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     let ended = false;
     let started = false;
     let stopping = false;
+    let paused = false;
+    // The recognizer can only start again after its "end" event.
+    let listening = false;
+    let restarting = false;
+    let opening = 0;
     let stopRequestedAt = 0;
     let stopFallbackTimer = 0;
     let stopLevelMeter = () => {
@@ -175,10 +216,13 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
 
     const session: StudioDictationSession = {
       status: { type: "starting" },
+      progress,
 
       stop: async () => {
         if (!ended && started) {
           stopping = true;
+          opening += 1;
+          progress.setPhase("transcribing");
           stopRequestedAt = performance.now();
           recognition.stop();
           // Ending the track gives the browser an endpoint to finalize and frees the mic immediately.
@@ -190,6 +234,27 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
           finish("stopped");
         }
         await endedPromise;
+      },
+
+      pause: () => {
+        if (ended || stopping || paused) return;
+        paused = true;
+        restarting = false;
+        opening += 1;
+        progress.setPhase("paused");
+        stopLevelMeter();
+        if (listening) recognition.stop();
+        stopStream(stream);
+        stream = null;
+      },
+
+      resume: () => {
+        if (ended || !paused) return;
+        paused = false;
+        focusDictationOutcome(outcome);
+        progress.resume();
+        if (listening) restarting = true;
+        else void begin();
       },
 
       cancel: () => {
@@ -268,12 +333,16 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       if (stopFallbackTimer) window.clearTimeout(stopFallbackTimer);
       stopFallbackTimer = 0;
       session.status = { type: "ended", reason };
+      progress.setPhase("ended");
       stopLevelMeter();
       stopStream(stream);
       stream = null;
       const transcript = reason === "cancelled" ? "" : finalTranscript;
+      if (!transcript && reason === "stopped" && started) {
+        toast.info(translate("settings.voice.dictation.noSpeech"));
+      }
       if (transcript) {
-        markDictationTranscript();
+        markDictationTranscript(outcome);
         for (const callback of speechCallbacks) {
           callback({ transcript, isFinal: true });
         }
@@ -333,7 +402,14 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     });
 
     recognition.addEventListener("end", () => {
+      listening = false;
       if (ended) {
+        return;
+      }
+      if ((paused || restarting) && !stopping) {
+        promoteInterim();
+        if (restarting) void begin();
+        restarting = false;
         return;
       }
       promoteInterim();
@@ -343,6 +419,13 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
     recognition.addEventListener("error", (event) => {
       if (ended) return;
       const errorEvent = event as SpeechRecognitionErrorEvent;
+      if (
+        (paused || restarting) &&
+        !stopping &&
+        (errorEvent.error === "aborted" || errorEvent.error === "no-speech")
+      ) {
+        return;
+      }
       if (errorEvent.error === "aborted") {
         if (stopping) {
           promoteInterim();
@@ -350,6 +433,11 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         } else {
           finish("cancelled");
         }
+        return;
+      }
+      if (errorEvent.error === "no-speech") {
+        promoteInterim();
+        finish("stopped");
         return;
       }
       const description = describeSpeechError(
@@ -372,39 +460,22 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         toast.error(description);
       }
       // Any finalized chunks stay in the composer, but must not send alone.
-      markDictationFailed();
+      markDictationFailed(outcome);
       finish("error");
     });
 
-    void (async () => {
+    const begin = async () => {
+      opening += 1;
+      const attempt = opening;
       try {
-        const { micDeviceId } = useVoiceSettingsStore.getState();
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio:
-              micDeviceId && micDeviceId !== "default"
-                ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-                : baseAudio,
-          });
-        } catch (error) {
-          // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
-          if (micDeviceId !== "default" && isMissingDeviceError(error)) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: baseAudio,
-            });
-          } else {
-            throw error;
-          }
-        }
-        if (ended) {
-          stopStream(stream);
-          stream = null;
+        const opened = await openDictationMicrophone(
+          () => !ended && attempt === opening,
+        );
+        if (ended || attempt !== opening) {
+          stopStream(opened);
           return;
         }
+        stream = opened;
         const audioTrack = stream.getAudioTracks()[0];
         if (!audioTrack || audioTrack.readyState !== "live") {
           throw new DOMException(
@@ -412,6 +483,11 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
             "NotFoundError",
           );
         }
+        onMicrophoneLost(stream, () => {
+          if (ended || stopping) return;
+          toast.warning(translate("settings.voice.dictation.micDisconnected"));
+          void session.stop();
+        });
         stopLevelMeter = startDictationLevelMeter(stream);
         try {
           recognition.start(audioTrack);
@@ -427,13 +503,17 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
           recognition.start();
         }
         started = true;
+        listening = true;
+        progress.start();
       } catch (error) {
+        if (ended || attempt !== opening) return;
         const description = describeMediaError(error);
         console.error("Dictation microphone error:", error);
         toast.error(description);
-        finish("error");
+        finish(finalTranscript ? "stopped" : "error");
       }
-    })();
+    };
+    void begin();
 
     return session;
   }
