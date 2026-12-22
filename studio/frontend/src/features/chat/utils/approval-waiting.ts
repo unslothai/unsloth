@@ -40,11 +40,28 @@ const settled = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let attentionRequested = false;
 
+// Desktop: a browser page in its own webview takes the focus from this document while the window
+// keeps it. The window's focus events cover both; its isFocused() misses the page on Windows.
+let desktopWindowFocused = false;
+
+if (isTauri && typeof document !== "undefined") {
+  void import("@tauri-apps/api/window")
+    .then(({ getCurrentWindow }) => {
+      desktopWindowFocused = document.hasFocus();
+      return getCurrentWindow().onFocusChanged(({ payload }) => {
+        desktopWindowFocused = payload;
+      });
+    })
+    .catch(() => undefined);
+}
+
 function windowIsInBackground(): boolean {
   if (typeof document === "undefined") return false;
+  if (document.visibilityState !== "visible") return true;
   return (
-    document.visibilityState !== "visible" ||
-    (typeof document.hasFocus === "function" && !document.hasFocus())
+    typeof document.hasFocus === "function" &&
+    !document.hasFocus() &&
+    !desktopWindowFocused
   );
 }
 

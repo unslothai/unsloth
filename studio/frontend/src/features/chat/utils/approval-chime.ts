@@ -37,15 +37,17 @@ export async function playApprovalChime(): Promise<void> {
     const context = audio;
     const chime = ++chimes;
     // Suspended after each chime so an idle context does not keep the audio device awake.
-    if (context.state === "suspended") {
+    // WebKit also reports "interrupted" while a call or another app holds the audio.
+    if (context.state !== "running") {
       // Autoplay can hold resume() until a later gesture. The audio clock is
       // frozen meanwhile, so scheduling now would replay every missed chime.
+      const ownSuspend = unlocked && context.state === "suspended";
       const requestedAt = Date.now();
       await context.resume();
       if (chime !== chimes) return;
       // Once unlocked, waking the device after our own suspend can be slow
       // (especially on WebKit) even when autoplay is allowed.
-      if (!unlocked && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS) {
+      if (!ownSuspend && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS) {
         await context.suspend();
         return;
       }

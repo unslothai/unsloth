@@ -333,6 +333,46 @@ test("a slow wake after the preview suspended audio still plays the next approva
   assert.equal(audio.notes, 4);
 });
 
+test("an interrupted context drops chimes that wait it out, even once audio was unlocked", async () => {
+  const { chimeModule, audio } = await load({});
+  let context!: { state: string };
+  let resume!: () => void;
+  Object.assign(window, {
+    AudioContext: class extends audioContextStub(audio) {
+      constructor() {
+        super();
+        context = this;
+      }
+      async suspend() {
+        this.state = "suspended";
+        await super.suspend();
+      }
+      async resume() {
+        await new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        this.state = "running";
+      }
+    },
+  });
+  await chimeModule.playApprovalChime();
+  assert.equal(audio.notes, 2);
+  // A phone call stops the audio clock: notes scheduled now would all sound when it ends.
+  context.state = "interrupted";
+  const pending = chimeModule.playApprovalChime();
+  assert.equal(audio.notes, 2);
+  mock.timers.tick(60_000);
+  resume();
+  await pending;
+  assert.equal(audio.notes, 2);
+  // A short interruption still chimes.
+  context.state = "interrupted";
+  const next = chimeModule.playApprovalChime();
+  resume();
+  await next;
+  assert.equal(audio.notes, 4);
+});
+
 test("the audio context is suspended after the last overlapping chime, not the first", async () => {
   const { chimeModule, audio } = await load({});
   chimeModule.playApprovalChime();
