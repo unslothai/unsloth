@@ -339,6 +339,7 @@ def _fit_context(messages, **kwargs):
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
     recalled_message_ids = kwargs.pop("recalled_message_ids", None)
+    turn_record = kwargs.pop("turn_record", None)
     attachment_window = kwargs.pop("attachment_window", None) or (
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
@@ -413,6 +414,7 @@ def _fit_context(messages, **kwargs):
                 messages,
                 can_reset = lambda: not _is_degraded(),
                 recalled_message_ids = recalled_message_ids,
+                turn_record = turn_record,
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
@@ -648,6 +650,7 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import TurnRecord
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -2752,10 +2755,12 @@ def _archive_and_recall(
     query_messages: Optional[list[dict]] = None,
     keep_sent: bool = False,
     replacement_budget_tokens: Optional[int] = None,
+    turn_record: Optional[TurnRecord] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
-    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room."""
+    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
+    ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2771,11 +2776,12 @@ def _archive_and_recall(
         if not conversation_archive.enabled():
             return result
 
+        fitted = conversation
+        if turn_record is not None:
+            before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        gone = [
-            _without_recall(message, prefixes) for message in evicted_messages(before, conversation)
-        ]
+        gone = [_without_recall(message, prefixes) for message in evicted_messages(before, fitted)]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -2786,8 +2792,8 @@ def _archive_and_recall(
             conversation_archive.archive_turns(
                 thread_id,
                 gone,
-                live = conversation,
-                branch = branch_messages or conversation,
+                live = fitted,
+                branch = branch_messages or fitted,
                 cancel_check = cancel_check,
             )
             if gone
@@ -2805,6 +2811,12 @@ def _archive_and_recall(
             result["counts"] = counts
             return result
 
+        if turn_record is not None and turn_record.shown_in(conversation):
+            # The record quotes this turn's own results; only earlier turns are left to recall.
+            branch_messages = query_messages
+            if sum(message.get("role") == "user" for message in query_messages or ()) < 2:
+                result["counts"] = counts
+                return result
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
@@ -62753,12 +62765,23 @@ class LlamaCppBackend:
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
 
+        def _new_to_branch(current: list[dict]) -> list[dict]:
+            return [
+                message
+                for message in current
+                if id(message) not in _live_branch_ids
+                and id(message) not in _projected
+                and not _turn_record.owns(message)
+            ]
+
         def _extend_live_branch(current: list[dict]) -> list[dict]:
-            for message in current:
-                if id(message) not in _live_branch_ids and id(message) not in _projected:
-                    _live_branch_ids.add(id(message))
-                    _live_branch.append(message)
+            for message in _new_to_branch(current):
+                _live_branch_ids.add(id(message))
+                _live_branch.append(message)
             return _live_branch
+
+        # Read only when a fit resets, which is before the branch gets the messages it drops.
+        _turn_record = TurnRecord(lambda: [*_live_branch, *_new_to_branch(conversation)])
 
         def _keep_recalled(anchored: list[dict]) -> None:
             nonlocal _conversation_recall_done
@@ -63512,6 +63535,7 @@ class LlamaCppBackend:
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
                         recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -63645,6 +63669,7 @@ class LlamaCppBackend:
                             _before_fit,
                             branch_messages = _live_branch,
                             query_messages = _request_branch,
+                            turn_record = _turn_record,
                             thread_id = thread_id,
                             # Forge a tool exchange only when search_conversation is advertised.
                             style = (
@@ -63853,6 +63878,7 @@ class LlamaCppBackend:
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
                         recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -63894,6 +63920,7 @@ class LlamaCppBackend:
                                 thread_id = thread_id,
                                 style = "inline",
                                 recall_done = True,
+                                turn_record = _turn_record,
                                 branch_messages = _extend_live_branch(conversation),
                                 cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                                 background = True,
@@ -65782,6 +65809,8 @@ class LlamaCppBackend:
                                     ),
                                     protected_message_ids = _rolling_anchor_ids,
                                     recalled_message_ids = _epoch_recall_ids,
+                                    turn_record = _turn_record.preview(),
+                                    checkpoint_source = _request_branch,
                                     can_reset = True,
                                     searchable = "search_conversation" in _enabled_tool_names,
                                     estimate_message = self._estimate_countable_message,
@@ -66779,6 +66808,7 @@ class LlamaCppBackend:
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
                     recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -66807,6 +66837,7 @@ class LlamaCppBackend:
                         branch_messages = _extend_live_branch(_before_final_fit),
                         # The budget nudge and loop notices are user turns; search for the user's question.
                         query_messages = _request_branch,
+                        turn_record = _turn_record,
                         thread_id = thread_id,
                         # Inline: under tool_choice "none" a forged tool role breaks strict templates.
                         style = "inline",
@@ -66962,6 +66993,7 @@ class LlamaCppBackend:
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
                     recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -66991,6 +67023,7 @@ class LlamaCppBackend:
                             thread_id = thread_id,
                             style = "inline",
                             recall_done = True,
+                            turn_record = _turn_record,
                             branch_messages = _extend_live_branch(conversation),
                             cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                             background = True,

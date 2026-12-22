@@ -32,7 +32,7 @@ import calendar
 import os
 import re
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
@@ -53,6 +53,9 @@ from core.inference.context_window import (
 from core.inference.instruction_pin import _has_non_text_part, is_substantive
 from core.inference.mcp_images import is_synthetic_image_turn
 from utils.current_date_prompt_settings import strip_current_date_update_note
+
+if TYPE_CHECKING:
+    from core.inference.turn_record import TurnRecord
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
@@ -727,6 +730,8 @@ def fit_checkpoint_context(
     retain_tool_receipts: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
+    # A new epoch rebuilds it for the results it drops from the turn in progress.
+    turn_record: Optional["TurnRecord"] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
     on_evict runs only when a new epoch drops turns, never for a replay.
@@ -986,12 +991,16 @@ def fit_checkpoint_context(
     # Full epoch: start anew; keep_ratio 0.0 evicts every evictable group, protecting system,
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
     # Newest first: the turn in progress outranks the recap turns, which take the room left.
+    draft = None
     lost_tail = dropped and sticky_exchanges and not retained
     if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         restate = not force_reset
-        recalled = recalled_message_ids or set()
+        recalled = set(recalled_message_ids or ())
+        if turn_record is not None:
+            recalled |= {id(message) for message in messages if turn_record.owns(message)}
+            draft = turn_record.open(messages, checkpoint_source)
         anchored = (protected_message_ids or set()) - recalled
         live = [
             group
@@ -1012,11 +1021,12 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
+            line = hold_target - (draft.reserve(fitted, prompt_target) if draft else 0)
             projected, block, current_tokens, turns, retained = _settle(
-                fitted, hold_target, restate = restate
+                fitted, line, restate = restate
             )
             measured = projected
-            if current_tokens <= hold_target:
+            if current_tokens <= (line if released < len(live) else hold_target):
                 if restate and not turns and released < len(live) and fallback is None:
                     recaps = _recap_turns(messages, fitted, checkpoint_source)
                     if recaps and len(recaps[0]) > 2:
@@ -1067,14 +1077,27 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    receipt_limit = prompt_target
+    if is_new_epoch:
+        receipt_limit = hold_target if ratio is not None else prompt_target - prompt_target // 16
+        if draft is not None:
+            from core.inference.turn_record import token_budget
+
+            # Its reserve even past the headroom line; more only from room the reset left free.
+            room = max(
+                min(token_budget(prompt_target), receipt_limit - current_tokens),
+                hold_target - current_tokens,
+            )
+            projected, current_tokens = draft.attach(
+                fitted,
+                projected,
+                current_tokens,
+                room = room,
+                count_tokens = count_tokens,
+                searchable = _resolved(searchable),
+            )
     if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
         from core.inference.completed_tools import with_tool_receipts
-
-        receipt_limit = prompt_target
-        if is_new_epoch:
-            receipt_limit = (
-                hold_target if ratio is not None else prompt_target - prompt_target // 16
-            )
         projected, current_tokens = with_tool_receipts(
             messages, projected, current_tokens, receipt_limit, count_tokens
         )

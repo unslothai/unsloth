@@ -4038,7 +4038,11 @@ def _recalling_loop(
     monkeypatch.setattr(conversation_archive, "recall", fake_recall)
     events = _run_tool_loop(
         backend,
-        [{"role": "user", "content": "read every page and report"}],
+        [
+            {"role": "user", "content": "always answer in French"},
+            {"role": "assistant", "content": "D'accord."},
+            {"role": "user", "content": "read every page and report"},
+        ],
         [_web_search_tool(), {"type": "function", "function": {"name": "search_conversation"}}],
         max_tool_iterations = 12,
         max_tokens = 400,

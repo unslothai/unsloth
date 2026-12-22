@@ -1,0 +1,561 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""What a checkpoint reset leaves of the tool results it drops from the turn in progress.
+
+A long request resets many times and each reset drops the oldest results, so what they said and
+which parts were read used to be gone. The last dropped call stays in place and its result becomes
+a record: every dropped call with the ranges it read, then exact quotes that match the request.
+
+Rebuilt from the original results at every reset, never from the last record: a summary of a
+summary loses a little more each time.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from collections import Counter
+from collections.abc import Callable
+from typing import NamedTuple, Optional
+
+from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
+
+MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "1024"))
+# Share of the prompt budget each reset keeps free for the record; 0 turns it off.
+MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
+_MIN_TOKENS = 48
+_MAX_CALLS = 10
+_UNIT_CHARS = 320
+_SCAN_CHARS = 2_000_000
+_CHARS_PER_TOKEN = 3.2
+_SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
+_INJECTED = ("rag_auto_", "conv_recall_")
+
+_HEADER = (
+    "[Compacted to save room: {n} earlier tool result{s} of this request {were} removed and this "
+    "list replaces {them}.]"
+)
+_QUOTES = "Exact quotes from the removed results that match the request:"
+_SEARCHABLE = "search_conversation finds the rest of the removed text."
+
+_URL = re.compile(r"https?://\S+")
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+_TOKEN = re.compile(rf"[{_CJK}]+|[^\W_]+(?:['’][^\W_]+)?")
+_CJK_RUN = re.compile(rf"[{_CJK}]+")
+_BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
+_SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+_EXIT = re.compile(r"\AExit code (-?\d+):")
+
+
+class _Exchange(NamedTuple):
+    call: dict
+    name: str
+    arguments: dict
+    body: str
+    note: str
+
+
+class _Unit(NamedTuple):
+    source: int
+    order: int
+    where: Optional[int]
+    text: str
+    features: frozenset
+
+
+def token_budget(prompt_target: int) -> int:
+    return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
+
+
+def _text_of(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
+
+
+def _arguments(call: dict) -> dict:
+    raw = (call.get("function") or {}).get("arguments")
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _exchanges(turn: list[dict]) -> list[_Exchange]:
+    """The turn's own calls with their results, oldest first. A rewritten copy of a message (fed-back
+    note, compacted arguments) replaces the one it was made from."""
+    calls: dict[str, tuple[dict, str]] = {}
+    found: list[_Exchange] = []
+    at: dict[tuple[str, str], int] = {}
+    for message in turn:
+        if message.get("role") == "assistant":
+            note = _text_of(message).strip()
+            for call in message.get("tool_calls") or ():
+                if isinstance(call, dict) and isinstance(call.get("id"), str):
+                    calls[call["id"]] = (call, note)
+                    note = ""
+            continue
+        call_id = message.get("tool_call_id")
+        if message.get("role") != "tool" or not isinstance(call_id, str) or call_id not in calls:
+            continue
+        if call_id.startswith(_INJECTED):
+            continue
+        call, note = calls[call_id]
+        body = _text_of(message)
+        key = (call_id, body[:200])
+        exchange = _Exchange(
+            call, str((call.get("function") or {}).get("name") or ""), _arguments(call), body, note
+        )
+        if key in at:
+            first = found[at[key]]
+            found[at[key]] = first._replace(body = max(first.body, body, key = len))
+        else:
+            at[key] = len(found)
+            found.append(exchange)
+    return found
+
+
+def _shown(messages: list[dict]) -> set[tuple[str, str]]:
+    return {
+        (message["tool_call_id"], _text_of(message)[:200])
+        for message in messages
+        if message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
+    }
+
+
+def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Optional[int], str]]:
+    """(start, end, page length, text) of a page read; end and length are None once it hit the end."""
+    from core.inference.tool_loop_controller import is_tool_error
+    from core.inference.tools import _STALE_READ_ON_RE
+
+    if exchange.name != "web_search" or not exchange.arguments.get("url"):
+        return None
+    if is_tool_error(exchange.body) or not _reply_shows_execution(exchange.body):
+        return None
+    try:
+        start = max(0, int(exchange.arguments.get("start") or 0))
+    except (TypeError, ValueError):
+        start = 0
+    notice = None
+    for notice in _STALE_READ_ON_RE.finditer(exchange.body):
+        pass
+    if notice is None:
+        return start, None, None, exchange.body
+    return start, int(notice.group(2)), int(notice.group(1)), exchange.body[: notice.start()]
+
+
+def _status(exchange: _Exchange) -> str:
+    from core.inference.tool_loop_controller import is_tool_error
+
+    body = exchange.body.strip()
+    if not _reply_shows_execution(body):
+        return "did not run"
+    if "no context room left" in body[:400].lower():
+        return "its result did not fit"
+    code = _EXIT.match(body)
+    last = next((line.strip() for line in reversed(body.splitlines()) if line.strip()), "")
+    if code or is_tool_error(body):
+        state = f"failed, exit code {code.group(1)}" if code else "failed"
+        return f"{state}: {last[:120]}"
+    if exchange.name in ("terminal", "python", "background_task"):
+        return f"finished, last line: {last[:120]}" if last else "finished, no output"
+    return f"finished, {len(body)} characters"
+
+
+def _spans(ranges: list[tuple[int, Optional[int]]]) -> list[list]:
+    merged: list[list] = []
+    for start, end in sorted(ranges, key = lambda r: (r[0], math.inf if r[1] is None else r[1])):
+        if merged and (merged[-1][1] is None or start <= merged[-1][1]):
+            if merged[-1][1] is not None and (end is None or end > merged[-1][1]):
+                merged[-1][1] = end
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _span_text(spans: list[list]) -> str:
+    return ", ".join(f"{a}-{'end' if b is None else b}" for a, b in spans)
+
+
+def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[str], list[int]]:
+    """One line per page or call, and the line each dropped exchange belongs to."""
+    lines: list[str] = []
+    source_of: list[int] = []
+    pages: dict[str, int] = {}
+    reads: dict[str, list] = {}
+    still: dict[str, list] = {}
+    for exchange in live:
+        read = _page_read(exchange)
+        if read is not None:
+            still.setdefault(str(exchange.arguments["url"]), []).append(read)
+    for exchange in dropped:
+        read = _page_read(exchange)
+        if read is None:
+            subject = next(
+                (str(exchange.arguments[k]) for k in _SUBJECT_KEYS if exchange.arguments.get(k)), ""
+            )
+            subject = " ".join(subject.split())[:120]
+            source_of.append(len(lines))
+            lines.append(f"{exchange.name} {subject}".rstrip() + f": {_status(exchange)}")
+            continue
+        url = str(exchange.arguments["url"])
+        if url not in pages:
+            pages[url] = len(lines)
+            lines.append("")
+        source_of.append(pages[url])
+        reads.setdefault(url, []).append(read)
+    for url, index in pages.items():
+        gone = _spans([(r[0], r[1]) for r in reads[url]])
+        every = _spans([(r[0], r[1]) for r in reads[url] + still.get(url, [])])
+        total = next((r[2] for r in reversed(reads[url] + still.get(url, [])) if r[2]), None)
+        text = f"web_search {url}: already read characters {_span_text(gone)}"
+        if total:
+            text += f" of {total}"
+        gaps = [[a[1], b[0]] for a, b in zip(every, every[1:])]
+        if every[0][0] > 0:
+            gaps.insert(0, [0, every[0][0]])
+        if gaps:
+            text += f"; not read: {_span_text(gaps)}"
+        if url in still:
+            text += "; the next read is below"
+        elif every[-1][1] is not None:
+            text += f'; to read on, use "start": {every[-1][1]}'
+        lines[index] = text
+    return lines, source_of
+
+
+def _words(text: str) -> list[tuple[str, int, int]]:
+    words = []
+    for match in _TOKEN.finditer(text):
+        word = match.group().casefold()
+        if _CJK_RUN.fullmatch(word):
+            pairs = [word[i : i + 2] for i in range(len(word) - 1)] or [word]
+            words += [(pair, match.start(), match.start()) for pair in pairs]
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        words.append((word, match.start(), match.end()))
+    return words
+
+
+def _features(text: str, wanted: Optional[frozenset] = None) -> frozenset:
+    """Content words, and neighbouring pairs of them: 'folk engineer' tells apart what 'folk' cannot."""
+    from core.inference.instruction_pin import _FUNCTION_WORDS
+
+    found: set = set()
+    previous = None
+    for word, start, end in _words(text):
+        if word in _FUNCTION_WORDS:
+            previous = None
+            continue
+        found.add(word)
+        if previous is not None and not text[previous[1] : start].strip(" \t-–\"'*_"):
+            found.add((previous[0], word))
+        previous = (word, end)
+    return frozenset(found if wanted is None else found & wanted)
+
+
+def _blocks(body: str):
+    """(offset, heading, text) of each passage: a short paragraph whole, a long one line by line."""
+    heading = ""
+    for match in _BLOCK.finditer(body):
+        block = match.group().rstrip("\n")
+        lines = block.split("\n")
+        if len(block) <= _UNIT_CHARS:
+            own = lines[0].lstrip().startswith("#")
+            yield match.start(), "" if own else heading, block
+            if own:
+                heading = lines[0].strip()
+            continue
+        table = lines[0].lstrip().startswith("|")
+        offset = match.start()
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith("#"):
+                heading = line.strip()
+            elif line.strip():
+                lead = lines[0].strip() if table and index else heading
+                if len(line) <= _UNIT_CHARS:
+                    yield offset, lead, line
+                else:
+                    for part in _SENTENCE.finditer(line):
+                        if part.group().strip():
+                            yield offset + part.start(), lead, part.group().strip()[:_UNIT_CHARS]
+            offset += len(line) + 1
+
+
+def _units(dropped: list[_Exchange], source_of: list[int], wanted: frozenset) -> list[_Unit]:
+    rows: list[tuple[int, Optional[int], str, str]] = []
+    scanned = 0
+    for exchange, source in reversed(list(zip(dropped, source_of))):
+        read = _page_read(exchange)
+        body = read[3] if read else exchange.body
+        scanned += len(body)
+        if scanned > _SCAN_CHARS:
+            break
+        found = [
+            (source, read[0] + offset if read else None, lead, text)
+            for offset, lead, text in _blocks(body)
+        ]
+        if exchange.note:
+            found += [(source, None, "You wrote:", text) for _, _, text in _blocks(exchange.note)]
+        rows[:0] = found
+    # A line most passages repeat says nothing about any one of them.
+    repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
+    units: list[_Unit] = []
+    seen: set[str] = set()
+    for source, where, lead, text in rows:
+        kept = [line for line in text.split("\n") if repeated[line] < 3 or len(line) < 24]
+        text = "\n".join([lead, *kept] if lead and lead not in kept else kept).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        units.append(_Unit(source, len(units), where, text, _features(text, wanted)))
+    return units
+
+
+def _ranked(units: list[_Unit], wanted: frozenset) -> list[_Unit]:
+    """Most useful first: each pick counts mostly for what no earlier pick covered, so a request for
+    six things gets six passages rather than six versions of the best match."""
+    counts = Counter(feature for unit in units for feature in unit.features)
+    weight = {
+        feature: math.log(1 + len(units) / counts[feature]) * (2 if type(feature) is tuple else 1)
+        for feature in wanted
+        if counts[feature]
+    }
+    covered: set = set()
+    by_source: set = set()
+    left = [unit for unit in units if unit.features]
+    ranked: list[_Unit] = []
+    floor = 0.0
+
+    def gain(unit: _Unit) -> float:
+        return sum(
+            weight[feature]
+            * (
+                1.0
+                if feature not in covered
+                else 0.6
+                if (unit.source, feature) not in by_source
+                else 0.1
+            )
+            for feature in unit.features
+        )
+
+    while left and len(ranked) < 64:
+        best = max(left, key = lambda unit: (gain(unit), -len(unit.text), -unit.order))
+        value = gain(best)
+        if not ranked:
+            floor = value * 0.35
+        if value < floor or value <= 0:
+            break
+        ranked.append(best)
+        left.remove(best)
+        covered.update(best.features)
+        by_source.update((best.source, feature) for feature in best.features)
+    return ranked
+
+
+def _render(count: int, lines: list[str], units: list[_Unit], searchable: bool) -> str:
+    many = count != 1
+    out = [
+        _HEADER.format(
+            n = count,
+            s = "s" if many else "",
+            were = "were" if many else "was",
+            them = "them" if many else "it",
+        )
+    ]
+    first = max(0, len(lines) - _MAX_CALLS)
+    cited = {unit.source for unit in units}
+    hidden = [index for index in range(first) if index not in cited]
+    if hidden:
+        out.append(f"({len(hidden)} older calls are not listed.)")
+    hidden_set = set(hidden)
+    out += [f"{index + 1}. {line}" for index, line in enumerate(lines) if index not in hidden_set]
+    if units:
+        out.append(_QUOTES)
+        for unit in sorted(units, key = lambda unit: unit.order):
+            where = f", character {unit.where}" if unit.where is not None else ""
+            out.append(f"[{unit.source + 1}{where}] {unit.text}")
+    if searchable:
+        out.append(_SEARCHABLE)
+    return "\n".join(out)
+
+
+class TurnRecord:
+    """The record of one request. ``branch`` returns the request's whole branch, originals only."""
+
+    def __init__(self, branch: Callable[[], list[dict]]):
+        self._branch = branch
+        self._made: dict[int, dict] = {}
+        self._current: tuple = ()
+
+    def preview(self) -> "TurnRecord":
+        """For pricing a reset that does not happen: knows the stand-ins, leaves this one alone."""
+        copy = TurnRecord(self._branch)
+        copy._made = dict(self._made)
+        return copy
+
+    def owns(self, message: dict) -> bool:
+        return id(message) in self._made
+
+    def originals(self, messages: list[dict]) -> list[dict]:
+        return [message for message in messages if id(message) not in self._made]
+
+    def shown_in(self, messages: list[dict]) -> bool:
+        """Whether the newest record is in ``messages``."""
+        return bool(self._current) and any(message is self._current[1] for message in messages)
+
+    def open(self, messages: list[dict], source: Optional[list[dict]]) -> Optional["_Draft"]:
+        from core.inference.checkpoint import _followup_index
+
+        if MAX_FRACTION <= 0:
+            return None
+        branch = self._branch()
+        question = _followup_index(branch, source)
+        if question is None:
+            return None
+        exchanges = _exchanges(self.originals(branch[question + 1 :]))
+        if not exchanges:
+            return None
+        request = _request_text(source or branch, branch[question])
+        return _Draft(self, messages, source, exchanges, request)
+
+    def _keep(self, pair: tuple) -> None:
+        self._current = pair
+        self._made.update((id(message), message) for message in pair)
+
+
+def _request_text(source: list[dict], question: dict) -> str:
+    from core.inference import instruction_pin
+
+    text = instruction_pin._text_of(question)
+    if instruction_pin.is_thin_query(text):
+        return instruction_pin.last_substantive_instruction(source) or text
+    return text
+
+
+class _Draft:
+    def __init__(
+        self,
+        record: TurnRecord,
+        messages: list[dict],
+        source: Optional[list[dict]],
+        exchanges: list[_Exchange],
+        request: str,
+    ):
+        self._record = record
+        self._messages = messages
+        self._source = source
+        self._exchanges = exchanges
+        self._wanted = _features(_URL.sub(" ", request)[:8000])
+
+    def _split(self, kept: list[dict]) -> tuple[list[_Exchange], list[_Exchange]]:
+        shown = _shown(self._record.originals(kept))
+        dropped, live = [], []
+        for exchange in self._exchanges:
+            (live if (exchange.call["id"], exchange.body[:200]) in shown else dropped).append(
+                exchange
+            )
+        return dropped, live
+
+    def reserve(self, kept: list[dict], prompt_target: int) -> int:
+        return token_budget(prompt_target) if self._split(kept)[0] else 0
+
+    def _position(self, kept: list[dict], projected: list[dict]) -> Optional[int]:
+        """Right after the last message dropped, which is where the stand-in's own call was."""
+        from core.inference.checkpoint import _followup_index
+
+        question = _followup_index(self._messages, self._source)
+        if question is None:
+            return None
+        alive = {id(message) for message in kept}
+        order = {id(message): index for index, message in enumerate(self._messages)}
+        last = max([question, *(order[id(m)] for m in self._messages if id(m) not in alive)])
+        return next(
+            (i for i, message in enumerate(projected) if order.get(id(message), -1) > last), None
+        )
+
+    def _host(self, dropped: list[_Exchange]) -> dict:
+        call = dropped[-1].call
+        host = {"role": "assistant", "content": "", "tool_calls": [call]}
+        reply = {"role": "tool", "tool_call_id": call["id"], "content": dropped[-1].body}
+        return dict(compact_completed_tool_arguments([host, reply])[0][0])
+
+    def attach(
+        self,
+        kept: list[dict],
+        projected: list[dict],
+        tokens: int,
+        *,
+        room: int,
+        count_tokens: Callable[[list[dict]], int],
+        searchable: bool,
+    ) -> tuple[list[dict], int]:
+        dropped, live = self._split(kept)
+        at = self._position(kept, projected) if dropped else None
+        room = min(room, MAX_TOKENS)
+        if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
+            return projected, tokens
+        lines, source_of = _progress(dropped, live)
+        ranked = _ranked(_units(dropped, source_of, self._wanted), self._wanted)
+        host = self._host(dropped)
+        name = dropped[-1].name
+
+        def trial(picked: list[_Unit]) -> tuple[list[dict], tuple]:
+            pair = (
+                host,
+                {
+                    "role": "tool",
+                    "tool_call_id": host["tool_calls"][0]["id"],
+                    **({"name": name} if name else {}),
+                    "content": _render(len(dropped), lines, picked, searchable),
+                },
+            )
+            return [*projected[:at], *pair, *projected[at:]], pair
+
+        spare = room * _CHARS_PER_TOKEN - len(_render(len(dropped), lines, [], searchable))
+        size = 0
+        for unit in ranked:
+            spare -= len(unit.text) + 24
+            if spare < 0:
+                break
+            size += 1
+        best = None
+        for _ in range(4):
+            candidate, pair = trial(ranked[:size])
+            try:
+                cost = count_tokens(candidate)
+            except (RuntimeError, ValueError):
+                break
+            if 0 < cost <= tokens + room:
+                best = candidate, pair, cost
+                break
+            if not size:
+                break
+            size = min(size - 1, int(size * room / max(1, cost - tokens)))
+        if best is None:
+            return projected, tokens
+        candidate, pair, cost = best
+        self._record._keep(pair)
+        return candidate, cost
+
+
+def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]:
+    return {id(m) for m in messages if record.owns(m)} if record is not None else set()
+
+
+__all__ = ["TurnRecord", "stand_in_ids", "token_budget"]
