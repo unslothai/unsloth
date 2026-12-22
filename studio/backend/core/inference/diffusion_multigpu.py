@@ -5575,6 +5575,7 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
+        # A paired Klein call puts one complete row on each card. Reprice after the move.
         if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
             return self._split_room_refusal(module, latent)
         return (
@@ -6391,6 +6392,7 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
+# "0": one image per call on two cards (the token split).
 ZIMAGE_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_PAIRS"
 
 
@@ -6419,6 +6421,7 @@ def zimage_rows_pair_refusal(
     return router.rows_pair_refusal(own_split = True, tokens = tokens)
 
 
+# "0" restricts the loan back to square 1536 / 2048 canvases.
 FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
 _FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
 
