@@ -515,14 +515,14 @@ def _grouped_experts(block):
     earlier optimizer owns them. None unless bf16 / fp16 linears on a torch._grouped_mm device."""
     cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
     if cached is not _MISSING and (
-        cached is None or _grouped_experts_live(block, cached, every = False)
+        cached is None or _grouped_experts_live(block, cached, every = True)
     ):
         return cached
     # A concurrent first generate waits, so no graph is captured over half re-pointed experts.
     with _STACK_LOCK:
         cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
         if cached is not _MISSING and (
-            cached is None or _grouped_experts_live(block, cached, every = False)
+            cached is None or _grouped_experts_live(block, cached, every = True)
         ):
             return cached
         return _stack_experts(block)
