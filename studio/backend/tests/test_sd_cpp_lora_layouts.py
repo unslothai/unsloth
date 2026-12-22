@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""FLUX.3 and MOSS-Image LoRAs on sd.cpp: published file layouts, the diffusers scale, and refusals instead of a plain
+render."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+
+from core.inference import diffusion_lora as dl
+
+try:
+    from .test_sd_cpp_flux1_lora import _read_safetensors, _stage, _write_safetensors
+except ImportError:
+    from test_sd_cpp_flux1_lora import _read_safetensors, _stage, _write_safetensors
+
+H, RANK = 8, 2
+
+
+def _pair(
+    stem,
+    down = "lora_A.weight",
+    up = "lora_B.weight",
+    rows = H,
+):
+    rng = np.random.default_rng(len(stem))
+    return {f"{stem}.{down}": rng.random((RANK, H)), f"{stem}.{up}": rng.random((rows, RANK))}
+
+
+def _config(**fields):
+    saved = {f"transformer.{k}": v for k, v in fields.items()}
+    return {"format": "pt", "lora_adapter_metadata": json.dumps(saved)}
+
+
+def _staged(
+    tmp_path,
+    tensors,
+    family,
+    metadata = None,
+):
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, tensors, metadata)
+    out = _stage(tmp_path, src, family)[0].path
+    return os.path.samefile(out, src), _read_safetensors(out)[1]
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base", "moss-image"])
+def test_the_native_engine_offers_loras(family):
+    why = dl.lora_unavailable_reason(
+        engine = "sd_cpp", family = family, model_kind = "gguf", transformer_quant = None
+    )
+    assert why is None
+
+
+@pytest.mark.parametrize(
+    "family, key, staged",
+    [
+        # already read by sd.cpp: linked, not copied
+        ("moss-image", "diffusion_model.layers.0.proj.o", None),
+        ("moss-image", "diffusion_model.layers.0.proj.qkv", None),
+        ("moss-image", "transformer.layers.0.proj.ffn_down", None),
+        ("flux.3-klein", "transformer.mode_blocks.image.0.attn.to_q", None),
+        ("flux.3-klein", "diffusion_model.content_mode_blocks.image.0.q_proj", None),
+        # saved from the bare transformer
+        ("moss-image", "layers.0.proj.o", "transformer.layers.0.proj.o"),
+        (
+            "flux.3-klein-base",
+            "mode_blocks.image.0.ff.linear_in",
+            "transformer.mode_blocks.image.0.ff.linear_in",
+        ),
+        # FLUX.3 layers outside the blocks
+        ("flux.3-klein-base", "x_embedders.image", "diffusion_model.emb_in.image"),
+        ("flux.3-klein", "transformer.context_embedder", "diffusion_model.txt_in"),
+        (
+            "flux.3-klein",
+            "early_stream_modulations.image_cond.linear",
+            "diffusion_model.early_stream_modulations.image_cond.lin",
+        ),
+        ("flux.3-klein", "transformer.proj_out", "diffusion_model.final_layer.image.linear"),
+        (
+            "flux.3-klein",
+            "transformer.target_timestep_embedder.linear_2",
+            "diffusion_model.ref_time_in.out_layer",
+        ),
+    ],
+)
+def test_published_names_reach_sdcpp(tmp_path, family, key, staged):
+    original = _pair(key)
+    linked, tensors = _staged(tmp_path, original, family)
+    assert linked is (staged is None)
+    for part in ("lora_A.weight", "lora_B.weight"):
+        want = original[f"{key}.{part}"].astype(np.float32)
+        assert np.array_equal(tensors[f"{staged or key}.{part}"], want)
+
+
+def test_every_flux3_layer_name_is_the_inverse_of_the_diffusers_loader_table():
+    from core.inference.diffusion_lora_files import flux3_module_name
+    for old in dl._FLUX3_NATIVE_LAYERS:
+        key = dl.native_lora_key(f"transformer.{old}x", "flux.3-klein")
+        native = key.removeprefix("diffusion_model.").removesuffix(".x")
+        assert flux3_module_name(native)[0] == old.rstrip(".")
+
+
+def test_kohya_moss_names_reach_sdcpp(tmp_path):
+    original = {
+        **_pair("lora_unet_layers_3_proj_ffn_up_gate", "lora_down.weight", "lora_up.weight"),
+        "lora_unet_layers_3_proj_ffn_up_gate.alpha": np.ones(1),
+        **_pair("lora_unet_layers_3_proj_qkv", "lora_down.weight", "lora_up.weight", 3 * H),
+    }
+    _linked, tensors = _staged(tmp_path, original, "moss-image")
+    assert set(tensors) == {
+        "transformer.layers.3.proj.ffn_up_gate.lora_A.weight",
+        "transformer.layers.3.proj.ffn_up_gate.lora_B.weight",
+        "transformer.layers.3.proj.ffn_up_gate.alpha",
+        "transformer.layers.3.proj.qkv.lora_A.weight",
+        "transformer.layers.3.proj.qkv.lora_B.weight",
+    }
+
+
+@pytest.mark.parametrize("part", ["lora_B.weight", "lora_B.default.weight"])
+def test_the_final_adaln_rows_change_order_with_the_name(tmp_path, part):
+    key = "norm_out.linear"
+    original = {**_pair(key, part.replace("_B", "_A"), part, 2 * H), **_pair("proj_out")}
+    _linked, tensors = _staged(tmp_path, original, "flux.3-klein")
+    scale, shift = np.split(original[f"{key}.{part}"].astype(np.float32), 2)
+    got = tensors[f"diffusion_model.final_layer.image.adaLN_modulation.1.{part}"]
+    assert np.array_equal(got, np.concatenate([shift, scale]))
+    # nothing else moved
+    want = original["proj_out.lora_B.weight"].astype(np.float32)
+    assert np.array_equal(tensors["diffusion_model.final_layer.image.linear.lora_B.weight"], want)
+
+
+@pytest.mark.parametrize("prefix", ["transformer.", "diffusion_model.", ""])
+def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix):
+    original = {
+        **_pair(f"{prefix}layers.0.proj.q"),
+        **_pair(f"{prefix}layers.0.proj.v"),
+    }
+    _linked, tensors = _staged(tmp_path, original, "moss-image")
+    lead = f"{prefix or 'transformer.'}layers.0.proj."
+    assert not tensors[f"{lead}k.lora_A.weight"].any()
+    assert tensors[f"{lead}k.lora_B.weight"].shape == (H, 1)
+    want = original[f"{prefix}layers.0.proj.v.lora_B.weight"].astype(np.float32)
+    assert np.array_equal(tensors[f"{lead}v.lora_B.weight"], want)
+
+
+@pytest.mark.parametrize("family", ["flux.2", "flux.3-klein", "moss-image", "z-image"])
+@pytest.mark.parametrize(
+    "fields, alpha",
+    [
+        ({"lora_alpha": RANK, "r": RANK}, None),
+        ({"lora_alpha": 1, "r": RANK}, 1.0),
+        ({"lora_alpha": 8, "r": RANK}, 8.0),
+        ({"lora_alpha": 8, "r": RANK, "use_rslora": True}, 8 * math.sqrt(RANK)),
+        ({"lora_alpha": 8, "r": RANK, "alpha_pattern": {"layers.0.proj.o": 6}}, 6.0),
+    ],
+)
+def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, alpha):
+    key = "transformer.layers.0.proj.o"
+    if family.startswith("flux.3"):
+        key = "transformer.mode_blocks.image.0.attn.to_q"
+        fields = {
+            k: {"mode_blocks.image.0.attn.to_q": 6} if k == "alpha_pattern" else v
+            for k, v in fields.items()
+        }
+    linked, tensors = _staged(tmp_path, _pair(key), family, _config(**fields))
+    if alpha is None:
+        assert linked
+    else:
+        assert tensors[f"{key}.alpha"] == pytest.approx(alpha)
+
+
+@pytest.mark.parametrize("extra", [{"alpha": "4"}, {"baked_scale": "1"}])
+def test_a_scale_sdcpp_reads_itself_is_left_alone(tmp_path, extra):
+    metadata = {**_config(lora_alpha = 8, r = RANK), **extra}
+    assert _staged(tmp_path, _pair("transformer.layers.0.proj.o"), "moss-image", metadata)[0]
+
+
+def test_an_alpha_in_the_file_wins_over_the_metadata(tmp_path):
+    tensors = {**_pair("layers.0.proj.o"), "layers.0.proj.o.alpha": np.full(1, 3.0)}
+    _linked, got = _staged(tmp_path, tensors, "moss-image", _config(lora_alpha = 8, r = RANK))
+    assert got["transformer.layers.0.proj.o.alpha"] == 3.0
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "moss-image"])
+def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
+    good = "layers.0.proj.o" if family == "moss-image" else "mode_blocks.image.0.attn.to_q"
+    with pytest.raises(dl.LoraSelectionError, match = "no LoRA weights"):
+        _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), family)
+    with pytest.raises(dl.LoraSelectionError, match = "DoRA"):
+        _staged(tmp_path, {**_pair(good), f"{good}.dora_scale": np.ones((H, 1))}, family)
+    # other families keep linking whatever they are given
+    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
