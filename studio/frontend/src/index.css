@@ -7790,10 +7790,15 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
     right bottom;
 }
-/* An unscrolled welcome has nothing to fade, and on WebKitGTK the mask costs two window-sized GPU surfaces and
-   hides the wallpaper from the composer's blur. Not in Compare, where one welcome pane flags the whole page. */
+/* An unscrolled welcome has nothing to fade, and on WebKitGTK the mask costs two window-sized GPU surfaces.
+   Not in Compare, where one welcome pane flags the whole page. */
 html.tauri.render-linux[data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) {
   mask-image: none;
+}
+/* The mask also hid the wallpaper from the composer's blur: keep it unblurred, and save that layer too. */
+html.tauri.render-linux[data-glass][data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) .unsloth-composer-surface {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
@@ -8268,7 +8273,8 @@ html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass][data-chat-wal
   background-attachment: fixed;
   box-shadow: none;
   pointer-events: none;
-  clip-path: inset(0 0 calc(var(--glass-blur) * 2) 0);
+  /* From the top: WebKit rounds the box's height, so an inset from the bottom half covers the caption's last row. */
+  clip-path: polygon(0 0, 100% 0, 100% var(--studio-custom-titlebar-height), 0 var(--studio-custom-titlebar-height));
 }
 html[data-glass^="liquid"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
 html[data-glass^="liquid"] .wallpaper-preview-composer {

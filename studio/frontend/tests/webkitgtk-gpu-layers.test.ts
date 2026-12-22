@@ -45,6 +45,8 @@ test("WebKitGTK's glass sheet is cut into a column box and a caption box that me
   assert.equal(caption.get("inset"), "0 auto auto var(--glass-cut)");
   assert.match(caption.get("height") ?? "", /^calc\(var\(--studio-custom-titlebar-height\)/);
   assert.equal(caption.get("pointer-events"), "none");
+  assert.doesNotMatch(caption.get("clip-path") ?? "", /inset/, "WebKit rounds the box's height, not the caption's");
+  assert.match(caption.get("clip-path") ?? "", /100% var\(--studio-custom-titlebar-height\), 0 var\(--studio-custom-titlebar-height\)\)$/);
 });
 
 test("the caption box takes every glass fill, grain, sheen and pause the column box takes", () => {
@@ -74,9 +76,13 @@ test("docked Run settings and a lens keep the one shared sheet", () => {
 });
 
 test("only an unscrolled welcome outside Compare drops the thread mask", () => {
-  const { selector } = rule((s) => s.startsWith("html.tauri.render-linux[data-chat-welcome]") && s.includes(".aui-thread-viewport"));
-  assert.match(selector, /:not\(\[data-chat-compare\]\)/);
-  assert.match(selector, /\.aui-thread-viewport:not\(\[data-thread-scrolled\] \*/);
+  const mask = rule((s) => s.startsWith("html.tauri.render-linux[data-chat-welcome]") && s.includes(".aui-thread-viewport"));
+  assert.match(mask.selector, /:not\(\[data-chat-compare\]\)/);
+  assert.match(mask.selector, /\.aui-thread-viewport:not\(\[data-thread-scrolled\] \*/);
+  // Exactly there the composer stays unblurred, as it is under the mask.
+  const composer = rule((s) => s.startsWith("html.tauri.render-linux[data-glass][data-chat-welcome]") && s.endsWith(" .unsloth-composer-surface"));
+  assert.equal(composer.selector, `${mask.selector.replace("render-linux", "render-linux[data-glass]")} .unsloth-composer-surface`);
+  assert.equal(composer.decls.get("backdrop-filter"), "none");
 });
 
 test("a parked code body stops scrolling on screen only", () => {
