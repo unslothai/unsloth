@@ -836,6 +836,26 @@ def test_a_release_frees_the_kept_weights_without_a_garbage_collection(monkeypat
         gc.enable()
 
 
+def test_the_layer_that_notices_low_memory_does_not_hold_its_own_weight(monkeypatch):
+    # One weight still in use pins the whole Metal heap it shares with released ones.
+    import weakref
+
+    mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
+    _due(monkeypatch)
+    mac.load()
+    mac.step()
+    entries = [layer.__dict__.get(dc._ENTRY) for layer in mac.net.layers]
+    kept = [weakref.ref(entry[1]) for entry in entries if entry is not None]
+    del entries
+    held = []
+    monkeypatch.setattr(
+        dc, "_empty_mps_cache", lambda: held.append(sum(ref() is not None for ref in kept))
+    )
+    mac.other = 12
+    mac.step()
+    assert len(kept) > 10 and held == [0] and mac.kept() == 0
+
+
 def test_video_kept_weights_go_when_free_memory_falls_between_clips(monkeypatch):
     import asyncio
 

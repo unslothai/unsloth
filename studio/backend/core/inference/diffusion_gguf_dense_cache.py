@@ -545,7 +545,10 @@ def _forward_native(self: Any, inputs: Any) -> Any:
             COUNTS["hits"] += 1
             state = self.__dict__.get(_STATE_ATTR)
             if state is not None and state.guard_due() and state.tight():
+                # This layer's weight goes too: one still in use pins the whole Metal heap it shares with the others.
+                entry = dense = bias = None
                 release_kept("free memory is low", refill = False)
+                return stock(self, inputs)
             return torch.nn.functional.linear(inputs, dense, bias)
         self.__dict__.pop(_ENTRY, None)
         stale = self.__dict__.get(_STATE_ATTR)
