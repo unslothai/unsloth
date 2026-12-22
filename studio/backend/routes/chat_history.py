@@ -543,7 +543,6 @@ class ChatMessageSyncRequest(BaseModel):
     messages: list[ChatMessage]
     pruneMissing: bool = False
     deletedMessageIds: list[str] = Field(default_factory = list)
-    # Left out of messages because the client saved them before.
     storedMessageIds: list[str] = Field(default_factory = list)
 
 

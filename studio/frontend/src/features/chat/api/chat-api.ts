@@ -1790,7 +1790,6 @@ export class ChatMessageProtectedError extends Error {
   }
 }
 
-/** The backend no longer holds a message this window saved before. */
 export class ChatMessagesMissingError extends Error {
   constructor(threadId: string) {
     super(`Thread ${threadId} lacks messages saved before`);

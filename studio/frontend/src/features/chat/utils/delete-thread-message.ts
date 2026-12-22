@@ -112,15 +112,12 @@ async function withStoredResearchMessages(
   return reconcileServerManagedMessages(records, stored);
 }
 
-/** The chat and parent each message was last saved under. A message object is replaced, never changed
- *  in place, so one found here does not need to be uploaded again. */
+/** The chat and parent each message was last saved under. Objects are replaced, never mutated, so one found here needs no upload. */
 const savedUnder = new WeakMap<ThreadMessage, string>();
-/** Chats the backend lost messages of: saved whole for the rest of this session. */
 const saveWhole = new Set<string>();
 
 const place = (remoteId: string, parentId: string | null) => JSON.stringify([remoteId, parentId]);
 
-/** Call for messages the backend holds as given, so autosaves leave them out until they change. */
 export function noteMessagesStored(
   remoteId: string,
   items: ExportedMessageRepository["messages"],
@@ -151,7 +148,6 @@ export async function syncExportedRepositoryToBackend(
   const deletes =
     options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
   const save = async (items: ExportedMessageRepository["messages"]): Promise<void> => {
-    // syncStoredChatMessages ensures the row itself.
     const records = items.map(({ message, parentId }) =>
       exportedItemToRecord(remoteId, parentId, message),
     );

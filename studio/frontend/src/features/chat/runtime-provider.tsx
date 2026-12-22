@@ -3273,7 +3273,6 @@ function useStudioRuntimeAdapters(
             remoteId,
             messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
-          // savedBranchHead selects a leaf so import retains its descendants.
           return completeLoad({ headId, messages }, remoteId);
         }
         return completeLoad(
