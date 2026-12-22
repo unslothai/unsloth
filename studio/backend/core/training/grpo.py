@@ -496,6 +496,18 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
+_REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+
+
+def _reasoning(message: dict, content: str) -> Optional[str]:
+    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
+    for key in _REASONING_KEYS:
+        text = message.get(key)
+        if text and isinstance(text, str):
+            return None if "</think>" in content and text.strip() in content else text
+    return None
+
+
 def _messages(value: Any) -> Optional[list[dict]]:
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
@@ -504,9 +516,10 @@ def _messages(value: Any) -> Optional[list[dict]]:
         role = str(m.get("role") or m.get("from") or "user").strip().lower()
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         message = {"role": role, "content": _message_text(m)}
-        reasoning = m.get("reasoning_content")
-        if role == "assistant" and isinstance(reasoning, str) and reasoning:
-            message["reasoning_content"] = reasoning
+        reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
+        if reasoning:
+            # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
+            message["reasoning_content"] = message["thinking"] = reasoning
         out.append(message)
     return out
 
@@ -529,7 +542,7 @@ def _turn_keys(dataset, columns, wanted) -> set:
 
 
 def _reasoning_message_features(dataset, columns):
-    if not _turn_keys(dataset, columns, ("reasoning_content",)):
+    if not _turn_keys(dataset, columns, _REASONING_KEYS):
         return None
     from datasets import Value
     return [
@@ -537,6 +550,7 @@ def _reasoning_message_features(dataset, columns):
             "role": Value("string"),
             "content": Value("string"),
             "reasoning_content": Value("string"),
+            "thinking": Value("string"),
         }
     ]
 

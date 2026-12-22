@@ -956,6 +956,8 @@ class _WordTokenizer:
 
 def _grpo_trainer_harness(monkeypatch, tmp_path):
     """Runs UnslothTrainer._train_grpo with TRL and Unsloth replaced by recorders."""
+    from utils.datasets.chat_templates import allow_null_thinking
+
     grpo = _grpo_module()
     datasets = pytest.importorskip("datasets")
     recorded: dict = {}
@@ -1032,6 +1034,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "time": time,
         "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
         "get_training_chat_template": lambda tok, name, fmt: tok,
+        "allow_null_thinking": allow_null_thinking,
         "build_reward_functions": grpo.build_reward_functions,
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
@@ -1082,6 +1085,7 @@ def test_train_grpo_writes_tensorboard_logs_to_the_chosen_folder(monkeypatch, tm
 
 def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer.chat_template = '{% if "thinking" in message %}'
     settings = _request(grpo = _grpo(beta = 0.02, temperature = 0.7)).grpo.model_dump()
     host._train_grpo(
         {"dataset": dataset},
@@ -1099,6 +1103,7 @@ def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, t
         warmup_steps = 2,
     )
     config = recorded["config"]
+    assert host.tokenizer.chat_template == "{% if message.thinking is string %}"
     assert config["num_generations"] == 4
     assert config["max_completion_length"] == 256
     assert config["max_prompt_length"] == 768
@@ -1588,7 +1593,7 @@ def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
     datasets = pytest.importorskip("datasets")
     question = {"role": "user", "content": "2+2?"}
     answer = {"role": "assistant", "content": "4"}
-    history = {"role": "assistant", "content": "Which base?", "reasoning_content": "Ask first."}
+    history = {"role": "assistant", "content": "Which base?", "thinking": "Ask first."}
     rows = [{"messages": [question, answer]}] * 1000
     rows.append({"messages": [question, history, {"role": "user", "content": "Ten."}, answer]})
     path = tmp_path / "chat.jsonl"
@@ -1600,7 +1605,7 @@ def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
         dataset, {"rewards": [{"type": "numeric_match"}]}
     )
     last = info["dataset"][-1]
-    assert last["prompt"][1] == history
+    assert last["prompt"][1] == {**history, "reasoning_content": "Ask first."}
     assert last["answer"] == "4"
 
 
