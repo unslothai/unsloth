@@ -15995,10 +15995,10 @@ def _tensor_subclass_weights_for_ddp(trainer, model = None):
     return added
 
 
-def _trainer_offload_replan_skip(trainer):
-    """Why the trainer must keep the attach-time plan, or None."""
+def _trainer_offload_replan_skip(trainer, ddp = False):
+    """Why the trainer must keep the attach-time plan, or None. `ddp`: plain DDP is no reason."""
     args = getattr(trainer, "args", None)
-    if (getattr(args, "world_size", 1) or 1) > 1:
+    if (getattr(args, "world_size", 1) or 1) > 1 and not ddp:
         return "distributed"
     if getattr(trainer, "is_fsdp_enabled", False) or getattr(
         trainer, "is_deepspeed_enabled", False
@@ -16829,7 +16829,12 @@ def replan_auto_offload_for_trainer(trainer):
     if prefetch_depth is None:
         prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
         optim_only = prefetch_depth is not None
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+    # A DDP rank grows its own swap in place: DDP is not built yet and leaves every frozen decoder weight out, whichever
+    # rank swaps it. It never refuses: the other ranks would wait for it.
+    ddp = bool(getattr(model, "_unsloth_offload_layers_auto_ddp", False))
+    if ddp:
+        prefetch_depth, optim_only = 1, True
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer, ddp) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     train_rows, rows = rows, _rows_with_eval(trainer, batch_size, rows)
@@ -16842,6 +16847,8 @@ def replan_auto_offload_for_trainer(trainer):
         (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
         for m in _wrapper_chain(model)
     ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
+    if ddp and not grows:
+        return swapper
     if optim_only and not (
         (grows and _outgrows_load_plan(model, rows, seq_len))
         or head_decoded
@@ -16851,6 +16858,9 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
+    # DDP's buckets hold a second copy of the gradients.
+    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
+    reserve += buckets
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -16865,9 +16875,9 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter)
+            reserve = min(reserve, shorter + buckets)
         # The load-time plan never refused: only a batch it did not know can be.
-        if training_step_bytes is not None and (
+        if (training_step_bytes is not None and not ddp) and (
             not optim_only or _outgrows_load_plan(model, train_rows, usual)
         ):
             step, _ = _training_reserve_bytes(

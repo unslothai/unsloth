@@ -332,3 +332,51 @@ def test_a_load_that_swapped_nothing_is_refused_only_when_the_step_does_not_fit(
     ns["auto_swap_indices"] = plan
     with pytest.raises(RuntimeError, match = "about 18.00 GiB of GPU memory, but only 15.00 GiB"):
         ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 18, train_dataset = full))
+
+
+def test_each_ddp_rank_grows_its_own_swap_and_none_refuses(capsys):
+    full = _rows(*[2048] * 40)
+    # The ranks have different room: 7 rows want 7.25 GiB on each.
+    for free, more in ((5 * GIB, 3), (6 * GIB, 2), (8 * GIB, 0)):
+        ns, state, model = _loaded(free = free, swapped = 3)
+        del model._unsloth_offload_layers_optim
+        trainer = _trainer(model, batch_size = 7, world_size = 2, train_dataset = full)
+        # A layout that swaps nothing to host RAM of its own keeps its load plan.
+        assert ns["replan_auto_offload_for_trainer"](trainer) is None and not state.extended
+        model._unsloth_offload_layers_auto_ddp = True
+        assert ns["replan_auto_offload_for_trainer"](trainer) is model._unsloth_block_swap
+        assert sum(map(len, state.extended)) == more and not state.removed
+    # One GPU would refuse 16 rows. A rank that raised would leave the others waiting.
+    ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
+    model._unsloth_offload_layers_auto_ddp = True
+    ns["_replan_auto_offload_safely"](
+        _trainer(model, batch_size = 16, world_size = 2, train_dataset = full)
+    )
+    assert len(model._unsloth_block_swap.indices) == 11
+    assert "keeps 11 of 12" in capsys.readouterr().out
+    for other in (
+        {"is_fsdp_enabled": True},
+        {"is_deepspeed_enabled": True},
+        {"optimizer": object()},
+    ):
+        ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
+        model._unsloth_offload_layers_auto_ddp = True
+        assert (
+            ns["replan_auto_offload_for_trainer"](
+                _trainer(model, batch_size = 7, world_size = 2, **other)
+            )
+            is None
+        )
+        assert not state.extended
+
+
+def test_a_ddp_plan_counts_the_gradient_buckets():
+    ns, state, model = _loaded(free = 7 * GIB + MARGIN, swapped = 3)
+    model._unsloth_offload_layers_auto_ddp = True
+    model.parameters = lambda: [
+        types.SimpleNamespace(
+            nbytes = GIB // 2, requires_grad = True, numel = lambda: 0, element_size = lambda: 4
+        )
+    ]
+    ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7, world_size = 2))
+    assert len(state.extended) == 1 and len(state.extended[0]) == 1
