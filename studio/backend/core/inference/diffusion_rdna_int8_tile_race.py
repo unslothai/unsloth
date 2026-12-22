@@ -51,8 +51,15 @@ RACE_TILES = (
     (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
-# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192): no first-session
-# race. Today's tile is the default build, so output is unchanged; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
+# MiniMax-H3 video is not armed for the deferred race: these raced inline in render 1 (~24 s), today kept 437 of 440
+_H3_VIDEO_PRERACED = tuple(
+    f"{nk}|m{rows}|torch.bfloat16|bias0|today128x128x128x8x8x2"
+    for nk in ("7168x5376", "5376x7168", "28672x5376", "5376x14336")
+    for rows in (8192, 16384)
+)
+# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192; MiniMax-H3 video, rows
+# 8192 / 16384): no first-session race. Today's tile is the default build, so output is unchanged;
+# UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
         {
@@ -62,6 +69,7 @@ PRERACED_TODAY: dict = {
             "18432x3072|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
             "3072x9216|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
             "3072x9216|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
+            *_H3_VIDEO_PRERACED,
         }
     ),
 }
@@ -157,13 +165,21 @@ def _preraced_today(index: int, skey: str) -> bool:
     """Whether this card's arch ships a pre-raced "today's tile" verdict for ``skey`` (auto mode only)."""
     if race_mode() != "auto":
         return False
+    # redirected lanes only make today's tile faster: a race it won without them it wins with them
+    skey = skey[: -len(_ZERO_TAIL_SUFFIX)] if skey.endswith(_ZERO_TAIL_SUFFIX) else skey
     return skey in PRERACED_TODAY.get(str(_card_arch(index) or ""), frozenset())
+
+
+_ZERO_TAIL_SUFFIX = "|zero_tail"
 
 
 def _skey(key: tuple, today_cfg: tuple) -> str:
     """Store key; today's tile is part of it (``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it)."""
+    from .diffusion_native_w8a8_rdna import zero_tail
+
     _, n, k, bucket, dtype, bias = key
-    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}"
+    suffix = _ZERO_TAIL_SUFFIX if zero_tail(today_cfg) else ""
+    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}{suffix}"
 
 
 def _valid_tile(t: Any) -> Optional[tuple]:

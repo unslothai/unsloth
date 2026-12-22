@@ -22,16 +22,18 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 from core.rag import account_db as rag_db
 from utils.paths import ensure_dir, rag_uploads_root
 
-from . import config, embeddings, gitignore, ingestion, job_leases, store
+from . import captioner, config, embeddings, gitignore, ingestion, job_leases, pdf_ocr, store
 from utils.paths.path_utils import is_appledouble_metadata
 
 logger = logging.getLogger(__name__)
@@ -1618,8 +1620,8 @@ def _failure_signature(metadata: dict) -> list:
     return [metadata["size_bytes"], metadata["mtime_ns"], *_file_identity(metadata)]
 
 
-def _load_failed(folder: dict) -> dict[str, dict]:
-    """Files whose ingestion failed recently, as {relative path: {"sig": [...], "at": epoch}}."""
+def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, dict]:
+    """Return cached failures that should still be skipped for an unchanged file."""
     try:
         stored = json.loads(folder.get("failed_files") or "{}")
     except ValueError:
@@ -1627,15 +1629,19 @@ def _load_failed(folder: dict) -> dict[str, dict]:
     if not isinstance(stored, dict):
         return {}
     cutoff = time.time() - _FAILED_RETRY_S
-    return {
-        rel: entry
-        for rel, entry in stored.items()
-        if isinstance(entry, dict)
-        and isinstance(entry.get("at"), (int, float))
-        and entry["at"] > cutoff
-        # A pending embedder download is not the file's fault; also frees entries saved before this check.
-        and not embeddings.is_download_required_error(entry.get("error"))
-    }
+    failed = {}
+    for rel, entry in stored.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("at"), (int, float)):
+            continue
+        error = entry.get("error")
+        # A pending embedder download can recover at the next sync.
+        if embeddings.is_download_required_error(error):
+            continue
+        if not entry.get("waiting_for_ocr") and entry["at"] > cutoff:
+            failed[rel] = entry
+        elif pdf_ocr.is_unreadable_pages_error(error) and not ocr_available():
+            failed[rel] = {**entry, "waiting_for_ocr": True}
+    return failed
 
 
 def _failure_summary(failures: list[str]) -> str | None:
@@ -1796,9 +1802,16 @@ def _reconcile_folder(job_id: str) -> None:
                 key = (content_hash, os.path.splitext(rel)[1].lower())
                 missing_by_content.setdefault(key, []).append(rel)
     already_withheld = _load_withheld(folder)
-    # An unchanged file whose ingestion failed fails again: retrying it every periodic sync kept a
-    # folder of scanned PDFs indexing forever (#13095). Sync changes and Rebuild retry at once.
-    known_failed = {} if rebuild else _load_failed(folder)
+
+    @cache
+    def ocr_available() -> bool:
+        if (
+            config.OCR_SCANNED or config.CAPTION_IMAGES
+        ) and captioner.vision_endpoint() is not None:
+            return True
+        return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
+
+    known_failed = {} if rebuild else _load_failed(folder, ocr_available)
     if any(
         known_failed.get(rel, {}).get("sig") != _failure_signature(current[rel]) for rel in work
     ) and embeddings.download_required(embedding_model):
@@ -1889,11 +1902,14 @@ def _reconcile_folder(job_id: str) -> None:
                     failure_errors[pending.relative_path] = reason
                     if not embeddings.is_download_required_error(reason):
                         # A transfer that went pending mid-sync is retried by the next sync.
-                        ingest_failed[pending.relative_path] = {
+                        entry = {
                             "sig": _failure_signature(pending.metadata),
                             "at": time.time(),
                             "error": reason,
                         }
+                        if pdf_ocr.is_unreadable_pages_error(reason) and not ocr_available():
+                            entry["waiting_for_ocr"] = True
+                        ingest_failed[pending.relative_path] = entry
                     # A failed file may be a rename or copy of a vanished path, so grant one pass.
                     withheld.update(missing - already_withheld)
                     logger.warning(

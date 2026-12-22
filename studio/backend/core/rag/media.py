@@ -118,6 +118,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
 
     from PIL import Image
 
+    from core.inference.video_color import tagged_rgb_kwargs
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
@@ -155,7 +156,9 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 break
             # Phone clips store portrait as a display matrix that to_image() ignores.
             image = apply_display_rotation(
-                frame.to_image(), display_rotation_degrees(frame, stream), Image
+                frame.to_image(**tagged_rgb_kwargs(frame)),
+                display_rotation_degrees(frame, stream),
+                Image,
             )
             items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
     if not items:

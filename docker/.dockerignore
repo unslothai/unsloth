@@ -12,6 +12,7 @@
 !studio_launch_rocm.sh
 !studio_password.sh
 !studio_run.sh
+!sshd_host_keys.sh
 !studio_home.sh
 !unsloth_studio_update.sh
 !unsloth_llama_update.sh

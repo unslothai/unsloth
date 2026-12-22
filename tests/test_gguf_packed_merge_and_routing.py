@@ -83,6 +83,32 @@ def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
     assert not torch.equal(items["q.weight"], bases["q"])
 
 
+@pytest.mark.parametrize("unload", ("merge_and_unload", "merge_adapter_then_unload"))
+def test_a_second_lora_after_unload_keeps_the_merged_weights(unload):
+    peft = pytest.importorskip("peft")
+    block = _Block()
+    base = block.q.dequantize_weight(torch.float32)
+    model = peft.get_peft_model(block, peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q"]))
+    with torch.no_grad():
+        layer = model.base_model.model.q
+        layer.lora_A["default"].weight.fill_(0.25)
+        layer.lora_B["default"].weight.fill_(0.5)
+    if unload == "merge_and_unload":
+        merged = model.merge_and_unload()
+    else:
+        model.merge_adapter()
+        merged = model.unload()
+    first = merged.q.weight.detach().clone()
+    assert not torch.equal(first, base)
+    assert not any(gp._GGUF_PACKED_STATE in m.__dict__ for m in merged.modules())
+    second = peft.get_peft_model(merged, peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q"]))
+    assert torch.equal(dict(gp._base_state_items(second, torch.float32))["q.weight"], first)
+    second.merge_adapter()
+    second.unmerge_adapter()
+    q = second.base_model.model.q.base_layer
+    assert type(q) is nn.Linear and torch.equal(q.weight, first)
+
+
 def test_overlapping_recomputes_on_two_threads_leave_the_flag_off():
     # Autograd runs each device's backward on its own thread: two recomputes overlap without nesting
     # (A enters, B enters, A leaves, B leaves). Afterwards no forward may keep its decoded weight.

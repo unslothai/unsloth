@@ -64,7 +64,7 @@ export const CARD_COLUMNS: Record<
   { minWidth: number; max: number; wideMinWidth: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
-  medium: { minWidth: 170, max: 5, wideMinWidth: 225 },
+  medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
 };
 

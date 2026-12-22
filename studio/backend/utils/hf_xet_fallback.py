@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -23,6 +24,8 @@ DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
 # Xet worker attempts per download; finished shards are skipped on retry.
 DEFAULT_XET_ATTEMPTS = 2
+# A kill restarts the in-flight Xet file from byte zero, so once bytes flowed wait out hf_xet's own 300s read timeout.
+XET_DATA_PATIENCE = 300.0
 
 _shared: Any = None
 _shared_available: Optional[bool] = None
@@ -624,6 +627,18 @@ def is_data_phase_stall(message: str) -> bool:
     return "did not start" not in (message or "")
 
 
+def xet_stall_window() -> float:
+    try:
+        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or DEFAULT_STALL_TIMEOUT)
+    except ValueError:
+        return DEFAULT_STALL_TIMEOUT
+    return value if 0 < value < float("inf") else DEFAULT_STALL_TIMEOUT
+
+
+def xet_data_patience() -> float:
+    return max(xet_stall_window(), XET_DATA_PATIENCE)
+
+
 def xet_attempts() -> int:
     """Xet workers a download may spend before HTTP (mirrors
     ``unsloth_zoo.hf_xet_fallback.xet_attempts``): ``UNSLOTH_XET_ATTEMPTS``, default 2, clamped to 8;
@@ -782,6 +797,7 @@ def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
 def start_watchdog(**kwargs: Any) -> Any:
     """Drops kwargs the zoo lacks: passing one raises TypeError into the except clause, so the watchdog never starts and stalled Xet is never retried over HTTP."""
     impl = _shared.start_watchdog if _load_shared() else _degraded_start_watchdog
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     return impl(**_supported_kwargs(impl, kwargs))
 
 
@@ -829,6 +845,7 @@ __all__ = [
     "cached_xet_health",
     "is_data_phase_stall",
     "xet_attempts",
+    "xet_data_patience",
     "get_hf_download_state",
     "record_xet_outcome",
     "start_watchdog",
@@ -851,6 +868,7 @@ def _studio_prepare_for_http(
     repo_id: str,
     *,
     cache_dir: Optional[str] = None,
+    protect_recent_nonces: bool = False,
 ) -> None:
     """Marker-aware purge before HTTP resume keeps .transport; a failure is logged, not fatal."""
     try:
@@ -859,6 +877,7 @@ def _studio_prepare_for_http(
             repo_type,
             repo_id,
             "http",
+            protect_recent_nonces = protect_recent_nonces,
             root = Path(cache_dir) if cache_dir else None,
         )
     except Exception as exc:
@@ -870,6 +889,77 @@ def _studio_prepare_for_http(
         except ModuleNotFoundError as logger_exc:
             if logger_exc.name != "loggers":
                 raise
+
+
+class _DownloadCancellation:
+    """Records the nonce partials our worker holds open for writing at cancel, so only those are removed."""
+
+    def __init__(self, event: threading.Event):
+        self.event = event
+        self.worker = None
+        self.files = {}
+
+    def adopted(self, pid: int) -> None:
+        import psutil
+
+        self.worker = None
+        worker = psutil.Process(pid)
+        if worker.ppid() == os.getpid():
+            self.worker = worker
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self.event.wait(timeout)
+
+    def is_set(self) -> bool:
+        if not self.event.is_set():
+            return False
+        worker = self.worker
+        proc_fds = os.path.isdir("/proc/self/fd")
+        if worker is None or not (proc_fds or sys.platform == "darwin"):
+            return True
+        try:
+            from hub.utils.hf_cache_state import partial_is_process_unique
+            if worker.is_running():
+                for handle in worker.open_files():
+                    path = Path(handle.path)
+                    if (
+                        not partial_is_process_unique(path.name)
+                        or getattr(handle, "mode", "w") == "r"
+                    ):
+                        continue
+                    # The inode the writer holds; macOS has no fd path, but the nonce name is private to the open writer.
+                    info = (
+                        os.stat(f"/proc/{worker.pid}/fd/{handle.fd}") if proc_fds else path.stat()
+                    )
+                    if worker.is_running() and info.st_ino:
+                        self.files[path] = (worker, info)
+        except Exception:  # A disappearing child must never prevent cancellation.
+            pass
+        return True
+
+    def cleanup(self, repo_type: str, repo_id: str, cache_dir: Optional[str]) -> None:
+        if not self.files:
+            return
+        try:
+            from hub.utils.hf_cache_state import (
+                blob_download_lock_held,
+                incomplete_blob_hash,
+                iter_destructive_repo_cache_dirs,
+            )
+            root = Path(cache_dir) if cache_dir else None
+            for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
+                if entry.is_symlink() or (entry / "blobs").is_symlink():
+                    continue
+                for path, (worker, info) in self.files.items():
+                    if worker.is_running() or not path.parent.samefile(entry / "blobs"):
+                        continue
+                    blob = incomplete_blob_hash(path.name)
+                    if not blob or blob_download_lock_held(entry, blob):
+                        continue
+                    if os.path.samestat(info, path.lstat()):
+                        path.unlink()
+        except Exception:  # Cleanup cannot mask the original exception.
+            pass
 
 
 def hf_hub_download_with_xet_fallback(
@@ -945,31 +1035,45 @@ def hf_hub_download_with_xet_fallback(
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows
             pass
     # Omit rather than forward None: an older unsloth_zoo hands `interval` straight to Event.wait()
-    optional: dict[str, Any] = {}
-    if stall_timeout is not None:
-        optional["stall_timeout"] = stall_timeout
+    optional: dict[str, Any] = {
+        "stall_timeout": xet_data_patience() if stall_timeout is None else stall_timeout
+    }
     if interval is not None:
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
+    from utils.process_lifetime import child_adopted
 
-    # The 401 comes on the metadata HEAD, before any byte is written.
-    return call_with_anonymous_retry(
-        lambda token: _shared_hf_hub_download_with_xet_fallback(
-            repo_id,
-            filename,
+    watch = _DownloadCancellation(cancel_event) if cancel_event is not None else None
+    scope = child_adopted.set(watch.adopted if watch else None)
+    try:
+        # The 401 comes on the metadata HEAD, before any byte is written.
+        return call_with_anonymous_retry(
+            lambda token: _shared_hf_hub_download_with_xet_fallback(
+                repo_id,
+                filename,
+                token,
+                cancel_event = watch,
+                repo_type = repo_type,
+                revision = revision,
+                **optional,
+                grace_period = grace_period,
+                on_status = on_status,
+                force_download = force_download,
+                cache_dir = cache_dir,
+                prepare_for_http_fn = partial(
+                    _studio_prepare_for_http,
+                    cache_dir = cache_dir,
+                    protect_recent_nonces = True,
+                ),
+            ),
             token,
-            cancel_event = cancel_event,
-            repo_type = repo_type,
-            revision = revision,
-            **optional,
-            grace_period = grace_period,
-            on_status = on_status,
-            force_download = force_download,
-            cache_dir = cache_dir,
-            prepare_for_http_fn = partial(_studio_prepare_for_http, cache_dir = cache_dir),
-        ),
-        token,
-    )
+        )
+    except Exception:
+        if watch:
+            watch.cleanup(repo_type, repo_id, cache_dir)
+        raise
+    finally:
+        child_adopted.reset(scope)
 
 
 def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
@@ -977,6 +1081,7 @@ def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
     if kwargs.get("cache_dir") is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         kwargs["cache_dir"] = str(get_hf_cache_paths().hub_cache)
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     kwargs.setdefault(
         "prepare_for_http_fn",
         partial(_studio_prepare_for_http, cache_dir = kwargs["cache_dir"]),

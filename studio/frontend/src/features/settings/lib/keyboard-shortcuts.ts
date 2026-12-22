@@ -58,6 +58,8 @@ export type ShortcutId =
   | "openModelPicker"
   | "openProjectPicker"
   | "startDictation"
+  | "readLastReplyAloud"
+  | "toggleAutoReadAloud"
   | "sendMessage"
   | "queueMessage"
   | "steerMessage"
@@ -203,7 +205,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("approveToolRequest", "Enter", { allowBareKey: true }),
   def("declineToolRequest", "Escape", { allowBareKey: true }),
 
-  def("attachFiles", null),
+  // ⌘U is free on macOS (view source is ⌥⌘U); Ctrl+U's view source yields to the page.
+  def("attachFiles", "Mod+KeyU"),
   // No browser or OS claims ⇧⌘. / Ctrl+Shift+., and ⌘. beside it already stops generation.
   def("openComposerMenu", "Mod+Shift+Period"),
   def("cycleReasoningEffort", null),
@@ -217,6 +220,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("startDictation", "Ctrl+Shift+KeyD", {
     nonMacDefaultBinding: "Mod+Alt+KeyV",
   }),
+  // Unbound by default: every free chord near D/V is taken by a browser or the OS.
+  def("readLastReplyAloud", null),
+  def("toggleAutoReadAloud", null),
   def("sendMessage", null),
   // Unassigned: ⌘⏎ already sends with the opposite follow-up.
   def("queueMessage", null),
@@ -238,7 +244,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openKeyboardShortcuts", "Mod+Slash"),
 ];
 
-export type ShortcutGroupId = "composer" | "chat" | "navigation" | "app";
+export type ShortcutGroupId = "chat" | "voice" | "navigation" | "browsers" | "other";
 
 export interface ShortcutGroup {
   id: ShortcutGroupId;
@@ -256,61 +262,57 @@ function group(id: ShortcutGroupId, ids: ShortcutId[]): ShortcutGroup {
 
 /** Sections of the shortcuts tab. Display only: SHORTCUT_DEFS order still owns contested chords. */
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  group("composer", [
+  group("chat", [
     "sendMessage",
+    "newChat",
+    "newTemporaryChat",
+    "newStandaloneChat",
+    "forkChat",
     "queueMessage",
     "steerMessage",
     "stopGeneration",
-    "cycleReasoningEffort",
-    "decreaseReasoningEffort",
-    "increaseReasoningEffort",
-    "startDictation",
     "attachFiles",
-    "openComposerMenu",
-    "openModelPicker",
-    "openProjectPicker",
-    "approveToolRequest",
-    "declineToolRequest",
-  ]),
-  group("chat", [
-    "archiveChat",
-    "deleteSelectedChats",
+    "openChatFiles",
+    "copyChatAsMarkdown",
+    "copySessionId",
     "renameChat",
     "togglePinChat",
     "markChatUnread",
     "clearAllUnreads",
-    "forkChat",
-    "copyChatAsMarkdown",
-    "copySessionId",
-    "findInPage",
+    "archiveChat",
+    "deleteSelectedChats",
     "selectAllChats",
     "clearChatSelection",
+    "openModelPicker",
+    "cycleReasoningEffort",
+    "increaseReasoningEffort",
+    "decreaseReasoningEffort",
+    "openComposerMenu",
+    "openProjectPicker",
+    "approveToolRequest",
+    "declineToolRequest",
   ]),
+  group("voice", ["startDictation", "readLastReplyAloud", "toggleAutoReadAloud"]),
   group("navigation", [
+    "toggleSidebar",
+    "openCommandPalette",
+    "searchChats",
+    "findInPage",
     "nextChat",
     "previousChat",
+    "nextChatNeedingAttention",
     "nextRecentlyViewedChat",
     "previousRecentlyViewedChat",
-    "nextChatNeedingAttention",
     ...RECENT_SLOT_DEFS.map((d) => d.id),
     ...WORKSPACE_IDS,
   ]),
-  group("app", [
-    "newChat",
-    "newTemporaryChat",
-    "newStandaloneChat",
-    "searchChats",
-    "openCommandPalette",
-    "toggleSidebar",
-    "openKeyboardShortcuts",
-    "openSettings",
-    "newBrowserTab",
-    "toggleBrowserFullView",
-    "toggleEditorPreview",
-    "toggleApiMonitor",
-    "openMcpServers",
-    "openChatFiles",
+  group("browsers", ["newBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
+  group("other", [
     "logOut",
+    "toggleApiMonitor",
+    "openSettings",
+    "openKeyboardShortcuts",
+    "openMcpServers",
   ]),
 ];
 

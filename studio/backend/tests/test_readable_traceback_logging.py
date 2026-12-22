@@ -157,7 +157,7 @@ def test_terminal_controls_are_neutralised():
 
 
 def test_bidi_controls_cannot_reorder_the_echoed_line():
-    # Trojan Source (CVE-2021-42574): json.dumps escapes bidi controls, the echo must too.
+    # Bidi controls must be escaped in the echo too (Trojan Source).
     exception = "ValueError: rejected upload ‮gnp.eliforp/sdaolpu/"
     echoed = _render({"event": "request_failed", "exception": exception}).partition("\n")[2]
     assert "‮" not in echoed

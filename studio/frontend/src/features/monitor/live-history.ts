@@ -176,7 +176,6 @@ function phasesSeen(
   return seen;
 }
 
-/** A reply finished between polls adds its final rate only for phases no poll saw. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
@@ -209,11 +208,9 @@ export function throughputAt(
     ) {
       continue;
     }
-    const phase = seen.get(entry.id);
-    if (phase !== "token_generation") {
-      decode += entry.tok_per_sec ?? 0;
-    }
-    if (phase == null) {
+    // The final rate is the one the engine logs; a poll mid-decode saw only a running average.
+    decode += entry.tok_per_sec ?? 0;
+    if (seen.get(entry.id) == null) {
       prefill += entry.prompt_tok_per_sec ?? 0;
     }
   }

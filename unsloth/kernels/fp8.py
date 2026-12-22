@@ -3226,7 +3226,9 @@ def resolve_fp8_block_quant_linear():
         fp8_fbgemm_block_linear if has_fbgemm else fp8_torch_block_quant_forward
     )
     if FP8Linear is not None and getattr(FP8Linear.forward, "_unsloth_fp8_unresolved", False):
-        FP8Linear.forward = module_forward_patch(fp8_block_quant_linear, "weight_scale_inv")
+        FP8Linear.forward = module_forward_patch(
+            fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
+        )
     return fp8_block_quant_linear
 
 
@@ -3292,7 +3294,27 @@ _FP8_WEIGHT_DTYPES = tuple(
 )
 
 
-def module_forward_patch(forward_function, scale_attr = "weight_scale"):
+def _is_per_row_scale(weight, weight_scale):
+    """A (out_features, 1) scale is per-row; a block grid has ceil(out / block) rows, equal to out only if out == 1."""
+    return (
+        weight.dim() == 2
+        and weight_scale.dim() == 2
+        and weight_scale.shape[1] == 1
+        and weight.shape[0] > 1
+        and weight_scale.shape[0] == weight.shape[0]
+    )
+
+
+def _fp8_per_row_linear(X, weight, weight_scale):
+    # Looked up per call, so the rowwise route stays the module global.
+    return fbgemm_fp8_linear(X, weight, weight_scale)
+
+
+def module_forward_patch(
+    forward_function,
+    scale_attr = "weight_scale",
+    per_row_function = None,
+):
     def patched_forward(self, X):
         weight = self.weight
         if weight.dtype not in _FP8_WEIGHT_DTYPES:
@@ -3312,7 +3334,10 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
         ):
             # On the scale too: a weight view made under torch.compile loses the weight's tag.
             weight.block_size = weight_scale.block_size = list(module_block_size)
-        out = forward_function(X, weight, weight_scale)
+        if per_row_function is not None and _is_per_row_scale(weight, weight_scale):
+            out = per_row_function(X, weight, weight_scale)
+        else:
+            out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
         return out if bias is None else out + bias.to(out.dtype)
@@ -3324,7 +3349,9 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
 if FbgemmFp8Linear is not None:
     FbgemmFp8Linear.forward = module_forward_patch(fbgemm_fp8_linear, "weight_scale")
 if FP8Linear is not None:
-    FP8Linear.forward = module_forward_patch(fp8_block_quant_linear, "weight_scale_inv")
+    FP8Linear.forward = module_forward_patch(
+        fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
+    )
     if fp8_block_quant_linear is _fp8_block_quant_linear_unresolved:
         FP8Linear.forward._unsloth_fp8_unresolved = True
 

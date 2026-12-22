@@ -690,6 +690,19 @@ def test_unloading_without_merging_restores_the_rounded_base():
         assert torch.equal(v, experts._parameters[k.rsplit(".", 1)[1]].detach())
 
 
+def test_merge_and_unload_releases_the_master_and_lets_a_new_adapter_merge():
+    from unsloth.models._qat_lora_merged_experts import _MASTER, _PLAN, MERGED_WEIGHT_HOOK
+
+    model, wrappers, downloaded, experts = _merged_model()
+    qm = _q_of_merge(experts, wrappers, downloaded)
+    model.merge_and_unload()
+    for name in wrappers:
+        torch.testing.assert_close(experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0)
+        assert _MASTER + name not in experts._buffers and _MASTER + name not in experts.__dict__
+    assert not experts.__dict__.get(_PLAN)
+    assert MERGED_WEIGHT_HOOK not in experts.__dict__
+
+
 def test_the_export_cache_is_bounded_across_the_model_and_released():
     from unsloth.models import _qat_lora_merged_experts as M
     from unsloth.models.qat_expert_stacks import release_export_caches

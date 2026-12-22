@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const LINES = readSrc(
@@ -26,7 +27,8 @@ function ggufAdvancedLines(): string[] {
 function groupLines(title: string): { gate: string; body: string } {
   const lines = ggufAdvancedLines();
   const open = lines.findIndex(
-    (line) => line.trim() === `<AdvancedGroup title="${title}">`,
+    (line) =>
+      line.trim() === `<AdvancedGroup title={t("modelConfigPage.groups.${title}")}>`,
   );
   assert.notEqual(open, -1, `no ${title} group`);
   const close = lines.findIndex(
@@ -39,17 +41,20 @@ function groupLines(title: string): { gate: string; body: string } {
 }
 
 test("the diffusion runner has no slots or drafter argument, so the Speed group is not offered", () => {
-  const speed = groupLines("Speed");
+  const speed = groupLines("speed");
+  assert.equal(enText("modelConfigPage.groups.speed"), "Speed");
   assert.equal(speed.gate, "{!isDiffusion && (");
-  assert.ok(speed.body.includes(">Speculative Decoding</span>"));
+  assert.ok(speed.body.includes('>{t("modelConfigPage.speculative.label")}</span>'));
+  assert.equal(enText("modelConfigPage.speculative.label"), "Speculative Decoding");
   assert.ok(speed.body.includes("<ParallelSlotsRow"));
 });
 
 test("KV Cache Dtype is not offered for a diffusion model", () => {
   const lines = ggufAdvancedLines();
   const label = lines.findIndex((line) =>
-    line.includes(">KV Cache Dtype</span>"),
+    line.includes('>{t("modelConfigPage.kvCache.label")}</span>'),
   );
+  assert.equal(enText("modelConfigPage.kvCache.label"), "KV Cache Dtype");
   assert.notEqual(label, -1, "no KV Cache Dtype row");
   // A `)}` first means the gate closed before the row.
   const above = lines
@@ -62,7 +67,7 @@ test("KV Cache Dtype is not offered for a diffusion model", () => {
 
 test("the Memory group renders for diffusion only when it has the GPU picker to show", () => {
   assert.equal(
-    groupLines("Memory").gate,
+    groupLines("memory").gate,
     "{(!isDiffusion || showGpuPicker) && (",
   );
 });
@@ -76,7 +81,14 @@ test("a diffusion context the runner did not apply says so, with the value it ru
     note,
     /if \(loadedContext == null \|\| value !== requested \|\| value === loadedContext\) \{\s+return null;/,
   );
-  assert.match(note, /running with \{loadedContext\.toLocaleString\(\)\} tokens/);
+  assert.match(
+    note,
+    /t\("modelConfigPage\.context\.diffusionNotApplied", \{ tokens: loadedContext\.toLocaleString\(\) \}\)/,
+  );
+  assert.match(
+    enText("modelConfigPage.context.diffusionNotApplied", { tokens: "4,096" }),
+    /running with 4,096 tokens\.$/,
+  );
   // It replaces the VRAM-capacity warning, which describes a context the runner never uses.
   assert.match(
     page.replace(/\s+/g, " "),

@@ -236,12 +236,12 @@ def _cgroup_v2_cpu_quota(
         path = os.path.dirname(path)
 
 
-def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: str = _PROC_CGROUP) -> Optional[float]:
+def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) -> Optional[float]:
     """Tightest cgroup v1 cpu.cfs_quota_us / cpu.cfs_period_us over this cgroup's cpu path and its parents, in CPUs
     (fractional); None if unlimited (-1) or absent. A namespaced mount has no such path and falls back to its root."""
     rel = "/"
     try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
+        with open(proc_cgroup or _PROC_CGROUP, encoding = "utf-8") as f:
             for line in f:
                 parts = line.rstrip("\n").split(":", 2)
                 if len(parts) == 3 and "cpu" in parts[1].split(","):

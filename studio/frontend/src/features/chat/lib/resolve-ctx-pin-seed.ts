@@ -19,6 +19,8 @@ export function resolveCtxPinSeed(options: {
   isGguf: boolean;
   /** Unpinned MLX sends 0, so a positive echo is a pin. */
   isMlx?: boolean;
+  /** Strata sends 0 for Auto too, so a positive echo is a pin. */
+  isStrata?: boolean;
   seedLoadParams: boolean;
   modelChanged: boolean;
   remembered: number | null;
@@ -31,6 +33,7 @@ export function resolveCtxPinSeed(options: {
     incoming,
     isGguf,
     isMlx,
+    isStrata,
     seedLoadParams,
     modelChanged,
     remembered,
@@ -40,9 +43,16 @@ export function resolveCtxPinSeed(options: {
   } = options;
   // During a load, status still answers for the outgoing model, so seed nothing.
   if (!seedLoadParams) return {};
-  if (!isGguf) return CLEAR;
+  if (!isGguf && !isStrata) return CLEAR;
   if (incoming === undefined) {
     return modelChanged ? CLEAR : {};
+  }
+  if (isStrata) {
+    const pin = incoming && incoming > 0 ? incoming : null;
+    // An unchanged echo, Auto included, must not overwrite a pending edit.
+    return !modelChanged && (loadedPin ?? null) === pin
+      ? {}
+      : { customContextLength: pin, loadedCustomContextLength: pin };
   }
   // 0 is the wire value for Auto, so it is the one unambiguous echo.
   if (incoming === null || !(incoming > 0)) return CLEAR;

@@ -29,10 +29,14 @@ export function HubDetailView({
 
 export function HubDetailShell({
   onBack,
+  backLabel = "Back to Hub",
   compact = false,
+  endPadding = "pb-20",
   children,
 }: {
   onBack: () => void;
+  backLabel?: string;
+  endPadding?: string;
   compact?: boolean;
   children: ReactNode;
 }) {
@@ -90,11 +94,11 @@ export function HubDetailShell({
                 strokeWidth={1.75}
                 className="size-3.5"
               />
-              Back to Hub
+              {backLabel}
             </button>
           </div>
         </div>
-        <div className={cn(measure, "pb-20", compact && "lg:pt-4")}>
+        <div className={cn(measure, endPadding, compact && "lg:pt-4")}>
           {children}
         </div>
       </div>

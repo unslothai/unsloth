@@ -457,9 +457,13 @@ async def _unload_target(model_id: str, row: dict, pinned: bool) -> Optional[str
 async def _resolve_load_target(model_id: str):
     """``(LoadRequest, listed id)``, from the on-disk copy and saved launch settings auto-switch would use."""
     from core.inference.openai_auto_download import split_model_ref
+    from core.inference.audio_cpp_models import asr_refusal
     from models.inference import LoadRequest
 
     public_id, _, pinned = await _catalog_row(model_id)
+    refusal = await asyncio.to_thread(asr_refusal, public_id)
+    if refusal:
+        raise HTTPException(status_code = 400, detail = refusal)
     resolved = await _resolve_local(public_id)
     if resolved is None:
         if pinned:

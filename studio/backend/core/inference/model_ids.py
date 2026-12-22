@@ -6,9 +6,15 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Iterable, Optional
 
 _GGUF_SUFFIX = ".gguf"
+
+# Instruct-2507 replays think tags in history and shares templates with reasoning models.
+QWEN3_INSTRUCT_2507_RE = re.compile(
+    r"(?:^|[^a-z0-9])qwen3-(?:4b|30b-a3b|235b-a22b)-instruct-2507(?:$|[-_./\\])", re.IGNORECASE
+)
 
 
 def _looks_like_path(identifier: str) -> bool:
@@ -76,6 +82,15 @@ def display_model_name(identifier: Optional[str]) -> Optional[str]:
         return identifier.split("/")[1]
     clean = public_model_id(identifier)
     return clean.rsplit("/", 1)[-1] or clean
+
+
+def is_qwen3_instruct_2507(identifier: Optional[str]) -> bool:
+    """Match the model name, preferring a GGUF filename even inside a Hub snapshot."""
+    if identifier and identifier.lower().endswith(_GGUF_SUFFIX):
+        name = identifier.replace("\\", "/").rsplit("/", 1)[-1]
+    else:
+        name = display_model_name(identifier)
+    return bool(QWEN3_INSTRUCT_2507_RE.search(name or ""))
 
 
 def model_id_matches(requested: Optional[str], internal: Optional[str]) -> bool:

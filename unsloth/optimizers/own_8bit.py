@@ -734,6 +734,12 @@ def _fence_paged(optimizer):
         torch.cuda.synchronize(device)
 
 
+def _flush_pending_clip(optimizer):
+    # a clip_grad_norm_ multiply the stand-in deferred to this step, applied before a route that does not fold it in
+    if "_unsloth_pending_clip" in optimizer.__dict__:
+        _stand_in().flush_pending_clip(optimizer)
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
@@ -742,9 +748,13 @@ def _route_step(base2, base8):
         if not own_8bit_enabled() or (
             getattr(self, "is_paged", False) and torch.compiler.is_compiling()
         ):
+            if not torch.compiler.is_compiling():
+                _flush_pending_clip(self)
             return base8.step(self, closure)
         loss = None
         if closure is not None:
+            # a deferred clip multiply belongs to the gradients before the closure's backward
+            _flush_pending_clip(self)
             with torch.enable_grad():
                 loss = closure()
         with torch.no_grad():
@@ -776,12 +786,16 @@ def _route_step(base2, base8):
                     # the launch ran on (weights with gradients), not the first weight's.
                     torch.cuda.synchronize(launched)
                 return loss
+            # bitsandbytes' own step reads the gradients: give them the deferred clip multiply first
+            _flush_pending_clip(self)
         base8.step(self)
         if paged:
             _fence_paged(self)
         return loss
 
     step.__dict__[_MARK] = True
+    # its own code: a functools.wraps decorator copies the marks but not this code (deferred clipping checks it)
+    step.__dict__["_unsloth_own_8bit_code"] = step.__code__
     step.__qualname__ = "Optimizer2State.step"
     return step
 

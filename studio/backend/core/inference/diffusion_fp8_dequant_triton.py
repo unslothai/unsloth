@@ -32,6 +32,7 @@ def dequant_rows_kernel(
     scale_ptr,
     out_ptr,
     cols,
+    out_stride,
     FMT: tl.constexpr,
     BF16: tl.constexpr,
     BF16_NAN: tl.constexpr,
@@ -40,9 +41,10 @@ def dequant_rows_kernel(
     row = tl.program_id(0).to(tl.int64)
     col = tl.program_id(1).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     mask = col < cols
-    offs = row * cols + col
+    in_offs = row * cols + col
+    out_offs = row * out_stride + col
     s = tl.load(scale_ptr + row)
-    c = tl.load(codes_ptr + offs, mask = mask, other = 0)
+    c = tl.load(codes_ptr + in_offs, mask = mask, other = 0)
     if FMT == 0:
         wide = c.to(tl.float32)
     else:
@@ -78,4 +80,4 @@ def dequant_rows_kernel(
             out = _fp16_bits(prod).to(tl.float16, bitcast = True)
         else:
             out = prod.to(out_ptr.dtype.element_ty)
-    tl.store(out_ptr + offs, out, mask = mask)
+    tl.store(out_ptr + out_offs, out, mask = mask)

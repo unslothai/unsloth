@@ -675,12 +675,62 @@ def _case_full_weight(rank, world, tmp, head):
     return out
 
 
+def _case_masked_rows(rank, world, tmp, head):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _build(head)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    lm_head = _head(model)
+    h, t, w_logp, w_ent = _inputs(model, rows = 2, cols = 6)
+    t[1, 5] = -100
+    masks = {
+        "prompt": torch.tensor(
+            [[False, False, False, True, True, True], [False, False, True, True, True, True]]
+        ),
+        "dense": torch.ones(2, 6, dtype = torch.bool),
+        "empty": torch.zeros(2, 6, dtype = torch.bool),
+    }
+    out = {}
+    for compact in ("1", "0"):
+        os.environ["UNSLOTH_TP_VOCAB_CE_COMPACT"] = compact
+        for name, mask in masks.items():
+            model.zero_grad(set_to_none = True)
+            x = h.clone().requires_grad_(True)
+            before = tpn.VOCAB_PARALLEL_CALLS["log_prob_rows"]
+            lp, ent, mean, lssp, top1 = tpn.vocab_parallel_masked_logprobs(
+                x,
+                lm_head.weight,
+                t,
+                mask = mask,
+                head = lm_head,
+                return_entropy = True,
+                return_mean_logits = True,
+                return_log_sum_sq_probs = True,
+                return_is_top1 = True,
+            )
+            ((lp * w_logp).sum() + (ent * w_ent).sum() + mean.sum() + lssp.sum()).backward()
+            out[(compact, name)] = dict(
+                rows = tpn.VOCAB_PARALLEL_CALLS["log_prob_rows"] - before,
+                values = [v.detach().clone() for v in (lp, ent, mean, lssp, top1)],
+                hidden_grad = x.grad.clone(),
+                head_grads = {
+                    n: tpn._local(p.grad).clone()
+                    for n, p in lm_head.named_parameters()
+                    if p.grad is not None
+                },
+            )
+    os.environ.pop("UNSLOTH_TP_VOCAB_CE_COMPACT", None)
+    return out
+
+
 CASES = {
     "parity": _case_parity,
     "scorers": _case_scorers,
     "padded_opd": _case_padded_opd,
     "masked_hidden": _case_masked_hidden,
     "full_weight": _case_full_weight,
+    "masked_rows": _case_masked_rows,
 }
 
 
@@ -907,3 +957,25 @@ def test_dense_full_weight_gathers_rows_and_keeps_grads_bitwise(head):
                 r,
             )
             assert r["n_grads"] == {"frozen": 0, "lora": 2, "full": 1}[head], (rank, dtype, r)
+
+
+@pytest.mark.parametrize("head", ["frozen", "lora", "full"])
+def test_masked_scorer_projects_only_the_kept_rows(head):
+    for rank, res in enumerate(_spawn("masked_rows", 2, head = head)):
+        # The invalid target at t[1, 5] drops out of each mask: prompt 7 -> 6, dense 12 -> 11.
+        assert res[("1", "prompt")]["rows"] == 6, res[("1", "prompt")]["rows"]
+        assert res[("0", "prompt")]["rows"] == 12
+        assert res[("1", "dense")]["rows"] == 11 and res[("1", "empty")]["rows"] == 12
+        for name in ("prompt", "dense", "empty"):
+            new, ref = res[("1", name)], res[("0", name)]
+            for i, (a, b) in enumerate(zip(new["values"], ref["values"])):
+                if a.dtype == torch.bool:
+                    assert torch.equal(a, b), (rank, name, i)
+                else:
+                    _close(a, b, f"rank {rank} {name} stat {i}", rtol = 1e-5)
+            _close(
+                new["hidden_grad"], ref["hidden_grad"], f"rank {rank} {name} hidden grad", rtol = 1e-5
+            )
+            assert new["head_grads"].keys() == ref["head_grads"].keys()
+            for n, g in ref["head_grads"].items():
+                _close(new["head_grads"][n], g, f"rank {rank} {name} {n}.grad", rtol = 1e-5)

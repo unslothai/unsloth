@@ -61,12 +61,15 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   gguf_int8_base: "extra",
   lora_base_precision: "extra",
   qat_scheme: "extra",
+  qat_distill: "extra",
   full_finetuning_precision: "extra",
   offload_optimizer_state: "extra",
   async_checkpoint: "extra",
   use_rslora: "extra",
   use_loftq: "extra",
   use_dora: "extra",
+  use_pissa: "extra",
+  loraplus_lr_ratio: "extra",
   train_on_completions: "extra",
   finetune_vision_layers: "extra",
   finetune_language_layers: "extra",
@@ -77,6 +80,8 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   is_embedding: "extra",
   is_decision: "extra",
   model_subfolder: "extra",
+  grpo: "extra",
+  preference: "extra",
   use_lora: "derived",
   actual_model_repo_id: "host",
   hf_token: "host",
@@ -129,12 +134,15 @@ const EXTRA_DEFAULTS = {
   "gguf_int8_base": "auto",
   "lora_base_precision": "default",
   "qat_scheme": null,
+  "qat_distill": null,
   "full_finetuning_precision": "default",
   "offload_optimizer_state": false,
   "async_checkpoint": false,
   "max_grad_norm": null,
   "max_grad_value": null,
   "model_subfolder": null,
+  "grpo": null,
+  "preference": null,
   "is_dataset_image": false,
   "is_dataset_audio": false,
   "is_embedding": false,
@@ -177,8 +185,16 @@ function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> 
     if (payload.target_modules.length > 0) {
       extras.target_modules = [...payload.target_modules];
     }
-    for (const flag of ["use_rslora", "use_dora", "use_loftq"] as const) {
+    for (const flag of [
+      "use_rslora",
+      "use_dora",
+      "use_loftq",
+      "use_pissa",
+    ] as const) {
       if (payload[flag]) extras[flag] = true;
+    }
+    if (payload.loraplus_lr_ratio != null) {
+      extras.loraplus_lr_ratio = payload.loraplus_lr_ratio;
     }
   }
   for (const [key, fallback] of Object.entries(EXTRA_DEFAULTS)) {

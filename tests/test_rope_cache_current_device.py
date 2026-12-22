@@ -19,6 +19,8 @@ from real_accelerator import has_real_cuda
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 LLAMA = REPO_ROOT / "unsloth" / "models" / "llama.py"
+# llama.py imports its RoPE config helpers from here.
+ROPE_SCALING = REPO_ROOT / "unsloth" / "models" / "_rope_scaling.py"
 GEMMA = REPO_ROOT / "unsloth" / "models" / "gemma.py"
 
 DEVICES = 4
@@ -55,6 +57,8 @@ def _load(
     extra_ns = None,
 ):
     tree = ast.parse(path.read_text(encoding = "utf-8"))
+    if path == LLAMA:
+        tree.body += ast.parse(ROPE_SCALING.read_text(encoding = "utf-8")).body
     nodes = []
     for name in names:
         node = next(

@@ -6,6 +6,7 @@ import {
   formatTemperature,
   temperatureLevel,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
@@ -489,6 +490,7 @@ function CpuCard({
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
+  const temperatureUnit = useTemperatureUnit();
   const usage = system?.cpu?.usage_percent ?? null;
   const cores = counters?.cpu.per_core_percent ?? null;
   const load = counters?.cpu.load_average;
@@ -514,7 +516,7 @@ function CpuCard({
       badge={
         [
           counters?.cpu.temperature_c != null
-            ? `${Math.round(counters.cpu.temperature_c)}°C`
+            ? formatTemperature(counters.cpu.temperature_c, temperatureUnit)
             : null,
           load ? `load ${load[0].toFixed(2)}` : null,
         ]
@@ -702,6 +704,7 @@ function GpuCard({
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
+  const temperatureUnit = useTemperatureUnit();
   const load = device.gpu_utilization_pct ?? null;
   const vramUsed = device.vram_used_gb ?? null;
   const vramTotal = device.memory_total_gb ?? 0;
@@ -748,7 +751,7 @@ function GpuCard({
               level === "hot" && "text-red-600 dark:text-red-400",
             )}
           >
-            {formatTemperature(temperature)}
+            {formatTemperature(temperature, temperatureUnit)}
           </span>
         ) : null,
         power != null ? (
@@ -1423,6 +1426,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 
 export function MonitorPage(): ReactElement {
   useTimeFormat();
+  const temperatureUnit = useTemperatureUnit();
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
   const detailed = view === "detailed";
@@ -1586,6 +1590,7 @@ export function MonitorPage(): ReactElement {
         counters,
         samples,
         windowMs,
+        temperatureUnit,
       }),
       {
         id: "session",

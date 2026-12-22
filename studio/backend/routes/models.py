@@ -24,6 +24,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
+from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind
 from hub.services.models import account_access
@@ -3589,6 +3590,7 @@ async def get_kv_cache_estimate(
                 "_ssm_inner_size",
                 "_full_attention_interval",
                 "_key_length_mla",
+                "_value_length_mla",
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
@@ -3880,6 +3882,7 @@ async def get_kv_cache_estimate(
                         _binary_lacks_mtp
                         or _auto_drops_mla
                         or _not_an_mtp_model
+                        or (_mode == "auto" and be._auto_mtp_crashes_prebuilt())
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
@@ -4886,7 +4889,11 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 # belong to the BASE pick, and a pipeline pick of the repo itself is refused.
                 artifact_checkpoint = _repo_hosts_artifacts(repo_id) and not cross_root_folders
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
-                    not artifact_checkpoint and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    not artifact_checkpoint
+                    and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a pinned snapshot path is validated as a local pipeline and refused.
+                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -5203,6 +5210,7 @@ async def list_checkpoints(
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
+                qat_scheme = metadata.get("qat_scheme"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

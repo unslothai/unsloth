@@ -171,6 +171,22 @@ def test_rerouted_xformers_call_skips_refused_kernels(rocm):
     assert seen == [(False, True, True)]
 
 
+def test_hugging_face_sdpa_skips_refused_kernels(rocm):
+    sdpa_attention = pytest.importorskip("transformers.integrations.sdpa_attention")
+    verdict, seen = rocm
+    getattr(ad, "_install_rocm_sdpa_guard", lambda: None)()
+    module = torch.nn.Module()
+    module.is_causal = True
+    module.num_key_value_groups = 2
+    Q, K, V = _qkv()
+    sdpa_attention.sdpa_attention_forward(module, Q, K, V, None)
+    verdict.update(flash = False, efficient = False)
+    sdpa_attention.sdpa_attention_forward(module, Q, K, V, None)
+    before = _flags()
+    assert seen == [before, (False, False, True)], seen
+    assert _flags() == before
+
+
 def test_dispatch_has_no_unguarded_sdpa_call():
     """Every SDPA call in the dispatch goes through its guarded scaled_dot_product_attention, so a
     new direct torch call (or an alias of it) cannot run kernels the ROCm self-check refused."""
@@ -196,8 +212,8 @@ def test_dispatch_has_no_unguarded_sdpa_call():
         parent = parents.get(node)
         if isinstance(parent, ast.Attribute) and parent.attr == "__doc__":
             continue  # reads the docstring, runs nothing
-        if function_of(node) == "scaled_dot_product_attention":
-            continue  # the guarded wrapper itself
+        if function_of(node) in ("scaled_dot_product_attention", "_install_rocm_sdpa_guard"):
+            continue
         direct.append((node.lineno, function_of(node)))
     assert not direct, f"{path.name}: SDPA reached without the ROCm guard at {direct}"
 
@@ -249,9 +265,61 @@ def test_verdict_trusted_without_a_check(fresh_verdicts, monkeypatch, arch, env,
 
 
 @needs_check
+def test_verdict_refuses_gfx1200_without_a_check(fresh_verdicts, monkeypatch, capsys):
+    # On torch 2.14 + ROCm 7.2 both kernels pass the check, then fault in padding-free training.
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(check, "_run_children", _no_children)
+    v = check.rocm_sdpa_verdict(0)
+    assert (v["flash"], v["efficient"], v["source"]) == (False, False, "arch")
+    assert "fault in training on this GPU" in capsys.readouterr().out
+
+
+@needs_check
+def test_gfx1200_refusal_wins_over_a_cached_pass(fresh_verdicts, monkeypatch):
+    # A pass cached by a build without the refusal must not revive the kernels.
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(name = "Radeon RX 9060 XT"),
+    )
+    check._cache_write(
+        check._cache_key(0, "gfx1200"), "flash: 8 cases passed | efficient: 8 cases passed"
+    )
+    monkeypatch.setattr(check, "_run_children", _no_children)
+    v = check.rocm_sdpa_verdict(0)
+    assert (v["flash"], v["efficient"], v["source"]) == (False, False, "arch")
+
+
+@needs_check
+def test_gfx1200_hugging_face_sdpa_runs_math_only(fresh_verdicts, monkeypatch):
+    sdpa_attention = pytest.importorskip("transformers.integrations.sdpa_attention")
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(check, "_run_children", _no_children)
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True, raising = False)
+    seen = []
+
+    def fake_sdpa(q, k, v, *args, **kwargs):
+        seen.append(_flags())
+        return torch.zeros_like(q)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", fake_sdpa)
+    ad._install_rocm_sdpa_guard()
+    module = torch.nn.Module()
+    module.is_causal = True
+    module.num_key_value_groups = 2
+    Q, K, V = _qkv()
+    sdpa_attention.sdpa_attention_forward(module, Q, K, V, None)
+    assert seen == [(False, False, True)], seen
+
+
+@needs_check
 def test_verdict_refuses_failed_backends_once(fresh_verdicts, monkeypatch, capsys):
     monkeypatch.setattr(torch.version, "hip", "7.0.0")
-    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1201")
     calls = []
 
     def children(index):
@@ -456,7 +524,7 @@ _OOM_TRACE = "torch.OutOfMemoryError: HIP out of memory. Tried to allocate 140.0
 )
 def test_out_of_memory_check_is_inconclusive(fresh_verdicts, monkeypatch, capsys, child, usable):
     monkeypatch.setattr(torch.version, "hip", "7.0.0")
-    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1201")
     monkeypatch.setattr(check.subprocess, "Popen", lambda *a, **k: _FakeChild(*child))
     v = check.rocm_sdpa_verdict(0)
     assert (v["flash"], v["efficient"]) == (usable, usable), v
@@ -475,7 +543,7 @@ def test_timeout_stays_a_refusal(fresh_verdicts, monkeypatch):
             return "", ""
 
     monkeypatch.setattr(torch.version, "hip", "7.0.0")
-    monkeypatch.setattr(check, "_arch", lambda index: "gfx1200")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1201")
     monkeypatch.setattr(check.subprocess, "Popen", lambda *a, **k: Hung(-_SIGKILL, "", ""))
     v = check.rocm_sdpa_verdict(0)
     assert (v["flash"], v["efficient"]) == (False, False), v

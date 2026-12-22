@@ -3,31 +3,43 @@
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { useT } from "@/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   loadDownloadSpeedLimitSettings,
   updateDownloadSpeedLimitSettings,
 } from "../api/download-speed-limit";
+import { formatLimit, parseLimit } from "../lib/download-limit-units";
 import { SettingsRow } from "./settings-row";
-
-function asDraft(mbps: number | null) {
-  return mbps === null ? "" : String(mbps);
-}
 
 export function DownloadSpeedLimitRow() {
   const t = useT();
-  const [draft, setDraft] = useState("");
+  const [useBits, setUseBits] = usePersistedToggle(
+    "unsloth:downloads:use-bits",
+  );
+  const unit = useBits ? "Mbit/s" : "MB/s";
+  const [saved, setSaved] = useState<number | null>();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? formatLimit(saved ?? null, unit);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const edited = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     loadDownloadSpeedLimitSettings()
       .then((settings) => {
-        if (!(cancelled || edited.current)) {
-          setDraft(asDraft(settings.mbps));
+        if (!cancelled) {
+          setSaved((current) =>
+            current === undefined ? settings.mbps : current,
+          );
         }
       })
       .catch(() => undefined);
@@ -37,24 +49,22 @@ export function DownloadSpeedLimitRow() {
   }, []);
 
   const save = async () => {
-    const trimmed = draft.trim();
-    const mbps = trimmed === "" ? null : Number(trimmed);
-    if (mbps !== null && (!Number.isFinite(mbps) || mbps < 0)) {
-      setError(t("settings.general.downloads.speedLimitInvalid"));
+    const mbps = parseLimit(value, unit);
+    if (Number.isNaN(mbps)) {
+      setError(t("settings.general.downloads.speedLimitInvalid", { unit }));
       return;
     }
     setIsSaving(true);
     setError(null);
     try {
-      const settings = await updateDownloadSpeedLimitSettings(
-        mbps === 0 ? null : mbps,
-      );
-      setDraft(asDraft(settings.mbps));
+      const settings = await updateDownloadSpeedLimitSettings(mbps);
+      setSaved(settings.mbps);
+      setDraft(null);
     } catch (saveError) {
       setError(
         saveError instanceof Error
           ? saveError.message
-          : t("settings.general.downloads.speedLimitInvalid"),
+          : t("settings.general.downloads.speedLimitInvalid", { unit }),
       );
     } finally {
       setIsSaving(false);
@@ -78,25 +88,55 @@ export function DownloadSpeedLimitRow() {
           <Input
             type="number"
             min={0}
-            step={1}
-            value={draft}
+            step="any"
+            disabled={isSaving}
+            value={value}
             placeholder={t("settings.general.downloads.speedLimitNoLimit")}
-            aria-label={t("settings.general.downloads.speedLimit")}
+            aria-label={`${t("settings.general.downloads.speedLimit")} (${unit})`}
             onChange={(event) => {
-              edited.current = true;
+              setError(null);
               setDraft(event.target.value);
             }}
             className="h-control w-24"
           />
-          <span className="text-xs font-medium text-muted-foreground">
-            Mbit/s
-          </span>
+          <Select
+            value={unit}
+            disabled={isSaving}
+            onValueChange={(next) => {
+              if (next !== "MB/s" && next !== "Mbit/s") {
+                return;
+              }
+              if (draft !== null) {
+                const mbps = parseLimit(draft, unit);
+                if (Number.isNaN(mbps)) {
+                  setError(
+                    t("settings.general.downloads.speedLimitInvalid", { unit }),
+                  );
+                  return;
+                }
+                setDraft(formatLimit(mbps, next));
+              }
+              setError(null);
+              setUseBits(next === "Mbit/s");
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label={t("settings.general.downloads.speedLimit")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="MB/s">MB/s</SelectItem>
+              <SelectItem value="Mbit/s">Mbit/s</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <Button
           variant="outline"
           size="sm"
-          disabled={isSaving}
-          onClick={() => void save()}
+          disabled={isSaving || (saved === undefined && draft === null)}
+          onClick={save}
         >
           {isSaving ? t("common.saving") : t("common.save")}
         </Button>

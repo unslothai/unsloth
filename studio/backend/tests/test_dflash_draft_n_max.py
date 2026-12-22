@@ -282,6 +282,23 @@ def test_mtp_loads_keep_the_mtp_rule(monkeypatch):
     assert not called
 
 
+def test_a_new_spec_plan_clears_the_gemma_cache_drop_marker(monkeypatch):
+    # A stale marker keeps the depth compare on after a switch to Off, relaunching every Apply.
+    backend = _flags_backend(monkeypatch)
+    backend._spec_mtp_dropped_for_cache = True
+    flags = backend._build_speculative_flags(
+        speculative_type = "off",
+        spec_draft_n_max = 3,
+        extra_args = None,
+        model_identifier = "org/gemma-4-test-gguf",
+        model_path = None,
+        gpus = True,
+        binary = "/fake/llama-server",
+    )
+    assert flags == []
+    assert backend._spec_mtp_dropped_for_cache is False
+
+
 def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     backend = _flags_backend(monkeypatch)

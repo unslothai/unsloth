@@ -1485,8 +1485,10 @@ class CpuStepEngine:
     def _step_grad(self, s, grad, hp, c, native):
         scale = None
         if c is not None:
-            if c < 1.0 / torch.finfo(torch.float32).max:
-                grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
+            if not c >= 1.0 / torch.finfo(torch.float32).max:
+                # 1 / c overflows for a zero coefficient, and the 4-bit step ignores scale: a NaN one (a NaN
+                # gradient norm) is applied directly too, as torch's clip_grad_norm_ does.
+                grad.mul_(c)
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -1912,7 +1914,8 @@ class CpuOptimizerStep:
             ratio = prev_total / max(self._acc_prev_seen, 1e-30)
             if math.isfinite(ratio):
                 estimate = max(seen, seen * ratio)
-        return min(1.0, limit / (math.sqrt(estimate) + 1e-6))
+        # min(x, 1.0) keeps a NaN x (a NaN gradient norm), as torch.clamp in _coef; min(1.0, x) would drop it.
+        return min(limit / (math.sqrt(estimate) + 1e-6), 1.0)
 
     def _flush_accumulated(self, limit, clip):
         engine = self.engine
@@ -1954,7 +1957,8 @@ class CpuOptimizerStep:
         total = self._acc_seen
         if small:
             total += float(torch.stack([n * n for n in _norms([p.grad for p in small])]).sum())
-        coef = min(1.0, limit / (math.sqrt(total) + 1e-6)) if clip else None
+        # min(x, 1.0) keeps a NaN norm's coefficient, as _acc_policy.
+        coef = min(limit / (math.sqrt(total) + 1e-6), 1.0) if clip else None
         for p in pending:
             engine.step_accumulated_async(p, hyperparameters(self.optimizer, self._group(p)), coef)
             self._dispatched.add(id(p))

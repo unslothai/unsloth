@@ -39,6 +39,7 @@ class _Fake:
 
     def __init__(self):
         self.calls = []
+        self.wqts = []
 
     def quantize_weight(self, w):
         self.calls.append("quantize")
@@ -57,6 +58,7 @@ class _Fake:
 
     def int8_lora_dgrad(self, dy, wq, ws, wqt, delta):
         self.calls.append("dgrad" if delta is None else "dgrad+delta")
+        self.wqts.append(wqt)
         dy.data_ptr()  # as the raw-pointer kernels read it
         y = dy @ wq
         return y if delta is None else y + delta
@@ -147,6 +149,50 @@ def test_dispatch_and_fallback(fake):
     torch.testing.assert_close(st.matmul(X[:2], W), plain.matmul(X[:2], W))
     torch.testing.assert_close(st.dgrad(dY[:2], W), plain.matmul(dY[:2], W.t()))
     assert fake.calls == []
+
+
+def test_cache_t_keeps_the_transposed_codes_for_dgrad(monkeypatch, fake):
+    # UNSLOTH_INT8_LORA_CACHE_T=1: every dgrad call site gets the kept wq.T instead of transposing per call.
+    m = _packed_linear()
+    st = m.mxfp4_quant_state()
+    W = m.weight_packed
+    dY, d = torch.randn(8, 256), torch.randn(8, 256)
+    st.dgrad(dY, W)
+    assert fake.wqts == [None]  # off (the default): transposed in the kernel call
+    m.__dict__.pop("_unsloth_gguf_int8_codes")
+    fake.wqts.clear()
+    fake._CACHE_T = True
+    fake._fp8 = types.SimpleNamespace(fp8_transpose = lambda w: w.t().contiguous())
+    w = m.dequantize_weight(torch.float32)
+    torch.testing.assert_close(st.matmul(dY, W.t()), dY @ w)
+    torch.testing.assert_close(
+        st.lora_first(dY, W.t(), torch.randn(8, 4), torch.zeros(4, 256), 0.5), dY @ w
+    )
+    torch.testing.assert_close(st.dgrad_accum(dY, W, d.clone()), dY @ w + d)
+    torch.testing.assert_close(st.dgrad(dY, W), dY @ w)
+    wq, _ = st._codes()
+    assert len(fake.wqts) == 4
+    assert all(t is not None and torch.equal(t, wq.t()) and t.is_contiguous() for t in fake.wqts)
+    # traced code reads the prepared transpose too
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    assert st._codes_t() is fake.wqts[0]
+
+
+def test_prepare_budgets_the_cached_transpose(monkeypatch, fake):
+    # UNSLOTH_INT8_LORA_CACHE_T=1 keeps one more byte per weight: the memory check counts it.
+    fake._CACHE_T = True
+    fake._fp8 = types.SimpleNamespace(fp8_transpose = lambda w: w.t().contiguous())
+    base = _packed_linear(prepared = False)
+    codes = 256 * (256 + 4)
+    transient = 256 * (2 * 256 + 12 * 256)
+    free = codes + transient + gp._GGUF_INT8_VRAM_MARGIN + 1024  # enough without the transpose only
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free, 1 << 40))
+    monkeypatch.setattr(gp, "_gguf_int8_usable_bytes", lambda device: free)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == []
+    base = _packed_linear(prepared = False)
+    free += 256 * 256
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 1
 
 
 def test_traced_code_never_quantizes(monkeypatch, fake):
@@ -406,6 +452,37 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     forced = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
+
+
+@pytest.mark.parametrize("hidden, prepared", [(1024, 0), (2048, 1), (2560, 1), (None, 1)])
+def test_auto_skips_models_below_the_int8_hidden_floor(monkeypatch, fake, hidden, prepared):
+    # Qwen3-0.6B (hidden 1024): the codes cost a byte per weight and the int8 GEMMs were measured slower there, as
+    # for the 16-bit int8 LoRA base, so auto keeps the packed path; an unknown width is not refused.
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (7, 5), 1 << 40, total = 16 << 30)
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    model.config = types.SimpleNamespace(hidden_size = hidden)
+    assert gp.prepare_gguf_int8(model) == prepared
+    assert fake.calls == (["quantize"] if prepared else [])
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+    assert "_unsloth_gguf_packed_home" not in base.__dict__  # blocks stay put (CPU stand-in)
+    if not prepared:
+        # UNSLOTH_GGUF_LORA_INT8=1 still forces a narrow model.
+        monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+        assert gp.prepare_gguf_int8(model) == 1
+
+
+def test_auto_hidden_floor_reads_the_config_through_wrappers(monkeypatch, fake):
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    inner = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    inner.config = types.SimpleNamespace(text_config = types.SimpleNamespace(hidden_size = 1024))
+    wrapper = nn.Module()
+    wrapper.base_model = inner
+    assert gp.prepare_gguf_int8(wrapper) == 0
 
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])

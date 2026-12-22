@@ -99,6 +99,14 @@
       "reason": "Module name comes from a fixed table or constant in this file, not from a model, request or download."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_ideogram4_6.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Loads only the two vendored diffusers files shipped in studio/backend/vendor/diffusers_ideogram4_6 (pipeline_ideogram4_6, transformer_ideogram4_6), by a path built from __file__ and a literal module name; no model metadata or caller input selects the module name or path."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_int8_fused.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -419,6 +427,14 @@
       "reason": "Loads Unsloth's own installed parallel_env.py and parallel_capabilities.py (fixed file names, located via find_spec('unsloth')) to read the parallel layout parser and capability table without importing unsloth in the server."
     },
     {
+      "file": "studio/backend/core/training/trainer.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "_preference_trainer_classes imports trl or trl.experimental.<method>, where method has already been checked against the written-out dpo / orpo / kto table; never input-derived beyond those three names."
+    },
+    {
       "file": "studio/backend/core/training/worker.py",
       "rule": "dynamic-import",
       "sink": "__import__",
@@ -643,6 +659,14 @@
       "reason": "Loads unsloth/dataprep/ebooks.py from a fixed path derived from this package's __file__ on MLX to avoid importing torch through dataprep; never an ebook-provided or downloaded code path."
     },
     {
+      "file": "unsloth/__init__.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "b67d782dd4b122f5",
+      "count": 1,
+      "reason": "Loads unsloth/dataprep/pretokenized.py from a fixed path derived from this package's __file__ on MLX to avoid importing torch through dataprep; never a dataset-provided or downloaded code path."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -656,7 +680,7 @@
       "sink": "spec_from_file_location",
       "digest": "4aa05e0119cd9062",
       "count": 1,
-      "reason": "Loads unsloth/dataprep/raw_text.py and ebooks.py on the CPU backend from a fixed path derived from this package's __file__, with only those two constant names passed and the helper deleted after import, to skip dataprep/__init__ (which needs a GPU device type); never a dataset-provided or downloaded code path."
+      "reason": "Loads unsloth/dataprep/raw_text.py, ebooks.py and pretokenized.py on the CPU backend from a fixed path derived from this package's __file__, with only those three constant names passed and the helper deleted after import, to skip dataprep/__init__ (which needs a GPU device type); never a dataset-provided or downloaded code path."
     },
     {
       "file": "unsloth/_cpu_init.py",
@@ -931,6 +955,14 @@
       "reason": "Standalone fallback (module loaded by path without its package, as tests do): loads Unsloth's own sibling unsloth/kernels/inkling2_residual.py, path built from __file__; no model metadata or caller input selects the path."
     },
     {
+      "file": "unsloth/models/inkling2_flex.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "1a2a56f8d43ed79e",
+      "count": 1,
+      "reason": "Standalone fallback (module loaded by path without its package, as tests do): loads Unsloth's own sibling unsloth/kernels/inkling2_rel_bias_grad.py, path built from __file__ and a literal file name; no model metadata or caller input selects the path."
+    },
+    {
       "file": "unsloth/models/loader.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -1081,6 +1113,14 @@
       "digest": "4c9d73a19e50b1ca",
       "count": 1,
       "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling muon_half_gram.py under a literal module name, path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/muon.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "ba0a6dd9eef4c905",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling muon_apply.py (the fused decay and add Triton kernel) under a literal module name, path built from __file__."
     },
     {
       "file": "unsloth/optimizers/state_offload.py",
