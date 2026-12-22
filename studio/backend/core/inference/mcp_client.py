@@ -29,7 +29,7 @@ import uuid
 from contextlib import aclosing, contextmanager
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
-from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from loggers import get_logger
@@ -518,6 +518,13 @@ def _windows_batch_argument_is_unsafe(argument: str) -> bool:
     )
 
 
+def _without_value(exe: str) -> str:
+    # A path can hold spaces, as in "C:\\Program Files", so only " -" or "=" ends it there.
+    is_path = re.match(r"[/~\\]|[A-Za-z]:", exe)
+    cut = re.search(r"=|\s-" if is_path else r"[=\s]", exe)
+    return f"{exe[: cut.end()]}..." if cut else exe
+
+
 def _session_log_id(url: str) -> str:
     """Non-secret log label: never log the raw address, since argv and query can hold credentials;
     use the executable basename or host plus a short digest"""
@@ -530,10 +537,92 @@ def _session_log_id(url: str) -> str:
         return f"{label}#{digest}"
     try:
         parts = parse_stdio_command(url)
-        exe = os.path.basename(parts[0]) if parts else "<empty>"
+        exe = os.path.basename(_without_value(parts[0])) if parts else "<empty>"
     except Exception:  # noqa: BLE001
         exe = "<invalid>"
     return f"{exe}#{digest}"
+
+
+# httpx prints a redirect's Location as sent, so it can be relative. An apostrophe inside a word is part of the URL.
+_URL_IN_TEXT = re.compile(
+    r"(?:(https?://)(?:[^/\s?#\"]*@)?([^/\s?#@'\"]+)|(?<=Redirect location: '))(?:[^\s'\"]|'+(?=\w))*",
+    re.IGNORECASE,
+)
+
+
+def _host_only(match) -> str:
+    return f"{match[1] or ''}{match[2] or ''}/..."
+
+
+def _rewrite_error(error: BaseException, rewrite) -> None:
+    for item in _error_chain(error):
+        item.args = tuple(rewrite(arg) if isinstance(arg, str) else arg for arg in item.args)
+        if isinstance(getattr(item, "filename", None), str):
+            item.filename = rewrite(item.filename)
+        # MCPError prints this copy, not its args.
+        data = getattr(item, "error", None)
+        if isinstance(getattr(data, "message", None), str):
+            data.message = rewrite(data.message)
+
+
+_NOT_A_KEY = re.compile(r"--.*|([A-Za-z]:)?[/\\].*|[~.@].*|[a-z._:/-]+(@.*)?")
+
+
+def _address_hider(url: str):
+    """Hides key-like pieces of the address wherever they appear; a URL with a login or query keeps only its host."""
+    exe, urls, words, values = "", [url], [], []
+    try:
+        if is_stdio(url):
+            exe, *args = parse_stdio_command(url)
+            urls = [match[0] for arg in args for match in _URL_IN_TEXT.finditer(arg)]
+            others = " ".join(_URL_IN_TEXT.sub(" ", arg) for arg in args)
+            words = re.split(r"[\s\"'{}]", others)
+            words += [word.partition("=")[2] for word in words] + re.split(r"[=:,\s\"'{}]", others)
+        for parts in map(urlsplit, urls):
+            userinfo = parts.netloc.rpartition("@")[0]
+            words += parts.path.split("/")
+            values += [p.partition("=")[2] or p for p in parts.query.split("&")]
+            values += userinfo.partition(":")[::2]
+    except ValueError:
+        return lambda text: text
+    values += [word for word in words if not _NOT_A_KEY.fullmatch(word)]
+    # A server can quote a key decoded, or encoded from a command's.
+    forms = {form for v in values for form in (v, unquote(v), unquote_plus(v))}
+    forms |= {quote(form, safe = "") for form in forms}
+    private = [form for form in forms if len(form) >= 6]
+
+    def rewrite(text):
+        if exe:
+            text = text.replace(exe, _without_value(exe))
+        # Before the URLs, whose end a decoded key can hide.
+        for piece in sorted(private, key = len, reverse = True):
+            text = text.replace(piece, "...")
+        return _URL_IN_TEXT.sub(
+            lambda url: _host_only(url) if re.search("[?@]", url[0]) else url[0], text
+        )
+
+    return rewrite
+
+
+def _hide_address(error: BaseException, url: str) -> None:
+    _rewrite_error(error, _address_hider(url))
+
+
+async def _log_from_server(url: str, message) -> None:
+    from fastmcp.client.logging import default_log_handler
+    text = _address_hider(url)(str(message.data))
+    await default_log_handler(message.model_copy(update = {"data": text}))
+
+
+class _HideAddresses(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if record.exc_info and record.exc_info[1]:
+            # Log only: the error itself keeps its text, since the user may need a redirect's target.
+            text += "\n" + logging.Formatter().formatException(record.exc_info)
+            record.exc_info = None
+        record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
+        return True
 
 
 def _remote_pauses_local_mcp() -> bool:
@@ -633,7 +722,9 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         text = ""
         try:
             sink.seek(0)
-            text = sink.read().decode("utf-8", "replace")
+            # Colors first: one inside a key would hide it from the search.
+            text = _ANSI_ESCAPE.sub("", sink.read().decode("utf-8", "replace"))
+            text = _address_hider(url)(text)
             sink.close()
             if text and sys.stderr is not None:
                 sys.stderr.write(text)
@@ -642,7 +733,7 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         from utils.native_path_leases import redact_native_paths
 
         # Redact first: whitespace folding or truncation can split a registered path.
-        text = " ".join(_ANSI_ESCAPE.sub("", redact_native_paths(text)).split())
+        text = " ".join(redact_native_paths(text).split())
         if len(text) > _STDERR_TAIL_CHARS:
             text = "..." + text[-_STDERR_TAIL_CHARS:]
         captured.tail = text
@@ -1116,6 +1207,14 @@ class _QuietSignInRequired(logging.Filter):
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietSignInRequired())
+# After the filter above, which needs the error itself.
+for _name in (
+    "mcp.client.streamable_http",
+    "mcp.client.sse",
+    "mcp.client.auth.oauth2",
+    "fastmcp.client.auth.oauth",
+):
+    logging.getLogger(_name).addFilter(_HideAddresses())
 
 
 def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optional[str]) -> None:
@@ -1124,7 +1223,11 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
         try:
             await adapter._storage_oauth_token.delete(key = adapter._get_token_cache_key())
         except Exception as exc:  # noqa: BLE001
-            logger.warning("MCP OAuth: could not drop a dead sign-in for %s: %s", auth.mcp_url, exc)
+            logger.warning(
+                "MCP OAuth: could not drop a dead sign-in for %s: %s",
+                _session_log_id(auth.mcp_url),
+                exc,
+            )
         _invalidate_oauth_catalog(server_id, session)
         raise McpSignInRequired()
 
@@ -1376,7 +1479,9 @@ async def oauth_sign_in_state(url: str, **oauth) -> str:
             return "expired"
         return "signed_in"
     except Exception as exc:  # noqa: BLE001
-        logger.warning("MCP OAuth: could not read the sign-in state for %s: %s", url, exc)
+        logger.warning(
+            "MCP OAuth: could not read the sign-in state for %s: %s", _session_log_id(url), exc
+        )
         return "signed_out"
 
 
@@ -1415,7 +1520,7 @@ async def clear_oauth_tokens_async(url: str, *, oauth_session: Optional[str] = N
     try:
         await _oauth(url, oauth_session = oauth_session).token_storage_adapter.clear()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to clear OAuth tokens for %s: %s", url, exc)
+        logger.warning("Failed to clear OAuth tokens for %s: %s", _session_log_id(url), exc)
 
 
 _IS_WINDOWS = os.name == "nt"
@@ -1631,7 +1736,8 @@ def _client(
                 env = env,
                 keep_alive = False,
                 **({"log_file": sink} if sink is not None else {}),
-            )
+            ),
+            log_handler = partial(_log_from_server, url),
         )
 
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
@@ -1653,7 +1759,8 @@ def _client(
             headers = headers or None,
             auth = auth,
             httpx_client_factory = partial(_tool_http_client_factory, loopback = _is_loopback_url(url)),
-        )
+        ),
+        log_handler = partial(_log_from_server, url),
     )
 
 
@@ -2007,9 +2114,12 @@ class _McpSession:
                 probe = getattr(client, "list_tools_mcp", None) or client.list_tools
                 try:
                     await asyncio.wait_for(probe(), _SESSION_LIVENESS_TIMEOUT)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    _hide_address(exc, self.url)
                     logger.debug(
-                        "MCP tools/list after connect failed for %s", self.url, exc_info = True
+                        "MCP tools/list after connect failed for %s",
+                        _session_log_id(self.url),
+                        exc_info = True,
                     )
             return client
 
@@ -2093,6 +2203,7 @@ class _McpSession:
             try:
                 asyncio.run_coroutine_threadsafe(_shutdown(), loop).result(_SESSION_CLOSE_TIMEOUT)
             except Exception as exc:  # noqa: BLE001
+                _hide_address(exc, getattr(self, "url", ""))
                 logger.warning(
                     "MCP session close failed for %s: %s",
                     _session_log_id(getattr(self, "url", "")),
@@ -2618,7 +2729,7 @@ def _resource_entries(listed: list) -> Optional[list[dict]]:
 _METHOD_NOT_FOUND = -32601
 
 
-async def _list_resources(client, tools: McpToolList) -> None:
+async def _list_resources(client, tools: McpToolList, url: str) -> None:
     """Fills tools.resources page by page; complete stays False if the listing fails or is cut off."""
     capabilities = _capabilities(client)
     if capabilities is not None and getattr(capabilities, "resources", None) is None:
@@ -2639,6 +2750,7 @@ async def _list_resources(client, tools: McpToolList) -> None:
     except Exception as exc:  # noqa: BLE001 - resources are optional, the tools still load
         if sign_in_required(exc) is not None:
             raise
+        _hide_address(exc, url)
         logger.debug("MCP resources/list failed: %s", exc)
         # Method not found will not change on a retry.
         if not (_is_protocol_error(exc) and getattr(exc.error, "code", None) == _METHOD_NOT_FOUND):
@@ -2701,7 +2813,7 @@ async def list_tools_async(
             listed.append(tools)
             if _TRY_SSE.get():
                 _SSE_ENDPOINTS.add(_transport_key(url))
-            await _list_resources(client, tools)
+            await _list_resources(client, tools, url)
         return tools
 
     refused: list[int] = []
@@ -2741,6 +2853,7 @@ async def list_tools_async(
             return listed[0]
         raise
     except Exception as exc:
+        _hide_address(exc, url)
         if refused == [429]:
             raise RuntimeError(
                 "The server is rate limiting (HTTP 429). Try again shortly."
@@ -3669,6 +3782,7 @@ def call_tool_sync(
                         )
                     except Exception as exc:
                         # The refill is optional: keep the page that already succeeded.
+                        _hide_address(exc, url)
                         logger.warning("Drive page refill failed for %s: %s", name, exc)
                         larger = None
                     # If the ranking changed, do not consume a cursor past unseen files.
@@ -3705,6 +3819,7 @@ def call_tool_sync(
         suffix = f" after {timeout:g}s" if timeout is not None else ""
         return f"Error: MCP tool '{name}' timed out{suffix}"
     except Exception as exc:
+        _hide_address(exc, url)
         if (needs_sign_in := sign_in_required(exc)) is not None:
             return f"Error: MCP tool '{name}' did not run: {needs_sign_in} Tell the user."
         if server_unreachable(exc):
@@ -3827,6 +3942,7 @@ def _ui_request_sync(
     except _MCPCancelled as exc:
         raise TimeoutError(f"{label} was cancelled") from exc
     except Exception as exc:
+        _hide_address(exc, url)
         if refused:
             raise McpAccessRefused(refused[0]) from exc
         raise
