@@ -9278,7 +9278,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         typer.echo(
             f"Claude Desktop is on {entry['id']} from Unsloth at {base} until this command exits "
             "(Ctrl+C). If this command is killed instead, run it again or use Disconnect in "
-            "Unsloth → Settings → Agents to switch the app back."
+            "Unsloth → Settings → Coding Agents to switch the app back."
         )
         _hold_codex_app(base)
     finally:

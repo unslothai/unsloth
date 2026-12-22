@@ -2066,7 +2066,7 @@ export const tr = {
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
-      agents: "Ajanlar",
+      agents: "Kodlama Ajanları",
       keyboardShortcuts: "Kısayollar",
       debugging: "Günlükler",
       about: "Hakkında",
@@ -4001,7 +4001,7 @@ export const tr = {
       },
     },
     agents: {
-      title: "Ajanlar",
+      title: "Kodlama Ajanları",
       description:
         "Claude Code ve Codex gibi kodlama ajanlarını unsloth start ile yerel bir modele bağlayın.",
       agentKeywords:
@@ -10183,6 +10183,10 @@ export const tr = {
       turnFailedBody: "Yeniden denemek için Unsloth Agent'u açın.",
     },
     settings: {
+      menu: {
+        title: "Ajan menüsü",
+        description: "Ajanın + menüsündeki öğeleri gösterin, gizleyin ve yeniden sıralayın.",
+      },
       saved: "Kaydedildi",
       saveFailed: "Kaydedilemedi",
       recommended: "(önerilen)",

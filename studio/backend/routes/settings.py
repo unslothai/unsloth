@@ -5882,6 +5882,7 @@ class ClientPreferencesPayload(BaseModel):
     browser: Optional[BrowserPrefsPayload] = None
     chat: Optional[ChatPrefsPayload] = None
     plusMenu: Optional[PlusMenuPrefsPayload] = None
+    agentMenu: Optional[PlusMenuPrefsPayload] = None
     material: Optional[MaterialPrefsPayload] = None
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None

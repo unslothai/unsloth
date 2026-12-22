@@ -1695,7 +1695,7 @@ export const it = {
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
-      agents: "Agenti",
+      agents: "Agenti di programmazione",
       debugging: "Log",
       about: "Informazioni",
       keyboardShortcuts: "Scorciatoie",
@@ -3563,7 +3563,7 @@ export const it = {
       },
     },
     agents: {
-      title: "Agenti",
+      title: "Agenti di programmazione",
       description:
         "Collega agenti di programmazione come Claude Code e Codex a un modello locale con unsloth start.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9867,6 +9867,10 @@ export const it = {
       turnFailedBody: "Apri Unsloth Agent per riprovare.",
     },
     settings: {
+      menu: {
+        title: "Menu dell'agente",
+        description: "Mostra, nascondi e riordina le voci del menu + dell'agente.",
+      },
       saved: "Salvato",
       saveFailed: "Impossibile salvare",
       recommended: "(consigliato)",

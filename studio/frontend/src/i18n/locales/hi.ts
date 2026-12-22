@@ -1941,7 +1941,7 @@ export const hi = {
       about: "परिचय",
       data: "डेटा और संग्रह",
       knowledge: "ज्ञान",
-      agents: "एजेंट",
+      agents: "कोडिंग एजेंट",
       debugging: "लॉग",
       assistants: "आपके सहायक",
       voice: "आवाज़",
@@ -3781,7 +3781,7 @@ export const hi = {
       },
     },
     agents: {
-      title: "एजेंट",
+      title: "कोडिंग एजेंट",
       description:
         "unsloth start की मदद से Claude Code और Codex जैसे कोडिंग एजेंट को लोकल मॉडल से जोड़ें।",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9790,6 +9790,10 @@ export const hi = {
       turnFailedBody: "फिर से कोशिश करने के लिए Unsloth Agent खोलें।",
     },
     settings: {
+      menu: {
+        title: "एजेंट मेनू",
+        description: "एजेंट के + मेनू में आइटम दिखाएँ, छिपाएँ और उनका क्रम बदलें।",
+      },
       saved: "सहेजा गया",
       saveFailed: "सहेजा नहीं जा सका",
       recommended: "(अनुशंसित)",

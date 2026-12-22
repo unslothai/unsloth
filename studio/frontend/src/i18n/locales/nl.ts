@@ -2083,7 +2083,7 @@ export const nl = {
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
-      agents: "Agents",
+      agents: "Programmeeragents",
       keyboardShortcuts: "Sneltoetsen",
       debugging: "Logboeken",
       about: "Over",
@@ -4042,7 +4042,7 @@ export const nl = {
       },
     },
     agents: {
-      title: "Agents",
+      title: "Programmeeragents",
       description:
         "Verbind coding agents zoals Claude Code en Codex met een lokaal model via unsloth start.",
       agentKeywords:
@@ -10258,6 +10258,10 @@ export const nl = {
       turnFailedBody: "Open Unsloth Agent om het opnieuw te proberen.",
     },
     settings: {
+      menu: {
+        title: "Agentmenu",
+        description: "Toon, verberg en herschik items in het +-menu van de agent.",
+      },
       saved: "Opgeslagen",
       saveFailed: "Kan niet opslaan",
       recommended: "(aanbevolen)",

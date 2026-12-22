@@ -2079,7 +2079,7 @@ export const es419 = {
       knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
-      agents: "Agentes",
+      agents: "Agentes de programación",
       keyboardShortcuts: "Atajos",
       debugging: "Registros",
       about: "Acerca de",
@@ -4048,7 +4048,7 @@ export const es419 = {
       },
     },
     agents: {
-      title: "Agentes",
+      title: "Agentes de programación",
       description:
         "Conecta agentes de programación como Claude Code y Codex a un modelo local con unsloth start.",
       agentKeywords:
@@ -10287,6 +10287,10 @@ export const es419 = {
       turnFailedBody: "Abre Unsloth Agent para volver a intentarlo.",
     },
     settings: {
+      menu: {
+        title: "Menú del agente",
+        description: "Muestra, oculta y reordena los elementos del menú + del agente.",
+      },
       saved: "Guardado",
       saveFailed: "No se pudo guardar",
       recommended: "(recomendado)",

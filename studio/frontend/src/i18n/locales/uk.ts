@@ -2077,7 +2077,7 @@ export const uk = {
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
-      agents: "Агенти",
+      agents: "Агенти для коду",
       keyboardShortcuts: "Сполучення клавіш",
       debugging: "Журнали",
       about: "Про застосунок",
@@ -4028,7 +4028,7 @@ export const uk = {
       },
     },
     agents: {
-      title: "Агенти",
+      title: "Агенти для коду",
       description:
         "Підключайте агентів для програмування, як-от Claude Code і Codex, до локальної моделі за допомогою unsloth start.",
       agentKeywords:
@@ -10231,6 +10231,10 @@ export const uk = {
       turnFailedBody: "Відкрийте Unsloth Agent, щоб спробувати знову.",
     },
     settings: {
+      menu: {
+        title: "Меню агента",
+        description: "Показуйте, приховуйте та переставляйте пункти меню + агента.",
+      },
       saved: "Збережено",
       saveFailed: "Не вдалося зберегти",
       recommended: "(рекомендовано)",

@@ -20,6 +20,7 @@ import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
 import { ClawPermissionList } from "./access-select";
 import { NumberInput } from "./fields";
+import { AgentMenuSection } from "./menu-section";
 import { permissionOf, permissionSettings } from "./permission";
 import {
   ChoiceRow,
@@ -134,10 +135,7 @@ function useShowSettingsSection(loaded: boolean): void {
 }
 
 export function ClawSettingsPane(): ReactElement {
-  const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();
-  const status = useClawStore((state) => state.status);
-  const [now] = useState(() => Date.now());
   useShowSettingsSection(settings !== null);
   if (!settings) {
     return (
@@ -146,6 +144,23 @@ export function ClawSettingsPane(): ReactElement {
       </div>
     );
   }
+  return (
+    <div
+      className="mx-auto w-full max-w-[calc(44rem*var(--ui-space-scale,1))] @container px-6 pb-16"
+      data-claw-pane="settings"
+    >
+      <div className="settings-page">
+        <ClawSettingsSections settings={settings} save={save} />
+      </div>
+      <SaveBadge state={saveState} />
+    </div>
+  );
+}
+
+export function ClawSettingsSections({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
+  const t = useT();
+  const status = useClawStore((state) => state.status);
+  const [now] = useState(() => Date.now());
   const name = status?.name || t("claw.defaultName");
   const running = Boolean(status?.running);
   const since = status?.started_at
@@ -160,159 +175,154 @@ export function ClawSettingsPane(): ReactElement {
       : t("claw.settings.claw.runningSince", { time: since })
     : t("claw.settings.claw.stopped");
   return (
-    <div
-      className="mx-auto w-full max-w-[calc(44rem*var(--ui-space-scale,1))] @container px-6 pb-16"
-      data-claw-pane="settings"
-    >
-      <div className="settings-page">
-        <SettingsSection title={t("settings.general.permissions.sectionTitle")} anchor="approvals">
-          <ClawPermissionList
-            value={permissionOf(settings)}
-            onChange={(permission) => void save(permissionSettings(permission))}
+    <>
+      <SettingsSection title={t("settings.general.permissions.sectionTitle")} anchor="approvals">
+        <ClawPermissionList
+          value={permissionOf(settings)}
+          onChange={(permission) => void save(permissionSettings(permission))}
+        />
+      </SettingsSection>
+      <SettingsSection title={t("claw.settings.approvals.custom")} anchor="custom-permissions">
+        <CustomPermissionRows settings={settings} save={save} />
+      </SettingsSection>
+      <SettingsSection
+        title={t("claw.settings.claw.label")}
+        anchor="claw"
+        aside={
+          <span
+            className="text-xs text-muted-foreground"
+            data-claw-run-state=""
+          >
+            {state}
+          </span>
+        }
+      >
+        <SettingsRow label={t("claw.settings.claw.keepRunning", { name })}>
+          <Switch
+            checked={settings.enabled}
+            onCheckedChange={(checked) => void save({ enabled: checked })}
+            aria-label={t("claw.settings.claw.keepRunning", { name })}
           />
-        </SettingsSection>
-        <SettingsSection title={t("claw.settings.approvals.custom")} anchor="custom-permissions">
-          <CustomPermissionRows settings={settings} save={save} />
-        </SettingsSection>
-        <SettingsSection
-          title={t("claw.settings.claw.label")}
-          anchor="claw"
-          aside={
-            <span
-              className="text-xs text-muted-foreground"
-              data-claw-run-state=""
-            >
-              {state}
-            </span>
-          }
+        </SettingsRow>
+        <SettingsRow
+          label={t("claw.settings.timezone.label")}
+          description={t("claw.settings.timezone.hint")}
+          field={true}
         >
-          <SettingsRow label={t("claw.settings.claw.keepRunning", { name })}>
-            <Switch
-              checked={settings.enabled}
-              onCheckedChange={(checked) => void save({ enabled: checked })}
-              aria-label={t("claw.settings.claw.keepRunning", { name })}
-            />
-          </SettingsRow>
-          <SettingsRow
-            label={t("claw.settings.timezone.label")}
-            description={t("claw.settings.timezone.hint")}
-            field={true}
-          >
-            <ClawZonePicker
-              value={settings.timezone}
-              onChange={(timezone) => void save({ timezone })}
-              disabled={false}
-              now={now}
-              className={SELECT_TRIGGER}
-            />
-          </SettingsRow>
-        </SettingsSection>
-        <StudioSection settings={settings} save={save} name={name} />
-        <SettingsSection
-          title={t("settings.chat.menu.webSearch")}
-          description={t("claw.settings.web.intro")}
-        >
-          <SettingsRow label={t("claw.settings.browser.chat")}>
-            <Switch
-              checked={settings.web.chat}
-              onCheckedChange={(checked) =>
-                void save({ web: { chat: checked } })
-              }
-              aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.chat")}`}
-            />
-          </SettingsRow>
-          <SettingsRow
-            label={t("claw.settings.browser.jobs")}
-            hint={t("claw.settings.browser.jobsHint")}
-          >
-            <Switch
-              checked={settings.web.jobs}
-              onCheckedChange={(checked) =>
-                void save({ web: { jobs: checked } })
-              }
-              aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.jobs")}`}
-            />
-          </SettingsRow>
-        </SettingsSection>
-        <SettingsSection
-          title={t("claw.settings.browser.label")}
-          description={t("claw.settings.browser.intro", { name })}
-        >
-          <SettingsRow label={t("claw.settings.browser.chat")}>
-            <Switch
-              checked={settings.browser.chat}
-              onCheckedChange={(checked) =>
-                void save({ browser: { chat: checked } })
-              }
-              aria-label={t("claw.settings.browser.chat")}
-            />
-          </SettingsRow>
-          <SettingsRow
-            label={t("claw.settings.browser.jobs")}
-            hint={t("claw.settings.browser.jobsHint")}
-          >
-            <Switch
-              checked={settings.browser.jobs}
-              onCheckedChange={(checked) =>
-                void save({ browser: { jobs: checked } })
-              }
-              aria-label={t("claw.settings.browser.jobs")}
-            />
-          </SettingsRow>
-        </SettingsSection>
-        <TelegramSection settings={settings} save={save} />
-        <SettingsSection title={t("settings.chat.groups.advanced.title")} anchor="advanced">
-          <ChoiceRow
-            name="view"
-            label={t("claw.replies.view")}
-            value={status?.chat_view ?? "simple"}
-            recommendedLabel={t("claw.settings.recommended")}
-            onChange={chooseChatView}
-            options={[
-              {
-                value: "simple",
-                label: t("studio.params.mode.simple"),
-                description: t("claw.replies.viewSimple"),
-                recommended: true,
-              },
-              {
-                value: "advanced",
-                label: t("studio.params.mode.advanced"),
-                description: t("claw.replies.viewAdvanced"),
-              },
-            ]}
+          <ClawZonePicker
+            value={settings.timezone}
+            onChange={(timezone) => void save({ timezone })}
+            disabled={false}
+            now={now}
+            className={SELECT_TRIGGER}
           />
-          <SettingsRow label={t("claw.settings.limits.toolCalls")} field={true}>
-            <NumberField
-              value={settings.chat.max_tool_calls}
-              min={1}
-              max={9999}
-              none={9999}
-              label={t("claw.settings.limits.toolCalls")}
-              onSave={(value) => void save({ chat: { max_tool_calls: value } })}
-            />
-          </SettingsRow>
-          <SettingsRow
+        </SettingsRow>
+      </SettingsSection>
+      <StudioSection settings={settings} save={save} name={name} />
+      <SettingsSection
+        title={t("settings.chat.menu.webSearch")}
+        description={t("claw.settings.web.intro")}
+      >
+        <SettingsRow label={t("claw.settings.browser.chat")}>
+          <Switch
+            checked={settings.web.chat}
+            onCheckedChange={(checked) =>
+              void save({ web: { chat: checked } })
+            }
+            aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.chat")}`}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("claw.settings.browser.jobs")}
+          hint={t("claw.settings.browser.jobsHint")}
+        >
+          <Switch
+            checked={settings.web.jobs}
+            onCheckedChange={(checked) =>
+              void save({ web: { jobs: checked } })
+            }
+            aria-label={`${t("settings.chat.menu.webSearch")}: ${t("claw.settings.browser.jobs")}`}
+          />
+        </SettingsRow>
+      </SettingsSection>
+      <SettingsSection
+        title={t("claw.settings.browser.label")}
+        description={t("claw.settings.browser.intro", { name })}
+      >
+        <SettingsRow label={t("claw.settings.browser.chat")}>
+          <Switch
+            checked={settings.browser.chat}
+            onCheckedChange={(checked) =>
+              void save({ browser: { chat: checked } })
+            }
+            aria-label={t("claw.settings.browser.chat")}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("claw.settings.browser.jobs")}
+          hint={t("claw.settings.browser.jobsHint")}
+        >
+          <Switch
+            checked={settings.browser.jobs}
+            onCheckedChange={(checked) =>
+              void save({ browser: { jobs: checked } })
+            }
+            aria-label={t("claw.settings.browser.jobs")}
+          />
+        </SettingsRow>
+      </SettingsSection>
+      <TelegramSection settings={settings} save={save} />
+      <SettingsSection title={t("settings.chat.groups.advanced.title")} anchor="advanced">
+        <ChoiceRow
+          name="view"
+          label={t("claw.replies.view")}
+          value={status?.chat_view ?? "simple"}
+          recommendedLabel={t("claw.settings.recommended")}
+          onChange={chooseChatView}
+          options={[
+            {
+              value: "simple",
+              label: t("studio.params.mode.simple"),
+              description: t("claw.replies.viewSimple"),
+              recommended: true,
+            },
+            {
+              value: "advanced",
+              label: t("studio.params.mode.advanced"),
+              description: t("claw.replies.viewAdvanced"),
+            },
+          ]}
+        />
+        <SettingsRow label={t("claw.settings.limits.toolCalls")} field={true}>
+          <NumberField
+            value={settings.chat.max_tool_calls}
+            min={1}
+            max={9999}
+            none={9999}
+            label={t("claw.settings.limits.toolCalls")}
+            onSave={(value) => void save({ chat: { max_tool_calls: value } })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("claw.settings.limits.jobTime")}
+          description={t("claw.settings.limits.jobTimeHint")}
+          field={true}
+        >
+          <NumberField
+            minutes={true}
+            value={Math.round(settings.jobs.default_timeout_s / 60)}
+            min={1}
+            max={120}
+            none={0}
             label={t("claw.settings.limits.jobTime")}
-            description={t("claw.settings.limits.jobTimeHint")}
-            field={true}
-          >
-            <NumberField
-              minutes={true}
-              value={Math.round(settings.jobs.default_timeout_s / 60)}
-              min={1}
-              max={120}
-              none={0}
-              label={t("claw.settings.limits.jobTime")}
-              onSave={(value) =>
-                void save({ jobs: { default_timeout_s: value * 60 } })
-              }
-            />
-          </SettingsRow>
-        </SettingsSection>
-      </div>
-      <SaveBadge state={saveState} />
-    </div>
+            onSave={(value) =>
+              void save({ jobs: { default_timeout_s: value * 60 } })
+            }
+          />
+        </SettingsRow>
+      </SettingsSection>
+      <AgentMenuSection />
+    </>
   );
 }
 

@@ -1986,7 +1986,7 @@ export const zhTW = {
       knowledge: "知識",
       apiKeys: "API",
       remoteLan: "遠端與區域網路",
-      agents: "代理程式",
+      agents: "程式設計代理程式",
       keyboardShortcuts: "快速鍵",
       debugging: "記錄檔",
       about: "關於",
@@ -3846,7 +3846,7 @@ export const zhTW = {
       },
     },
     agents: {
-      title: "代理程式",
+      title: "程式設計代理程式",
       description:
         "使用 unsloth start 將 Claude Code、Codex 等程式設計代理程式連接到本機模型。",
       agentKeywords:
@@ -9795,6 +9795,10 @@ export const zhTW = {
       turnFailedBody: "開啟 Unsloth Agent 再試一次。",
     },
     settings: {
+      menu: {
+        title: "代理程式選單",
+        description: "顯示、隱藏和重新排列代理程式 + 選單中的項目。",
+      },
       saved: "已儲存",
       saveFailed: "無法儲存",
       recommended: "（建議）",

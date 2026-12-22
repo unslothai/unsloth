@@ -362,7 +362,7 @@ export function ClawSidePanel(): ReactElement {
       </div>
       <NeedsYou />
       <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", SLIDE_IN)} data-claw-panel-scroll="">
-        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" />
+        <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" data-claw-panel-fade="" />
         {pane === "chat" ? (
           <ClawActivityPane filter={filter} />
         ) : (

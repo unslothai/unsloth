@@ -1947,7 +1947,7 @@ export const en = {
       knowledge: "Knowledge",
       apiKeys: "API & Deploy",
       remoteLan: "Remote & LAN",
-      agents: "Agents",
+      agents: "Coding Agents",
       keyboardShortcuts: "Shortcuts",
       debugging: "Logs",
       about: "About",
@@ -3796,7 +3796,7 @@ export const en = {
       },
     },
     agents: {
-      title: "Agents",
+      title: "Coding Agents",
       description:
         "Connect coding agents like Claude Code and Codex to a local model with unsloth start.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9836,6 +9836,10 @@ export const en = {
       turnFailedBody: "Open Agent to try again.",
     },
     settings: {
+      menu: {
+        title: "Agent menu",
+        description: "Show, hide and reorder items in the agent's + menu.",
+      },
       saved: "Saved",
       saveFailed: "Couldn't save",
       recommended: "(recommended)",

@@ -1925,7 +1925,7 @@ export const zhCN = {
       voice: "语音",
       data: "数据与归档",
       knowledge: "知识",
-      agents: "智能体",
+      agents: "编程智能体",
       debugging: "日志",
       keyboardShortcuts: "快捷键",
       importExport: "导入与导出",
@@ -3724,7 +3724,7 @@ export const zhCN = {
       },
     },
     agents: {
-      title: "智能体",
+      title: "编程智能体",
       description:
         "使用 unsloth start 将 Claude Code、Codex 等编程智能体连接到本地模型。",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9619,6 +9619,10 @@ export const zhCN = {
       turnFailedBody: "打开 Unsloth Agent 重试。",
     },
     settings: {
+      menu: {
+        title: "智能体菜单",
+        description: "显示、隐藏和重新排列智能体 + 菜单中的项目。",
+      },
       saved: "已保存",
       saveFailed: "无法保存",
       recommended: "（推荐）",

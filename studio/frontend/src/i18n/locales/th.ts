@@ -2001,7 +2001,7 @@ export const th = {
       knowledge: "ความรู้",
       apiKeys: "API",
       remoteLan: "ระยะไกลและ LAN",
-      agents: "เอเจนต์",
+      agents: "เอเจนต์เขียนโค้ด",
       keyboardShortcuts: "ทางลัด",
       debugging: "บันทึก",
       about: "เกี่ยวกับ",
@@ -3876,7 +3876,7 @@ export const th = {
       },
     },
     agents: {
-      title: "เอเจนต์",
+      title: "เอเจนต์เขียนโค้ด",
       description:
         "เชื่อมต่อเอเจนต์เขียนโค้ด เช่น Claude Code และ Codex เข้ากับโมเดลภายในเครื่องด้วย unsloth start",
       agentKeywords:
@@ -9892,6 +9892,10 @@ export const th = {
       turnFailedBody: "เปิด Unsloth Agent เพื่อลองอีกครั้ง",
     },
     settings: {
+      menu: {
+        title: "เมนูเอเจนต์",
+        description: "แสดง ซ่อน และจัดลำดับรายการในเมนู + ของเอเจนต์",
+      },
       saved: "บันทึกแล้ว",
       saveFailed: "บันทึกไม่สำเร็จ",
       recommended: "(แนะนำ)",

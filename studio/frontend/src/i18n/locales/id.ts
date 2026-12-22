@@ -2067,7 +2067,7 @@ export const id = {
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
-      agents: "Agen",
+      agents: "Agen Coding",
       keyboardShortcuts: "Pintasan",
       debugging: "Log",
       about: "Tentang",
@@ -4005,7 +4005,7 @@ export const id = {
       },
     },
     agents: {
-      title: "Agen",
+      title: "Agen Coding",
       description:
         "Hubungkan agen coding seperti Claude Code dan Codex ke model lokal dengan unsloth start.",
       agentKeywords:
@@ -10192,6 +10192,10 @@ export const id = {
       turnFailedBody: "Buka Unsloth Agent untuk mencoba lagi.",
     },
     settings: {
+      menu: {
+        title: "Menu agen",
+        description: "Tampilkan, sembunyikan, dan urutkan ulang item di menu + agen.",
+      },
       saved: "Tersimpan",
       saveFailed: "Tidak dapat menyimpan",
       recommended: "(disarankan)",

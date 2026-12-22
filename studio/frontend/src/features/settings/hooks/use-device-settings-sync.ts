@@ -13,6 +13,8 @@ import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences
 import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
 // eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
+// eslint-disable-next-line no-restricted-imports
+import { useAgentMenuPrefsStore } from "@/features/claw/menu-prefs-store";
 import {
   accountTransitionPending,
   BROWSER_ACCOUNT_KEY,
@@ -139,6 +141,7 @@ function sections(): Record<keyof Pending, Section> {
     plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore, undefined, (remote) =>
       usePlusMenuPrefsStore.getState().upgradeSyncedLayout(remote),
     ),
+    agentMenu: storeSection("agentMenu", useAgentMenuPrefsStore),
     material: storeSection("material", useMaterialStore, LOCAL_MATERIAL),
     timeFormat: {
       field: "timeFormat",

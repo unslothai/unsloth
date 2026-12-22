@@ -2016,7 +2016,7 @@ export const sv = {
       knowledge: "Kunskap",
       apiKeys: "API",
       remoteLan: "Fjärråtkomst och LAN",
-      agents: "Agenter",
+      agents: "Kodningsagenter",
       keyboardShortcuts: "Genvägar",
       debugging: "Loggar",
       about: "Om",
@@ -3924,7 +3924,7 @@ export const sv = {
       },
     },
     agents: {
-      title: "Agenter",
+      title: "Kodningsagenter",
       description:
         "Anslut kodagenter som Claude Code och Codex till en lokal modell med unsloth start.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -10032,6 +10032,10 @@ export const sv = {
       turnFailedBody: "Öppna Unsloth Agent för att försöka igen.",
     },
     settings: {
+      menu: {
+        title: "Agentmeny",
+        description: "Visa, dölj och ändra ordning på objekt i agentens +-meny.",
+      },
       saved: "Sparat",
       saveFailed: "Det gick inte att spara",
       recommended: "(rekommenderas)",

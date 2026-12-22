@@ -24,6 +24,7 @@ export const SETTINGS_TABS = [
   "import-export",
   "api-keys",
   "remote-lan",
+  "agent",
   "agents",
   "keyboard-shortcuts",
   "browser",
@@ -36,6 +37,7 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export type SettingsScrollTarget =
   | "about-updates"
+  | "agent-menu"
   | "agents-mcp"
   | "api-keys-audio-api"
   | "api-keys-media-api"
@@ -202,6 +204,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-memory": "personalization",
   "connections-remote-tools": "connections",
   "about-updates": "about",
+  "agent-menu": "agent",
   "agents-mcp": "agents",
   "api-keys-audio-api": "api-keys",
   "api-keys-media-api": "api-keys",

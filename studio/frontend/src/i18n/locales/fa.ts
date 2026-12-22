@@ -2058,7 +2058,7 @@ export const fa = {
       knowledge: "دانش",
       apiKeys: "API",
       remoteLan: "دسترسی از راه دور و LAN",
-      agents: "عامل‌ها",
+      agents: "عامل‌های برنامه‌نویسی",
       keyboardShortcuts: "میان‌برها",
       debugging: "گزارش‌ها",
       about: "درباره",
@@ -3988,7 +3988,7 @@ export const fa = {
       },
     },
     agents: {
-      title: "عامل‌ها",
+      title: "عامل‌های برنامه‌نویسی",
       description:
         "عامل‌های برنامه‌نویسی مانند Claude Code و Codex را با unsloth start به یک مدل محلی متصل کنید.",
       agentKeywords:
@@ -10155,6 +10155,10 @@ export const fa = {
       turnFailedBody: "برای تلاش دوباره Unsloth Agent را باز کنید.",
     },
     settings: {
+      menu: {
+        title: "منوی عامل",
+        description: "موارد منوی + عامل را نمایش دهید، پنهان کنید و مرتب کنید.",
+      },
       saved: "ذخیره شد",
       saveFailed: "ذخیره ممکن نشد",
       recommended: "(پیشنهادی)",

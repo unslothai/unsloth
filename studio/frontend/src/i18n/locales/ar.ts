@@ -1938,7 +1938,7 @@ export const ar = {
       about: "حول",
       data: "البيانات والأرشيف",
       knowledge: "المعرفة",
-      agents: "الوكلاء",
+      agents: "وكلاء البرمجة",
       debugging: "السجلات",
       assistants: "مساعدوك",
       voice: "الصوت",
@@ -3776,7 +3776,7 @@ export const ar = {
       },
     },
     agents: {
-      title: "الوكلاء",
+      title: "وكلاء البرمجة",
       description:
         "اربط وكلاء البرمجة مثل Claude Code وCodex بنموذج محلي باستخدام unsloth start.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9771,6 +9771,10 @@ export const ar = {
       turnFailedBody: "افتح Unsloth Agent لإعادة المحاولة.",
     },
     settings: {
+      menu: {
+        title: "قائمة الوكيل",
+        description: "إظهار العناصر في قائمة + الخاصة بالوكيل وإخفاؤها وإعادة ترتيبها.",
+      },
       saved: "تم الحفظ",
       saveFailed: "تعذّر الحفظ",
       recommended: "(موصى به)",

@@ -1929,7 +1929,7 @@ export const ja = {
       voice: "音声",
       data: "データとアーカイブ",
       knowledge: "ナレッジ",
-      agents: "エージェント",
+      agents: "コーディングエージェント",
       debugging: "ログ",
       keyboardShortcuts: "ショートカット",
       importExport: "インポートとエクスポート",
@@ -3742,7 +3742,7 @@ export const ja = {
       },
     },
     agents: {
-      title: "エージェント",
+      title: "コーディングエージェント",
       description:
         "unsloth start で Claude Code や Codex などのコーディングエージェントをローカルモデルに接続します。",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9683,6 +9683,10 @@ export const ja = {
       turnFailedBody: "Unsloth Agent を開いて再試行してください。",
     },
     settings: {
+      menu: {
+        title: "エージェントメニュー",
+        description: "エージェントの + メニューの項目を表示、非表示、並べ替えできます。",
+      },
       saved: "保存しました",
       saveFailed: "保存できませんでした",
       recommended: "(推奨)",

@@ -20,6 +20,7 @@ import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { SELECT_TRIGGER, SettingsRow } from "../settings/settings-ui";
 import { useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
+import { CLAW_AGENT_FILL } from "./claw-bubbles";
 import { CLAW_PANE_TOP } from "./claw-stage";
 import { useClawView } from "./use-claw-view";
 
@@ -67,7 +68,7 @@ export function ClawSetupCard(): ReactElement {
         </div>
         <div className="flex flex-col gap-4">
           <CompactRowsContext.Provider value={true}>
-            <div className="flex flex-col rounded-2xl bg-muted/80 p-2 dark:bg-muted/40 [&_[data-settings-label]]:px-3 [&_[data-settings-label]]:py-3">
+            <div className={cn("flex flex-col rounded-2xl p-2 [&_[data-settings-label]]:px-3 [&_[data-settings-label]]:py-3", CLAW_AGENT_FILL)}>
               <ClawModelRow name={name} value={model} onChange={setModel} />
               <SettingsRow label={t("claw.setup.timezone")} hint={t("claw.settings.timezone.hint")}>
                 <span className="flex items-center gap-2">

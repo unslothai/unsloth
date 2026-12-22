@@ -2069,7 +2069,7 @@ export const vi = {
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
-      agents: "Tác tử",
+      agents: "Tác tử lập trình",
       keyboardShortcuts: "Phím tắt",
       debugging: "Nhật ký",
       about: "Giới thiệu",
@@ -4002,7 +4002,7 @@ export const vi = {
       },
     },
     agents: {
-      title: "Tác tử",
+      title: "Tác tử lập trình",
       description:
         "Kết nối các tác tử lập trình như Claude Code và Codex với mô hình cục bộ bằng unsloth start.",
       agentKeywords:
@@ -10187,6 +10187,10 @@ export const vi = {
       turnFailedBody: "Mở Unsloth Agent để thử lại.",
     },
     settings: {
+      menu: {
+        title: "Menu tác tử",
+        description: "Hiện, ẩn và sắp xếp lại các mục trong menu + của tác tử.",
+      },
       saved: "Đã lưu",
       saveFailed: "Không thể lưu",
       recommended: "(khuyến nghị)",

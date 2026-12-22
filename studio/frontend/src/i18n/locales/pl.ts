@@ -2081,7 +2081,7 @@ export const pl = {
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
-      agents: "Agenci",
+      agents: "Agenci programistyczni",
       keyboardShortcuts: "Skróty",
       debugging: "Dzienniki",
       about: "Informacje",
@@ -4041,7 +4041,7 @@ export const pl = {
       },
     },
     agents: {
-      title: "Agenci",
+      title: "Agenci programistyczni",
       description:
         "Połącz agentów programistycznych, takich jak Claude Code i Codex, z modelem lokalnym za pomocą unsloth start.",
       agentKeywords:
@@ -10245,6 +10245,10 @@ export const pl = {
       turnFailedBody: "Otwórz Unsloth Agent, aby spróbować ponownie.",
     },
     settings: {
+      menu: {
+        title: "Menu agenta",
+        description: "Pokazuj, ukrywaj i zmieniaj kolejność elementów w menu + agenta.",
+      },
       saved: "Zapisano",
       saveFailed: "Nie udało się zapisać",
       recommended: "(zalecane)",

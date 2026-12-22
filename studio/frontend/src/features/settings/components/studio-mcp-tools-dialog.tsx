@@ -9,7 +9,7 @@ import {
 } from "../api/mcp-access";
 import { McpToolsDialog } from "./mcp-tools-dialog";
 
-/** Settings > Agents' tool list; the chat's Unsloth server honors it too. */
+/** Settings > Coding Agents' tool list; the chat's Unsloth server honors it too. */
 export function StudioMcpToolsDialog({
   open,
   onOpenChange,

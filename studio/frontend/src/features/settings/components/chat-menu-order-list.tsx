@@ -4,15 +4,14 @@
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
-  type PlusMenuEntry,
   type PlusMenuHeadingId,
-  type PlusMenuItemId,
   isPlusMenuHeading,
   plusHeadingLabel,
   usePlusMenuPrefsStore,
 } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import {
+  type MenuPrefs,
   PLUS_MENU_HEADING_MAX,
   PLUS_MENU_SECTIONS,
   PLUS_MENU_WIDTH,
@@ -34,6 +33,8 @@ import {
   type PointerEvent,
   type ReactNode,
   type RefObject,
+  createContext,
+  useContext,
   useRef,
   useState,
 } from "react";
@@ -41,7 +42,23 @@ import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { useShortcutLabel } from "../hooks/use-shortcut";
 import { SettingsRow } from "./settings-row";
 
-type ItemMeta = { label: string; icon: ReactNode };
+export type ItemMeta = { label: string; icon: ReactNode };
+
+type UseMenuPrefs = <T>(selector: (state: MenuPrefs<string>) => T) => T;
+
+interface MenuPrefsSource {
+  usePrefs: UseMenuPrefs;
+  /** Names for the default sections, where they are not Chat's. */
+  headings?: Record<string, string>;
+}
+
+/** Whose + menu these settings edit: Chat's, unless a provider names another. */
+export const MenuPrefsContext = createContext<MenuPrefsSource | null>(null);
+
+const useMenuPrefs: UseMenuPrefs = (selector) => {
+  const usePrefs = useContext(MenuPrefsContext)?.usePrefs ?? usePlusMenuPrefsStore;
+  return usePrefs(selector);
+};
 
 const fixedIcon = (icon: IconSvgElement) => (
   <HugeiconsIcon icon={icon} strokeWidth={1.75} />
@@ -53,11 +70,11 @@ function DragHandle({
   onPointerDown,
 }: {
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   onPointerDown: (e: PointerEvent) => void;
 }) {
   const t = useT();
-  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
+  const setOrder = useMenuPrefs((s) => s.setOrder);
   return (
     <button
       type="button"
@@ -103,18 +120,18 @@ function ItemRow({
   bounds,
   onDrop,
 }: {
-  id: PlusMenuItemId;
+  id: string;
   meta: ItemMeta;
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   bounds: RefObject<HTMLUListElement | null>;
   onDrop: () => void;
 }) {
   const controls = useDragControls();
   // Connected apps and the skill list are sections in the menu, so they read as headings here.
   const section = PLUS_MENU_SECTIONS.has(id);
-  const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
-  const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
+  const shown = useMenuPrefs((s) => s.pins[id]);
+  const togglePin = useMenuPrefs((s) => s.togglePin);
   return (
     <Reorder.Item
       value={id}
@@ -161,17 +178,18 @@ function HeadingRow({
 }: {
   id: PlusMenuHeadingId;
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   bounds: RefObject<HTMLUListElement | null>;
   onDrop: () => void;
 }) {
   const t = useT();
   const controls = useDragControls();
-  const label = usePlusMenuPrefsStore((s) =>
-    plusHeadingLabel(id, s.headingLabels),
+  const headings = useContext(MenuPrefsContext)?.headings;
+  const label = useMenuPrefs((s) =>
+    plusHeadingLabel(id, { ...headings, ...s.headingLabels }),
   );
-  const renameHeading = usePlusMenuPrefsStore((s) => s.renameHeading);
-  const removeHeading = usePlusMenuPrefsStore((s) => s.removeHeading);
+  const renameHeading = useMenuPrefs((s) => s.renameHeading);
+  const removeHeading = useMenuPrefs((s) => s.removeHeading);
   // Typed text stays local until the field is left, so a cleared field can be retyped.
   const [draft, setDraft] = useState<string | null>(null);
   return (
@@ -234,17 +252,17 @@ function HeadingRow({
 
 export function ChatMenuOrderList({
   items,
-}: { items: Partial<Record<PlusMenuItemId, ItemMeta>> }) {
+}: { items: Partial<Record<string, ItemMeta>> }) {
   const t = useT();
-  const order = usePlusMenuPrefsStore((s) => s.order);
-  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
-  const addHeading = usePlusMenuPrefsStore((s) => s.addHeading);
+  const order = useMenuPrefs((s) => s.order);
+  const setOrder = useMenuPrefs((s) => s.setOrder);
+  const addHeading = useMenuPrefs((s) => s.addHeading);
   const listRef = useRef<HTMLUListElement>(null);
   // Swaps stay local while dragging; the store (persisted, read by both + menus) takes the drop.
-  const [draft, setDraftState] = useState<PlusMenuEntry[] | null>(null);
+  const [draft, setDraftState] = useState<string[] | null>(null);
   // Read on drop: the last swap and the release can land before a re-render.
-  const draftRef = useRef<PlusMenuEntry[] | null>(null);
-  const setDraft = (entries: PlusMenuEntry[] | null) => {
+  const draftRef = useRef<string[] | null>(null);
+  const setDraft = (entries: string[] | null) => {
     draftRef.current = entries;
     setDraftState(entries);
   };
@@ -255,7 +273,7 @@ export function ChatMenuOrderList({
     }
     setDraft(null);
   };
-  const metas: Partial<Record<PlusMenuItemId, ItemMeta>> = {
+  const metas: Partial<Record<string, ItemMeta>> = {
     addFiles: {
       label: t("settings.chat.menu.addFiles"),
       icon: fixedIcon(Attachment01Icon),
@@ -362,12 +380,12 @@ function PlusMenuKeyHints() {
 
 export function PlusMenuLookRows() {
   const t = useT();
-  const showDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
-  const setShowDescriptions = usePlusMenuPrefsStore(
+  const showDescriptions = useMenuPrefs((s) => s.showDescriptions);
+  const setShowDescriptions = useMenuPrefs(
     (s) => s.setShowDescriptions,
   );
-  const width = usePlusMenuPrefsStore((s) => s.widthPercent);
-  const setWidth = usePlusMenuPrefsStore((s) => s.setWidthPercent);
+  const width = useMenuPrefs((s) => s.widthPercent);
+  const setWidth = useMenuPrefs((s) => s.setWidthPercent);
   return (
     <>
       <SettingsRow

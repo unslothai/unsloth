@@ -325,6 +325,20 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   ],
   // the English card labels cannot match localized keys, so the header carries both entries.
   "remote-lan": ["settings.remoteLan.title", "settings.remoteLan.description"],
+  agent: [
+    "settings.general.permissions.sectionTitle",
+    "claw.settings.approvals.custom",
+    "claw.settings.claw.label",
+    "claw.settings.timezone.label",
+    "claw.settings.studio.knowledge",
+    "settings.chat.menu.webSearch",
+    "claw.settings.browser.label",
+    "claw.settings.telegram.label",
+    "claw.replies.view",
+    "claw.settings.limits.toolCalls",
+    "claw.settings.limits.jobTime",
+    "claw.settings.menu.title",
+  ],
   agents: [
     // every key needs a rendered data-settings-label as its scroll target.
     "settings.agents.title",

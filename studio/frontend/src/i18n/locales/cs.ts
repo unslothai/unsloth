@@ -2072,7 +2072,7 @@ export const cs = {
       knowledge: "Znalosti",
       apiKeys: "API",
       remoteLan: "Vzdálený přístup a LAN",
-      agents: "Agenti",
+      agents: "Programovací agenti",
       keyboardShortcuts: "Zkratky",
       debugging: "Protokoly",
       about: "O aplikaci",
@@ -4021,7 +4021,7 @@ export const cs = {
       },
     },
     agents: {
-      title: "Agenti",
+      title: "Programovací agenti",
       description:
         "Propojte kódovací agenty, jako jsou Claude Code a Codex, s místním modelem pomocí unsloth start.",
       agentKeywords:
@@ -10204,6 +10204,10 @@ export const cs = {
       turnFailedBody: "Otevřete Unsloth Agent a zkuste to znovu.",
     },
     settings: {
+      menu: {
+        title: "Nabídka agenta",
+        description: "Zobrazte, skryjte a přeuspořádejte položky v nabídce + agenta.",
+      },
       saved: "Uloženo",
       saveFailed: "Uložení se nezdařilo",
       recommended: "(doporučeno)",

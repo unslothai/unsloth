@@ -176,6 +176,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
+  agent: "shell.navigation.claw",
   agents: "settings.tabs.agents",
   "keyboard-shortcuts": "settings.tabs.keyboardShortcuts",
   browser: "browser.settingsTitle",

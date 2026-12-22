@@ -1981,7 +1981,7 @@ export const he = {
       knowledge: "ידע",
       apiKeys: "API",
       remoteLan: "שליטה מרחוק ורשת מקומית",
-      agents: "סוכנים",
+      agents: "סוכני תכנות",
       keyboardShortcuts: "קיצורי דרך",
       debugging: "יומנים",
       about: "אודות",
@@ -3838,7 +3838,7 @@ export const he = {
       },
     },
     agents: {
-      title: "סוכנים",
+      title: "סוכני תכנות",
       description:
         "חבר סוכני תכנות כגון Claude Code ו-Codex למודל מקומי באמצעות unsloth start.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9856,6 +9856,10 @@ export const he = {
       turnFailedBody: "פתח את Unsloth Agent כדי לנסות שוב.",
     },
     settings: {
+      menu: {
+        title: "תפריט הסוכן",
+        description: "הצגה, הסתרה וסידור מחדש של פריטים בתפריט + של הסוכן.",
+      },
       saved: "נשמר",
       saveFailed: "לא ניתן לשמור",
       recommended: "(מומלץ)",

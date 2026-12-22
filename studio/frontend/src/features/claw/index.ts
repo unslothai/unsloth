@@ -70,5 +70,10 @@ export {
   type ClawMention,
   useClawMentions,
 } from "./chat/claw-menu-items";
-export { ClawMenuSettingsButton, ClawMenuTools } from "./chat/claw-menu-tools";
+export { useAgentMenuPrefsStore } from "./menu-prefs-store";
+export async function loadAgentSettings() {
+  const { AgentSettingsTab } = await import("./settings/agent-settings-tab");
+  return { default: AgentSettingsTab };
+}
+export { ClawMenuGroups, ClawMenuSettingsButton } from "./chat/claw-menu-tools";
 export { useClawImagePick } from "./chat/use-claw-image-pick";

@@ -5006,6 +5006,7 @@ export function ChatPage({
     [failedModelLoad, handleModelPickerChange],
   );
   const clawRunSettings = useClawStore((state) => state.runSettingsOpen);
+  const clawBubblePage = useClawStore((state) => claw && state.status?.chat_view !== "advanced");
   const runSettingsOpen =
     active && modelConfigRequest === null && (claw ? clawRunSettings : settingsOpen);
   const handleEject = useCallback(
@@ -5619,6 +5620,7 @@ export function ChatPage({
     <div
       data-chat-page-root=""
       className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
+      data-claw-bubble-page={clawBubblePage || undefined}
     >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}

@@ -1926,7 +1926,7 @@ export const ko = {
       about: "정보",
       data: "데이터 및 보관함",
       knowledge: "지식",
-      agents: "에이전트",
+      agents: "코딩 에이전트",
       debugging: "로그",
       assistants: "내 어시스턴트",
       voice: "음성",
@@ -3755,7 +3755,7 @@ export const ko = {
       },
     },
     agents: {
-      title: "에이전트",
+      title: "코딩 에이전트",
       description:
         "unsloth start로 Claude Code, Codex 같은 코딩 에이전트를 로컬 모델에 연결하세요.",
       agentKeywords: "vs code vscode copilot pi mistral vibe deepseek harness hermes openclaw opencode claude codex",
@@ -9722,6 +9722,10 @@ export const ko = {
       turnFailedBody: "다시 시도하려면 Unsloth Agent를 여세요.",
     },
     settings: {
+      menu: {
+        title: "에이전트 메뉴",
+        description: "에이전트의 + 메뉴 항목을 표시하거나 숨기고 순서를 바꿉니다.",
+      },
       saved: "저장됨",
       saveFailed: "저장하지 못했습니다",
       recommended: "(권장)",

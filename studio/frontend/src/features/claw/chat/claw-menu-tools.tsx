@@ -11,14 +11,18 @@ import {
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, type SyntheticEvent, useEffect, useState } from "react";
+import { Fragment, type ReactElement, type ReactNode, type SyntheticEvent, useEffect, useState } from "react";
 import {
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
+  PlusMenuGroup,
+  PlusMenuSection,
   PlusMenuSettingsButton,
   PlusSubContent,
   afterPlusPanelCloses,
   matchesPlusQuery,
+  plusHeadingLabel,
+  plusMenuGroups,
   plusOffText,
 } from "@/components/assistant-ui/plus-menu-parts";
 import {
@@ -47,7 +51,10 @@ import { InternetGlyph } from "@/lib/internet-icon";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { useClawSettings } from "../settings/use-claw-settings";
+import { type AgentMenuItemId, useAgentMenuPrefsStore } from "../menu-prefs-store";
+import { useAgentMenuHeadings } from "../settings/menu-section";
 import { useClawStore } from "../store";
+import type { ClawSettings } from "../types";
 import { openClawImagePicker } from "./use-claw-image-pick";
 import { useClawView } from "./use-claw-view";
 
@@ -105,8 +112,11 @@ function PickRow({
 }
 
 export function ClawMenuSettingsButton(): ReactElement {
-  const { setPane } = useClawView();
-  return <PlusMenuSettingsButton onOpen={() => setPane("settings")} />;
+  return (
+    <PlusMenuSettingsButton
+      onOpen={() => useSettingsDialogStore.getState().openDialog("agent", { scrollTarget: "agent-menu" })}
+    />
+  );
 }
 
 const hold = (event: SyntheticEvent) => {
@@ -172,15 +182,18 @@ function CreateImageRow({
   );
 }
 
-export function ClawMenuTools({
+/** The + menu's rows in the order and sections set in Settings; `own` rows come from the composer. */
+export function ClawMenuGroups({
   query,
   insert,
+  own,
   onRows,
 }: {
   query: string;
   insert: (text: string) => void;
+  own: Partial<Record<AgentMenuItemId, ReactNode>>;
   onRows: (any: boolean) => void;
-}): ReactElement | null {
+}): ReactElement {
   const t = useT();
   const { setPane } = useClawView();
   const { settings, save } = useClawSettings();
@@ -190,6 +203,8 @@ export function ClawMenuTools({
     listMcpServers().then(setServers, () => setServers([]));
     listKnowledgeBases().then(setBases, () => setBases([]));
   }, []);
+  const { order, pins, headingLabels } = useAgentMenuPrefsStore();
+  const headings = useAgentMenuHeadings();
   const searching = query !== "";
   const label = {
     web: t("settings.chat.menu.webSearch"),
@@ -202,19 +217,16 @@ export function ClawMenuTools({
     apps: t("settings.chat.menu.connectedApps"),
   };
   const matches = (key: string, words: string) => !searching || matchesPlusQuery(key, query, words);
-  const shown = {
-    web: matches("webSearch", label.web),
-    browser: matches("browserUse", label.browser),
-    image: matches("createImage", label.image),
-    research: matches("deepResearch", label.research),
-    job: matches("", `${label.job} reminder scheduled task`),
-    files: bases.length > 0 && matches("chatWithFiles", label.files),
-    skills: matches("skills", label.skills),
-    apps: matches("mcp", [label.apps, ...servers.map((server) => server.display_name)].join(" ")),
-  };
-  const any = Object.values(shown).some(Boolean);
+  const tools = settings ? toolRows(settings) : {};
+  const rows: Partial<Record<AgentMenuItemId, ReactNode>> = { ...own, ...tools };
+  const groups = plusMenuGroups<AgentMenuItemId>(order)
+    .map(({ heading, items }) => ({ heading, items: items.filter((id) => pins[id] && rows[id]) }))
+    .filter(({ items }) => items.length > 0);
+  // Nothing to show until the settings load is not the same as nothing found.
+  const any = !settings || groups.length > 0;
   useEffect(() => onRows(any), [any, onRows]);
-  if (!settings) return null;
+
+  function toolRows(settings: ClawSettings): Partial<Record<AgentMenuItemId, ReactNode>> {
   const base = bases.some((entry) => entry.id === settings.knowledge.base) ? settings.knowledge.base : null;
   const setServer = (id: string, on: boolean) => {
     const rest = settings.mcp.chat.filter((entry) => entry !== id);
@@ -247,9 +259,8 @@ export function ClawMenuTools({
         />
       );
     });
-  return (
-    <>
-      {shown.web ? (
+    return {
+      webSearch: matches("webSearch", label.web) ? (
         <ToggleRow
           icon={<InternetGlyph />}
           label={label.web}
@@ -259,8 +270,8 @@ export function ClawMenuTools({
           searching={searching}
           onChange={(chat) => void save({ web: { chat } })}
         />
-      ) : null}
-      {shown.files ? (
+      ) : null,
+      chatWithFiles: bases.length > 0 && matches("chatWithFiles", label.files) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger className={base ? ON : undefined}>
             <Glyph icon={FileSearchIcon} />
@@ -277,8 +288,8 @@ export function ClawMenuTools({
             ))}
           </PlusSubContent>
         </DropdownMenuSub>
-      ) : null}
-      {shown.skills ? (
+      ) : null,
+      skills: matches("skills", label.skills) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger className={settings.skills.enabled ? ON : undefined} data-claw-skills="">
             <Glyph icon={Scroll01Icon} />
@@ -294,8 +305,8 @@ export function ClawMenuTools({
             />
           </PlusSubContent>
         </DropdownMenuSub>
-      ) : null}
-      {shown.browser ? (
+      ) : null,
+      browserUse: matches("browserUse", label.browser) ? (
         <ToggleRow
           icon={<Glyph icon={CursorInWindowIcon} />}
           label={label.browser}
@@ -305,8 +316,8 @@ export function ClawMenuTools({
           searching={searching}
           onChange={(chat) => void save({ browser: { chat } })}
         />
-      ) : null}
-      {shown.apps ? (
+      ) : null,
+      mcp: matches("mcp", [label.apps, ...servers.map((server) => server.display_name)].join(" ")) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
             className={servers.some((server) => settings.mcp.chat.includes(server.id)) ? ON : undefined}
@@ -344,26 +355,41 @@ export function ClawMenuTools({
             </DropdownMenuItem>
           </PlusSubContent>
         </DropdownMenuSub>
-      ) : null}
-      {shown.image ? (
+      ) : null,
+      createImage: matches("createImage", label.image) ? (
         <CreateImageRow
           model={settings.images.model}
           onModel={(model) => void save({ images: { model } })}
           insert={insert}
         />
-      ) : null}
-      {shown.research ? (
+      ) : null,
+      deepResearch: matches("deepResearch", label.research) ? (
         <DropdownMenuItem onSelect={() => insert("/research ")}>
           <Glyph icon={Telescope02Icon} />
           <PlusItemText label={label.research} description={PLUS_ITEM_DESCRIPTIONS.deepResearch} />
         </DropdownMenuItem>
-      ) : null}
-      {shown.job ? (
+      ) : null,
+      scheduleJob: matches("", `${label.job} reminder scheduled task`) ? (
         <DropdownMenuItem onSelect={newJob} data-claw-schedule-job="">
           <Glyph icon={Clock01Icon} />
           <PlusItemText label={label.job} description={t("claw.menu.scheduleHint")} />
         </DropdownMenuItem>
-      ) : null}
+      ) : null,
+    };
+  }
+
+  return (
+    <>
+      {groups.map(({ heading, items }) => (
+        <PlusMenuGroup key={heading ?? "top"}>
+          {heading && !query ? (
+            <PlusMenuSection>{plusHeadingLabel(heading, { ...headings, ...headingLabels })}</PlusMenuSection>
+          ) : null}
+          {items.map((id) => (
+            <Fragment key={id}>{rows[id]}</Fragment>
+          ))}
+        </PlusMenuGroup>
+      ))}
     </>
   );
 }

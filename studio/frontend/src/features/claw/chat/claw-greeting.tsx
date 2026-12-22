@@ -24,6 +24,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { getClawSettings, patchClawSettings } from "../api";
+import { CLAW_AGENT_FILL, CLAW_BUBBLE } from "./claw-bubbles";
 import { useClawStore } from "../store";
 import { useClawView } from "./use-claw-view";
 
@@ -40,7 +41,7 @@ const POPULAR = [
 
 function Bubble({ children }: { children: ReactNode }): ReactElement {
   return (
-    <p className="w-fit max-w-full rounded-[22px] bg-muted/80 px-4 py-2.5 text-ui-15 leading-relaxed wrap-break-word dark:bg-muted/50">
+    <p className={cn(CLAW_BUBBLE, CLAW_AGENT_FILL)}>
       {children}
     </p>
   );
@@ -161,7 +162,7 @@ export function AppSuggestions({
     <>
       {before}
       <section
-        className={cn("w-full overflow-hidden rounded-3xl bg-muted/80 dark:bg-muted/50", before && "mt-2")}
+        className={cn("w-full overflow-hidden rounded-3xl", CLAW_AGENT_FILL, before && "mt-2")}
         data-claw-connect=""
       >
         <h2 className="px-5 pt-4 pb-2 font-heading text-ui-16 font-medium">

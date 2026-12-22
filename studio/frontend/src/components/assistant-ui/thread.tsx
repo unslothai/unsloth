@@ -39,7 +39,7 @@ import {
   CLAW_COMMANDS,
   CLAW_MENU_COMMANDS,
   ClawMenuSettingsButton,
-  ClawMenuTools,
+  ClawMenuGroups,
   type ClawMention,
   ClawReplyChip,
   ClawSentFiles,
@@ -51,6 +51,7 @@ import {
   useClawComposerPlaceholder,
   useClawComposerSubmit,
   useClawImagePick,
+  useAgentMenuPrefsStore,
   useClawMentions,
   useClawStore,
   useClawPromptQueue,
@@ -8317,8 +8318,8 @@ const ClawComposerMenu: FC<{
   const clawSubmit = useClawComposerSubmit();
   const canAdd = useAuiState(({ composer }) => composer.isEditing);
   const attachShortcut = useShortcutLabel("attachFiles");
-  const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
-  const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
+  const plusWidth = useAgentMenuPrefsStore((s) => s.widthPercent);
+  const plusDescriptions = useAgentMenuPrefsStore((s) => s.showDescriptions);
   const plusRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const text = useAuiState(({ composer }) => (open ? composer.text : ""));
@@ -8338,6 +8339,10 @@ const ClawComposerMenu: FC<{
     setOpen(next);
     if (!next) search.reset();
   };
+  useShortcut("openComposerMenu", () => {
+    if (open) return setMenuOpen(false);
+    if (isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) setMenuOpen(true);
+  });
   const [libraryOpen, setLibraryOpen] = useState(false);
   const placement = usePlusMenuPlacement(plusRef, side, open);
   const mentions = useClawMentions(open);
@@ -8353,13 +8358,9 @@ const ClawComposerMenu: FC<{
   const mentionRows = commandsOnly ? [] : mentions.filter((item) => !q || item.name.toLowerCase().includes(q));
   const addFilesLabel = t("settings.chat.menu.addFiles");
   const libraryLabel = t("settings.chat.menu.library");
-  const showAddFiles = !commandsOnly && matchesPlusQuery("addFiles", query, addFilesLabel);
-  const showLibrary = !commandsOnly && matchesPlusQuery("library", query, libraryLabel);
-  const showTools = !commandsOnly;
-  const [toolRows, setToolRows] = useState(true);
+  const [anyRows, setAnyRows] = useState(true);
   const noResults =
-    !!q && !imagePickerOpen && commands.length === 0 && mentionRows.length === 0 && !showAddFiles && !showLibrary &&
-    !(showTools && toolRows);
+    !!q && !imagePickerOpen && commands.length === 0 && mentionRows.length === 0 && (commandsOnly || !anyRows);
   usePlusCloseOnNoResults(noResults, () => setMenuOpen(false));
   const focusEnd = (next: string) =>
     requestAnimationFrame(() => {
@@ -8416,6 +8417,39 @@ const ClawComposerMenu: FC<{
   const commandIcon = (item: (typeof CLAW_COMMANDS)[number]) => (
     <HugeiconsIcon icon={CLAW_COMMAND_ICONS[item.key] ?? HelpCircleIcon} strokeWidth={2} />
   );
+  const ownRows = {
+    addFiles: matchesPlusQuery("addFiles", query, addFilesLabel) ? (
+      <DropdownMenuItem disabled={!canAdd} onSelect={() => pickAttachment()}>
+        <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
+        <PlusItemText label={addFilesLabel} />
+        {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
+      </DropdownMenuItem>
+    ) : null,
+    library: matchesPlusQuery("library", query, libraryLabel) ? (
+      <DropdownMenuItem disabled={!canAdd} onSelect={() => afterPlusPanelCloses(() => setLibraryOpen(true))}>
+        <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
+        <PlusItemText label={libraryLabel} description={PLUS_ITEM_DESCRIPTIONS.library} />
+      </DropdownMenuItem>
+    ) : null,
+    // A search lists the commands themselves.
+    commands: query ? null : (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger data-claw-commands-menu="">
+          <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={2} />
+          <PlusItemText label={t("claw.menu.commands")} description={t("claw.menu.commandsHint")} />
+        </DropdownMenuSubTrigger>
+        <PlusSubContent collisionPadding={16} className="w-[calc(300px*var(--ui-space-scale,1))]">
+          {CLAW_MENU_COMMANDS.map((item) => (
+            <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
+              {commandIcon(item)}
+              <PlusItemText label={t(`claw.commands.${item.key}` as TranslationKey)} />
+              <span className="ml-auto shrink-0 pl-4 text-ui-12 text-muted-foreground">{item.command}</span>
+            </DropdownMenuItem>
+          ))}
+        </PlusSubContent>
+      </DropdownMenuSub>
+    ),
+  };
   return (
     <>
     {libraryOpen ? (
@@ -8466,47 +8500,9 @@ const ClawComposerMenu: FC<{
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
           {trigger === "@" ? mentionGroup : null}
-          {showAddFiles || showLibrary ? (
-            <PlusMenuGroup>
-              {query ? null : <PlusMenuSection>{t("settings.chat.menu.groupAdd")}</PlusMenuSection>}
-              {showAddFiles ? (
-                <DropdownMenuItem disabled={!canAdd} onSelect={() => pickAttachment()}>
-                  <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-                  <PlusItemText label={addFilesLabel} />
-                  {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
-                </DropdownMenuItem>
-              ) : null}
-              {showLibrary ? (
-                <DropdownMenuItem disabled={!canAdd} onSelect={() => afterPlusPanelCloses(() => setLibraryOpen(true))}>
-                  <HugeiconsIcon icon={LibrariesIcon} strokeWidth={2} />
-                  <PlusItemText label={libraryLabel} description={PLUS_ITEM_DESCRIPTIONS.library} />
-                </DropdownMenuItem>
-              ) : null}
-            </PlusMenuGroup>
-          ) : null}
-          {showTools ? (
-            <PlusMenuGroup>
-              {query ? null : <PlusMenuSection>{t("settings.chat.menu.groupTools")}</PlusMenuSection>}
-              <ClawMenuTools query={query} insert={insert} onRows={setToolRows} />
-              {query ? null : (
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger data-claw-commands-menu="">
-                      <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={2} />
-                      <PlusItemText label={t("claw.menu.commands")} description={t("claw.menu.commandsHint")} />
-                    </DropdownMenuSubTrigger>
-                    <PlusSubContent collisionPadding={16} className="w-[calc(300px*var(--ui-space-scale,1))]">
-                      {CLAW_MENU_COMMANDS.map((item) => (
-                        <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
-                          {commandIcon(item)}
-                          <PlusItemText label={t(`claw.commands.${item.key}` as TranslationKey)} />
-                          <span className="ml-auto shrink-0 pl-4 text-ui-12 text-muted-foreground">{item.command}</span>
-                        </DropdownMenuItem>
-                      ))}
-                    </PlusSubContent>
-                  </DropdownMenuSub>
-              )}
-            </PlusMenuGroup>
-          ) : null}
+          {commandsOnly ? null : (
+            <ClawMenuGroups query={query} insert={insert} own={ownRows} onRows={setAnyRows} />
+          )}
           {(commandsOnly || query) && commands.length > 0 ? (
             <PlusMenuGroup>
               {commands.map((item) => (

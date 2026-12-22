@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useContext } from "react";
+import { type ReactElement, type ReactNode, createContext, useContext } from "react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsRow as StudioSettingsRow, SettingsSection as StudioSettingsSection } from "@/features/settings";
@@ -91,19 +91,25 @@ export const SETTINGS_CARD =
 export const SELECT_TRIGGER =
   "h-9 w-full justify-between gap-1 rounded-full border border-border bg-background pr-2.5 pl-3 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
 
+/** In the app's Settings, sections sit on the page like every other tab's, with no card. */
+export const PlainSectionsContext = createContext(false);
+
 export function SettingsSection({
   title,
   aside,
   description,
   anchor,
+  card = true,
   children,
 }: {
   title: string;
   aside?: ReactNode;
   description?: ReactNode;
   anchor?: string;
+  card?: boolean;
   children: ReactNode;
 }): ReactElement {
+  const plain = useContext(PlainSectionsContext) || !card;
   return (
     <div
       className="scroll-mt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+0.75rem)]"
@@ -115,7 +121,7 @@ export function SettingsSection({
         action={aside ? <span className="flex shrink-0 items-center">{aside}</span> : undefined}
         actionAlign="center"
       >
-        <div className={cn("mt-2", SETTINGS_CARD)}>{children}</div>
+        <div className={plain ? "flex flex-col" : cn("mt-2", SETTINGS_CARD)}>{children}</div>
       </StudioSettingsSection>
     </div>
   );

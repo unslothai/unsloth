@@ -36,13 +36,12 @@ import { madeMedia, replyWork, sameWork, startsNewTime } from "./reply-steps";
 import { StepIcon, stepLabel } from "./step-icon";
 
 export const CLAW_BUBBLE =
-  "claw-bubble wrap-break-word w-fit min-w-0 max-w-full rounded-[calc(21px*var(--ui-space-scale,1))] px-4 py-2 leading-normal";
-export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(84%,20rem))]!";
-export const CLAW_GAP = "h-3.5 shrink-0";
+  "claw-bubble wrap-break-word w-fit min-w-0 max-w-full rounded-[calc(23px*var(--ui-space-scale,1))] px-4 py-3 leading-normal";
+export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(85%,20rem))]!";
+export const CLAW_GAP = "h-4 shrink-0";
 export const CLAW_FIRST_GAP = "h-9 shrink-0";
-export const CLAW_USER_FILL =
-  "bg-[color-mix(in_oklab,var(--primary)_16%,var(--background))] text-[#0f1114] dark:bg-[color-mix(in_oklab,var(--primary)_30%,var(--background))] dark:text-foreground";
-const AGENT = "bg-[#f3f3f3] dark:bg-card";
+export const CLAW_USER_FILL = "bg-(--claw-user) text-[#0f1114] dark:text-foreground";
+export const CLAW_AGENT_FILL = "bg-[var(--claw-bubble,var(--muted))]";
 
 export function ClawBubbleActions({ side, children }: { side: "start" | "end"; children: ReactNode }): ReactElement {
   return (
@@ -64,7 +63,7 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
 export function ClawBubble({ children, actions }: { children: ReactNode; actions?: ReactNode }): ReactElement {
   return (
     <div className={cn("claw-row relative w-fit", CLAW_BUBBLE_MAX)}>
-      <div className={cn(CLAW_BUBBLE, AGENT)} data-claw-bubble="agent">
+      <div className={cn(CLAW_BUBBLE, CLAW_AGENT_FILL)} data-claw-bubble="agent">
         {children}
       </div>
       {actions}
@@ -157,7 +156,7 @@ export function ClawTyping({ icon, note }: { icon?: ReactNode; note?: ReactNode 
     <span
       role="status"
       aria-label={t("claw.replies.typing", { name })}
-      className={cn(CLAW_BUBBLE, AGENT, "flex min-h-[calc(39px*var(--ui-space-scale,1))] items-center gap-2")}
+      className={cn(CLAW_BUBBLE, CLAW_AGENT_FILL, "flex min-h-[calc(46px*var(--ui-space-scale,1))] items-center gap-2")}
       data-claw-typing=""
     >
       {icon}
@@ -244,7 +243,7 @@ export function ClawReplyWork({ parts, plain, note }: { parts: Parts; plain: Par
       {open && details ? (
         <div
           id={id}
-          className="mt-1.5 flex w-full min-w-0 flex-col gap-3 rounded-[calc(21px*var(--ui-space-scale,1))] border border-border/70 px-4 py-3.5"
+          className="mt-1.5 flex w-full min-w-0 flex-col gap-3 rounded-[calc(23px*var(--ui-space-scale,1))] border border-border/70 px-4 py-3.5"
           data-claw-work-details=""
         >
           <ToolCardsOpenContext.Provider value={direct}>
@@ -272,7 +271,7 @@ export const ClawAskBubble: ToolCallMessagePartComponent = ({ toolCallId, toolNa
   const long = whole.includes("\n") || whole.length > 160;
   return (
     <div className={cn("claw-row w-full", CLAW_BUBBLE_MAX)}>
-      <div className={cn(CLAW_BUBBLE, AGENT, "flex w-full flex-col gap-2 py-3")} data-claw-ask={toolName}>
+      <div className={cn(CLAW_BUBBLE, CLAW_AGENT_FILL, "flex w-full flex-col gap-2 py-3")} data-claw-ask={toolName}>
         <span className="flex items-center gap-2 text-ui-14 font-medium">
           <ApprovalIcon id={action.id} />
           {t(`claw.approvals.action.${action.id}`, action.values)}

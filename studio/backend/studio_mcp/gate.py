@@ -34,7 +34,7 @@ RETIRED_TOKEN = (
 )
 # Sent only to a valid full-access key while the switch is off; everyone else gets the bare 404.
 OFF_HINT = (
-    "Unsloth Studio MCP is off. The owner turns it on in Settings > Agents > Allow agent connections, "
+    "Unsloth Studio MCP is off. The owner turns it on in Settings > Coding Agents > Allow agent connections, "
     "or starts Unsloth Studio with UNSLOTH_STUDIO_ENABLE_MCP=1."
 )
 # The mcp SDK refuses bodies over 4 MiB from 1.29 on, as a bare 413 before any tool runs. Holding

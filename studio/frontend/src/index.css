@@ -331,6 +331,8 @@
 	/* Shared by toasts; palettes may override it. */
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 
+	/* For a page that shades its own --background, which cannot be mixed from itself. */
+	--page-base: var(--background);
 	--background: #fefefd;
 	--foreground-base: #0f1114;
 	--card-base: oklch(1 0 0);
@@ -5454,6 +5456,44 @@ html[data-chat-font] .aui-root {
 		position: absolute;
 		bottom: 0;
 	}
+	[data-claw-bubble-page] {
+		--claw-bubble: #f3f3f3;
+		--claw-user: color-mix(in oklab, var(--primary) 25%, white);
+	}
+	html.dark [data-claw-bubble-page] {
+		--claw-bubble: var(--glass-page-card);
+		--claw-user: color-mix(in oklab, var(--primary) 42%, #232323);
+	}
+	html:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--background: color-mix(in oklab, var(--page-base) 98.5%, black);
+		--claw-bubble: white;
+	}
+	html.dark:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--background: color-mix(in oklab, var(--page-base) 80%, black);
+		--claw-bubble: color-mix(in oklab, var(--page-base) 96%, white);
+	}
+	/* Over an image. No blur: the thread viewport's mask is a backdrop root. The floor keeps text readable at any strength. */
+	:is(html:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html[data-glass="macos"]) [data-claw-bubble-page] {
+		--claw-fill: clamp(62%, calc(66% * var(--glass-opacity, 1)), 92%);
+		--claw-bubble: color-mix(in srgb, var(--glass-page-card) var(--claw-fill), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--primary) 30%, white) var(--claw-fill), transparent);
+	}
+	:is(html.dark:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html.dark[data-glass="macos"]) [data-claw-bubble-page] {
+		--claw-bubble: color-mix(in srgb, color-mix(in srgb, var(--glass-page-card), white 8%) var(--claw-fill), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--primary) 46%, #232323) calc(var(--claw-fill) + 8%), transparent);
+	}
+	/* Its own fade paints the page colour over the panel's glass. */
+	html:is([data-glass], [data-glass-clear]) [data-claw-panel-fade] {
+		display: none;
+	}
+	/* Unblurred artwork shows through, so grey text leans on the ink. */
+	html[data-glass-clear] #root :is([data-claw-panel], [data-claw-bubble-page]) {
+		--muted-foreground: color-mix(in oklab, var(--panel-surface-fg-muted), var(--foreground) 60%);
+		--color-muted-foreground: var(--muted-foreground);
+	}
+	html.dark:not([data-palette="neon-cyberpunk"]) [data-claw-bubble-page] {
+		--composer-shadow: 0 4px 20px 4px var(--background);
+	}
 	.claw-bubble > *:last-child,
 	.claw-bubble > *:last-child > *:last-child,
 	.claw-bubble > *:last-child > *:last-child > *:last-child,
@@ -8245,7 +8285,7 @@ html[data-element-outline] .diffusion-surface {
   --border-base: color-mix(in srgb, var(--foreground-base) var(--element-outline), transparent) !important;
   --input-base: color-mix(in srgb, var(--foreground-base) var(--element-outline), transparent) !important;
 }
-html:not(.dark):not([data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"]) {
+html:not(.dark):not([data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel]) {
   box-shadow: none;
 }
 html:not(.dark)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] .nav-badge {
@@ -8340,6 +8380,9 @@ html[data-glass] .wallpaper-preview[data-wallpaper-conversation] .wallpaper-prev
 /* No blur: the thread viewport's mask is a backdrop root. A character chat's own turns are unboxed text, like the replies. */
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content:not(.character-user *) {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+}
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content.claw-bubble:not(.character-user *) {
+  background-color: var(--claw-user);
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
@@ -8562,8 +8605,8 @@ html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-browser-overlay-
   border-image: linear-gradient(to bottom, transparent var(--studio-custom-titlebar-height, 0px), var(--panel-edge) var(--studio-custom-titlebar-height, 0px)) 1;
 }
 
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"],
-html[data-glass="macos"] [data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]),
+html[data-glass="macos"] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   background-color: color-mix(in srgb, var(--glass-panel-fill) min(96%, calc(max(var(--glass-tint), var(--glass-pane-floor)) * var(--glass-opacity, 1))), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -8599,11 +8642,11 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-chat-settings-sheet]
 html[data-glass="macos"] [data-chat-settings-sheet] {
   background-color: transparent;
 }
-html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
+html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   background-image: var(--glass-sheen);
   box-shadow: inset 1px 0 0 color-mix(in srgb, var(--foreground) 9%, transparent);
 }
-html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
+html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   box-shadow: inset 1px 0 0 rgb(255 255 255 / .08);
 }
 html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
@@ -8635,8 +8678,8 @@ html[data-glass][data-glass-menus].dark :is(.unsloth-model-selector-menu, [data-
 }
 html[data-glass] { --glass-field: color-mix(in srgb, var(--background) 55%, transparent); }
 html.dark[data-glass] { --glass-field: rgb(255 255 255 / .07); }
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"],
-html[data-glass="macos"] [data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]),
+html[data-glass="macos"] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   --panel-input-surface: var(--glass-field);
   --panel-input-surface-hover: var(--glass-hover);
   --secondary: var(--glass-field);
@@ -8653,10 +8696,10 @@ html[data-glass="liquid-3d"],
 html.dark[data-glass="liquid-3d"] {
   --glass-hover-rim: var(--glass-bead-rim);
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"]),
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel]),
 html[data-glass][data-chat-wallpaper-ready] [data-wallpaper-chrome-controls],
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
-html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-wallpaper-chrome-controls], .unsloth-composer-surface, .unsloth-files-panel) {
+html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel], [data-wallpaper-chrome-controls], .unsloth-composer-surface, .unsloth-files-panel) {
   --accent: var(--glass-hover);
   --sidebar-accent: var(--glass-hover);
   --nav-surface-hover: var(--glass-hover);
@@ -8670,6 +8713,11 @@ html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-setti
   --color-panel-surface-hover: var(--glass-hover);
   --color-chat-icon-bg-hover: var(--glass-hover);
   --color-muted: var(--glass-hover);
+}
+/* The agent's cards: a white wash, as the grey hover tint muddies artwork. */
+html:not(.dark, [data-glass-plain], [data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] [data-claw-panel] {
+  --muted: rgb(255 255 255 / .5);
+  --color-muted: var(--muted);
 }
 /* Translucent, so the files panel glass shows through its header action. */
 :is(html[data-glass][data-chat-wallpaper-ready], html[data-glass="macos"]) .unsloth-files-panel-action {
@@ -9165,22 +9213,22 @@ html[data-glass]:not(.dark) {
   --glass-light-edge: inset 0 0 0 1px color-mix(in srgb, var(--foreground) var(--element-outline, 12%), transparent), var(--glass-light-inner);
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]) {
   background-color: var(--glass-control);
 }
 /* Borderless fields take the glass ring; !important beats .panel-select-trigger's shadow-none!. */
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible) {
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible) {
   box-shadow: var(--glass-light-edge) !important;
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]) {
   background-color: var(--glass-control-hover);
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] .hub-tab-toggle-pill,
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] .hub-tab-toggle-pill,
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) .hub-tab-toggle-pill,
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .hub-tab-toggle-pill {
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
