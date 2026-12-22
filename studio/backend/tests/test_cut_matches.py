@@ -3,6 +3,7 @@
 
 """A web page that does not fit also shows what its cut-off part says about the request."""
 
+import contextvars
 import re
 
 import pytest
@@ -37,7 +38,9 @@ def _read(
     monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
     # As the tool loops send it on.
     arguments = {"url": "https://example.com/harbour", **arguments}
-    return tools.execute_tool(
+    # In a context of its own: the budget it sets would size the results of the tests that follow.
+    return contextvars.copy_context().run(
+        tools.execute_tool,
         "web_search",
         tools.canonicalize_web_search_arguments(arguments),
         context_tokens = ctx,
