@@ -465,6 +465,8 @@ def test_a_widget_s_remembered_allow_stops_at_a_changed_connection(routes, monke
     fields = {"tool_name": "get_stats", "permission_mode": "ask", "approved": True}
     granted = _call(routes, **fields).connection
     assert _call(routes, **fields, connection = granted).connection == granted
+    # Leaves the server, so never the bare digest of the app's credentials.
+    assert granted != mcp_servers_db.approval_identity(mcp_servers_db.get_server("s1")).hex()
 
     mcp_servers_db.update_server("s1", {"url": "https://elsewhere/mcp"})
     with pytest.raises(HTTPException) as exc:

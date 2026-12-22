@@ -665,6 +665,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -65075,7 +65076,7 @@ class LlamaCppBackend:
                     start_event["approval_id"] = approval_id
                     start_event["awaiting_confirmation"] = needs_confirm
                     if connection:
-                        start_event["mcp_connection"] = connection.hex()
+                        start_event["mcp_connection"] = connection_token(connection)
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
                     if needs_confirm:
