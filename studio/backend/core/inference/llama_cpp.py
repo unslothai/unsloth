@@ -9128,6 +9128,73 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
+_IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
+_IMAGE_DETAIL_PROJECTORS = frozenset({"muse-glimmer", "muse-glimmer-1.5"})
+# (tokens, encoder MiB): llama-server's worst-case estimate, same for any quant; 4,096 is the publisher's max.
+_IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
+# Shared-memory GPUs stop here. Largest page on a Radeon 8060S: 11.6 s at 2,048 tokens, 29 s at 4,096.
+_IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
+_IMAGE_DETAIL_CTX_SHARE = 4
+_IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
+_MTMD_LIB_NAMES = (
+    "libmtmd.so.0",
+    "libmtmd.so.1",
+    "libmtmd.so",
+    "libmtmd.0.dylib",
+    "libmtmd.1.dylib",
+    "libmtmd.dylib",
+    "mtmd.dll",
+)
+
+
+def _build_caps_image_tokens(binary: Optional[str]) -> bool:
+    if _fitter_has_marker(binary, _IMAGE_CAP_MARKERS):
+        return True
+    front, _core = _llama_link_set(binary)
+    for path in front:
+        try:
+            named = _binary_scan.contains_each(path, [n.encode() for n in _MTMD_LIB_NAMES])
+            for name, hit in zip(_MTMD_LIB_NAMES, named):
+                lib = path.parent / name
+                if hit and lib.is_file():
+                    lib = lib.resolve()
+                    st = lib.stat()
+                    return _binary_has_any_marker(
+                        str(lib), st.st_mtime_ns, st.st_size, _IMAGE_CAP_MARKERS
+                    )
+        except OSError:
+            continue
+    return False
+
+
+def _image_detail_tokens(
+    projector_type: Optional[str],
+    mmproj_bytes: int,
+    slot_ctx: int,
+    *,
+    reserve_share: float,
+    shared_memory: bool = False,
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """Largest step whose encoder buffer fits the plan's reserve (else None), so the plan never changes."""
+    source = os.environ if env is None else env
+    raw = str(source.get(_IMAGE_DETAIL_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no", "none"):
+        return None
+    if (projector_type or "").strip().lower() not in _IMAGE_DETAIL_PROJECTORS:
+        return None
+    if extra_args_image_max_tokens(extra_args, env) or extra_args_image_min_tokens(extra_args, env):
+        return None
+    reserve_mib = max(0, int(mmproj_bytes)) * reserve_share / (1024 * 1024)
+    for tokens, buffer_mib in _IMAGE_DETAIL_STEPS:
+        if shared_memory and tokens > _IMAGE_DETAIL_SHARED_MEMORY_MAX:
+            continue
+        if buffer_mib <= reserve_mib and tokens * _IMAGE_DETAIL_CTX_SHARE <= slot_ctx:
+            return tokens
+    return None
+
+
 def _mmproj_sibling_stem(name: str) -> str:
     stem = Path(name).name.lower()
     if stem.endswith(".gguf"):
@@ -13308,14 +13375,13 @@ def _moe_cpu_miss_host_wins(
     physical_cores: Optional[int],
     vram_total_mib: Optional[float],
     platform: str,
-    min_cores: int = _MOE_CPU_MISS_MIN_PHYSICAL_CORES,
 ) -> bool:
     """Whether CPU-computed expert misses should beat uploading them on this host. Unknown link or cores = False."""
     if not any(str(platform or "").startswith(p) for p in _MOE_CPU_MISS_PLATFORMS):
         return False
     if link_gbps is None or link_gbps <= 0 or link_gbps > _MOE_CPU_MISS_MAX_LINK_GBPS:
         return False
-    if physical_cores is None or physical_cores < min_cores:
+    if physical_cores is None or physical_cores < _MOE_CPU_MISS_MIN_PHYSICAL_CORES:
         return False
     return vram_total_mib is not None and (
         _MOE_CPU_MISS_MIN_VRAM_MIB <= vram_total_mib <= _MOE_CPU_MISS_MAX_VRAM_MIB
@@ -13333,10 +13399,9 @@ def _moe_cpu_miss_link_gbps(
     return values.pop() if len(values) == 1 else None
 
 
-# ROCm CPU misses (unslothai/llama.cpp#799); 6 cores = the measured host.
+# Opt-in ROCm CPU misses (unslothai/llama.cpp#799): Qwen4 UD-IQ3_XXS decodes 11-19% slower on an RX 9060 XT (PCIe 3).
 _HIP_CPU_EXPERTS_ENV = "GGML_HIP_CPU_EXPERTS"
 _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV = "LLAMA_MOE_CPU_MISS_DEV_SHARE"
-_MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES = 6
 # Every string #799 adds: a build missing any one predates the fix (without DEV_SHARE a full cache freezes).
 _ROCM_CPU_MISS_LLAMA_STRINGS = (
     _LLAMA_MOE_CPU_MISS_ENV,
@@ -13347,74 +13412,6 @@ _ROCM_CPU_MISS_LLAMA_STRINGS = (
     "ggml_backend_host_alloc_coherent",
 )
 _ROCM_CPU_MISS_HIP_STRINGS = (_HIP_CPU_EXPERTS_ENV, "ggml_backend_host_alloc_coherent")
-_PCIE_GTS_GEN = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
-_PCI_BDF_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
-
-
-def _sysfs_read(path: str) -> Optional[str]:
-    try:
-        with open(path, "r", encoding = "utf-8", errors = "replace") as f:
-            return f.read().strip()
-    except OSError:
-        return None
-
-
-def _sysfs_link_caps(dev_dir: str) -> Optional[tuple[int, int]]:
-    """(PCIe gen, lanes) from max_link_*: the current_link_* values drop at idle."""
-    speed = _sysfs_read(os.path.join(dev_dir, "max_link_speed"))
-    width = _sysfs_read(os.path.join(dev_dir, "max_link_width"))
-    try:
-        gts = float(str(speed).split()[0])
-        lanes = int(str(width))
-    except (ValueError, IndexError):
-        return None
-    gen = _PCIE_GTS_GEN.get(gts)
-    return (gen, lanes) if gen and lanes > 0 else None
-
-
-def _amd_host_link_gbps(
-    total_mib: Optional[float] = None, sysfs_root: str = "/sys"
-) -> Optional[float]:
-    """Slowest PCIe hop (GB/s) from the AMD GPU to the root complex, else None. An RDNA card's on-board switch reports 32 GT/s whatever the slot, so each hop is capped by its slower end."""
-    if not sys.platform.startswith("linux"):
-        return None
-    base = os.path.join(sysfs_root, "bus", "pci", "devices")
-    try:
-        names = sorted(os.listdir(base))
-    except OSError:
-        return None
-    cards = []
-    for name in names:
-        dev = os.path.realpath(os.path.join(base, name))
-        if _sysfs_read(os.path.join(dev, "vendor")) != "0x1002":
-            continue
-        if not str(_sysfs_read(os.path.join(dev, "class")) or "").startswith("0x03"):
-            continue
-        vram = _sysfs_read(os.path.join(dev, "mem_info_vram_total"))
-        try:
-            vram_mib = int(vram) / (1024 * 1024) if vram is not None else None
-        except ValueError:
-            vram_mib = None
-        if vram_mib is None:
-            continue
-        if total_mib is not None and abs(vram_mib - float(total_mib)) > 512:
-            continue
-        cards.append(dev)
-    if len(cards) != 1:
-        return None
-    gbps: Optional[float] = None
-    node = cards[0]
-    while _PCI_BDF_RE.match(os.path.basename(node)):
-        parent = os.path.dirname(node)
-        if not _PCI_BDF_RE.match(os.path.basename(parent)):
-            break
-        mine, theirs = _sysfs_link_caps(node), _sysfs_link_caps(parent)
-        if mine is None or theirs is None:
-            return None
-        hop = _PCIE_LANE_GBPS[min(mine[0], theirs[0])] * min(mine[1], theirs[1])
-        gbps = hop if gbps is None else min(gbps, hop)
-        node = parent
-    return gbps
 
 
 def _moe_cpu_miss_physical_cores() -> Optional[int]:
@@ -13962,10 +13959,6 @@ def _hip_pin_env(
     lib_dir: Optional[Path] = None,
     switch_env: Optional[Mapping[str, str]] = None,
     cmd: Optional[Sequence[str]] = None,
-    qwen4: bool = False,
-    gpu_total_mib: Optional[float] = None,
-    host_link_gbps: Optional[Union[float, Callable[[], Optional[float]]]] = None,
-    physical_cores: Optional[Union[int, Callable[[], Optional[int]]]] = None,
 ) -> Optional[dict]:
     """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
     target (a callable is only asked once the backend and device count qualify); without ROCm torch, ``listed``
@@ -13975,42 +13968,17 @@ def _hip_pin_env(
         return None
     hip_libs = _GGML_GPU_LIB_GLOBS["hip"]
     added: dict = {}
-    _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
         cmd is not None
-        and (qwen4 or _cpu_miss_switch == "on")
-        and _cpu_miss_switch != "off"
+        and _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env) == "on"
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _HIP_CPU_EXPERTS_ENV not in env
         and all(_lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, s) for s in _ROCM_CPU_MISS_LLAMA_STRINGS)
         and all(_lib_reads_env(lib_dir, hip_libs, s) for s in _ROCM_CPU_MISS_HIP_STRINGS)
     ):
-        if _cpu_miss_switch == "on":
-            _cpu_miss_on = True
-        else:
-            _link = host_link_gbps() if callable(host_link_gbps) else host_link_gbps
-            _cores = physical_cores() if callable(physical_cores) else physical_cores
-            _cpu_miss_on = _moe_cpu_miss_host_wins(
-                _link,
-                _cores,
-                gpu_total_mib,
-                sys.platform,
-                min_cores = _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES,
-            )
-            logger.info(
-                "ROCm MoE CPU misses: %s by the host rule (AMD slot link %s GB/s, limit %.2f; %s physical cores, min %d; "
-                "set %s=1 or 0 to override).",
-                "on" if _cpu_miss_on else "off",
-                "unknown" if _link is None else f"{_link:.2f}",
-                _MOE_CPU_MISS_MAX_LINK_GBPS,
-                "unknown" if _cores is None else _cores,
-                _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES,
-                _MOE_CPU_MISS_SWITCH_ENV,
-            )
-        if _cpu_miss_on:
-            added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
-            added[_HIP_CPU_EXPERTS_ENV] = "1"
+        added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
+        added[_HIP_CPU_EXPERTS_ENV] = "1"
     if (
         _moe_switch(_HIP_INPUT_BATCH_SWITCH, switch_env) != "off"
         and _CUDA_INPUT_BATCH_ENV not in env
@@ -14921,6 +14889,14 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _extra_args_requests_mtp(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and env.get("GGML_CPU_FA_DECODE_SPLIT", "0") == "0"
+    )
+
+
 def _argv_repack_enabled(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     raw_env = str(env.get("LLAMA_ARG_REPACK") or "").strip().lower()
     enabled = raw_env not in _LLAMA_ARG_FALSE_VALUES if raw_env else True
@@ -14939,6 +14915,17 @@ def _cpu_repack_moe_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _argv_repack_enabled(cmd, env)
         and "GGML_CPU_TILED_MM_FORCE" not in env
     )
+
+
+def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not _cpu_repack_moe_ok(cmd, env):
+        return False
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    avail_mib = LlamaCppBackend._available_system_memory_mib()
+    if not model or avail_mib is None:
+        return False
+    # Packed weights are private memory, not pageable file cache: on a low-RAM host the load would be OOM-killed.
+    return LlamaCppBackend._get_gguf_size_bytes(model) <= avail_mib * 1024 * 1024
 
 
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15008,6 +14995,7 @@ def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
 
 
+_GGML_TYPE_Q5_1 = 7
 _GGML_TYPE_Q4_K = 12
 
 
@@ -15273,6 +15261,45 @@ _PIN_OPT_INS = (
         when = _cpu_fa_f16_kv_on,
         host = _x86_64_linux_or_windows,
         cpu_only = True,
+    ),
+    # llama.cpp#802 and its four-value form. MTP decode on a Ryzen 7 9700X: +9% at 8K, +36% at 16K with both.
+    _PinOptIn(
+        "GGML_CPU_FA_DECODE_ROWS",
+        "UNSLOTH_CPU_FA_DECODE_ROWS",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_fa_mtp_decode,
+        host = _linux_amd_x86,
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    _PinOptIn(
+        "GGML_CPU_FA_V4",
+        "UNSLOTH_CPU_FA_V4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("GGML_CPU_FA_DECODE_ROWS",),
+        when = _cpu_fa_mtp_decode,
+        host = lambda: _linux_amd_x86() and _cpu_has_avx512_vnni(),
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    # Packed Q5_1 experts: prompts +25 to +31% on Ryzen 7900X / 9700X (AVX-512 VNNI), +19% on 5900XT (AVX2), decode within noise.
+    _PinOptIn(
+        "GGML_CPU_REPACK_Q51",
+        "UNSLOTH_CPU_REPACK_Q51",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_repack_q51_ok,
+        host = _linux_amd_x86,
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q5_1}),
     ),
     # llama.cpp#797: measured on gpt-oss MXFP4 only.
     _PinOptIn(
@@ -51717,9 +51744,47 @@ class LlamaCppBackend:
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
 
+                # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
+                _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
+                    # Only a planned GPU load: --fit or no flash attention would grow the encoder buffer.
+                    _image_tokens = (
+                        _image_detail_tokens(
+                            self._mmproj_projector_type,
+                            mmproj_size,
+                            effective_ctx // max(1, n_parallel or 1),
+                            reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
+                            shared_memory = any(
+                                _idx in _integrated_gpus
+                                or _idx in _shared_pool_gpus
+                                or _idx in _shared_gpu_ids
+                                or _idx in self._integrated_cuda_gpu_ids()
+                                or self._amd_apu_wants_unified_memory([_idx])
+                                for _idx, _free in gpus
+                                if gpu_indices is None or _idx in gpu_indices
+                            ),
+                            extra_args = extra_args,
+                        )
+                        if gpus
+                        and not use_fit
+                        and not _mmproj_cpu_pinned
+                        and planned_flash_attn
+                        and gpu_memory_mode != "manual"
+                        and not is_vulkan_backend
+                        and _resolved_mmproj_offload(extra_args, os.environ) is not False
+                        else None
+                    )
+                    if _image_tokens and _build_caps_image_tokens(binary):
+                        _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
+                        cmd.extend(_image_detail_flags)
+                        logger.info(
+                            "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
+                            "llama.cpp's lower default).",
+                            _image_tokens,
+                            _IMAGE_DETAIL_ENV,
+                        )
                     # Projector ignores --gpu-layers: pin to CPU; emit after extras, last wins.
                     if _mmproj_cpu_pinned:
                         _pv_mmproj_cpu_pin = ["--no-mmproj-offload"]
@@ -53630,6 +53695,7 @@ class LlamaCppBackend:
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
+                        run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
                         run_cmd = self._drop_tensor_spill(run_cmd, label.lstrip("-") or "retry")
                         run_cmd = self._drop_managed_lazy_mode(
                             run_cmd, label.lstrip("-") or "retry"
@@ -54370,12 +54436,6 @@ class LlamaCppBackend:
                                 ),
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cmd = run_cmd,
-                                qwen4 = self._is_qwen4_model(model_path),
-                                gpu_total_mib = total_by_idx.get(_pin_gpu_ids[0]),
-                                host_link_gbps = lambda _t = total_by_idx.get(
-                                    _pin_gpu_ids[0]
-                                ): _amd_host_link_gbps(_t),
-                                physical_cores = _moe_cpu_miss_physical_cores,
                             )
                         )
                         if _hip_env is not None:
@@ -55007,7 +55067,7 @@ class LlamaCppBackend:
                                 self._llama_log_path,
                             )
                             # The fit's --load-mode none rested on a proof that just failed; drop only Unsloth's own tokens.
-                            _run = list(run_cmd)
+                            _run = _without_subsequence(run_cmd, _image_detail_flags)
                             if "--fit" in _run:
                                 _run[_run.index("--fit") + 1] = "on"
                             if self._mixed_split_flags:
@@ -68722,12 +68782,16 @@ _FITTER_MARKERS = (
     *_FIT_MEASURES_BORROWED_DRAFT_MARKERS,
     *_INKLING_LOOP_FIT_MARKERS,
     b"draft shares compute buffers with target",
+    *_IMAGE_CAP_MARKERS,
 )
 _LINKED_LIB_MARKERS = tuple(
-    n.encode() for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES) for n in names
+    n.encode()
+    for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES, _MTMD_LIB_NAMES)
+    for n in names
 )
 for _globs in (("llama-server", "llama-server.exe"), _LLAMA_SERVER_IMPL_LIB_NAMES):
     _binary_scan.register(_globs, *_FITTER_MARKERS, *_LINKED_LIB_MARKERS)
+_binary_scan.register(_MTMD_LIB_NAMES, *_IMAGE_CAP_MARKERS)
 # A static build carries libllama's code in the server itself.
 _binary_scan.register(
     ("llama-server", "llama-server.exe"),
