@@ -16389,7 +16389,10 @@ def _windows_hip_apu_auto_ctx_cap(
         if "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
             return None
         unified = set(LlamaCppBackend._rocm_unified_memory_gpu_ids() or ())
-        if not unified or (gpu_ids and unified.isdisjoint(gpu_ids)):
+        if gpu_ids:
+            if unified.isdisjoint(gpu_ids):
+                return None
+        elif not (unified & LlamaCppBackend._rocm_usable_gpu_ids(binary)):
             return None
     except Exception:
         return None
@@ -20881,15 +20884,17 @@ class LlamaCppBackend:
         )
 
     def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
-        """GPU family a draft runs on: "metal", "vulkan", "sycl", "unified" (any visible integrated CUDA SoC or
-        AMD APU, as _discrete_gpu_for_expert_spill tells them apart), "rocm" or "cuda"."""
+        """GPU family a draft runs on: "metal", "vulkan", "sycl", "unified" (any visible integrated CUDA SoC, or
+        only AMD APUs), "rocm" or "cuda"."""
         if _metal_capable_host():
             return "metal"
         if self._is_vulkan_backend(binary):
             return "vulkan"
         if self._is_sycl_only_backend(binary):
             return "sycl"
-        if self._amd_apu_wants_unified_memory() or self._integrated_cuda_unified_memory():
+        if (
+            self._amd_apu_wants_unified_memory() and LlamaCppBackend._rocm_plans_as_apu(binary)
+        ) or self._integrated_cuda_unified_memory():
             return "unified"
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
@@ -23043,6 +23048,31 @@ class LlamaCppBackend:
         except Exception:
             return False
         return bool(unified) and all(idx in unified for idx in devices)
+
+    @staticmethod
+    def _rocm_usable_gpu_ids(binary: Optional[str] = None) -> set[int]:
+        """PHYSICAL ids of the visible ROCm GPUs the installed llama.cpp has code for, all of them when the package does
+        not say. Leaves out a desktop Ryzen's integrated GPU (gfx1036) beside a Radeon card."""
+        arch_by_id = LlamaCppBackend._rocm_arch_by_physical_id()
+        visible = set(arch_by_id) | LlamaCppBackend._rocm_unified_memory_gpu_ids()
+        covered = LlamaCppBackend._installed_llama_gfx_archs(binary)
+        if covered is None:
+            return visible
+        return {i for i in visible if arch_by_id.get(i, "") in {"", *covered}} or visible
+
+    @staticmethod
+    def _rocm_plans_as_apu(binary: Optional[str] = None) -> bool:
+        """Every GPU llama.cpp can use shares system RAM. False when a Radeon card sits beside the integrated GPU, or a
+        CUDA build runs on an NVIDIA card there. Plans ask this; the RAM warning asks whether any APU is in play."""
+        try:
+            backends = LlamaCppBackend._installed_ggml_backends(binary)
+            if "cuda" in backends and "hip" not in backends:
+                return False
+            return LlamaCppBackend._rocm_usable_gpu_ids(binary) <= (
+                LlamaCppBackend._rocm_unified_memory_gpu_ids()
+            )
+        except Exception:
+            return True
 
     @staticmethod
     def _amd_apu_wants_unified_memory(gpu_indices = None) -> bool:
@@ -38503,9 +38533,11 @@ class LlamaCppBackend:
         if on and on <= set(shared_gpu_ids or ()):
             return False
         try:
-            if self._amd_apu_wants_unified_memory(
-                gpu_indices
-            ) or self._integrated_cuda_unified_memory(gpu_indices):
+            if self._amd_apu_wants_unified_memory(gpu_indices) and (
+                gpu_indices is not None or LlamaCppBackend._rocm_plans_as_apu()
+            ):
+                return False
+            if self._integrated_cuda_unified_memory(gpu_indices):
                 return False
         except Exception as e:
             logger.debug(f"unified-memory probe failed ({e}); not raising the micro-batch")
@@ -60263,7 +60295,8 @@ class LlamaCppBackend:
         if any(True for _ in planner_integrated):
             return True
         try:
-            if LlamaCppBackend._rocm_unified_memory_gpu_ids():
+            apus = LlamaCppBackend._rocm_unified_memory_gpu_ids()
+            if apus and (is_vulkan_backend or apus & LlamaCppBackend._rocm_usable_gpu_ids(binary)):
                 return True
             # Vulkan never ran the probe, so this reads only a settled answer, not CUDA init.
             if (

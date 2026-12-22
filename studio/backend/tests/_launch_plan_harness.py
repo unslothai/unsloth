@@ -408,6 +408,10 @@ PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
 PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+# The same desktop with ROCm torch, which sees the iGPU (gfx1036) as an APU: must plan as the card alone.
+_TORCH_IGPU = {**PROFILES["r9700_hip_igpu"], "rocm_torch": "gfx1201", "rocm_igpu": "gfx1036"}
+PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
+PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 # 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
@@ -706,6 +710,9 @@ def cells(full = None):
     for group in ("rocm-linux", "rocm-win"):
         for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
+    for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
+        add("rocm-linux", model, 32, 4, 64, "r9700_hip_torch_igpu")
+        add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
     for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1881,6 +1888,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("rocm_igpu"):
+        B._rocm_arch_by_physical_id = staticmethod(
+            lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}
+        )
+        B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {1})
+        # As a Studio install writes it: the package has code for the card, not for the iGPU.
+        B._installed_llama_gfx_archs = staticmethod(
+            lambda binary = None: frozenset({"gfx1200", "gfx1201"})
+        )
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
