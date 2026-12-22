@@ -457,6 +457,23 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
     assert calls == [(tool_name, "s=p:t=t-1")]
 
 
+def test_a_widget_s_remembered_allow_stops_at_a_changed_connection(routes, monkeypatch):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes, "call_tool_structured_sync", lambda **kw: {"content": [], "is_error": False}
+    )
+    fields = {"tool_name": "get_stats", "permission_mode": "ask", "approved": True}
+    granted = _call(routes, **fields).connection
+    assert _call(routes, **fields, connection = granted).connection == granted
+    assert granted != mcp_servers_db.approval_identity(mcp_servers_db.get_server("s1")).hex()
+
+    mcp_servers_db.update_server("s1", {"url": "https://elsewhere/mcp"})
+    with pytest.raises(HTTPException) as exc:
+        _call(routes, **fields, connection = granted)
+    assert (exc.value.status_code, exc.value.detail) == (409, routes.UI_TOOL_APPROVAL_REQUIRED)
+    assert _call(routes, **fields).connection not in ("", granted)
+
+
 @pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
 def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
     routes.warm([_APP])
