@@ -1509,6 +1509,7 @@ export const th = {
       custom: "แอปแบบกำหนดเอง",
       add: "เพิ่ม",
       manageApps: "จัดการแอปที่เชื่อมต่อ",
+      moreAppsOn: "แอปอื่นที่เปิดอยู่ ({count})",
       connect: "เชื่อมต่อ",
       signIn: "เข้าสู่ระบบ",
       signOut: "ออกจากระบบ",

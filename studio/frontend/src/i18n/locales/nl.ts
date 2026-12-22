@@ -1576,6 +1576,7 @@ export const nl = {
       custom: "Eigen app",
       add: "Toevoegen",
       manageApps: "Gekoppelde apps beheren",
+      moreAppsOn: "Meer ingeschakelde apps ({count})",
       connect: "Verbinden",
       signIn: "Aanmelden",
       signOut: "Afmelden",

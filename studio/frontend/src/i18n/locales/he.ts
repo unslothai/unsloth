@@ -1493,6 +1493,7 @@ export const he = {
       custom: "אפליקציה מותאמת אישית",
       add: "הוסף",
       manageApps: "ניהול אפליקציות מחוברות",
+      moreAppsOn: "אפליקציות פעילות נוספות ({count})",
       connect: "חיבור",
       signIn: "כניסה",
       signOut: "יציאה",

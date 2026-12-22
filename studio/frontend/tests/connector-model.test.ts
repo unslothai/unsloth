@@ -339,6 +339,24 @@ test("the + menu shows the 5 most recently used apps, and drops the suggestions 
   assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog, "slack").length, 1);
 });
 
+test("the + menu keeps 5 app rows with every app on, and a More apps on row reveals the rest", async () => {
+  const { hiddenActiveConnectors, rankMenuConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const rows = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ server: { id } as McpServerConfig }));
+  const ids = (picked: { server: { id: string } }[]) => picked.map((r) => r.server.id);
+  const shown = rankMenuConnectors(rows, ["c"]);
+  assert.deepEqual(ids(shown), ["c", "a", "b", "d", "e"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, () => true)), ["f", "g"]);
+  assert.deepEqual(ids(hiddenActiveConnectors(rows, shown, (s) => s.id === "g" || s.id === "a")), ["g"]);
+  assert.deepEqual(hiddenActiveConnectors(rows, shown, () => false), []);
+  assert.deepEqual(hiddenActiveConnectors(rows, rankMenuConnectors(rows, [], "x"), () => true), []);
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const hidden = hiddenActiveConnectors\(all, shown, checked\);/);
+  assert.match(src, /<MoreAppsOn key="apps-more-on" count=\{hidden\.length\}>\s*\{hidden\.map\(renderApp\)\}/);
+  assert.match(src, /if \(open\) return <>\{children\}<\/>;/);
+  assert.match(src, /t\("settings\.connectors\.moreAppsOn", \{ count \}\)/);
+  assert.equal(en.settings.connectors.moreAppsOn, "More apps on ({count})");
+});
+
 test("a tool call or a menu pick marks a connected app as used", async () => {
   const { mcpToolServerId } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
   assert.equal(mcpToolServerId("mcp__abc123__search"), "abc123");

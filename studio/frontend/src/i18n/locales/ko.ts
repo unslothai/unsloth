@@ -1457,6 +1457,7 @@ export const ko = {
       custom: "사용자 지정 앱",
       add: "추가",
       manageApps: "연결된 앱 관리",
+      moreAppsOn: "켜져 있는 다른 앱 ({count})",
       connect: "연결",
       signIn: "로그인",
       signOut: "로그아웃",

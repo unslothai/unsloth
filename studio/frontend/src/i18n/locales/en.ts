@@ -1457,6 +1457,7 @@ export const en = {
       custom: "Custom app",
       add: "Add",
       manageApps: "Manage connected apps",
+      moreAppsOn: "More apps on ({count})",
       connect: "Connect",
       signIn: "Sign in",
       signOut: "Sign out",

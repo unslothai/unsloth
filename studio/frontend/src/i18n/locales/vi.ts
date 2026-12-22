@@ -1562,6 +1562,7 @@ export const vi = {
       custom: "Ứng dụng tùy chỉnh",
       add: "Thêm",
       manageApps: "Quản lý ứng dụng đã kết nối",
+      moreAppsOn: "Ứng dụng khác đang bật ({count})",
       connect: "Kết nối",
       signIn: "Đăng nhập",
       signOut: "Đăng xuất",

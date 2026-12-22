@@ -1570,6 +1570,7 @@ export const es419 = {
       custom: "App personalizada",
       add: "Agregar",
       manageApps: "Administrar apps conectadas",
+      moreAppsOn: "Más apps activadas ({count})",
       connect: "Conectar",
       signIn: "Iniciar sesión",
       signOut: "Cerrar sesión",

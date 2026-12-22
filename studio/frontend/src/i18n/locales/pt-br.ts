@@ -1462,6 +1462,7 @@ export const ptBR = {
       custom: "App personalizado",
       add: "Adicionar",
       manageApps: "Gerenciar apps conectados",
+      moreAppsOn: "Mais apps ativados ({count})",
       connect: "Conectar",
       signIn: "Entrar",
       signOut: "Sair",

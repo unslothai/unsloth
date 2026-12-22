@@ -1514,6 +1514,7 @@ export const sv = {
       custom: "Egen app",
       add: "Lägg till",
       manageApps: "Hantera anslutna appar",
+      moreAppsOn: "Fler aktiverade appar ({count})",
       connect: "Anslut",
       signIn: "Logga in",
       signOut: "Logga ut",

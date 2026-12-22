@@ -25,6 +25,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -64,6 +65,7 @@ import {
   type ConnectorEntry,
   ConnectorLogo,
   connectorNeedsSignIn,
+  hiddenActiveConnectors,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
@@ -162,6 +164,38 @@ function McpMoreSubContent({ children }: { children: ReactNode }) {
     >
       {children}
     </DropdownMenuSubContent>
+  );
+}
+
+function MoreAppsOn({ count, children }: { count: number; children: ReactNode }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const handoff = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (open) handoff.current?.();
+  }, [open]);
+  if (open) return <>{children}</>;
+  return (
+    <DropdownMenuItem
+      onSelect={(event) => {
+        event.preventDefault();
+        const item = event.currentTarget as HTMLElement;
+        const before = item.previousElementSibling;
+        const keyboard = item.hasAttribute("data-plus-active");
+        const focused = item === document.activeElement;
+        handoff.current = () => {
+          const row = before?.nextElementSibling;
+          if (!(row instanceof HTMLElement)) return;
+          if (keyboard) row.setAttribute("data-plus-active", "");
+          else if (focused) row.focus();
+        };
+        setOpen(true);
+      }}
+      className="text-muted-foreground"
+    >
+      <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} />
+      <span className="truncate">{t("settings.connectors.moreAppsOn", { count })}</span>
+    </DropdownMenuItem>
   );
 }
 
@@ -784,7 +818,10 @@ export function useMcpMenu({
   };
   /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
-    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
+    const all = menuConnectors(servers, catalog, query);
+    const shown = rankMenuConnectors(all, recentConnectorIds, query);
+    const hidden = hiddenActiveConnectors(all, shown, checked);
+    const renderApp = ({ server, entry, description }: (typeof all)[number]) =>
       renderRow({
         key: server.id,
         label: server.display_name,
@@ -802,8 +839,15 @@ export function useMcpMenu({
           />
         ),
         description: compact ? undefined : description,
-      }),
-    );
+      });
+    const rows = shown.map(renderApp);
+    if (hidden.length === 0) return rows;
+    return [
+      ...rows,
+      <MoreAppsOn key="apps-more-on" count={hidden.length}>
+        {hidden.map(renderApp)}
+      </MoreAppsOn>,
+    ];
   }
 
   const renderConnectors = (query: string, onClose: () => void) => {
