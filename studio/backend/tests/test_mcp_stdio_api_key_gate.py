@@ -458,7 +458,7 @@ def test_list_hides_stdio_rows_from_api_keys(tmp_path, monkeypatch, stdio_on):
     serialized = repr([row.model_dump() for row in keyed])
     assert "sk-argv-secret" not in serialized
     assert "sk-env-secret" not in serialized
-    assert keyed[0].headers == {"Authorization": "Bearer t"}
+    assert keyed[0].headers == {}
 
     keyless = routes_mcp.list_mcp_servers(
         current_subject = "u", via_api_key = False, no_credential = True
