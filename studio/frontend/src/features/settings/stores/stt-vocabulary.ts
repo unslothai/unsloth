@@ -5,7 +5,6 @@ export const STT_VOCABULARY_HEADER = "X-Unsloth-Vocabulary";
 // Proxies cap the whole header block at about 8 KB.
 const MAX_ENCODED_VOCABULARY = 3000;
 
-// A header keeps the words out of URLs and logs.
 export function sttVocabularyHeader(
   entries: readonly string[] | undefined,
 ): Record<string, string> {

@@ -62,7 +62,6 @@ export function bindDictation(
   updateMarks();
 }
 
-// A new chat can reopen as another composer, so its text goes to the draft.
 export function returnToDictation(composerId: string, isNewChat: boolean): void {
   const session = sessions.get(composerId);
   if (session) {
