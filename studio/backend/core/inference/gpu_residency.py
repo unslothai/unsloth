@@ -492,6 +492,34 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
 
 
+def _auto_seeds_int8(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> bool:
+    """Whether an automatic denoiser precision reads the int8 seed here, by the loader's own plan; else it fetches
+    bf16 (Speed off, ROCm families without an int8 row). An explicit scheme is True."""
+    raw = getattr(request, "transformer_quant", None)
+    if str(raw or "auto").strip().lower() != "auto":
+        return True
+    from core.inference.diffusion import get_diffusion_backend
+    from core.inference.diffusion_precision import resolve_te_quant_request
+
+    te_quant, _auto = resolve_te_quant_request(
+        getattr(request, "text_encoder_quant", None), getattr(fam, "te_quant_auto", None)
+    )
+    scheme = get_diffusion_backend()._pipeline_planned_denoiser_scheme(
+        fam,
+        base = request.model_path,
+        kind = "pipeline",
+        transformer_quant = raw,
+        speed_mode = getattr(request, "speed_mode", None),
+        memory_mode = getattr(request, "memory_mode", None),
+        cpu_offload = bool(getattr(request, "cpu_offload", False)),
+        gpu_ordinal = gpu_ordinal,
+        repo_id = request.model_path,
+        fast_accum = getattr(request, "transformer_quant_fast_accum", None),
+        text_encoder_quant = te_quant,
+    )
+    return scheme == "int8"
+
+
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
     """(weights MiB, headroom MiB) for a diffusers image load, the way DiffusionBackend._plan_memory prices it."""
     from core.inference.diffusion import (
@@ -579,6 +607,10 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             if prequant
             else {}
         )
+        # A seed hosted in another repo has no such allowance.
+        if sum(seed_root.values()) < prequant and not _auto_seeds_int8(fam, request, gpu_ordinal):
+            logger.info("gpu_residency: %s may load an uncached bf16 denoiser; unpriced", repo)
+            return None
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,

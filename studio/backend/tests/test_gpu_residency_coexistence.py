@@ -786,8 +786,18 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 "core.inference.diffusion_auto_policy._base_key",
                 return_value = "tongyi-mai/z-image-turbo",
             ),
+            patch(
+                "core.inference.diffusion.DiffusionBackend._pipeline_planned_denoiser_scheme",
+                return_value = "int8",
+            ) as planned,
         ):
             need = self._need()
+            for scheme in (None, "pipeline_seed_declined", "fp8"):
+                planned.return_value = scheme
+                self.assertIsNone(self._need(), scheme)
+            asked = planned.call_count
+            self.assertIsNotNone(self._need(transformer_quant = "int8"))
+            self.assertEqual(planned.call_count, asked)
         self.assertIsNotNone(need)
         # The fp32 base's halving applies to base files only, never to the int8 checkpoint.
         self.assertGreaterEqual(need.weights_mib, 6000 + 8000)
