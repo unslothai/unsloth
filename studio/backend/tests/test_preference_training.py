@@ -672,6 +672,13 @@ def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
     with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
         with pref.tool_call_rendering(tokenizer, build("Checking.")):
             pass
+    # Only the chosen side calls.
+    chosen = [_reply("Checking.", 1)]
+    row = {"prompt": "q", "chosen": chosen, "rejected": [{**chosen[0], "tool_calls": None}]}
+    one_sided = pref.build_preference_dataset(_dataset([row]), method)[0]
+    with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
+        with pref.tool_call_rendering(tokenizer, one_sided):
+            pass
     with pref.tool_call_rendering(tokenizer, build("No.")):
         pass
     assert tokenizer.apply_chat_template is own

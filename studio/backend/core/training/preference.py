@@ -225,8 +225,11 @@ def _check_pairs_render_apart(dataset, render) -> None:
     """Refuse a pair whose difference the chat template drops: calls it does not render, or the text
     next to a call (Llama 3). Renders only pairs that differ in nothing but their call turns."""
 
-    def without_call_turns(turns):
-        return [None if turn.get("tool_calls") else turn for turn in turns]
+    def only_call_turns_differ(chosen, rejected):
+        return len(chosen) == len(rejected) and all(
+            left == right or left.get("tool_calls") or right.get("tool_calls")
+            for left, right in zip(chosen, rejected)
+        )
 
     previous: dict = {}
     for row in dataset:
@@ -238,9 +241,7 @@ def _check_pairs_render_apart(dataset, render) -> None:
         else:
             pair = None
         previous = row
-        if not pair or pair[0] == pair[1]:
-            continue
-        if without_call_turns(pair[0]) != without_call_turns(pair[1]):
+        if not pair or pair[0] == pair[1] or not only_call_turns_differ(*pair):
             continue
         try:
             texts = [render(row["prompt"] + reply, tokenize = False) for reply in pair]
