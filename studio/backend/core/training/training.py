@@ -48,7 +48,7 @@ from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -237,6 +237,19 @@ def _regularization_overrides(training_args) -> dict:
     """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
     keys = ("label_smoothing_factor", "neftune_noise_alpha")
     return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
+def _tensorboard_overrides(training_args) -> dict:
+    """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
+    if not training_args.get("enable_tensorboard", False):
+        return {}
+    from transformers import TrainingArguments
+
+    folder = str(resolve_tensorboard_dir(training_args.get("tensorboard_dir")))
+    os.environ["TENSORBOARD_LOGGING_DIR"] = folder
+    return (
+        {"logging_dir": folder} if "logging_dir" in TrainingArguments.__dataclass_fields__ else {}
+    )
 
 
 def _coerce_optional_nonneg_float(name: str, value):
