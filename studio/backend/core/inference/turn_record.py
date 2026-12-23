@@ -175,12 +175,18 @@ def _key(message: dict) -> tuple[str, str]:
     return message.get("tool_call_id"), _text_of(message)[:200]
 
 
-def _further(exchange: _Exchange) -> list[tuple[int, str]]:
+def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
     from core.inference.tools import _PAGE_READ_ON_RE
 
     notice = _PAGE_READ_ON_RE.search(exchange.body)
     parts = _FURTHER.split(notice.group("matches") or "")[1:] if notice else []
-    return [(int(at), text.strip()) for at, text in zip(parts[::2], parts[1::2])]
+    found = []
+    for at, text in zip(parts[::2], parts[1::2]):
+        lead, _, under = text.strip().partition("\n")
+        if not under or not (_HEADING.match(lead) or lead.startswith("|")):
+            lead, under = "", text.strip()
+        found += [(int(at) + offset, lead, passage) for offset, _, passage in _blocks(under)]
+    return found
 
 
 def _uncut(body: str) -> tuple[str, str]:
@@ -346,7 +352,8 @@ def _units(
             (source, exchange.page[0] + offset if exchange.url else None, lead, text)
             for offset, lead, text in _blocks(exchange.text)
         ]
-        found += [(source, at, "", text) for at, text in _further(exchange) if exchange.url]
+        if exchange.url:
+            found += [(source, *passage) for passage in _further(exchange)]
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
