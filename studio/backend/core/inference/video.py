@@ -10124,6 +10124,8 @@ class VideoBackend:
                 clear_gpu_cache()
             except Exception:  # noqa: BLE001 -- cleanup is best-effort
                 pass
+            # torch caches the blocks of a pin that started before the failure (an LTX-2.5 load on Windows).
+            release_pinned_host_memory()
             from utils.native_path_leases import redact_native_paths
 
             with self._lock:

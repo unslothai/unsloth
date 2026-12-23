@@ -201,6 +201,7 @@ def _threaded_load(
     monkeypatch,
     on_wait,
     after = None,
+    copies = None,
 ):
     """The load as the server runs it: ``begin_load`` and its thread. Returns the backend, the events and the copies."""
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
@@ -209,7 +210,7 @@ def _threaded_load(
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     monkeypatch.delenv(SWITCH, raising = False)
     placed = video_mod.apply_memory_plan
-    events, copies = [], []
+    events, copies = [], [] if copies is None else copies
 
     def apply(pipe, *args, **kwargs):
         pinner = _Pinner(events)
@@ -281,6 +282,26 @@ def test_a_step_that_fails_after_the_wait_stops_the_pins(fake_runtime, monkeypat
     assert events == ["pin start", "wait", "pin stop"]
     assert backend._state is None
     assert _freed(copies)
+
+
+def test_a_failed_worker_returns_the_cached_pinned_blocks(fake_runtime, monkeypatch):  # noqa: F811
+    alive_at_release: list = []
+
+    def died(_cancel):
+        raise RuntimeError("the worker died")
+
+    # The cache only holds blocks whose tensors are gone, so the release must come after them.
+    monkeypatch.setattr(
+        video_mod,
+        "release_pinned_host_memory",
+        lambda: alive_at_release.append([ref() is not None for ref in copies]),
+    )
+    copies: list = []
+    backend, thread, events, started = _threaded_load(monkeypatch, died, copies = copies)
+    thread.join(60)
+    assert events == ["pin start", "wait", "pin stop"]
+    assert backend._state is None
+    assert started and alive_at_release == [[False]]
 
 
 def test_a_second_load_pins_its_own_weights_once(load):
