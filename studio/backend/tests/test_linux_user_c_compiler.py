@@ -244,6 +244,8 @@ def distro_python(ips, monkeypatch, tmp_path):
         env = None,
         **kwargs,
     ):
+        if cmd[:3] == ["uv", "python", "list"]:
+            return types.SimpleNamespace(returncode = 0, stdout = uv.offered)
         uv.runs.append((cmd, env))
         if isinstance(uv.rc, Exception):
             raise uv.rc
@@ -258,6 +260,7 @@ def distro_python(ips, monkeypatch, tmp_path):
 
     config = {}
     uv.config = config
+    uv.offered = b"cpython-3 <download available>\n"
     monkeypatch.setattr(ips, "USE_UV", True)
     monkeypatch.setattr(ips.subprocess, "run", run)
     monkeypatch.setattr(ips, "_note", lambda text, *a, **k: uv.notes.append(text))
@@ -288,7 +291,16 @@ def test_installer_adds_the_headers_and_triton_gets_them(ips, distro_python, mon
 
 
 @pytest.mark.parametrize(
-    "case", ["free-threaded", "debug", "no environment", "uv fails", "timeout", "other minor"]
+    "case",
+    [
+        "free-threaded",
+        "debug",
+        "no environment",
+        "only-system",
+        "uv fails",
+        "timeout",
+        "other minor",
+    ],
 )
 def test_installer_leaves_the_note_when_it_cannot_add_the_headers(
     ips, distro_python, monkeypatch, case
@@ -299,6 +311,8 @@ def test_installer_leaves_the_note_when_it_cannot_add_the_headers(
         distro_python.config["Py_DEBUG"] = 1
     elif case == "no environment":
         monkeypatch.setattr(sys, "base_prefix", sys.prefix)
+    elif case == "only-system":
+        distro_python.offered = b""
     elif case == "uv fails":
         distro_python.rc = 2
     elif case == "timeout":

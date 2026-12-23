@@ -11361,6 +11361,13 @@ def _fetch_python_headers(version: str, target: Path) -> bool:
     env = {**os.environ, "UV_PYTHON_INSTALL_BIN": "0", "UV_HTTP_RETRIES": "1"}
     half = target.with_name(f".{target.name}.new")
     try:
+        # `install` ignores python-preference = only-system; this list (no network) is empty then.
+        ask = ["uv", "python", "list", "--only-downloads", f"cpython-{version}"]
+        offered = subprocess.run(
+            ask, env = env, stdout = subprocess.PIPE, stderr = subprocess.DEVNULL, timeout = 60
+        )
+        if offered.returncode != 0 or not offered.stdout.strip():
+            return False
         with tempfile.TemporaryDirectory(prefix = "unsloth-python-") as tmp:
             cmd = ["uv", "python", "install", "--install-dir", tmp, f"cpython-{version}"]
             done = subprocess.run(
