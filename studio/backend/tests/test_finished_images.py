@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Images of a batch that render one after the other reach the gallery as they finish. CPU only."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import core.inference.diffusion as diffusion_module  # noqa: E402
+import core.inference.image_gallery as gallery_module  # noqa: E402
+from core.inference import finished_images as fi  # noqa: E402
+from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG  # noqa: E402
+from test_diffusion_backend import (  # noqa: E402,F401  (fixture)
+    _CountingPipe,
+    _load_zimage_backend,
+    fake_runtime,
+)
+from test_diffusion_routes import _post_load, client  # noqa: E402,F401  (fixture)
+from test_mlx_diffusion_backend import _load, env  # noqa: E402,F401  (fixture)
+
+GENERATE = "/api/inference/images/generate"
+PROGRESS = "/api/inference/images/generate-progress"
+GALLERY = "/api/inference/images/gallery"
+
+
+class _Run:
+    """A page's Generate whose fake engine finishes one image each time the test lets it."""
+
+    def __init__(
+        self,
+        client,
+        monkeypatch,
+        count = 4,
+    ):
+        self.client = client
+        self.count = count
+        self.step = threading.Semaphore(0)
+        self.stopped = False
+        self.response = None
+        backend = diffusion_module.get_diffusion_backend()
+        monkeypatch.setattr(backend, "generate", self._generate)
+        _post_load(
+            client,
+            model_path = "unsloth/Z-Image-Turbo-GGUF",
+            gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+            base_repo = "unsloth/Z-Image-base",
+        )
+        self.saves = []
+        save = gallery_module.save
+
+        def _save(image, meta):
+            self.saves.append(meta["batch_index"])
+            return save(image, meta)
+
+        monkeypatch.setattr(gallery_module, "save", _save)
+
+    def _generate(
+        self,
+        *,
+        seed = None,
+        batch_size = 1,
+        **_kwargs,
+    ):
+        images: list = []
+
+        def result():
+            return {
+                "images": list(images),
+                "seed": seed,
+                "seeds": [seed + i for i in range(len(images))],
+                "repo_id": "x/z-image",
+                "workflow": "txt2img",
+            }
+
+        for index in range(batch_size):
+            assert self.step.acquire(timeout = 20)
+            if self.stopped:
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            images.append(object())
+            if index + 1 < batch_size:
+                fi.current().offer(images, result)
+        return result()
+
+    def start(self):
+        def post():
+            body = {"prompt": "a sloth", "seed": 7, "batch_size": self.count}
+            self.response = self.client.post(GENERATE, json = body)
+
+        self.thread = threading.Thread(target = post, daemon = True)
+        self.thread.start()
+        return self
+
+    def finish_image(self):
+        self.step.release()
+
+    def finished(self, count):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            ids = self.client.get(PROGRESS).json()["finished"]
+            if len(ids) >= count:
+                return ids
+            time.sleep(0.01)
+        raise AssertionError(f"never saw {count} finished images")
+
+    def gallery(self):
+        return {image["id"]: image for image in self.client.get(GALLERY).json()["images"]}
+
+    def join(self):
+        self.thread.join(20)
+        assert self.response is not None
+        return self.response
+
+
+def test_each_image_is_in_the_gallery_while_the_rest_still_render(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch).start()
+    for count in (1, 2, 3):
+        run.finish_image()
+        ids = run.finished(count)
+        shown = run.gallery()
+        assert len(ids) == count and set(ids) == set(shown)
+        assert run.response is None
+        # in batch order, each under its own seed
+        assert [shown[i]["batch_index"] for i in ids] == list(range(count))
+        assert [shown[i]["seed"] for i in ids] == [7 + k for k in range(count)]
+    run.finish_image()
+    response = run.join()
+
+    # An API client still gets one answer with every image, in order, and nothing was saved twice.
+    images = response.json()["images"]
+    assert response.status_code == 200
+    assert [image["seed"] for image in images] == [7, 8, 9, 10]
+    assert [image["id"] for image in images][:3] == ids
+    assert run.saves == [0, 1, 2, 3]
+    assert len(run.gallery()) == 4
+    assert {(image["batch_seed"], image["batch_size"]) for image in images} == {(7, 4)}
+    assert len({image["created_at"] for image in images}) == 1
+    assert client.get(PROGRESS).json()["finished"] == []
+
+
+def test_a_stop_keeps_the_images_that_were_done(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch).start()
+    run.finish_image()
+    run.finish_image()
+    run.finished(2)
+    run.stopped = True
+    run.finish_image()
+    assert run.join().status_code == 409
+    assert sorted(image["seed"] for image in run.gallery().values()) == [7, 8]
+    assert client.get(PROGRESS).json()["finished"] == []
+
+
+def test_progress_stays_active_while_an_early_save_is_still_writing(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 2)
+    save, writing, release = gallery_module.save, threading.Event(), threading.Event()
+
+    def _slow_first(image, meta):
+        if meta["batch_index"] == 0:
+            writing.set()
+            assert release.wait(20)
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _slow_first)
+    run.start()
+    run.finish_image()
+    assert writing.wait(20)
+    run.finish_image()
+    # The fake engine reports idle throughout: only the route's own marker can say active.
+    deadline = time.monotonic() + 5
+    active = False
+    while not active and time.monotonic() < deadline:
+        active = client.get(PROGRESS).json()["active"]
+        time.sleep(0.01)
+    release.set()
+    assert run.join().status_code == 200
+    assert active
+    assert client.get(PROGRESS).json()["active"] is False
+
+
+def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 3)
+    save, failed = gallery_module.save, []
+
+    def _full_disk_once(image, meta):
+        if not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _full_disk_once)
+    run.start()
+    for _ in range(3):
+        run.finish_image()
+    response = run.join()
+    assert response.status_code == 200
+    assert [image["seed"] for image in response.json()["images"]] == [7, 8, 9]
+    assert sorted(run.saves) == [0, 1, 2]
+
+
+def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 3).start()
+    run.finish_image()
+    first = run.finished(1)[0]
+    assert client.delete(f"{GALLERY}/{first}").status_code == 200
+    run.finish_image()
+    run.finish_image()
+    images = run.join().json()["images"]
+    assert [image["seed"] for image in images] == [8, 9]
+    assert run.saves == [0, 1, 2]
+    assert {image["id"] for image in images} == set(run.gallery())
+
+
+def test_a_pair_whose_second_save_fails_is_not_saved_twice(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch)
+    save, failed = gallery_module.save, []
+
+    def _second_fails_once(image, meta):
+        if meta["batch_index"] == 1 and not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    def _in_pairs(
+        *,
+        seed = None,
+        batch_size = 1,
+        **_kwargs,
+    ):
+        def result(count):
+            return {
+                "images": [object() for _ in range(count)],
+                "seed": seed,
+                "seeds": [seed + i for i in range(count)],
+                "repo_id": "x/flux.3-klein",
+            }
+
+        fi.current().offer([None, None], lambda: result(2))
+        return result(batch_size)
+
+    monkeypatch.setattr(gallery_module, "save", _second_fails_once)
+    monkeypatch.setattr(diffusion_module.get_diffusion_backend(), "generate", _in_pairs)
+    images = client.post(GENERATE, json = {"prompt": "p", "seed": 7, "batch_size": 4}).json()[
+        "images"
+    ]
+    assert [image["seed"] for image in images] == [7, 8, 9, 10]
+    assert sorted(run.saves) == [0, 1, 2, 3]
+    assert len(run.gallery()) == 4
+
+
+def test_a_slow_save_does_not_hold_up_another_request():
+    release = threading.Event()
+
+    def slow(_result, indices, _seconds):
+        release.wait(20)
+        return [{"id": "slow"} for _ in indices]
+
+    alice = fi.FinishedImages(slow, "alice")
+    bob = fi.FinishedImages(lambda r, idx, s: [{"id": "bob"} for _ in idx], "bob")
+    alice.offer(["a"], lambda: {})
+    bob.offer(["b"], lambda: {})
+    waiter = threading.Thread(target = bob.wait, daemon = True)
+    waiter.start()
+    waiter.join(5)
+    done = not waiter.is_alive()
+    release.set()
+    alice.wait()
+    assert done and bob.records == {0: {"id": "bob"}}
+
+
+def test_one_image_and_a_real_batch_are_saved_once_at_the_end(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 1).start()
+    run.finish_image()
+    assert len(run.join().json()["images"]) == 1
+
+    def _together(
+        *,
+        seed = None,
+        batch_size = 1,
+        **_kwargs,
+    ):
+        return {
+            "images": [object() for _ in range(batch_size)],
+            "seed": seed,
+            "seeds": [seed + i for i in range(batch_size)],
+            "repo_id": "x/z-image",
+        }
+
+    monkeypatch.setattr(diffusion_module.get_diffusion_backend(), "generate", _together)
+    run.saves.clear()
+    images = client.post(GENERATE, json = {"prompt": "p", "seed": 1, "batch_size": 4}).json()[
+        "images"
+    ]
+    assert run.saves == [0, 1, 2, 3]
+    assert {image["generation_count"] for image in images} == {4}
+
+
+def test_an_account_sees_only_its_own_finished_images():
+    alice, bob = (
+        fi.FinishedImages(lambda r, idx, s, n = name: [{"id": f"{n}{i}"} for i in idx], name)
+        for name in ("alice", "bob")
+    )
+    with fi.collecting(alice), fi.collecting(bob):
+        alice.offer(["a"], lambda: {})
+        bob.offer(["b", "b"], lambda: {})
+        alice.wait()
+        bob.wait()
+        assert fi.running_ids("alice") == ["alice0"]
+        assert fi.running_ids("bob") == ["bob0", "bob1"]
+        assert fi.running_ids("carol") == []
+    assert fi.running_ids("alice") == []
+    assert fi.current() is None
+
+
+def _collect(render):
+    """Runs ``render`` inside a scope; returns its result and the (indices, seeds so far) of each offer."""
+    offers, engines = [], []
+
+    def save(result, indices, _seconds):
+        assert len(result["images"]) == len(result["seeds"]) == indices.stop
+        offers.append((list(indices), result["seeds"]))
+        engines.append(result.get("engine"))
+        return [{"id": str(i)} for i in indices]
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished):
+        result = render()
+    finished.wait()
+    return result, offers, engines
+
+
+@pytest.mark.parametrize(
+    "fits, offers",
+    [
+        (1, [([0], [1]), ([1], [1, 2]), ([2], [1, 2, 3])]),
+        (2, [([0, 1], [1, 2])]),
+        (4, []),
+    ],
+)
+def test_the_engine_offers_what_is_done_while_more_is_left(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    fits,
+    offers,
+):
+    backend = _load_zimage_backend(tmp_path)
+    object.__setattr__(backend._state, "pipe", _CountingPipe(max_images = fits))
+    result, seen, engines = _collect(lambda: backend.generate(prompt = "p", seeds = [1, 2, 3, 4]))
+    assert seen == offers
+    # Not left to the active engine, which is MLX when this runs as its fallback.
+    assert engines == ["diffusers"] * len(offers)
+    assert result["seeds"] == [1, 2, 3, 4]
+
+
+def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
+    backend, _runtime, _calls = env
+    _load(backend)
+    result, seen, _engines = _collect(
+        lambda: backend.generate(
+            prompt = "a fox", width = 256, height = 256, steps = 1, seed = 7, batch_size = 3
+        )
+    )
+    assert seen == [([0], [7]), ([1], [7, 8])]
+    assert result["seeds"] == [7, 8, 9]

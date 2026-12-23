@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import types
 
 
@@ -203,9 +204,10 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.DIFFUSION, lambda: None)
 
     store: dict[str, dict] = {}
+    ids = itertools.count()
 
     def _save(image, meta):
-        image_id = f"img{len(store)}"
+        image_id = f"img{next(ids)}"
         (tmp_path / f"{image_id}.png").write_bytes(b"PNG")
         record = {**meta, "id": image_id, "url": f"/api/inference/images/gallery/{image_id}/file"}
         store[image_id] = record
