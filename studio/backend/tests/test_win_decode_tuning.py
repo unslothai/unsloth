@@ -210,6 +210,17 @@ def test_keepalive_prompt_pause_default_off_switch(pause_lib, monkeypatch):
     assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}, pause_lib) == "1"
 
 
+def test_keepalive_prompt_pause_is_off_by_default_on_qwen4(pause_lib):
+    value = lambda env, arch: L._win_cuda_keepalive_prompt_pause_value(
+        env, lib_dir = pause_lib, architecture = arch
+    )
+    assert value({}, "qwen4exp") is None
+    for arch in ("gemma4", "qwen35", "inkling2", None):
+        assert value({}, arch) == "1"
+    # the Studio switch still turns it on
+    assert value({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}, "qwen4exp") == "1"
+
+
 def test_keepalive_prompt_pause_wired_only_with_our_keepalive():
     src = inspect.getsource(L)
     ours = src.index("env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive")

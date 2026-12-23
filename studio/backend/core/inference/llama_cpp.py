@@ -8908,7 +8908,8 @@ _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
 # Default only for GeForce (measured on RTX 5090); an RTX PRO 6000 Blackwell cut Qwen4 MTP decode 3-4x (#24671).
 _WIN_CUDA_KEEPALIVE_GPU_RE = re.compile(r"\bgeforce\b")
-# On by default: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
+# On by default: +16-29% pp8k on a Windows RTX 5090, decode within ~1%. Not on Qwen4: b13559
+# reads its prompts 2-7% and decodes 2% faster without the pause.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT = True
@@ -8954,12 +8955,17 @@ def _win_cuda_keepalive_value(
 
 
 def _win_cuda_keepalive_prompt_pause_value(
-    env: Mapping[str, str], *, lib_dir: Optional[Path]
+    env: Mapping[str, str],
+    *,
+    lib_dir: Optional[Path],
+    architecture: Optional[str] = None,
 ) -> Optional[str]:
     if _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV in env:
         return None
     if not _env_switch(
-        env, _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT
+        env,
+        _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
+        _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT and architecture not in _QWEN4_ARCHS,
     ):
         return None
     if not _lib_reads_env(
@@ -54082,7 +54088,9 @@ class LlamaCppBackend:
                             _WIN_CUDA_KEEPALIVE_ENV,
                         )
                         _win_ka_pause = _win_cuda_keepalive_prompt_pause_value(
-                            env, lib_dir = _llama_lib_dir(binary) if binary else None
+                            env,
+                            lib_dir = _llama_lib_dir(binary) if binary else None,
+                            architecture = self._architecture,
                         )
                         if _win_ka_pause is not None:
                             env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause
