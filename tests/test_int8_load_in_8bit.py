@@ -252,7 +252,6 @@ def test_config_rule(tmp_path):
         tmp_path / "q", quantization_config = {"quant_method": "bitsandbytes", "load_in_8bit": True}
     )
     assert "pre-quantized" in oq._int8_auto_config_reason({"model_name": quant}, {})
-    # nvidia/Llama-3.1-8B-Instruct-FP8 declares its format only in hf_quant_config.json.
     (tmp_path / "m").mkdir()
     modelopt = _config_dir(tmp_path / "m")
     (tmp_path / "m" / "hf_quant_config.json").write_text(

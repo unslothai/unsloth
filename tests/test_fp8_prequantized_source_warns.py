@@ -158,7 +158,6 @@ def test_without_load_in_fp8_a_non_fp8_checkpoint_is_untouched(
 def test_format_declared_only_in_hf_quant_config(
     monkeypatch, tmp_path, capsys, entry, algo, warnings
 ):
-    # nvidia/Llama-3.1-8B-Instruct-FP8 has no quantization_config in config.json; it was quantized a second time.
     _isolate(monkeypatch)
     (tmp_path / "config.json").write_text(json.dumps(_TINY_LLAMA))
     block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}

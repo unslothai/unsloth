@@ -81,7 +81,6 @@ def test_prequantized_fp8_checkpoint_detection(tmp_path, quant, expected):
 
 @pytest.mark.parametrize("algo, expected", [("FP8", True), ("NVFP4", False)])
 def test_format_declared_only_in_hf_quant_config(tmp_path, algo, expected):
-    # nvidia/Llama-3.1-8B-Instruct-FP8: config.json has no quantization_config.
     repo = _repo(tmp_path, "repo", None)
     block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}
     (tmp_path / "repo" / "hf_quant_config.json").write_text(

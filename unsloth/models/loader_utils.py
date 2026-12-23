@@ -3284,7 +3284,6 @@ def _keep_fp8_checkpoint_for_int8(
 
 
 def _checkpoint_quant_config(config, model_name, revision, token):
-    """The checkpoint's quantization config, also from NVIDIA ModelOpt's hf_quant_config.json when config.json has none."""
     quant = getattr(config, "quantization_config", None) or getattr(
         getattr(config, "text_config", None), "quantization_config", None
     )

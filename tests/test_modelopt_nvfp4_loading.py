@@ -304,7 +304,6 @@ def test_merged_save_is_refused(ckpt):
 
 
 def test_merged_save_is_refused_when_vllm_reads_the_weights(ckpt, monkeypatch):
-    # vLLM takes the config as it is, so the rewrite that used to arm the refusal does not run.
     path, _ = ckpt
     import unsloth_zoo.saving_utils as zoo_saving
     from transformers import AutoConfig

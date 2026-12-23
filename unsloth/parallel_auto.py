@@ -1356,7 +1356,7 @@ def _config(name, call, revision):
         trust_remote_code = bool(call.get("trust_remote_code")),
         **hub_kwargs,
     )
-    # As the loader does: NVIDIA ModelOpt checkpoints may declare their format only in hf_quant_config.json.
+    # Mirrors the loader: ModelOpt checkpoints may declare their format only in hf_quant_config.json.
     attach_hf_quant_config(
         config,
         token = call.get("token"),

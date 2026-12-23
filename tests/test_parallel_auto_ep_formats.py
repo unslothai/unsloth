@@ -157,7 +157,6 @@ def test_packed_per_expert_checkpoint_is_admitted_and_priced_as_stored(clean, ki
 
 
 def test_modelopt_format_declared_only_in_hf_quant_config(clean, tmp_path):
-    """nvidia/Qwen3-235B-A22B-NVFP4 has no quantization_config in config.json: expert parallel refused it."""
     mp, _, auto = clean
     real_config = auto._config
     header = _setup(mp, auto, "modelopt")
