@@ -155,6 +155,71 @@ def test_tied_partners_rebuild_one_shared_copy():
     assert dm.rebuild_dropped_host_copy(b) == 0
 
 
+class _CardTensor(torch.Tensor):
+    """A host tensor that says it is on the card."""
+
+    @property
+    def device(self):
+        return torch.device("cuda", 0)
+
+    __torch_function__ = torch._C._disabled_torch_function_impl
+
+
+@pytest.mark.parametrize("refuse_after", [None, 1])
+def test_windows_rebuilds_into_allocator_slabs_and_falls_back_to_pageable(
+    monkeypatch, refuse_after
+):
+    import core.inference.diffusion_pinned_arena as arena
+
+    slabs = []
+
+    def alloc(nbytes):
+        if refuse_after is not None and len(slabs) >= refuse_after:
+            raise RuntimeError("CUDA error: out of memory")
+        slabs.append(torch.empty(nbytes, dtype = torch.uint8))
+        return slabs[-1]
+
+    monkeypatch.setattr(arena, "_alloc_slab", alloc)
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1000)
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda *a, **k: None)
+    monkeypatch.setattr(
+        torch.cuda,
+        "current_stream",
+        lambda *_a: types.SimpleNamespace(synchronize = lambda: None),
+    )
+    values = [torch.arange(n, dtype = torch.float32) for n in (700, 3000)]
+    group = _Group([], resident = True)
+    # the group holds stand-ins whose ``data`` claims to be on the card
+    params = [
+        types.SimpleNamespace(data = torch.Tensor._make_subclass(_CardTensor, v)) for v in values
+    ]
+    keyed = {id(p): p for p in params}
+    monkeypatch.setattr(group, "cpu_param_dict", {}, raising = False)
+
+    class _Key:
+        def __init__(self, p):
+            self.data = p.data
+
+    keys = [_Key(p) for p in keyed.values()]
+    setattr(group, dm._HOST_DROPPED_ATTR, keys)
+    total = sum(v.nbytes for v in values)
+    assert dm.rebuild_dropped_host_copies([group]) == total
+    for key, want in zip(keys, values):
+        assert group.cpu_param_dict[key].tolist() == want.tolist()
+    inside = [
+        any(
+            s.data_ptr() <= group.cpu_param_dict[k].data_ptr() < s.data_ptr() + s.numel()
+            for s in slabs
+        )
+        for k in keys
+    ]
+    assert inside == ([True, True] if refuse_after is None else [True, False])
+    assert getattr(group, dm._PINNED_COPY_ATTR) is (refuse_after is None)
+
+
 @pytest.mark.parametrize("pin_budget", [None, 0])
 def test_cuda_dropped_encoder_streams_bit_identical_after_an_eviction(monkeypatch, pin_budget):
     """After eviction, streamed and restored CUDA forwards match the reference bit for bit."""

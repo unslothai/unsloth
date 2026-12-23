@@ -10132,6 +10132,9 @@ class _BackgroundHostCopy:
         # quiet confirmed and not interrupted since: the next group starts at once, not after another quiet spell
         self.quiet_ok = False
         self.stream: Any = None
+        # Windows: slabs the groups' copies pack into, and the room an interrupted group left for its next try
+        self.arena: Any = None
+        self.spare: Any = None
         self.cuda_index: Optional[int] = None
         try:
             import torch
@@ -10225,6 +10228,8 @@ class _BackgroundHostCopy:
             return False
         self.stage = f"register {total >> 20} MiB"
         slab = _registered_on(device, total)
+        if slab is None and _encoder_slab_pins():
+            slab = self._arena_room(total)
         if slab is None:
             self._stopped(
                 f"no registered pin for {total >> 20} MiB"
@@ -10282,8 +10287,33 @@ class _BackgroundHostCopy:
             lives = hosts = None
             if installed:
                 box.clear()  # the installed views keep the slab alive: no finalizer runs here
+            elif self.arena is not None:
+                self.spare = box.pop()
             else:
                 self._drop_outside_capture(box)
+
+    def _arena_room(self, total: int) -> Optional[Any]:
+        """``total`` pinned bytes from slabs shared by all groups (a slab each would round up to a power of two)."""
+        import time
+
+        from .diffusion_cuda_graph import hold_off_capture
+        from .diffusion_pinned_arena import EXACT_SLAB_BYTES, PinnedArena
+
+        spare, self.spare = self.spare, None
+        if spare is not None and int(spare.numel()) == total:
+            return spare
+        if self.arena is None:
+            self.arena = PinnedArena(slab_bytes = EXACT_SLAB_BYTES)
+        while not self.stop.is_set():
+            with hold_off_capture() as clear:
+                if clear:
+                    try:
+                        return self.arena.empty(total)
+                    except Exception:  # noqa: BLE001 - pin refused
+                        return None
+            self.stage = "capture held (slab)"
+            time.sleep(_BG_RESTORE_POLL_S)
+        return None
 
     @staticmethod
     def _device_sizes(keys: dict) -> tuple:
@@ -10382,6 +10412,8 @@ class _BackgroundHostCopy:
         except Exception as exc:  # noqa: BLE001 - releases keep copying back from the card
             if self.logger is not None:
                 self.logger.warning("diffusion.memory: idle-time host copy stopped: %s", exc)
+        finally:
+            self.arena = self.spare = None
 
 
 def cheap_encoder_release_mib(pipe: Any) -> int:
@@ -10581,8 +10613,8 @@ _REBUILD_ALIGN = 512
 
 def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
     """Host copies of the device weights of every dropped group in ``groups`` (tied partners included), in one
-    registered slab filled by device-to-host copies; returns bytes copied. Each tensor shared by tied partners is
-    copied once. Without a registered slab (refused, or no CUDA) each tensor gets its own pageable copy."""
+    registered slab (Windows: allocator slabs) filled by device-to-host copies; returns bytes copied. Each tensor
+    shared by tied partners is copied once. Without a slab (refused, or no CUDA) each gets its own pageable copy."""
     import torch
 
     members: list = []
@@ -10605,7 +10637,7 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
         offsets[key] = total
         total += -(-int(live.nbytes) // _REBUILD_ALIGN) * _REBUILD_ALIGN
     device = next((live.device for live in lives.values() if live.device.type == "cuda"), None)
-    slab = None
+    slab = arena = None
     # Pin only if allowed and fits host RAM now; else pageable (release never waits on a pin).
     budget = None if device is None or _pinned_memory_capped() else _pin_budget_mib()
     if (
@@ -10618,36 +10650,54 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
             slab = registered_pinned_empty(total)
         except Exception:  # noqa: BLE001 - per-tensor pageable copies below
             slab = None
+        if slab is None and _encoder_slab_pins():
+            from .diffusion_pinned_arena import PinnedArena
+            arena = PinnedArena(expected_bytes = total)
     hosts: dict = {}
+    all_pinned = True
     with torch.no_grad():
         if device is not None:
             torch.cuda.current_stream(device).synchronize()
         for key, live in lives.items():
+            room = None
             if slab is not None:
                 off = offsets[key]
-                host = slab[off : off + int(live.nbytes)].view(live.dtype).view(live.shape)
+                room = slab[off : off + int(live.nbytes)]
+            elif arena is not None:
+                try:
+                    room = arena.empty(int(live.nbytes))
+                except Exception:  # noqa: BLE001 - pin refused: pageable from here
+                    arena = None
+            if room is not None:
+                host = room.view(live.dtype).view(live.shape)
                 host.copy_(live, non_blocking = True)
             else:
+                all_pinned = False
                 host = live.detach().to("cpu", copy = True)
             hosts[key] = host
-        if slab is not None:
+        if device is not None:
             torch.cuda.current_stream(device).synchronize()
     for member in members:
         cpu = member.cpu_param_dict
         for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
             cpu[t] = hosts[id(t)]
         setattr(member, _HOST_DROPPED_ATTR, None)
-        setattr(member, _PINNED_COPY_ATTR, slab is not None)
+        setattr(member, _PINNED_COPY_ATTR, all_pinned)
     return sum(int(live.nbytes) for live in lives.values())
 
 
+def _encoder_slab_pins() -> bool:
+    """Native Windows, NVIDIA: no registered pin there, the encoder pinner packs into the slabs an up-front pin fills."""
+    return _background_slab_pins() and not _pinned_memory_capped()
+
+
 def _encoder_background_pin_wanted(pipe: Any, device: Any = None) -> bool:
-    # Needs the registered pin: per-tensor pin_memory() rounds to a power of two, past the weight-byte budget.
+    # Registered pins or slabs: per-tensor pin_memory() rounds to a power of two, past the weight-byte budget.
     return (
         bool(getattr(pipe, _ENCODER_PIN_REQUEST_ATTR, False))
         and not _env_off(ENCODER_BACKGROUND_PIN_ENV)
         and _background_pin_enabled(device)
-        and _fast_pin_supported(device)
+        and (_fast_pin_supported(device) or _encoder_slab_pins())
     )
 
 
@@ -12356,8 +12406,13 @@ def _apply_group_offload(
         def _encoder_defers(module: Any) -> bool:
             return encoders_defer and not _torchao_weight_classes(module)
 
+        # slabs (Windows) keep the up-front pin's price and pin an encoder whole or not at all
+        encoder_prefixes = encoders_defer and not _encoder_slab_pins()
+
         def enc_pin_mib(module: Any) -> int:
-            return _module_registered_mib(module) if _encoder_defers(module) else pin_mib(module)
+            if encoder_prefixes and _encoder_defers(module):
+                return _module_registered_mib(module)
+            return pin_mib(module)
 
         pin_streamed = (True, True)
         dit_pin_mib = 0
@@ -12419,7 +12474,7 @@ def _apply_group_offload(
                 "free when the load returns"
             )
         late_image = False
-        if encoders_defer and stream_text_encoders and not pin_streamed[1] and not small_host:
+        if encoder_prefixes and stream_text_encoders and not pin_streamed[1] and not small_host:
             encoder_cap_mib = _streamed_pin_leftover_mib(
                 dit_pin_mib, pin_streamed[0] or partial_dits, onload
             )
@@ -13380,8 +13435,11 @@ def _apply_streaming_offload(
                 and not _torchao_weight_classes(module)
             )
 
+        # as on the group tier: slabs (Windows) keep the up-front price and pin an encoder whole or not at all
+        encoder_prefixes = encoders_defer and not _encoder_slab_pins()
+
         def leaf_pin_mib(name: Any, module: Any, offload_type: str) -> int:
-            if _encoder_defers(name, module, offload_type):
+            if encoder_prefixes and _encoder_defers(name, module, offload_type):
                 return _module_registered_mib(module)
             return pin_mib(module)
 
@@ -13452,7 +13510,7 @@ def _apply_streaming_offload(
         if partial_dits:
             pin_dits = False  # the streamed groups pin once the resident ones are on the card
         late_image = False
-        if encoders_defer and not pin_encoders:
+        if encoder_prefixes and not pin_encoders:
             encoder_left_mib = _streamed_pin_leftover_mib(
                 dit_pin_mib, pin_dits or partial_dits, onload
             )

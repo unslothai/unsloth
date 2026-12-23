@@ -141,6 +141,12 @@ class PinnedArena:
         self._slabs.append([slab, nbytes])
         return slab[:nbytes]
 
+    def empty(self, nbytes: int) -> Any:
+        """``nbytes`` of uninitialised pinned bytes."""
+        room = self._take(int(nbytes))
+        self.payload_bytes += int(nbytes)
+        return room
+
     def pin_plain(self, tensor: Any) -> Any:
         if tensor.device.type != "cpu" or not _packable(tensor):
             return tensor.pin_memory()

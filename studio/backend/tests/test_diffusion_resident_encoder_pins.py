@@ -604,6 +604,44 @@ def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
     assert syncs == [True]
 
 
+def test_windows_packs_the_idle_copies_and_reuses_an_interrupted_group_s_room(monkeypatch):
+    import threading
+
+    import core.inference.diffusion_pinned_arena as arena
+
+    groups = [_Res(3) for _ in range(4)]
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
+    held = {"on": False}
+    _fake_copy_streams(monkeypatch, held)
+    slabs = []
+
+    def alloc(nbytes):
+        assert held["on"]  # never beside a recording
+        slabs.append(torch.empty(nbytes, dtype = torch.uint8))
+        return slabs[-1]
+
+    monkeypatch.setattr(arena, "_alloc_slab", alloc)
+    rooms = []
+
+    def copy_into(self, lives, offsets, slab):
+        rooms.append(slab.data_ptr())
+        return dm._COPY_RETRY if len(rooms) == 2 else dict.fromkeys(lives, slab)
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", copy_into)
+    job = _job(pipe, threading.Lock())
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: False)
+    assert not job._copy_group(groups[0])  # Linux without a registered pin: the job stops
+    monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
+    monkeypatch.setattr(arena, "EXACT_SLAB_BYTES", 16 << 20)
+    job._run()
+    assert len(rooms) == 5 and rooms[1] == rooms[2]
+    assert len(slabs) == 1  # 4 x 3 MiB in one 16 MiB slab
+    assert all(getattr(g, dm._PINNED_COPY_ATTR) for g in groups)
+    assert job.arena is None and job.spare is None
+
+
 def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):
     import threading
 
