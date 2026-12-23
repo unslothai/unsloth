@@ -2274,7 +2274,8 @@ def plan_placement(
         }[choice]
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
-        plan.te_kept_on_host = host_gb >= need
+        # a second card's encoder always takes the deferred path: the eager one places it on this card
+        plan.te_kept_on_host = not beside and host_gb >= need
         plan.te_mapped = bool(te_mapped and not plan.te_kept_on_host)
         te_host = plan_te_host_gb(plan)
         if plan.te_mapped:
@@ -2293,12 +2294,12 @@ def plan_placement(
                 f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
                 f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
             )
-        if plan.te_mapped:
+        if plan.te_mapped and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the int8 encoder streams "
                 f"from its file mapping each prompt ({te_host:.1f} GB of it counted, its layers are page cache)"
             )
-        elif not plan.te_kept_on_host:
+        elif not plan.te_kept_on_host and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the encoder loads per prompt"
             )

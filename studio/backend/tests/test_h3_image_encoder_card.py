@@ -85,6 +85,16 @@ def test_two_t4_keep_the_encoder_and_more_dit_blocks(two_t4):
     assert held + cards.CARD_WORKING_GB <= (14900 - 1200) * 2**20 / 1e9
 
 
+@pytest.mark.parametrize("vram, host", [(11.5, 48.0), (15.53, 46.5), (23.5, 37.0)])
+def test_ram_that_fits_the_encoder_only_beside_a_second_card_still_defers_it(two_t4, vram, host):
+    args = dict(T4, vram_gb = vram, host_gb = host)
+    one = h3i.plan_placement(te_gb = TE_GB, **args)
+    two = cards.plan_with_encoder_card(one, TE_GB, args, CUDA)
+    assert not one.te_kept_on_host and two.te_card == 1
+    # kept on the host would load it eagerly, onto the first card
+    assert two.te_mapped and not two.te_kept_on_host
+
+
 def test_one_card_plans_do_not_change(two_t4, monkeypatch):
     one = h3i.plan_placement(te_gb = TE_GB, **T4)
     roomy = h3i.plan_placement(te_gb = TE_GB, **dict(T4, host_gb = 64.0))
