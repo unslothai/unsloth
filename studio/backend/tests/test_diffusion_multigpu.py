@@ -1037,6 +1037,39 @@ def test_predicted_branch_hits_and_stays_exact():
     assert router.stats["replica_calls"] == 5
 
 
+@pytest.mark.parametrize("batch", [0, 1, 2])
+def test_a_new_prompt_length_overlaps_its_branches_from_the_third_step(batch):
+    """Pipelines pass each step's timestep as a view into the schedule (``timesteps[i]``, ``.expand(batch)``), so only
+    its storage offset changes from step to step: that is not a new call shape."""
+    torch.manual_seed(0)
+    dit = _Dit()
+    latents = torch.randn(max(1, batch), 4)
+
+    def loop(length):
+        timesteps = torch.linspace(1.0, 0.2, 6)
+        x = latents.clone()
+        cond, uncond = (
+            torch.randn(length, 4, generator = torch.Generator().manual_seed(1)),
+            torch.ones(2, 4),
+        )
+        for i in range(6):
+            t = timesteps[i].expand(batch)[:, None] if batch else timesteps[i]
+            a, b = (
+                dit(hidden_states = x, timestep = t, encoder_hidden_states = e)[0] for e in (cond, uncond)
+            )
+            x = x - 0.1 * (b + 4.0 * (a - b))
+        return x
+
+    reference = [loop(n) for n in (3, 5)]
+    router, _replicas = _router(dit)
+    out = [loop(3)]
+    assert router.stats["predicted_hits"] == 4
+    router.end_render()
+    out.append(loop(5))
+    assert router.stats["predicted_hits"] == 4 + 4 and router.stats["predicted_misses"] == 0
+    assert all(torch.equal(x, y) for x, y in zip(out, reference))
+
+
 def test_mispredicted_branch_is_recomputed_exactly():
     torch.manual_seed(0)
     dit = _Dit()
@@ -2976,6 +3009,47 @@ def test_a_warm_signature_never_compiles_on_a_changed_number(dynamic, monkeypatc
         mg._note_warm(warm, sig)
     torch._dynamo.reset()
     assert compiles
+
+
+@pytest.mark.parametrize("dynamic", [None, False, True])
+@pytest.mark.parametrize("batch", [0, 1, 2])
+def test_a_timestep_view_is_warm_and_never_recompiles(real_cuda, dynamic, batch):
+    compiles = []
+
+    def backend(gm, _example_inputs):
+        compiles.append(1)
+        return gm.forward
+
+    @torch.compile(backend = backend, dynamic = dynamic)
+    def fn(x, t):
+        return x * t.reshape(-1, 1) + t.view(-1, 1).sin()
+
+    timesteps = torch.linspace(1.0, 0.1, 6)
+    x = torch.ones(2, 4)
+    signatures = set()
+    for i in range(6):
+        t = timesteps[i].expand(batch) if batch else timesteps[i]
+        signatures.add(mg._call_signature((x, t), {}))
+        assert torch.equal(fn(x, t), x * t.reshape(-1, 1) + t.view(-1, 1).sin())
+    torch._dynamo.reset()
+    assert len(compiles) == 1 and len(signatures) == 1
+
+
+def test_a_one_value_view_still_keys_on_dtype_device_and_shape():
+    timesteps = torch.linspace(1.0, 0.1, 6)
+    seen = mg._call_signature((timesteps[1],), {})
+    assert mg._call_signature((timesteps[4],), {}) == seen
+    for other in (
+        timesteps[1].double(),
+        timesteps[1].half(),
+        timesteps[1].to("meta"),
+        timesteps[1:2],
+        timesteps[1].expand(2),
+        timesteps[1].expand(1, 1),
+    ):
+        assert mg._call_signature((other,), {}) != seen
+    # more than one value: the offset still counts
+    assert mg._call_signature((timesteps[1:3],), {}) != mg._call_signature((timesteps[2:4],), {})
 
 
 def test_warm_signature_keys_on_storage_offset_and_autocast():

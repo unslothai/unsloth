@@ -480,6 +480,26 @@ def unset_speed_on_rocm(
     return effective_speed
 
 
+FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
+
+
+def unset_speed_on_fp16_card(
+    speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
+) -> str:
+    """Unset `off` with no deferred compile becomes `eager` for the int8 loads measured to gain by it
+    (``reason``: ``diffusion_transformer_quant.turing_int8_auto_eager_reason``)."""
+    if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
+        return effective_speed
+    if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return effective_speed
+    return SPEED_EAGER
+
+
 def family_compiles_regionally(family: Any) -> bool:
     """False only for an EMPTY ``_repeated_blocks`` Studio cannot supply; unknown reads True."""
     if getattr(family, "denoiser_attr", "transformer") != "transformer":

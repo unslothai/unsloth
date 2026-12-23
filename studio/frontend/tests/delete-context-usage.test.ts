@@ -49,6 +49,7 @@ function harness(exported: ExportedMessageRepository, failure?: Error) {
       "../api/chat-api": { listChatMessages: async () => { reads++; return []; } },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => { reads++; },
+        isThreadIncognito: () => false,
         syncStoredChatMessages: async (_id: string, records: MessageRecord[]) => {
           if (failure) throw failure;
           persisted = JSON.parse(JSON.stringify(records));

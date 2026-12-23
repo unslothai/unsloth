@@ -225,6 +225,9 @@ NEUTRAL_PLAIN_HELPERS = {
     # None sends it back to the plain argmax.
     "_fast_verify_held": lambda *_args, **_kwargs: False,
     "_normalized_tree_argmax": _no_replay,
+    # unsloth_zoo #4028: attention.py keeps mlx's own attention when the arrays are inside a function
+    # transform. True is that answer, so the split verify kernel, which needs Metal, stays out.
+    "_transformed": lambda *_args, **_kwargs: True,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
