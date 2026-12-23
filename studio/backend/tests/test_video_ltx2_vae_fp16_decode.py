@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x on a card without bf16 (T4, RTX 20) decodes its video in fp16, not in the fp32 the denoiser is widened to
-(CPU, tiny real VAE)."""
-
 from __future__ import annotations
 
 import sys
@@ -13,7 +10,7 @@ import types
 import pytest
 import torch
 
-diffusers = pytest.importorskip("diffusers")  # Backend CI has no diffusers
+diffusers = pytest.importorskip("diffusers")
 from .test_vae_fused_storage_cast import _tiny_ltx2
 from .test_video_backend import VideoBackend, _FakeTransformer, fake_runtime  # noqa: F401
 
@@ -35,7 +32,6 @@ F16, F32, BF16 = torch.float16, torch.float32, torch.bfloat16
 
 @pytest.fixture(autouse = True)
 def turing(monkeypatch):
-    # a video load sets this flag for the whole process
     monkeypatch.setattr(diffusion_memory, "_WSL2_VIDEO_LOAD", threading.Event())
     monkeypatch.setattr(cards, "fp16_only_tensor_core_gpu", lambda device = "cuda": True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "Tesla T4")
@@ -52,7 +48,6 @@ def _target():
 
 
 def _pipe(route = "dense"):
-    """``dense``: the fp32 load. ``lowram``: bf16 storage with a cast to fp32 per layer. ``bf16``: a newer card."""
     vae = _tiny_ltx2().to(BF16)
     pipe = types.SimpleNamespace(vae = vae, transformer = types.SimpleNamespace())
     if route == "dense":
@@ -73,8 +68,7 @@ def _speed(
 
 
 def _decode(pipe):
-    """Through the decode layers a video load installs."""
-    # not kept in the module: test_video_ltx2_lean_connectors counts live tensors of this very size
+    # not module-level: test_video_ltx2_lean_connectors counts live tensors of this size
     latent = torch.randn(1, 16, 3, 4, 6, generator = torch.Generator().manual_seed(1))
     vae = pipe.vae
     vae.enable_tiling()
@@ -93,7 +87,7 @@ def test_the_decoder_runs_in_fp16(route, family):
     vae = pipe.vae
     assert {p.dtype for p in vae.decoder.parameters()} == {F16}
     assert vae.dtype is F32  # the encoder, which start frames go through
-    assert video_vae_untiled._decoder_itemsize(vae) == 2  # the decode is priced at what it runs
+    assert video_vae_untiled._decoder_itemsize(vae) == 2
     got = _decode(pipe)
     assert want.dtype is F32 and got.dtype is F16
 
@@ -109,7 +103,9 @@ def test_the_norm_squares_large_values_in_fp32():
     pipe = _pipe()
     _speed(pipe)
     norm = pipe.vae.decoder.norm_out
-    x = torch.randn(1, 8, 2, 3, 3) * 600  # real clips reach about 1,700
+    x = (
+        torch.randn(1, 8, 2, 3, 3) * 600
+    )  # past 255, where stock squares overflow fp16 (clips reach 1,700)
     got = type(norm).forward(norm, x.to(F16))
     assert got.dtype is F16
     torch.testing.assert_close(got.float(), norm(x), rtol = 2e-3, atol = 1e-3)
@@ -122,7 +118,7 @@ def test_only_this_decoder_gets_the_norm():
     other, before = _pipe(), stock.PerChannelRMSNorm.forward
     pipe = _pipe()
     _speed(pipe)
-    assert _speed(pipe) is True  # again on the same decoder: nothing is stacked
+    assert _speed(pipe) is True  # a second apply must not stack another norm class
     assert stock.PerChannelRMSNorm.forward is before
     kinds = {type(m) for m in pipe.vae.decoder.modules() if type(m).__name__ == "PerChannelRMSNorm"}
     assert len(kinds) == 1 and kinds != {stock.PerChannelRMSNorm}
@@ -201,7 +197,6 @@ def test_a_gguf_load_reaches_it(real, fake_runtime, monkeypatch, tmp_path, speed
     seen = []
 
     def on_a_t4(_fake_pipe, _cpu_target, **kwargs):
-        # the load's own family, format and speed on a real VAE and the real torch
         with monkeypatch.context() as patch:
             patch.setitem(sys.modules, "torch", torch)
             patch.setitem(sys.modules, "diffusers", diffusers)

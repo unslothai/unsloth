@@ -2583,7 +2583,7 @@ def test_the_pin_budget_leaves_the_reserve_free(monkeypatch):
     import core.inference.diffusion_memory as mem
     from utils import host_memory
 
-    # the machine's own memory limit (a container, a capped test run) must not reach the numbers below
+    # the host's own memory limit must not reach the numbers below
     monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
     monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(mem, "_system_memory_mib", lambda: (65_536, 30_000))

@@ -1477,9 +1477,7 @@ _LTX2_PARK_TIERS = ("group", "streaming")
 
 
 def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
-    """Whether ``vae`` is an LTX-2.x VAE whose decoder computes in fp32 on a card whose tensor cores take only fp16
-    (T4, RTX 20). fp16 holds it: on real LTX-2.5 clips the largest activation is about 1,700, and the pixels are
-    closer to fp32 (76 to 80 dB) than the bf16 decode of newer cards (59 to 62 dB). Never raises."""
+    """LTX-2.x decoder still fp32 on a card with only fp16 tensor cores. Peak activation near 1,700. Never raises."""
     if type(vae).__name__ != _LTX2_VAE_CLS:
         return False
     try:
@@ -1490,7 +1488,7 @@ def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
 
         if getattr(vae.decoder, "time_embedder", None) is not None:
             return False
-        # a per-layer cast (video_ltx25_lowram) stores bf16 and runs fp32
+        # a per-layer cast stores bf16 and runs fp32: judge the run dtype, not the stored one
         runs = {
             (cast_hook_dtypes(module) or (None, param.dtype))[1]
             for module in vae.decoder.modules()
@@ -1499,13 +1497,11 @@ def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
         return runs == {torch.float32} and card_has_only_fp16_tensor_cores(
             getattr(target, "torch_device", None) or "cuda"
         )
-    except Exception:  # noqa: BLE001 - optimisation only: the fp32 decode stays
+    except Exception:  # noqa: BLE001 - optimisation only
         return False
 
 
 def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
-    """What an LTX-2.x decoder needs before its weights turn fp16: no per-layer cast back to fp32, and a norm that
-    squares in fp32 (stock squares in its input's dtype: past 255 that is inf in fp16, and the pixel becomes 0)."""
     from .diffusion_vae_fused import cast_hook_dtypes
     for module in decoder.modules():
         if type(module).__name__ == "PerChannelRMSNorm":
@@ -1518,8 +1514,7 @@ def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
 
 
 def _squares_fp16_in_fp32(stock: Any) -> Any:
-    """``stock`` for one decoder's norms: float16 inputs are squared in float32, other dtypes run the stock code. A
-    class of the same name, since the fused passes know the norm by it and call it through its type."""
+    """Squares float16 in fp32 (stock overflows past 255). Keeps the name: the fused passes match norms by it."""
     import torch
 
     known = _FP16_NORMS.get(stock)
