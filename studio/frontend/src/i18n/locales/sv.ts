@@ -1199,6 +1199,9 @@ export const sv = {
   picker: {
     unifiedTightFit: "Snäv passform",
     unifiedTightFitHint: "Kan laddas med kortare kontext eller köras långsammare på den här datorn.",
+    unifiedTooLarge: "För stor för den här datorn",
+    unifiedTooLargeHint:
+      "Behöver mer minne än den här datorn har. En del skulle läsas från SSD:n, så svaren skulle bli långsamma. Välj en mindre version.",
     residentToRun: "för att köra",
     residentToRunHint: "GPU-minne som laddningskontrollen kräver under körning",
     onDevice: "På enheten",

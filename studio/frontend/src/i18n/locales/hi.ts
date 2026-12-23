@@ -1146,6 +1146,9 @@ export const hi = {
   picker: {
     unifiedTightFit: "तंग फ़िट",
     unifiedTightFitHint: "इस कंप्यूटर पर छोटे कॉन्टेक्स्ट के साथ लोड हो सकता है या धीमा चल सकता है।",
+    unifiedTooLarge: "इस कंप्यूटर के लिए बहुत बड़ा",
+    unifiedTooLargeHint:
+      "इसे इस कंप्यूटर में मौजूद मेमोरी से ज़्यादा मेमोरी चाहिए। इसका कुछ हिस्सा SSD से पढ़ा जाएगा, इसलिए जवाब धीमे होंगे। छोटा संस्करण चुनें।",
     residentToRun: "चलाने के लिए",
     residentToRunHint: "चलते समय लोड जांच के लिए आवश्यक GPU मेमोरी",
     onDevice: "डिवाइस पर",

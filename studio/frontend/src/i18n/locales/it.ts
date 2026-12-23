@@ -4940,6 +4940,9 @@ export const it = {
   picker: {
     unifiedTightFit: "Al limite",
     unifiedTightFitHint: "Su questo computer potrebbe caricarsi con un contesto più breve o essere più lento.",
+    unifiedTooLarge: "Troppo grande per questo computer",
+    unifiedTooLargeHint:
+      "Richiede più memoria di quella di questo computer. Una parte verrebbe letta dall'SSD, quindi le risposte sarebbero lente. Scegli una versione più piccola.",
     residentToRun: "per l'esecuzione",
     residentToRunHint: "Memoria GPU richiesta dal controllo di caricamento durante l'esecuzione",
     onDevice: "Sul dispositivo",
