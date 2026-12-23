@@ -2110,6 +2110,7 @@ def _generation_chunks(
     pipe: Any = None,
     rows_alone: bool = False,
     rows_pairs: bool = False,
+    any_pairs: bool = False,
     row_order: Optional[list[int]] = None,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
@@ -2120,6 +2121,8 @@ def _generation_chunks(
 
     # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
     if rows_alone:
+        if any_pairs:
+            return [list(jobs[i : i + 2]) for i in range(0, len(jobs), 2)]
         if not rows_pairs:
             return [[job] for job in jobs]
         # Keep existing same-prompt pairs first. Each denoiser still sees batch 1.
@@ -6082,6 +6085,33 @@ def _flux3_pair_coalesce(
     try:
         return flux3_rows_pair_refusal(pipe) is None
     except Exception:  # noqa: BLE001 - unknown: render alone
+        return False
+
+
+def _zimage_pair_coalesce(
+    engine: Any,
+    state: Any,
+    guidance: Any = None,
+    width: Any = None,
+    height: Any = None,
+    steps: Any = None,
+) -> bool:
+    if getattr(getattr(state, "family", None), "name", None) != "z-image":
+        return False
+    try:
+        from .diffusion_multigpu import default_request
+
+        request = default_request(getattr(state, "pipe", None))
+        if guidance is None:
+            if request is None or request.guided is not False:
+                return False
+            guidance = 0.0
+        if steps is None:
+            steps = getattr(request, "steps", None)
+        return engine._flux3_rows_alone(state, guidance) and engine._zimage_rows_pairs(
+            state, guidance, width, height, steps
+        )
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -20606,10 +20636,17 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                zimage_pairs = (
+                    rows_alone
+                    and workflow == "txt2img"
+                    and _hires_pass is None
+                    and self._zimage_rows_pairs(state, guidance, width, height, steps)
+                )
                 if rows_alone:
                     logger.info(
-                        "diffusion.rows_alone: %d images render one per call (%s)",
+                        "diffusion.rows_alone: %d images render one per call%s (%s)",
                         len(jobs),
+                        ", two calls at a time, one per card" if zimage_pairs else "",
                         getattr(state.family, "name", "?"),
                     )
                 row_order: list[int] = []
@@ -20621,6 +20658,7 @@ class DiffusionBackend:
                     pipe = pipe,
                     rows_alone = rows_alone,
                     rows_pairs = rows_pairs,
+                    any_pairs = zimage_pairs,
                     row_order = (
                         row_order
                         if rows_pairs
@@ -20686,7 +20724,7 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
-                    guard_batch = _activation_guard_batch(chunks)
+                    guard_batch = 1 if zimage_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
                     if init_pil is not None:
@@ -21485,7 +21523,9 @@ class DiffusionBackend:
                                     if float_seeds is not None
                                     else nullcontext()
                                 ),
-                                zimage_cfg_split_render(pipe, len(chunk)),
+                                zimage_cfg_split_render(
+                                    pipe, len(chunk), rows_pair = zimage_pairs and len(chunk) == 2
+                                ),
                                 flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2),
                                 decode_phase(pipe, _enter_decode_phase),
                                 _completed_step_poller(_pump),
@@ -21606,7 +21646,7 @@ class DiffusionBackend:
                             else:
                                 images.extend(out)
                                 per_image_seeds.extend(s for _, s in chunk)
-                        chunk_shapes.append(len(chunk))
+                        chunk_shapes.append(1 if zimage_pairs else len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
                             chunk_placement[:1]
@@ -21894,6 +21934,9 @@ class DiffusionBackend:
         if policy is None:
             return None
         if policy["mode"] == "serial":
+            if _zimage_pair_coalesce(self, state):
+                from .diffusion_zimage_cfg_split import PAIR_KEY
+                return PAIR_KEY, bool(has_loras)
             if not _flux3_pair_coalesce(self, state):
                 return None
             # Same text window: the rows pair one per card (_generation_chunks), each its one-card render.
@@ -21988,6 +22031,35 @@ class DiffusionBackend:
             logger.info("diffusion.generate: FLUX.3 images render one per call (%s)", why)
         return why is None
 
+    def _zimage_rows_pairs(
+        self,
+        state: Any,
+        guidance: Any,
+        width: Any = None,
+        height: Any = None,
+        steps: Optional[int] = None,
+    ) -> bool:
+        """One whole image per card, not a token split: the cards never exchange data, so both finish sooner."""
+        family = getattr(state, "family", None)
+        if getattr(family, "name", None) != "z-image" or _rows_guided(family, guidance):
+            return False
+        if _step_cache_couples_rows(state, steps):
+            return False
+        from .diffusion_multigpu import zimage_rows_pair_refusal
+
+        try:
+            why = zimage_rows_pair_refusal(getattr(state, "pipe", None), width, height)
+        except Exception as exc:  # noqa: BLE001
+            why = f"{type(exc).__name__}: {exc}"
+        if (
+            why is not None
+            and why != "CFG-parallel not armed"
+            and why != self.__dict__.get("_zimage_pair_logged")
+        ):
+            self.__dict__["_zimage_pair_logged"] = why
+            logger.info("diffusion.generate: Z-Image images render one per call (%s)", why)
+        return why is None
+
     def request_batching(self) -> Optional[dict[str, str]]:
         """``mode`` (``any`` / ``compiled_sizes`` / ``measured`` / ``serial``) and reason for status; None when nothing
         is loaded. ``measured``: today's rule is serial, but an idle race measured a batch size that wins on this load
@@ -22040,7 +22112,10 @@ class DiffusionBackend:
         if policy is None:
             return frozenset()
         if policy["mode"] == "serial":
-            if state is not None and _flux3_pair_coalesce(self, state, guidance):
+            if state is not None and (
+                _flux3_pair_coalesce(self, state, guidance)
+                or _zimage_pair_coalesce(self, state, guidance, width, height, steps)
+            ):
                 from .image_request_batching import batch_max
 
                 # Pairs only: both rows have a partner card, and each pair's two requests get their images when
