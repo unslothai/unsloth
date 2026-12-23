@@ -3532,11 +3532,12 @@ class InferenceOrchestrator:
                 reply_returns = calls_tools,
             )
             if released or recall_limited:
-                from core.inference.turn_record import token_budget
+                from core.inference.turn_record import recall_budget as later_recall_budget
 
                 # Later recalls are budgeted, or each would bring on the next reset.
                 recall_budget = min(
-                    recall_budget, token_budget(prompt_budget(context_length, fit_max_tokens))
+                    recall_budget,
+                    later_recall_budget(prompt_budget(context_length, fit_max_tokens)),
                 )
             recall = _archive_and_recall(
                 fitted,
