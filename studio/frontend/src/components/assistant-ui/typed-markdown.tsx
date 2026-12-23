@@ -9,7 +9,7 @@ import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { openLink } from "@/lib/open-link";
-import { remarkLiteralHtml, remarkTypedLineBreaks } from "@/lib/typed-markdown";
+import { holdTypedHtml, remarkLiteralHtml, remarkTypedLineBreaks } from "@/lib/typed-markdown";
 import { StaticMarkdownTable } from "./markdown-table";
 
 type StreamdownProps = ComponentProps<typeof Streamdown>;
@@ -57,7 +57,10 @@ export const TypedMarkdown = memo(function TypedMarkdown({
   text: string;
   sent?: boolean;
 }) {
-  const rendered = useMemo(() => preprocessLaTeX(normalizeEscapedInlineMath(text)), [text]);
+  const rendered = useMemo(
+    () => preprocessLaTeX(normalizeEscapedInlineMath(sent ? holdTypedHtml(text) : text)),
+    [sent, text],
+  );
   return (
     <Streamdown
       mode="static"

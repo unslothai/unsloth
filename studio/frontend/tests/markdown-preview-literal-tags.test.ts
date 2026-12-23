@@ -214,6 +214,30 @@ test("HTML typed into a sent message stays readable", () => {
   assert.match(snippet, / {2}&lt;p&gt;hi&lt;\/p&gt;/);
 });
 
+test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
+  const text = (markdown: string) =>
+    SURFACES.sentMessage(markdown).replace(/<br\/>/g, "\n").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  for (const typed of [
+    "<div>Cost $5</div>",
+    'See <a title="\\(x\\) costs $5">this</a> now',
+    "<b>bold</b> starts the line, $5",
+    "above\n<div>$5 each</div>",
+    "<i>\ud83d\ude00 $5</i> \u00e9 & more",
+  ]) {
+    assert.ok(text(typed).includes(typed), `${typed} -> ${text(typed)}`);
+  }
+  const snippet = text('> Fix:\n>\n> <p data-x="\\(y\\)">\n>   $5 \\$a\\$\n> </p>');
+  for (const line of ['<p data-x="\\(y\\)">', "  $5 \\$a\\$", "</p>"]) assert.ok(snippet.includes(line), snippet);
+  // Prose around the HTML still gets its formulas and prices.
+  const mixed = SURFACES.sentMessage("<u>Note</u> \\(x^2\\) costs $5 or $6");
+  assert.equal(mixed.match(/class="katex"/g)?.length, 1);
+  assert.match(mixed, /costs \$5 or \$6/);
+  assert.match(mixed, /&lt;u&gt;Note&lt;\/u&gt;/);
+  const formula = SURFACES.sentMessage("Let $a <b> c$ hold.");
+  assert.match(formula, /class="katex"/);
+  assert.doesNotMatch(formula, /typed-html/);
+});
+
 test("markdown previews keep blocking data: images", () => {
   for (const [name, render] of Object.entries({
     preview: SURFACES.preview,
