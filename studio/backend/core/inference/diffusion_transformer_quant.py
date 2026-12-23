@@ -1779,7 +1779,7 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151, FLUX.3 Klein also gfx1200): others keep bf16 (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
 RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
 # =0 keeps that family's AUTO on bf16.
@@ -1836,7 +1836,7 @@ def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if (
         name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
-    ) and not _rdna_explicit_w8a8_arch_measured(target):
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
@@ -1946,24 +1946,34 @@ def fp16_card_w8a8_host_quant_device(
         return None
 
 
-def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
+    archs measured with its hosted file, while that route is on. Never raises."""
     try:
         import torch
 
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_archs_for,
+            rocm_image_hosted_int8_enabled,
+        )
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in RDNA_EXPLICIT_W8A8_ARCHS
+
+        archs = RDNA_EXPLICIT_W8A8_ARCHS
+        if family and rocm_image_hosted_int8_enabled():
+            archs = archs | rocm_hosted_int8_archs_for(family)
+        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
 
 
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own in
+    ``ROCM_HOSTED_INT8_EXTRA_ARCHS``)."""
     reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
-    if not _rdna_explicit_w8a8_arch_measured(target):
+    if not _rdna_explicit_w8a8_arch_measured(target, family):
         return None
     return reason
 

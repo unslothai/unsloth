@@ -177,8 +177,8 @@ export function ConnectionGallery({
           type="button"
           variant="dark"
           onClick={() => onPick(LEGACY_CUSTOM_PROVIDER_TYPE)}
-          aria-label="Add custom connection"
-          title="Add custom connection"
+          aria-label="Add custom provider"
+          title="Add custom provider"
           className="h-control shrink-0 gap-1.5 rounded-full"
         >
           <HugeiconsIcon icon={PlusSignIcon} className="size-4" strokeWidth={2} />

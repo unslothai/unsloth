@@ -6553,6 +6553,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
 
 /* The scrollbar runs over the corners in Chromium/WebKit and Firefox drops the radius on that
    side; --scroll-radius is the box's own radius, set from its rounded-* class. */
+/* Inherited, so a square box inside a rounded one says so. */
+.scroll-rounded.rounded-none { --scroll-radius: 0px; }
 .scroll-rounded.rounded-sm { --scroll-radius: var(--radius-sm); }
 .scroll-rounded.rounded-md { --scroll-radius: var(--radius-md); }
 .scroll-rounded.rounded-lg { --scroll-radius: var(--radius-lg); }

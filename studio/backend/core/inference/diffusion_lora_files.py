@@ -390,11 +390,17 @@ def _dora_magnitude_is_initial(root: Any, stem: str, magnitude: Any) -> bool:
     input column (LyCORIS ``wd_on_out=False``). With a zero ``B @ A`` that layer is then the base layer."""
     if root is None:
         return False
+    from . import diffusion_lora_quant_merge as quant
+
     try:
-        weight = _base_layer(_krea2_module(root, _strip(stem))).weight
+        layer = _base_layer(_krea2_module(root, _strip(stem)))
+        kind = quant._weight_kind(layer.weight)
     except (AttributeError, ValueError):
         return False
-    w = weight.detach().float().flatten(1)
+    if kind is None:
+        return False
+    # An int8 weight has no norm of its own, and a rotated one the wrong column norms.
+    w = quant._dequant(layer, kind, quant._group(layer), layer.weight.device).flatten(1)
     m = magnitude.detach().float().flatten()
     for norm in (w.norm(dim = 1), w.norm(dim = 0)):
         if m.numel() == norm.numel() and bool(
