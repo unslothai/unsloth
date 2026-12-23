@@ -12816,6 +12816,12 @@ _MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
 # llama.cpp checks the expert copy against free RAM only at load, not the prompt cache that grows later.
 _MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
 _CUDA_REGISTER_HOST_ENV = "GGML_CUDA_REGISTER_HOST"
+# Windows lets CUDA map ~95% of the shared GPU memory, all mappings together: with 16235 MiB shared
+# (half the RAM) an RTX 5070 Laptop mapped 15392 MiB and no more.
+_CUDA_SHARED_MAP_SHARE = 0.94
+# llama.cpp loads a MoE whose files take at most this share of the available RAM without mmap, so it
+# has nothing to copy (common.cpp common_moe_cache_load_mode).
+_MOE_CACHE_NO_MMAP_SHARE = 0.8
 # Per-expert scales keep these on host lookups, so llama.cpp copies few or none of their experts.
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
 # llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
@@ -14982,6 +14988,19 @@ def _cuda_expert_pin_bytes(expert_bytes: int, total_mib: Optional[int], avail_mi
     return max(0, min(expert_bytes, half - 4 * 1024**3, avail - 4 * 1024**3))
 
 
+def _cuda_maps_expert_copy(expert_bytes: int, total_mib: Optional[int]) -> bool:
+    """Whether the driver can map a copy this large for the device lookup, its only purpose."""
+    if sys.platform != "win32":
+        return True
+    from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
+
+    # Records outlive their cards, so the largest counts: it never refuses a copy that would map.
+    records = _windows_amd_adapter_records_by_luid(0x10DE)
+    shared = max((r.get("shared_memory_bytes", 0) for r in records.values()), default = 0)
+    shared = shared or (total_mib or 0) * 1024**2 // 2
+    return not shared or expert_bytes <= shared * _CUDA_SHARED_MAP_SHARE
+
+
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
     """Set ``name`` to 0 with no room for the copy; CUDA's DEVICE stops mappings locking RAM pages."""
     if not name or name in env or _MOE_CACHE_MATERIALIZE_ENV in env:
@@ -14990,8 +15009,8 @@ def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]
         return False
     env[name] = "0"
     logger.info(
-        "MoE cache: launching with %s=0 because the planner could not fit a copy of the routed "
-        "experts beside this load. llama.cpp looks the experts up on the host instead.",
+        "MoE cache: launching with %s=0 because the planner could not fit or map a copy of the "
+        "routed experts beside this load. llama.cpp looks the experts up on the host instead.",
         name,
     )
     return True
@@ -54600,6 +54619,21 @@ class LlamaCppBackend:
                             _rocm_copy_growth,
                         )
                         _sized_cache = list(self._sized_cache_ram_flags or ())
+                        if (
+                            _moe_cache_copy_cuda
+                            and not _cuda_maps_expert_copy(
+                                _moe_copied_bytes, self._host_memory_capacity_mib()
+                            )
+                            and self._get_gguf_size_bytes(model_path)
+                            > _MOE_CACHE_NO_MMAP_SHARE * (_copy_budget or 0) * 1024**2
+                        ):
+                            # llama.cpp would copy, fail to map the copy too, and keep host lookups.
+                            _copy_allowed, _sized_cache = False, []
+                            logger.info(
+                                "MoE cache: no copy of the routed experts; Windows cannot map their "
+                                "%.1f GB for the GPU lookups.",
+                                _moe_copied_bytes / (1024**3),
+                            )
                         if (
                             not _copy_allowed
                             and _copy_budget is not None
