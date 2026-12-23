@@ -2723,7 +2723,17 @@ def pipeline_host_mib(pipe: Any) -> int:
         return 0
     total = 0
     try:
-        components = getattr(pipe, "components", None) or {}
+        import torch
+
+        components = dict(getattr(pipe, "components", None) or {})
+        if getattr(pipe, "_unsloth_h3_te_fill", None) is not None:
+            # off the pipe between prompts; layers without a host copy are file-mapped (undetectable off Linux)
+            copied = [
+                layer
+                for streamer in list(pipe._unsloth_h3_streamers)
+                for layer in getattr(streamer, "_unsloth_host_copies", ())
+            ]
+            components["text_encoder"] = torch.nn.ModuleList(copied)
         for module in components.values():
             if hasattr(module, "parameters"):
                 total += _module_host_mib_on_cpu(module)
