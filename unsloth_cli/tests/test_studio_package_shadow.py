@@ -22,6 +22,7 @@ def _run(tmp_path, code, *, leftovers):
     prelude = f"""
 import importlib.util, sys
 from importlib.machinery import PathFinder
+from pathlib import Path
 
 REPO = {str(REPO)!r}
 sys.path = [p for p in sys.path if p not in ("", REPO)]
@@ -35,6 +36,16 @@ class EditableFinder:
             return PathFinder.find_spec(name, [REPO])
 
 
+class PathFinderWithoutRelease(PathFinder):
+    # A released unsloth on the machine running the tests must not take part.
+    @classmethod
+    def find_spec(cls, name, path = None, target = None):
+        if path is None and name in ("studio", "unsloth_cli"):
+            path = [p for p in sys.path if p == {str(site)!r} or not (Path(p) / name / "__init__.py").is_file()]
+        return super().find_spec(name, path, target)
+
+
+sys.meta_path = [PathFinderWithoutRelease if f is PathFinder else f for f in sys.meta_path]
 sys.meta_path.append(EditableFinder)
 """
     return subprocess.run(

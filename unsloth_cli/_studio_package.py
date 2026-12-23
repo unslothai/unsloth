@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-def use_own_studio_package(root = None) -> bool:
+def use_own_studio_package() -> bool:
     """Bind `studio` to the checkout beside this package when leftovers would hide it.
 
     `unsloth studio update --local` replaces the installed wheel with an editable install, but files
@@ -18,7 +18,7 @@ def use_own_studio_package(root = None) -> bool:
     """
     if "studio" in sys.modules:
         return False
-    package = Path(root or Path(__file__).resolve().parents[1]) / "studio"
+    package = Path(__file__).resolve().parents[1] / "studio"
     init = package / "__init__.py"
     if not init.is_file():
         return False
