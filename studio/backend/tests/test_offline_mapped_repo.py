@@ -4,6 +4,7 @@
 """A model whose Unsloth copy (the repo the loader really reads) is downloaded starts without the Hub."""
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -264,3 +265,28 @@ def test_a_vision_model_is_seen_as_one_from_its_copy(tmp_path):
         assert model_config._offline_metadata_repo(VLM) == VLM_BNB
         _cache(tmp_path, VLM, config = vlm)
         assert model_config._offline_metadata_repo(VLM) == VLM
+
+
+def test_the_model_page_describes_a_vision_model_and_names_its_copies(monkeypatch, tmp_path):
+    from routes import models as models_route
+    from utils.models import model_config
+
+    vlm = {"model_type": "qwen2_5_vl", "vision_config": {"depth": 2}}
+    _cache(tmp_path, VLM_BNB, config = {**vlm, "quantization_config": {"load_in_4bit": True}})
+    monkeypatch.setattr(
+        "core.inference.llama_cpp._hf_offline_if_unreachable", contextlib.nullcontext
+    )
+    monkeypatch.setattr(models_route, "_get_model_size_bytes", lambda *a: None)
+    with patch.object(model_config, "cache_reads_authorized", return_value = True):
+        details = asyncio.run(
+            models_route.get_model_config(
+                VLM,
+                hf_token = None,
+                header_hf_token = None,
+                allow_ambient_token = True,
+                current_subject = "test-user",
+                via_api_key = False,
+            )
+        )
+    assert details.is_vision is True and details.bnb_4bit is False
+    assert (details.load_repo_4bit, details.load_repo_16bit) == (VLM_BNB, None)

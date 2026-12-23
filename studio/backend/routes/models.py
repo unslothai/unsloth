@@ -1769,6 +1769,8 @@ async def get_model_config(
 
             logger.info(f"Getting model config for: {model_name}")
             from utils.models.model_config import _offline_metadata_repo, detect_audio_type_checked
+            from core.training.training import should_use_mlx_training_backend
+            from utils.models.unsloth_mirror import unsloth_public_mirror
             from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
@@ -1899,6 +1901,7 @@ async def get_model_config(
                 is_decision = is_decision,
                 num_params = num_params,
             )
+            loads_mapped = not (is_embedding or is_decision or should_use_mlx_training_backend())
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
             )
@@ -1923,11 +1926,11 @@ async def get_model_config(
                 model_size_bytes = (
                     _get_snapshot_model_size_bytes(inspection_target)
                     if selected_snapshot
-                    else _get_model_size_bytes(
-                        inspection_target if offline_copy else model_name, hf_token
-                    )
+                    else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                load_repo_4bit = unsloth_public_mirror(model_name, True) if loads_mapped else None,
+                load_repo_16bit = unsloth_public_mirror(model_name, False) if loads_mapped else None,
                 training_gguf_file = training_gguf_file,
                 training_gguf_quant = training_gguf_quant,
             )
