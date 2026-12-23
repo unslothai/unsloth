@@ -498,10 +498,7 @@ def _triton_status_kinds(tg: Any, index: Any) -> str:
 
 
 def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
-    """After placement: the fp8 weights of every component on a card with short sums, denoiser and encoder alike (they
-    take turns on the same memory). An offload group that keeps a host copy is left alone: its next pin would bring the
-    unshifted codes back under recorded graphs, and every tile would be summed twice. Any failure leaves the fp32 sums,
-    which read a shifted weight correctly too."""
+    """Shift fp8 weights on short-sum cards, except host-copied ones: a later pin restores their unshifted codes."""
     cards = _STATE.get("triton_acc16") or ()
     if not cards:
         return 0
@@ -600,7 +597,6 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             frozenset(),
             None,
         )
-    # bf16 calls on these cards sum in fp16 over short runs (tg.verify_acc16).
     triton_acc16 = frozenset()
     if tg is not None:
         triton_acc16 = frozenset(i for i in sorted(triton_compiled) if tg.verify_acc16(i))
