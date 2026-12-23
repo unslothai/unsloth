@@ -242,7 +242,8 @@ def test_the_prediction_never_promises_more_than_the_render_gives_back():
     assert vmh3.h3_predicted_released_gb(8.6) == 0.0
 
 
-def test_the_picker_offers_it_on_nvidia_only(monkeypatch):
+def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
+    host(total_gb = 32.0, available_gb = 28.0)
     for name in ("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", "UNSLOTH_H3_TE_STREAM"):
         monkeypatch.delenv(name, raising = False)
     usual = vmh3.h3_diffusers_fit_tiers()
@@ -253,5 +254,8 @@ def test_the_picker_offers_it_on_nvidia_only(monkeypatch):
         floor - vmh3.h3_predicted_released_gb(row["gpu_gb"] * gib)
         <= row["system_ram_gb"] * gib + 0.5
     )
+    host(total_gb = 30.1, available_gb = 29.0)  # the load refuses this PC
+    assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual
+    host(total_gb = 32.0, available_gb = 28.0)
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual

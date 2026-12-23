@@ -546,7 +546,13 @@ def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
         else H3_DIFFUSERS_CATALOG_TIER_RAM_GIB
     )
     tiers = [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
-    if nvidia and te_streamed and single_copy and h3_host_released_floor_enabled():
+    if (
+        nvidia
+        and te_streamed
+        and single_copy
+        and h3_host_released_floor_enabled()
+        and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
+    ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
     return tiers
 
