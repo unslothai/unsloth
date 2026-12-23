@@ -2309,9 +2309,18 @@ def test_provider_file_previews():
         asyncio.run(extract(b"\x00", 0))
 
 
-def test_provider_pdf_reads_pages_past_the_web_fetch_cap():
+def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
     import fitz
     from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    parses = []
+    real = parsers.parse_pdf_bytes
+    monkeypatch.setattr(
+        parsers,
+        "parse_pdf_bytes",
+        lambda *a, **k: parses.append(k["first_page"]) or real(*a, **k),
+    )
 
     doc = fitz.open()
     for n in range(1, 61):
@@ -2322,10 +2331,12 @@ def test_provider_pdf_reads_pages_past_the_web_fetch_cap():
     text, offset, reads = "", 0, 0
     while offset is not None:
         part = asyncio.run(extract(data, offset))
+        if not reads:
+            assert parses == [0]
         text += part["text"]
         offset = part["next_offset"]
         reads += 1
-    assert reads > 1
+    assert reads > 1 and parses == [0, 50]
     assert all(f"## Page {n}\n" in text and f"Key fact #{n}." in text for n in (1, 50, 51, 60))
     assert "capped" not in text
 

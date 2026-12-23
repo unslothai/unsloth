@@ -190,20 +190,6 @@ def test_pdf_extraction_caps_pages_and_intermediate_text(monkeypatch):
     assert "page processing capped at 50 pages" in text
 
 
-def test_web_pdf_keeps_page_cap_on_a_real_pdf():
-    import fitz
-
-    doc = fitz.open()
-    for n in range(1, 61):
-        doc.new_page().insert_text((72, 72), f"Key fact #{n}.")
-    data = doc.tobytes()
-    doc.close()
-
-    text = tools._extract_pdf_text(data, 1_000_000)
-    assert "Key fact #50." in text and "Key fact #51." not in text
-    assert text.endswith("... (PDF extraction page processing capped at 50 pages)")
-
-
 def test_pdf_exactly_at_page_cap_not_marked_capped(monkeypatch):
     from core.rag.parsers import Page
 
