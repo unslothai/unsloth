@@ -6557,6 +6557,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
                 (isExternalModelId(checkpoint) ? externalDisplayCap(checkpoint) ?? undefined : state.loadedContextLength ?? undefined),
             )
           : null;
+      const unpickedEffort =
+        !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -6602,15 +6604,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         }
         // A key the snapshot omits falls back to the defaults, not to the outgoing chat's value.
         const value =
-          modelDefaults &&
-          (isRecommendedSamplingKey(key) || key === "minPMode" || key === "repetitionPenalty") &&
-          modelMemory?.[key] !== undefined
-            ? modelDefaults[key]
-            : firstSetThreadScopedValue(
-                stored?.[key],
-                npuPillDefault(state.params.checkpoint, key),
-                globalThreadScopedDefaults?.[key],
-              );
+          key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
+            ? unpickedEffort
+            : modelDefaults &&
+            (isRecommendedSamplingKey(key) || key === "minPMode" || key === "repetitionPenalty") &&
+            modelMemory?.[key] !== undefined
+              ? modelDefaults[key]
+              : firstSetThreadScopedValue(
+                  stored?.[key],
+                  npuPillDefault(state.params.checkpoint, key),
+                  globalThreadScopedDefaults?.[key],
+                );
         if (value === undefined) continue;
         applied[key] = value;
         if (isClampedPillKey(key)) {

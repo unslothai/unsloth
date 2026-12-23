@@ -336,6 +336,7 @@ import {
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
   readPendingAttachmentTargetClaim,
+  reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
   rememberedModelPill,
@@ -3562,6 +3563,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3584,6 +3586,7 @@ export function ChatPage({
           : state.reasoningEffort,
       pinned: pinnedEffort,
       restore: pinnedEffort === null,
+      chosen: reasoningEffortSaved(),
     });
     // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
@@ -3666,7 +3669,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: null,
+      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -3757,6 +3760,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3790,6 +3794,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3797,7 +3802,11 @@ export function ChatPage({
       },
     );
     useChatRuntimeStore.setState(
-      reasoningFieldsAfterCatalogRefresh(useChatRuntimeStore.getState(), caps),
+      reasoningFieldsAfterCatalogRefresh(
+        useChatRuntimeStore.getState(),
+        caps,
+        reasoningEffortSaved(),
+      ),
     );
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
@@ -4640,6 +4649,7 @@ export function ChatPage({
           selectedProvider?.providerType,
           selectedExternal?.modelId,
           {
+            id: selectedProvider?.id,
             isReasoningProvider: selectedProvider?.isReasoningModel === true,
             baseUrl: selectedProvider?.baseUrl ?? null,
             apiType: selectedProvider?.apiType,
@@ -4751,7 +4761,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: null,
+          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff
