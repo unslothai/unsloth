@@ -44,8 +44,31 @@ def _card_index(target: Any) -> int:
     return device.index if device.index is not None else torch.cuda.current_device()
 
 
-def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str]:
-    """Why this load keeps the bf16 multiply, or None, before any kernel is checked."""
+def early_build_spec(
+    family: Any,
+    target: Any,
+    requested: Optional[str] = None,
+    families: Any = FAMILIES,
+) -> Optional[dict]:
+    """What ``start_prebuild``'s caller needs to build this load's INT8 check kernels beside its reads, or None."""
+    try:
+        if getattr(family, "name", None) not in families:
+            return None
+        if _refusal(family, target, requested, patched = True):
+            return None
+        return {"act_int8": True, "rot_group": 256}
+    except Exception:  # noqa: BLE001 - an early start only
+        return None
+
+
+def _refusal(
+    family: Any,
+    target: Any,
+    requested: Optional[str],
+    patched: Optional[bool] = None,
+) -> Optional[str]:
+    """Why this load keeps the bf16 multiply, or None, before any kernel is checked. ``patched``: the GGUF forward's
+    state where the load has not patched it yet."""
     import torch
 
     from .diffusion_gguf_compile import is_forward_patched
@@ -59,12 +82,21 @@ def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str
         return "not an NVIDIA card"
     if getattr(target, "dtype", None) != torch.bfloat16:
         return "no bf16 compute"
-    if not is_forward_patched():
+    if not (is_forward_patched() if patched is None else patched):
         return "the compiled dequant is off"
     index = _card_index(target)
     return auto_bf16_when_resident_cap_reason(
         getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
     )
+
+
+def _timed_checks(index: int) -> bool:
+    """The multiply's checks include a latency race on this card (an arch without its own tile, RTX 30)."""
+    import torch
+
+    from . import diffusion_int8_gemm
+
+    return diffusion_int8_gemm.unlisted_arch(tuple(torch.cuda.get_device_capability(index)))
 
 
 def _multiply_refusal(index: int) -> Optional[str]:
@@ -106,6 +138,8 @@ def install(
             index, linears = _card_index(target), _marked(transformer)
             # the converters compile on their own threads while this one checks the multiply
             builds = gguf_rotq.start_builds(linears, index)
+            if builds is not None and _timed_checks(index):
+                builds.shutdown(wait = True)  # a race on this card: no compile beside it
             why = _multiply_refusal(index)
             checked = time.perf_counter()
             if why:
@@ -176,9 +210,7 @@ def mark(
     group, suffixes = convrot_spec_for_scheme(TQ_INT8, family)
     if group not in (0, _GROUP):
         return 0
-    wanted = make_filter_fn(
-        DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family)
-    )
+    wanted = make_filter_fn(DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family))
     count = 0
     # a family without a table entry (LTX-2.5) has every quantised Linear rotated
     listed = set(convrot_fqns(transformer, wanted, group, suffixes)) if group else None
@@ -219,7 +251,6 @@ def _mark_shared(attn: Any) -> None:
 @lru_cache(maxsize = 1)
 def _gelu_class() -> Any:
     from diffusers.models.activations import GELU
-
     class Int8GELU(GELU):
         """The multiply applies the tanh GELU itself. A LoRA wraps ``proj`` and its delta comes first: stock order."""
 

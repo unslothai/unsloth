@@ -15777,12 +15777,21 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
     (tmp_path / filename).write_bytes(b"weights")
-    status = VideoBackend().load_pipeline(
+    early: list = []
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8,
+        "early_build_spec",
+        lambda fam, target, requested: early.append(requested),
+    )
+    backend = VideoBackend()
+    status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = filename,
         base_repo = "Lightricks/LTX-2.5-Diffusers",
         family_override = "ltx-2.5",
+        _load_token = backend._load_token,
     )
     assert status["loaded"] is True
     assert seen == ([("ltx-2.5", None)] if offered else [])
+    assert early == ([None] if offered else [])  # its check kernels build beside the file reads
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered

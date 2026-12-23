@@ -47,7 +47,12 @@ def w8(monkeypatch):
     ex.uninstall_exact_dequant()
 
 
-def _packed(out, k, bias = True, seed = 0):
+def _packed(
+    out,
+    k,
+    bias = True,
+    seed = 0,
+):
     """A Q8_0 GGUFLinear and the bf16 weight it unpacks to."""
     rng = np.random.default_rng(seed)
     raw = gguf.quants.quantize((rng.standard_normal((out, k)) * 0.05).astype(np.float32), T.Q8_0)
@@ -59,7 +64,11 @@ def _packed(out, k, bias = True, seed = 0):
     return lin, dense
 
 
-def _x(rows, k, batch = 1):
+def _x(
+    rows,
+    k,
+    batch = 1,
+):
     g = torch.Generator().manual_seed(1)
     return (torch.randn(batch, rows, k, generator = g) * 3).to(torch.bfloat16)
 
@@ -81,7 +90,9 @@ def test_the_forward_equals_the_int8_linear_of_the_unpacked_weight(w8, bias):
     b = lin.bias.to(torch.bfloat16) if bias else None
     assert torch.equal(out.reshape(-1, 1024), reference_gemm(xq, wq, xs, ws, b))
     assert float((out.float() - stock.float()).norm() / stock.float().norm()) < 0.02
-    assert isinstance(lin.weight, gguf_utils.GGUFParameter)  # the packed weight stays the stored one
+    assert isinstance(
+        lin.weight, gguf_utils.GGUFParameter
+    )  # the packed weight stays the stored one
 
 
 def test_calls_the_kernels_cannot_take_keep_the_bf16_multiply(w8, monkeypatch):
@@ -188,7 +199,9 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
         want, plain = act(x), act.proj(x)
         w8._fold_gelu(act)
         assert isinstance(act, GELU) and type(act) is not GELU
-        assert torch.equal(act(x), want) and w8._STATE["gelu"] == 0  # card not armed: the activation runs after
+        assert (
+            torch.equal(act(x), want) and w8._STATE["gelu"] == 0
+        )  # card not armed: the activation runs after
         monkeypatch.setitem(cuda_rotq._STATE["act"], None, True)
         folded = act(x)
         assert w8._STATE["gelu"] == 1
@@ -236,9 +249,14 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
                 continue
             raw = gguf.quants.quantize(lin.weight.detach().float().numpy(), T.Q8_0)
             packed = gguf_utils.GGUFLinear(
-                lin.in_features, lin.out_features, bias = lin.bias is not None, compute_dtype = torch.bfloat16
+                lin.in_features,
+                lin.out_features,
+                bias = lin.bias is not None,
+                compute_dtype = torch.bfloat16,
             )
-            packed.weight = gguf_utils.GGUFParameter(torch.from_numpy(raw.copy()), quant_type = T.Q8_0)
+            packed.weight = gguf_utils.GGUFParameter(
+                torch.from_numpy(raw.copy()), quant_type = T.Q8_0
+            )
             packed.bias = lin.bias
             parent, _, leaf = name.rpartition(".")
             setattr(block.get_submodule(parent), leaf, packed)
@@ -270,6 +288,21 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
 
+    # a render that ends in the middle of a step leaves nothing that keeps the denoiser alive
+    import gc as collector
+    import weakref
+
+    def stop(*_a):
+        raise RuntimeError("stopped")
+
+    dit.transformer_blocks[1].ff.register_forward_pre_hook(stop)
+    with torch.no_grad(), pytest.raises(RuntimeError, match = "stopped"):
+        dit(**call)
+    gone = weakref.ref(dit.transformer_blocks[0])
+    del dit, block, lin, packed, parent
+    collector.collect()
+    assert gone() is None
+
 
 def test_a_kernel_that_fails_in_a_render_hands_over_to_the_older_ones(w8, monkeypatch):
     from core.inference import diffusion_gguf_rotq_triton as rotq
@@ -280,7 +313,9 @@ def test_a_kernel_that_fails_in_a_render_hands_over_to_the_older_ones(w8, monkey
     with torch.no_grad():
         want = lin(x)
         monkeypatch.setattr(rotq, "_READY", {None: frozenset({("Q8_0", 512), ("bf16", 512)})})
-        monkeypatch.setattr(rotq, "_launch", lambda *_a: (_ for _ in ()).throw(RuntimeError("driver")))
+        monkeypatch.setattr(
+            rotq, "_launch", lambda *_a: (_ for _ in ()).throw(RuntimeError("driver"))
+        )
         assert torch.equal(lin(x), want)
         assert rotq._READY[None] == frozenset()
 
@@ -317,7 +352,12 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
 
     pytest.importorskip("triton")
     backend = pathlib.Path(gc.__file__).resolve().parents[2]
-    env = {**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": str(backend), "CUDA_VISIBLE_DEVICES": ""}
+    env = {
+        **os.environ,
+        "TRITON_INTERPRET": "1",
+        "PYTHONPATH": str(backend),
+        "CUDA_VISIBLE_DEVICES": "",
+    }
     run = subprocess.run(
         [sys.executable, "-c", _INTERPRETED], env = env, capture_output = True, text = True, timeout = 600
     )
@@ -343,7 +383,16 @@ def test_other_families_take_their_own_table_types_and_rows(w8, monkeypatch):
     assert w8.call_count() == 1
 
 
-def _install(w8, monkeypatch, *, cap = (8, 6), requested = None, ready = True, dit = None, **target):
+def _install(
+    w8,
+    monkeypatch,
+    *,
+    cap = (8, 6),
+    requested = None,
+    ready = True,
+    dit = None,
+    **target,
+):
     from core.inference import diffusion_native_w8a8_cuda as cuda_rotq
 
     from core.inference import diffusion_gguf_rotq_triton as rotq
@@ -386,6 +435,55 @@ def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
     assert _install(w8, monkeypatch, **case)[:2] == (0, [])
 
 
+def test_the_checks_start_with_the_load_only_when_it_will_multiply_in_int8(w8, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    monkeypatch.setattr(
+        gc, "is_forward_patched", lambda: False
+    )  # the load patches the forward later
+    card = dict(device = "cuda", backend = "cuda", dtype = torch.bfloat16, torch_device = "cuda:0")
+
+    def spec(
+        name = "ltx-2.5",
+        requested = None,
+        **target,
+    ):
+        return w8.early_build_spec(
+            types.SimpleNamespace(name = name), types.SimpleNamespace(**{**card, **target}), requested
+        )
+
+    assert spec() == {"act_int8": True, "rot_group": 256}
+    assert spec(requested = "none") is None and spec(name = "wan2.2") is None
+    assert spec(device = "cpu") is None and spec(dtype = torch.float16) is None
+    monkeypatch.setenv(w8.GGUF_W8A8_ENV, "0")
+    assert spec() is None
+
+
+@pytest.mark.parametrize("cap, waits", [((8, 6), True), ((8, 9), False)])
+def test_no_converter_compiles_beside_a_latency_race(w8, monkeypatch, cap, waits):
+    """RTX 30 times two kernels in its checks; a card with its own table entry only compares numbers."""
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    order = []
+    pool = types.SimpleNamespace(
+        shutdown = lambda wait, **_k: order.append("built" if wait else "end")
+    )
+    dit = _dit()
+    fake = lambda index: order.append("checked") or None  # noqa: E731
+    with monkeypatch.context() as m:
+        m.setattr(w8, "_multiply_refusal", fake)
+        _install(w8, m, cap = cap, dit = dit)
+        order.clear()
+        m.setattr(rotq, "start_builds", lambda linears, index: pool)
+        w8.install(
+            dit,
+            types.SimpleNamespace(name = "ltx-2.5"),
+            types.SimpleNamespace(
+                device = "cuda", backend = "cuda", dtype = torch.bfloat16, torch_device = "cuda:0"
+            ),
+        )
+    assert order == (["built", "checked", "end"] if waits else ["checked", "end"])
+
+
 @pytest.fixture
 def rtx30(monkeypatch):
     """An RTX 30 card whose fused GEMM is exact but lost the latency check to cuBLAS: compiled layers keep cuBLAS."""
@@ -394,7 +492,16 @@ def rtx30(monkeypatch):
 
     launched = []
 
-    def launch(a, w, xs, ws, bias, tile, native = False, act = 0):
+    def launch(
+        a,
+        w,
+        xs,
+        ws,
+        bias,
+        tile,
+        native = False,
+        act = 0,
+    ):
         launched.append((tile, act))
         out = cuda_rotq.reference_gemm(a, w, xs, ws, bias)
         return cuda_rotq.gelu_reference(out) if act else out
@@ -421,7 +528,9 @@ def test_an_rtx_30_card_runs_the_exact_kernel_its_latency_check_dropped(w8, monk
     count, _, asked = _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")
     assert count == 2 and asked == [0]
     assert w8._TILES == {0: ((128, 128, 64, 8, 4, 4), True)}
-    assert "compiled layers keep cuBLAS" in w8._multiply_name(types.SimpleNamespace(torch_device = "cuda:0"))
+    assert "compiled layers keep cuBLAS" in w8._multiply_name(
+        types.SimpleNamespace(torch_device = "cuda:0")
+    )
     assert rtx30.cuda_rotq._STATE["gemm"] == {0: False}  # compiled layers keep their own verdict
 
     # a kernel whose numbers differ is never taken, whatever its speed
@@ -466,10 +575,14 @@ def test_the_converters_compile_beside_the_multiplys_checks(monkeypatch):
             assert threading.current_thread() is not threading.main_thread()
             built.append((options["TY"], options["NG"] * 256))
 
-    kernels = types.SimpleNamespace(gguf_rotq_i8 = Kernel(), triton = types.SimpleNamespace(cdiv = lambda a, b: 1))
+    kernels = types.SimpleNamespace(
+        gguf_rotq_i8 = Kernel(), triton = types.SimpleNamespace(cdiv = lambda a, b: 1)
+    )
     monkeypatch.setattr(rotq, "_kernels", lambda: kernels)
     monkeypatch.setattr(rotq, "_READY", {0: frozenset({("bf16", 512)})})
-    monkeypatch.setattr(rotq, "_matches", lambda name, k, device: checked.append((name, k)) or name == "bf16")
+    monkeypatch.setattr(
+        rotq, "_matches", lambda name, k, device: checked.append((name, k)) or name == "bf16"
+    )
     monkeypatch.setattr(torch.cuda, "device", lambda index: __import__("contextlib").nullcontext())
     real, empty = torch.device, torch.empty
     monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))
