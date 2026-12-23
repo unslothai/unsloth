@@ -66349,10 +66349,9 @@ class LlamaCppBackend:
                             else:
                                 _length_continuations += 1
                                 logger.info(
-                                    "Answer cut off at %d chars; continuing %d/%d",
+                                    "Answer cut off at %d chars; continuing (%d)",
                                     len(_partial_answer),
                                     _length_continuations,
-                                    _MAX_LENGTH_CONTINUATIONS,
                                 )
                                 # Candidate first: an unservable retry must not spend conversation or usage.
                                 _cand_c = list(conversation)
@@ -69171,10 +69170,9 @@ class LlamaCppBackend:
 
                         _final_length_continuations += 1
                         logger.info(
-                            "Final answer cut off at %d chars; continuing %d/%d",
+                            "Final answer cut off at %d chars; continuing (%d)",
                             len(_last_emitted),
                             _final_length_continuations,
-                            _MAX_LENGTH_CONTINUATIONS,
                         )
                         # Neutralize the replayed text before it is counted, so delimiters are not read back as chat structure and the count matches the payload.
                         _candidate_messages = list(stream_payload["messages"])
