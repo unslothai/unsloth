@@ -520,6 +520,15 @@ def _names_param(
 
 
 _QKV_CONVS = ("q_conv1d", "k_conv1d", "v_conv1d")
+# transformers >= 5.22: these pass **kwargs to causal_conv1d_fn instead of naming seq_idx.
+# By name, not shape: Inkling-2's and vision short convs look alike but have no boundary path.
+_KWARGS_SHORT_CONVS = ("Lfm2ShortConv", "Lfm2MoeShortConv", "Lfm3ShortConv")
+# Unsloth's compiled module has its own causal_conv1d_fn but not the class, so namespaces go by name.
+_KWARGS_SHORT_CONV_NAMESPACES = tuple(
+    f"{prefix}_{package}"
+    for prefix in ("modeling", "unsloth_compiled_module")
+    for package in ("lfm2", "lfm2_moe", "lfm3")
+)
 
 
 def _stateful_mixer_kind(module) -> Optional[str]:
@@ -543,7 +552,11 @@ def _stateful_mixer_kind(module) -> Optional[str]:
         return "unsupported"
     if "ShortConv" in name:
         methods = ("forward", "cuda_kernels_forward", "slow_forward")
-        return "short_conv" if _names_param(module, "seq_idx", methods) else "unsupported"
+        if _names_param(module, "seq_idx", methods) or (
+            name in _KWARGS_SHORT_CONVS and _uses_hub_conv(module)
+        ):
+            return "short_conv"
+        return "unsupported"
     if "LightningAttention" in name or (name.startswith("Rwkv") and hasattr(module, "time_decay")):
         return "unsupported"
     return None
@@ -1244,8 +1257,49 @@ def _is_unsloth_seq_idx_conv(fn) -> bool:
         return False
 
 
+def _zoo_seq_idx_conv():
+    try:
+        from unsloth_zoo.temporary_patches.gdn_causal_conv1d import _causal_conv1d_any
+        return _causal_conv1d_any
+    except Exception:
+        return None
+
+
+def _seq_idx_short_conv(fn):
+    """Hub conv `fn`; packed calls go to unsloth-zoo's conv, as the hub's torch path raises on or drops seq_idx."""
+    zoo_conv = _zoo_seq_idx_conv()
+    if zoo_conv is None:
+        return fn
+    # Installed causal_conv1d keeps its kernel, except traced calls under folded is_exporting(): torch drops seq_idx.
+    closure = _hub_closure(fn)
+    package = closure.get("implementation") is not closure.get(
+        "torch_function"
+    ) and "seq_idx" in closure.get("applicable_params", ())
+    folds = package and _dynamo_folds_is_exporting()
+
+    @wraps(fn)
+    def causal_conv1d_fn(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        **kwargs,
+    ):
+        seq_idx = kwargs.get("seq_idx")
+        if seq_idx is None or (
+            package and hidden_states.is_cuda and not (folds and torch.compiler.is_compiling())
+        ):
+            return fn(hidden_states, weight, bias, activation = activation, **kwargs)
+        dilation = kwargs.get("dilation", 1)
+        return zoo_conv(hidden_states, weight, bias, activation, seq_idx, dilation = dilation)
+
+    return causal_conv1d_fn
+
+
 def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
     for module in modules:
+        if type(module).__name__ in _KWARGS_SHORT_CONVS and _zoo_seq_idx_conv() is not None:
+            continue
         globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
         kernels = {n: globs[n] for n in _KWARGS_KERNELS if callable(globs.get(n))}
         if "causal_conv1d_fn" not in kernels:
@@ -1276,6 +1330,8 @@ def _kwargs_alias_namespace(namespace):
 def _install_kwargs_probes(namespace) -> None:
     if not isinstance(namespace, dict):
         return
+    leaf = str(namespace.get("__name__")).rpartition(".")[2]
+    short_conv = leaf in _KWARGS_SHORT_CONV_NAMESPACES
     for name, param in _KWARGS_KERNELS.items():
         fn = namespace.get(name)
         if not callable(fn) or getattr(fn, "_unsloth_varlen_probe_of", None) is not None:
@@ -1284,7 +1340,7 @@ def _install_kwargs_probes(namespace) -> None:
         @wraps(fn)
         def probe(
             *args,
-            _fn = fn,
+            _fn = _seq_idx_short_conv(fn) if short_conv and name == "causal_conv1d_fn" else fn,
             _name = name,
             _param = param,
             **kwargs,
@@ -1795,6 +1851,7 @@ def _wrap_qkv_conv_forward(conv, owner) -> None:
 
 def _wrap_short_conv_forward(module) -> None:
     forward_orig = module.forward
+    hub_conv = _uses_hub_conv(module)
 
     @wraps(forward_orig)
     def forward(*args, **kwargs):
@@ -1804,14 +1861,18 @@ def _wrap_short_conv_forward(module) -> None:
             and kwargs.get("seq_idx") is None
             and _varlen_seq_idx_applies(varlen[1], args, kwargs)
         ):
-            kwargs["seq_idx"] = varlen[1]
+            kwargs["seq_idx"] = _varlen_on(varlen, args, kwargs)[1]
         outer, _KWARGS_TRACE[0] = _KWARGS_TRACE[0], []
         try:
             out = forward_orig(*args, **kwargs)
         finally:
             trace, _KWARGS_TRACE[0] = _KWARGS_TRACE[0], outer
-        # A probed (hub) conv kernel must itself have received seq_idx; the torch fallback drops it.
-        if kwargs.get("seq_idx") is not None and all(ok for _, ok in trace):
+        # A hub conv must itself run and receive seq_idx; its torch fallback drops it.
+        if (
+            kwargs.get("seq_idx") is not None
+            and (trace or not hub_conv)
+            and all(ok for _, ok in trace)
+        ):
             module._unsloth_varlen_conv_hit = True
         return out
 
@@ -2057,12 +2118,20 @@ def hybrid_packing_opt_in_device(model) -> Optional[str]:
     return getattr(model, "_unsloth_hybrid_opt_in_device", None)
 
 
+def _probe_conv_weight(module):
+    # LFM2 names its depthwise conv `conv`; its channels are the hidden size.
+    return getattr(getattr(module, "conv1d", None) or getattr(module, "conv", None), "weight", None)
+
+
 def _probe_target(modules):
     for module in modules:
-        if _stateful_mixer_kind(module) != "gated_delta":
+        weight = _probe_conv_weight(module)
+        if type(module).__name__ in _KWARGS_SHORT_CONVS:
+            hidden = getattr(weight, "shape", (None,))[0]
+        elif _stateful_mixer_kind(module) == "gated_delta":
+            hidden = getattr(module, "hidden_size", None)
+        else:
             continue
-        hidden = getattr(module, "hidden_size", None)
-        weight = getattr(getattr(module, "conv1d", None), "weight", None)
         if isinstance(hidden, int) and hidden > 0 and isinstance(weight, torch.Tensor):
             if weight.device.type != "meta" and weight.dtype in _HYBRID_PROBE_RTOL:
                 return module
@@ -2071,8 +2140,9 @@ def _probe_target(modules):
 
 def _hybrid_exactness_probe(module) -> Optional[str]:
     """Packed vs per-document mixer output: None if exact, else the reason. Eval mode, forked RNG."""
-    weight = module.conv1d.weight
+    weight = _probe_conv_weight(module)
     dtype, device = weight.dtype, weight.device
+    hidden_size = getattr(module, "hidden_size", None) or weight.shape[0]
     lengths = torch.tensor(_HYBRID_PROBE_LENGTHS, dtype = torch.int32)
     cu_seqlens = torch.cat(
         [torch.zeros(1, dtype = torch.int32), lengths.cumsum(0, dtype = torch.int32)]
@@ -2082,7 +2152,7 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
         torch.arange(len(_HYBRID_PROBE_LENGTHS), dtype = torch.int32), lengths
     )
     generator = torch.Generator().manual_seed(0)
-    hidden = torch.randn(1, total, module.hidden_size, generator = generator)
+    hidden = torch.randn(1, total, hidden_size, generator = generator)
     hidden = hidden.to(device = device, dtype = dtype)
     varlen = (cu_seqlens.to(device), seq_idx[None].to(device))
 
@@ -2180,7 +2250,11 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         return True
 
     hub_short_convs = [m for m in short_conv_modules if _uses_hub_conv(m)]
-    probe_target = _probe_target(gated_delta_modules + kwargs_modules)
+    probe_target = _probe_target(gated_delta_modules + kwargs_modules + hub_short_convs)
+    if probe_target is None and any(
+        type(m).__name__ in _KWARGS_SHORT_CONVS for m in hub_short_convs
+    ):
+        return _hybrid_reject("no short conv the exactness probe can run")
     if mode == "auto" and not torch_varlen_only:
         if probe_target is None:
             return _hybrid_reject("no gated-delta mixer the exactness probe can run")

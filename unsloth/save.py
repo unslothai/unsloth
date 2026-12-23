@@ -719,6 +719,32 @@ def _gguf_converter_remote_code(approved):
             os.environ["HF_MODULES_CACHE"] = existing
 
 
+@contextmanager
+def _gguf_converter_glm5_next_config(directory):
+    """convert_hf_to_gguf.py knows only Glm5NextForConditionalGeneration: swap in the text-only config for the run."""
+    path = os.path.join(str(directory), "config.json")
+    try:
+        with open(path, "rb") as f:
+            original = f.read()
+        config = json.loads(original)
+    except (OSError, ValueError):
+        config = {}
+    if config.get("model_type") != "glm5_next_text":
+        yield
+        return
+    from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+
+    try:
+        with open(path, "w", encoding = "utf-8") as f:
+            json.dump(glm5_next_lora_gguf_base_config(config), f, indent = 2)
+        yield
+    finally:
+        # A tight disk may have deleted the merged folder by now.
+        if os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(original)
+
+
 def _normalize_compressed_method(save_method):
     """(scheme, needs_calibration, suffix) if `save_method` is an FP8/FP4 compressed export, else None. Near-miss unsupported FP8/FP4 names raise a precise error instead of falling through to the generic "unknown save_method"."""
     if not isinstance(save_method, str):
@@ -948,8 +974,16 @@ def _gguf_dense_load_saveable(model):
         return
     from unsloth.models.quantized_base_export import saved_as_dense
 
-    with saved_as_dense(model):
-        yield
+    # [] means nothing to undo; None lets save_pretrained write MoE experts as they are released.
+    no_conversions = vars(model).get("_weight_conversions") == []
+    if no_conversions:
+        model._weight_conversions = None
+    try:
+        with saved_as_dense(model):
+            yield
+    finally:
+        if no_conversions:
+            model._weight_conversions = []
 
 
 def _merge_needs_cache_purge(model, *directories):
@@ -4587,6 +4621,11 @@ def _release_layout_for_merged_save(model, save_directory, save_method):
     # A merged folder has no PEFT base to read the release config from later. 4-bit keeps its quantization_config.
     if "16bit" not in str(save_method) or not os.path.isdir(str(save_directory)):
         return False
+    try:
+        from unsloth_zoo.saving_utils import add_transformers_4_config_keys
+        add_transformers_4_config_keys(os.path.join(str(save_directory), "config.json"))
+    except ImportError:
+        pass
     return _restore_lfm3_audio_release_config(model, save_directory)
 
 
@@ -6005,7 +6044,11 @@ def unsloth_save_pretrained_gguf(
                 try:
                     if quantized_format is not None:
                         state_dict = dense_state_dict(self, state_dict)
-                    _dense = saved_as_dense(self) if quantized_format is not None else nullcontext()
+                    _dense = (
+                        saved_as_dense(self, state_dict, save_directory)
+                        if quantized_format is not None
+                        else nullcontext()
+                    )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
@@ -6092,7 +6135,12 @@ def unsloth_save_pretrained_gguf(
         raise
 
     try:
-        with _gguf_converter_remote_code(remote_code_approved):
+        from .models.gguf_packed import gguf_source_tokenizer_for_export
+        with (
+            _gguf_converter_remote_code(remote_code_approved),
+            _gguf_converter_glm5_next_config(save_directory),
+            gguf_source_tokenizer_for_export(self),
+        ):
             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
                 model_name = model_name,
                 model_type = model_type,
@@ -8977,6 +9025,7 @@ def unsloth_generic_save(
                 dtype = torch.float32 if _requests_float32(dtype) else None,
                 max_shard_bytes = _shard_bytes(max_shard_size),
             )
+            _release_layout_for_merged_save(model, save_directory, save_method)
             if getattr(model, "generation_config", None) is not None:
                 model.generation_config.save_pretrained(save_directory)
             if tokenizer is not None:
@@ -9028,6 +9077,9 @@ def unsloth_generic_save(
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
+            _dense = saved_as_dense(model, state_dict, save_directory)
+        else:
+            _dense = nullcontext()
         if ("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None:
             state_dict = model.state_dict()
         _cast_shards = None
@@ -9078,7 +9130,7 @@ def unsloth_generic_save(
         _uncast_state_dict = dict(state_dict) if _cast_shards is not None else None
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
-        with _internal_mtp_save(), saved_as_dense(model) if _dense_base else nullcontext():
+        with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
             with _cast_shards if _cast_shards is not None else nullcontext():
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:

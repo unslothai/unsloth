@@ -828,15 +828,25 @@ jobs:
           path: studio/frontend/dist
           retention-days: 1
 
-  # WebKit leg of the long-chat gate (tests/studio/_webkit_leg.py), in parallel with the build job so
-  # its WebKit install and run stay off that job's critical path. Times opening and closing the
-  # browser pane, Settings, shortcuts, palette, composer menu and sidebar at 1 and 150 turns, and a
-  # thread scroll of the same distance at 10 and 150, in Playwright WebKit with a macOS and a Linux
-  # user agent (Safari, the macOS app, the Linux desktop app): fails when the long chat is over 2.5x
-  # the short one and over 200 ms, or has a frame over 250 ms and over 2.5x the short chat's, beyond
-  # the known costs pinned in that file.
-  webkit:
-    name: Long-chat gate (WebKit)
+  # WebKit and Firefox legs of the long-chat gate, in parallel with the build job so their installs
+  # and runs stay off that job's critical path. One job, one leg after the other: both time the page,
+  # and they share the checkout, npm ci and build.
+  #
+  # WebKit (tests/studio/_webkit_leg.py). Times opening and closing the browser pane, Settings,
+  # shortcuts, palette, composer menu and sidebar at 1 and 150 turns, and a thread scroll of the
+  # same distance at 10 and 150, in Playwright WebKit with a macOS and a Linux user agent (Safari,
+  # the macOS app, the Linux desktop app): fails when the long chat is over 2.5x the short one and
+  # over 200 ms, or has a frame over 250 ms and over 2.5x the short chat's, beyond the known costs
+  # pinned in that file.
+  #
+  # Firefox (tests/studio/_firefox_leg.py: the WebKit leg's timing in Playwright Firefox). Times
+  # opening and closing Settings, the composer and tools menus, chat options, the palette, search,
+  # the browser pane and typing at 1 and 150 turns, default look and Liquid 3D: fails when the long
+  # chat is over 2.5x the short one and over 200 ms, or has a frame over 250 ms and over 2.5x the
+  # short chat's (a dialog or menu used to cost Firefox about 250 ms more at 150 turns, which the
+  # Chromium and WebKit legs could not see).
+  webkit-firefox:
+    name: Long-chat gates (WebKit, Firefox)
     runs-on: ubuntu-latest
     env:
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
@@ -871,7 +881,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --strict-allow-scripts --no-fund --no-audit
 
-      - name: WebKit for the long-chat gate
+      - name: WebKit and Firefox for the long-chat gates
         working-directory: ${{ github.workspace }}
         shell: bash
         timeout-minutes: 10
@@ -879,12 +889,13 @@ jobs:
           APT_ACQUIRE_RETRIES: '0'
         run: |
           python3 -m pip install 'playwright>=1.45,<2'
-          python3 -m playwright install webkit
-          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.webkit.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps webkit
+          python3 -m playwright install webkit firefox
+          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.webkit.launch().close(); p.firefox.launch().close(); p.stop()"; then
+            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps webkit firefox
           fi
 
       - name: Long-chat production build
+        id: build
         run: npx vite build --config vite.long-thread.config.ts
 
       - name: Browser gate for long-chat cost in WebKit
@@ -895,65 +906,9 @@ jobs:
           LONG_THREAD_WEBKIT: '1'
         run: python3 tests/studio/_webkit_leg.py
 
-  # Firefox leg of the long-chat gate (tests/studio/_firefox_leg.py: the WebKit leg's timing in
-  # Playwright Firefox), in parallel like the WebKit job. Times opening and closing Settings, the
-  # composer and tools menus, chat options, the palette, search, the browser pane and typing at 1 and
-  # 150 turns, default look and Liquid 3D: fails when the long chat is over 2.5x the short one and over
-  # 200 ms, or has a frame over 250 ms and over 2.5x the short chat's (a dialog or menu used to cost
-  # Firefox about 250 ms more at 150 turns, which the Chromium and WebKit legs could not see).
-  firefox:
-    name: Long-chat gate (Firefox)
-    runs-on: ubuntu-latest
-    env:
-      UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: studio/frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: '22'
-
-      - name: Upgrade npm to 11.x (allowScripts enforcement)
-        working-directory: ${{ github.workspace }}
-        run: |
-          npm install -g npm@^11 --no-fund --no-audit
-          V=$(npm -v)
-          case "$V" in
-            11.1[6-9].*|11.[2-9][0-9].*|1[2-9].*) echo "npm $V has allowScripts" ;;
-            *) echo "::error::npm $V lacks allowScripts (need >=11.16)"; exit 1 ;;
-          esac
-
-      # Must run BEFORE npm ci, where a compromised tarball's install scripts run.
-      - name: Lockfile supply-chain audit (pre-install scan)
-        working-directory: ${{ github.workspace }}
-        run: python3 scripts/lockfile_supply_chain_audit.py
-
-      - name: Install dependencies
-        run: npm ci --strict-allow-scripts --no-fund --no-audit
-
-      - name: Firefox for the long-chat gate
-        working-directory: ${{ github.workspace }}
-        shell: bash
-        timeout-minutes: 10
-        env:
-          APT_ACQUIRE_RETRIES: '0'
-        run: |
-          python3 -m pip install 'playwright>=1.45,<2'
-          python3 -m playwright install firefox
-          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.firefox.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps firefox
-          fi
-
-      - name: Long-chat production build
-        run: npx vite build --config vite.long-thread.config.ts
-
+      # Its own verdict: a red WebKit leg must not hide this one.
       - name: Browser gate for long-chat cost in Firefox
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: ${{ github.workspace }}
         shell: bash
         timeout-minutes: 20

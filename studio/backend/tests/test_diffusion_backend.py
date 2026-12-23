@@ -9747,6 +9747,117 @@ def test_unload_fences_queued_generations_while_it_waits(fake_runtime, tmp_path)
     assert backend._teardown_waiters == 0
 
 
+@pytest.fixture
+def pass_after_load(fake_runtime, tmp_path, monkeypatch):
+    """A loaded model whose pass after the load sits inside a block that cannot be stopped until ``go``."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_batch_idle_race as idle
+    from core.inference import diffusion_bg_compile as bg
+
+    idle._reset_for_tests()
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.05)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.02)
+    monkeypatch.setattr(dmod.int8_defer, "pending", lambda: False)
+    monkeypatch.setattr(dmod.diffusion_gc_settle, "work_in_flight", lambda: 0)
+    backend = _loaded_backend(tmp_path)
+    inside, go, ended, freed = threading.Event(), threading.Event(), [], []
+
+    def generate(**_kw):
+        cancel = threading.Event()
+        with backend._generation_slot(cancel):
+            inside.set()
+            go.wait(30)
+            ended.append(cancel.is_set())
+            raise RuntimeError(dmod.DIFFUSION_CANCELLED_MSG)
+
+    real_unload_locked = backend._unload_locked
+
+    def unload_locked():
+        if backend._state is not None:
+            freed.append(list(ended))
+        real_unload_locked()
+
+    monkeypatch.setattr(backend, "generate", generate)
+    monkeypatch.setattr(backend, "_unload_locked", unload_locked)
+    object.__setattr__(backend._state, "after_load", "compile")
+    # The fake pipe has no blocks to hook.
+    backend._state.pipe.transformer = types.SimpleNamespace()
+    monkeypatch.setattr(dmod, "_compiled_blocks", lambda *_a: [])
+    monkeypatch.setattr(dmod, "_encoder_layers", lambda *_a: [])
+    monkeypatch.setattr(bg, "stop_between", lambda *_a: lambda: None)
+    thread = bg.after_load(backend, backend._state)
+    assert inside.wait(10), "the pass never started"
+    yield types.SimpleNamespace(backend = backend, go = go, ended = ended, freed = freed)
+    go.set()
+    thread.join(10)
+    backend.unload()
+    idle._reset_for_tests()
+
+
+def test_unload_during_the_pass_after_a_load_waits_and_a_second_click_does_nothing(pass_after_load):
+    p, answers = pass_after_load, []
+
+    def click():
+        try:
+            answers.append(p.backend.unload()["loaded"])
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            answers.append(repr(exc))
+
+    clicks = [threading.Thread(target = click, daemon = True) for _ in range(2)]
+    for thread in clicks:
+        thread.start()
+    clicks[0].join(0.5)
+    assert not answers and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    for thread in clicks:
+        thread.join(10)
+    assert answers == [False, False]
+    # Freed once, after the stopped pass had ended.
+    assert p.freed == [[True]]
+    click()
+    assert answers == [False] * 3 and len(p.freed) == 1
+    assert p.backend._teardown_waiters == p.backend._unload_waiters == 0
+
+
+@pytest.mark.parametrize("load_method", ["begin_load", "load_pipeline"])
+def test_a_model_switch_during_the_pass_after_a_load_goes_through(
+    pass_after_load, tmp_path, load_method
+):
+    p, errors = pass_after_load, []
+    (tmp_path / "next.gguf").write_bytes(b"weights")
+
+    def switch():
+        try:
+            getattr(p.backend, load_method)(
+                str(tmp_path),
+                gguf_filename = "next.gguf",
+                base_repo = "base/repo",
+                family_override = "z-image",
+            )
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            errors.append(repr(exc))
+
+    thread = threading.Thread(target = switch, daemon = True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not p.backend._teardown_waiters and not errors and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    assert not errors and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    thread.join(10)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not errors:
+        state, loading = p.backend._state, p.backend._loading
+        if state is not None and state.gguf_filename == "next.gguf" and loading is None:
+            break
+        assert loading is None or loading.error is None, loading.error
+        time.sleep(0.01)
+    assert not errors
+    assert p.backend._state.gguf_filename == "next.gguf"
+    assert p.freed == [[True]]
+
+
 def test_a_raising_unload_still_drains_the_teardown_fence(fake_runtime, tmp_path, monkeypatch):
     # clear_gpu_cache() raises on a sticky CUDA fault; the fence must still come down.
     from core.inference import diffusion as diffusion_module

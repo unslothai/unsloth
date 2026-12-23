@@ -55,6 +55,30 @@ def test_other_launches_stay(cmd, env, arch):
     assert L._cache_fit_target_argv(cmd, env, arch) is None
 
 
+LEND = {"LLAMA_KV_LEND": "20480"}
+
+
+@pytest.mark.parametrize("have", ["512", "992"])
+def test_lending_on_rocm_raises_the_target_once(have):
+    assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")
+    assert L._rocm_lend_fit_target_argv(_cmd("1120"), LEND, "qwen4exp") is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch",
+    [
+        (_cmd(), {}, "qwen4exp"),
+        (_cmd(), {"LLAMA_KV_LEND": "0"}, "qwen4exp"),
+        (_cmd(cache = ()), LEND, "qwen4exp"),
+        (_cmd(fit = "off"), LEND, "qwen4exp"),
+        (_cmd("2048"), LEND, "qwen4exp"),
+        (_cmd(), LEND, "gemma4"),
+    ],
+)
+def test_other_rocm_launches_stay(cmd, env, arch):
+    assert L._rocm_lend_fit_target_argv(cmd, env, arch) is None
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 
 
