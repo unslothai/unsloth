@@ -1419,7 +1419,13 @@ async def delete_cached_model_response(
             _listed_dependents, stored_id, variant, cache_path, confirmed
         )
     group = list(dict.fromkeys(row["repo_id"] for row in dependents))
-    scopes = [*((gid, variant) for gid in guard_ids), *((name, None) for name in group)]
+    scopes = [(gid, variant) for gid in guard_ids]
+    if group:
+        from hub.utils.companion_assets import _with_mirrors
+
+        # A loaded pipeline reports the id it was picked by, which can be the upstream of a stored mirror.
+        scopes += [(name, variant) for name in _with_mirrors([stored_id])]
+        scopes += [(name, None) for name in _with_mirrors(group)]
 
     # Fail closed with 503 rather than unlink weights under a running process.
     def _load_state_blocks_delete() -> Optional[str]:

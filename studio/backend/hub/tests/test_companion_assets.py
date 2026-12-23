@@ -1876,6 +1876,34 @@ def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_
     assert not deletion.downloads.registry._deleting
 
 
+def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):
+    """A pipeline reports the id it was picked by, not the mirror its files are stored under."""
+    before = _cached(pair_cache)
+    monkeypatch.setattr(
+        deletion,
+        "_diffusion_blocks_delete",
+        lambda repo_id: "Unload the model before deleting"
+        if repo_id == "Qwen/Qwen-Image-2.1"
+        else None,
+    )
+    with pytest.raises(HTTPException, match = "Unload the model"):
+        _group_delete(PREQUANT_REPO)
+    assert _cached(pair_cache) == before
+
+
+@pytest.mark.parametrize("flux3_cache", ["with_mirror"], indirect = True)
+def test_a_leftover_copy_that_still_needs_the_target_is_listed_too(flux3_cache):
+    """Otherwise the group removes the full copy and is then refused on the target."""
+    target = f"{RETIRED_COPY}-FP8"
+    _flux3_snapshot(flux3_cache, RETIRED_COPY, missing = ("vae",))
+    _hf_snapshot(flux3_cache.parent / "earlier", RETIRED_COPY, {"modular_model_index.json": "{}"})
+    impact = asyncio.run(companion_cleanup.delete_impact_response(target))
+    assert impact["blocked_by"] == [RETIRED_COPY]
+    assert len(impact["delete_with"]) == 2
+    _group_delete(target)
+    assert not _cached(flux3_cache) and not _cached(flux3_cache.parent / "earlier")
+
+
 def test_a_dependent_that_appears_before_the_reservation_refuses_the_group(monkeypatch, pair_cache):
     registry, begin = deletion.downloads.registry, deletion.downloads.registry.begin_delete
 

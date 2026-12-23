@@ -186,20 +186,36 @@ def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list
 
     for blocker in blockers:
         visit(blocker)
-    rows: list[dict] = []
-    for key in order:
-        copies = by_id.get(key, [])
-        # A copy in another cache that holds only shared assets blocks nothing, so it stays.
-        installs = [repo for repo in copies if companion_assets.repo_is_install(repo, scans)]
-        for repo in installs or copies:
-            rows.append(
-                {
-                    "repo_id": str(repo.repo_id),
-                    "size_bytes": _repo_blob_bytes(repo),
-                    "cache_path": str(Path(repo.repo_path)),
-                }
-            )
-    return rows
+    # A copy in another cache that holds only shared assets blocks nothing, so it stays.
+    chosen = {
+        key: [r for r in by_id.get(key, []) if companion_assets.repo_is_install(r, scans)]
+        or by_id.get(key, [])
+        for key in order
+    }
+
+    def still_blocking() -> set[str]:
+        gone = {id(repo) for copies in chosen.values() for repo in copies}
+        left = [
+            _SingleRepoScan([repo for repo in scan.repos or () if id(repo) not in gone])
+            for scan in scans
+        ]
+        required = companion_assets.required_companion_bases(left, ignore_repo_ids = [repo_id])
+        holders = set().union(*(required.get(key, set()) for key in seen))
+        return {name.strip().lower() for name in holders}
+
+    for key in still_blocking() & chosen.keys():
+        chosen[key] = by_id[key]
+    if order and still_blocking():
+        return []
+    return [
+        {
+            "repo_id": str(repo.repo_id),
+            "size_bytes": _repo_blob_bytes(repo),
+            "cache_path": str(Path(repo.repo_path)),
+        }
+        for copies in chosen.values()
+        for repo in copies
+    ]
 
 
 def _delete_impact_blocking(
