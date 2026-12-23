@@ -937,9 +937,10 @@ def _processor_takes_text_first(processor) -> bool:
 
 # LlamaModel_fast_forward cuts input_ids at max_seq_length, so decoding past it crashes; FastModel's stock forward does not.
 def _truncates_past_window(model) -> bool:
-    return any(
+    modules = getattr(model, "modules", None)
+    return callable(modules) and any(
         getattr(getattr(type(module), "forward", None), "__name__", "") == "LlamaModel_fast_forward"
-        for module in model.modules()
+        for module in modules()
     )
 
 
