@@ -3547,6 +3547,7 @@ def _graph_latency(
     """{name: us} per CUDA-graph arm: best of seven interleaved rounds, or held ``hold_s`` then timed ``hold_s``."""
     import torch
     from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
@@ -3565,10 +3566,12 @@ def _graph_latency(
         with torch.cuda.stream(side):
             for fn in fns.values():
                 for op in ops:
+                    stop_point()
                     fn(*op)  # compile / autotune outside the capture
         torch.cuda.current_stream(dev).wait_stream(side)
         synchronize_outside_capture(dev)
         for name, fn in fns.items():
+            stop_point()
             graph = torch.cuda.CUDAGraph()
             # This card's own capture stream: a bare torch.cuda.graph on a second card records an empty graph.
             with _capturing(index), card_graph(graph, index):
@@ -3587,6 +3590,7 @@ def _graph_latency(
             del graphs
             return best
         for _ in range(7):
+            stop_point()
             for name, graph in graphs.items():
                 start.record()
                 graph.replay()
@@ -3601,11 +3605,14 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
     """us per replay of ``graph`` after ``hold_s`` of back-to-back replays, averaged over ``hold_s`` more."""
     import time
 
+    from .diffusion_triton_build import stop_point
+
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < hold_s:
         graph.replay()
         end.record()
         end.synchronize()
+        stop_point()
     n = 0
     start.record()
     t0 = time.perf_counter()
@@ -3615,6 +3622,7 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
         if n % 2 == 0:
             end.record()
             end.synchronize()
+            stop_point()
     end.record()
     end.synchronize()
     return start.elapsed_time(end) * 1000.0 / n
@@ -3840,11 +3848,14 @@ def _probe(
 ) -> bool:
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     launch = _launch_tma if tma else _launch
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(0)
     try:
         for m, n, k, bias, xs32 in _PROBE_SHAPES:
+            stop_point()
             a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
             w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
             xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16)

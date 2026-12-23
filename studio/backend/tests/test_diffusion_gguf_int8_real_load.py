@@ -27,6 +27,7 @@ from core.inference import diffusion_gguf_rotq_triton as rotq
 from core.inference import diffusion_gguf_w8a8 as w8
 import core.inference.diffusion_gguf_int8 as gi8
 import core.inference.diffusion_transformer_quant as tq
+import core.inference.video  # noqa: F401 - copies names from tq, so before a test patches them
 from core.inference.diffusion_convrot import is_rotated_linear
 
 DIM = 512
@@ -334,6 +335,7 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
     tmp_path, monkeypatch, lora
 ):
     from core.inference import diffusion_cuda_graph
+    from core.inference.diffusion_triton_build import stop_point
 
     base, picks = tmp_path / "base", tmp_path / "picks"
     picks.mkdir()
@@ -346,7 +348,12 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
     checks, resets = [], []
     monkeypatch.setattr(gi8, "_CHECKED", set())
     monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.5)
-    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: checks.append(index))
+
+    def refusal(index):
+        stop_point()  # asks the real "is Studio busy"
+        checks.append(index)
+
+    monkeypatch.setattr(w8, "_multiply_refusal", refusal)
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
     )
@@ -384,39 +391,90 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
         gc.uninstall_all()
 
 
-def test_the_check_waits_for_a_picture_and_for_idle_time(monkeypatch):
+def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     import threading
+    import time
 
     from core.inference import diffusion_cuda_graph, diffusion_vae_fold_race
+    from core.inference import diffusion_native_w8a8_cuda as native
+    from core.inference.diffusion_triton_build import stop_point
 
-    ran, busy, renders = [], [False], [0]
+    built, passed, busy, renders, engaged = [], [], [False], [0], []
+    slow = threading.Event()
+
+    def kernels(index):
+        for kernel in "abc":
+            if kernel in passed:
+                continue  # stored
+            stop_point()
+            assert lock.locked()
+            passed.append(kernel)
+            if kernel == "a":
+                slow.set()
+                while not busy[0]:
+                    time.sleep(0.01)
+
     monkeypatch.setattr(gi8, "_CHECKED", set())
     monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
-    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: ran.append(lock.locked()))
+    monkeypatch.setattr(w8, "_multiply_refusal", kernels)
+    monkeypatch.setattr(native, "_prebuild", lambda i, stopped: built.append(lock.locked()))
+    monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
     monkeypatch.setattr(diffusion_vae_fold_race, "studio_busy", lambda: busy[0])
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
     )
     lock, pipe = threading.Lock(), torch.nn.Identity()
     start = lambda: gi8.check_on_idle(  # noqa: E731
-        pipe, None, lock, renders = lambda: renders[0], engaged = lambda: None
+        pipe, None, lock, renders = lambda: renders[0], engaged = lambda: engaged.append(1)
     )
     waiting = start()
     waiting.join(1)
-    assert waiting.is_alive() and not ran  # no picture yet
-    busy[0], renders[0] = True, 1
+    assert waiting.is_alive() and not built  # no picture yet
+    renders[0] = 1
+    assert slow.wait(10) and lock.locked()
+    busy[0] = True  # Generate is clicked inside the first kernel's check
+    assert lock.acquire(timeout = 2)
+    assert passed == ["a"] and not gi8.checked(None)
+    lock.release()
     waiting.join(1)
-    assert waiting.is_alive() and not ran  # another one is queued
+    assert waiting.is_alive() and passed == ["a"]
     busy[0] = False
     waiting.join(10)
-    assert ran == [True] and not lock.locked() and gi8.checked(None)
+    assert passed == ["a", "b", "c"] and not lock.locked() and gi8.checked(None)
+    assert built == [False, False]  # compiled without the render lock
 
-    busy[0], renders[0] = True, gi8.RENDERS_WITHOUT_IDLE  # one after the other, no idle time
-    start().join(10)
-    assert ran == [True, True]
     renders[0] = 0
     waiting = start()
     del pipe
     waiting.join(10)
-    assert not waiting.is_alive() and len(ran) == 2
+    assert not waiting.is_alive() and len(built) == 2
+
+
+def test_a_stopped_check_leaves_the_card_undecided(monkeypatch):
+    from core.inference import diffusion_native_w8a8_cuda as native
+    from core.inference.diffusion_triton_build import CheckStopped, stop_point
+
+    stop = [True]
+
+    def check():
+        native._STATE["devices"][91] = None
+        native._STATE["gemm"][91] = True
+        stop_point()
+        return "done"
+
+    with pytest.raises(CheckStopped):
+        native.eager_check(91, lambda: stop[0], check)
+    assert 91 not in native._STATE["devices"] and 91 not in native._STATE["gemm"]
+    stop[0] = False
+    try:
+        assert native.eager_check(91, lambda: stop[0], check)[0] == "done"
+        stop[0] = True
+        with pytest.raises(CheckStopped):  # armed before: stays armed
+            native.eager_check(91, lambda: stop[0], check)
+        assert native._STATE["gemm"][91] is True
+    finally:
+        for state in native._STATE.values():
+            if isinstance(state, dict):
+                state.pop(91, None)
+    stop_point()  # outside a check: nothing

@@ -174,7 +174,6 @@ def first_start(pipe: Any, target: Any) -> bool:
 
 
 IDLE_CHECK_S = 3.0
-RENDERS_WITHOUT_IDLE = 3
 
 
 def check_on_idle(
@@ -186,79 +185,120 @@ def check_on_idle(
     engaged: Callable[[], None],
     logger: Any = None,
 ) -> Any:
-    """Checks the per-multiply kernels under the render ``lock`` once Studio had nothing to do for ``IDLE_CHECK_S`` after
-    the first picture, or after ``RENDERS_WITHOUT_IDLE`` pictures in a row. A pipe that waits for it multiplies in INT8
-    from the next picture on (``engaged``); one converted at its load is then ready for a LoRA. Returns the thread."""
+    """Checks the per-multiply kernels once Studio had nothing to do for ``IDLE_CHECK_S`` after the first picture. They
+    compile without the render ``lock``; the short checks hold it, end between two kernels when a request comes, and go
+    on at the next idle time. A pipe that waits for them multiplies in INT8 from then on (``engaged``). Returns the thread.
+    """
+    from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
+
     held = weakref.ref(pipe)
     del pipe
+    stopped = lambda: held() is None or studio_busy()  # noqa: E731
 
-    def take_lock() -> bool:
-        from .diffusion_vae_fold_race import _last_request, studio_busy
-
+    def idle() -> bool:
         quiet = time.monotonic()
         while held() is not None:
-            if renders() >= RENDERS_WITHOUT_IDLE:
-                if lock.acquire(timeout = 0.25):
-                    return True
-                continue
             time.sleep(0.25)
             if studio_busy() or renders() < 1:
                 quiet = time.monotonic()
             elif time.monotonic() - max(quiet, _last_request()) >= IDLE_CHECK_S:
-                if lock.acquire(blocking = False):
-                    return True
+                return True
         return False
 
     def run() -> None:
-        if not take_lock():
-            return
+        _lower_thread_priority()
+        spent = [0.0]
         try:
-            from .diffusion_cuda_graph import hold_device_off_capture
-
-            from . import diffusion_gguf_w8a8 as w8a8
-            with hold_device_off_capture(w8a8._card_index(target)) as safe:
-                model = held()
-                if safe and model is not None:
-                    _check(model, target, engaged, logger)
+            while idle():
+                start = time.perf_counter()
+                done = _check(held, target, lock, stopped, engaged, spent, logger)
+                spent[0] += time.perf_counter() - start
+                if done:
+                    return
         except Exception as exc:  # noqa: BLE001 - a faster multiply only: the next load checks
             if logger is not None:
                 logger.info("diffusion.gguf_w8a8: the check on idle time failed (%s)", exc)
-        finally:
-            lock.release()
 
     thread = threading.Thread(target = run, name = "unsloth-gguf-int8-check", daemon = True)
     thread.start()
     return thread
 
 
-def _check(pipe: Any, target: Any, engaged: Callable[[], None], logger: Any) -> None:
+def _check(
+    held: Any,
+    target: Any,
+    lock: Any,
+    stopped: Callable[[], bool],
+    engaged: Callable[[], None],
+    spent: list,
+    logger: Any,
+) -> bool:
+    """One idle spell of the check; False when a request ended it. What passed is kept (on disk or in this process)."""
     from . import diffusion_gguf_rotq_triton as gguf_rotq
     from . import diffusion_gguf_w8a8 as w8a8
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+    from .diffusion_cuda_graph import hold_device_off_capture
+    from .diffusion_triton_build import CheckStopped
 
-    start, index = time.perf_counter(), w8a8._card_index(target)
-    marks = pipe.__dict__.pop(_HELD_ATTR, None) or []
+    start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
+    marks = getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
     linears = [module for module, _mark in marks]
-    builds = gguf_rotq.start_builds(linears, index) if linears else None
-    why = w8a8._multiply_refusal(index)
-    if linears and why is None:
-        gguf_rotq.prepare(linears, index, builds)
-    elif builds is not None:
-        builds.shutdown(wait = False, cancel_futures = True)
-    _note_checked(index)
-    if why is None and marks:
-        for module, mark in marks:
-            setattr(module, w8a8._MARK, mark)
-        engaged()
+
+    def locked(step: Callable[[], Any]) -> Any:
+        if stopped() or not lock.acquire(blocking = False):
+            raise CheckStopped
+        try:
+            with hold_device_off_capture(index) as safe:
+                if not safe:
+                    raise CheckStopped
+                value, held_s = cuda_rotq.eager_check(index, stopped, step)
+                longest[0] = max(longest[0], held_s)
+                return value
+        finally:
+            lock.release()
+
+    def convert_and_engage() -> Optional[str]:
+        why = w8a8._multiply_refusal(index)
+        if why is None and linears:
+            gguf_rotq.prepare(linears, index)
+        _note_checked(index)
+        pipe = held()
+        if pipe is not None:
+            pipe.__dict__.pop(_HELD_ATTR, None)
+            if why is None and marks:
+                for module, mark in marks:
+                    setattr(module, w8a8._MARK, mark)
+                engaged()
+        return why
+
+    try:
+        # compiled beside whatever comes, on their own threads: a request only keeps the rest from starting
+        cuda_rotq._prebuild(index, stopped)
+        builds = gguf_rotq.start_builds(linears, index, stopped) if linears else None
+        if builds is not None:
+            builds.shutdown(wait = True)
+        if not locked(lambda: cuda_rotq.eager_route_ready(index)):
+            cuda_rotq.build_eager_tile(index, stopped)
+        why = locked(convert_and_engage)
+    except CheckStopped:
+        if logger is not None:
+            logger.info(
+                "diffusion.gguf_w8a8: the check on idle time gave way after %.1f s, it goes on at the next idle time",
+                time.perf_counter() - start,
+            )
+        return False
     if logger is not None:
         logger.info(
-            "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s%s",
-            time.perf_counter() - start,
+            "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s (longest step %.2f s)%s",
+            spent[0] + time.perf_counter() - start,
+            longest[0],
             f": {why}"
             if why
             else f", {len(marks)} GGUF linears multiply in INT8 from here on"
             if marks
             else "",
         )
+    return True
 
 
 LOAD_CALL_ATTR = "_unsloth_gguf_int8_load_call"

@@ -6644,8 +6644,11 @@ class DiffusionBackend:
 
     def _gc_settle_busy(self) -> bool:
         """A generation or load is running, queued, or about to launch."""
+        from .diffusion_triton_build import current_stop
+
+        # a kernel check on idle time holds the render lock itself, and asks whether anything else is waiting
         if (
-            self._generate_lock.locked()
+            (self._generate_lock.locked() and current_stop() is None)
             or self._loading is not None
             or getattr(self, "_prelaunch", None)
         ):

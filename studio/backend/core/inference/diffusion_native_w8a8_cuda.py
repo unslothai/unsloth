@@ -116,6 +116,9 @@ def _persisted(
             return decode(value) if decode is not None else value
     except Exception:  # noqa: BLE001
         view = None
+    from .diffusion_triton_build import stop_point
+
+    stop_point()
     faults = _FAULTS[0]
     value = probe()
     if view is not None and _FAULTS[0] == faults:
@@ -240,6 +243,44 @@ def eager_gemm_tile(index: int) -> tuple:
             )
     level = seen[index, tile]
     return (tile, level > 1 and fold_enabled("gelu")) if level else (None, False)
+
+
+def eager_check(index: int, stopped: Any, check: Any) -> Any:
+    """``check()``, which arms card ``index`` through this module and ends early once ``stopped()``: ``CheckStopped``.
+    What it had stored by then is read back by the next check; what it had only begun is forgotten."""
+    from .diffusion_triton_build import CheckStopped, stoppable
+
+    armed = index in _STATE["devices"] and index in _STATE["gemm"]
+    try:
+        with stoppable(stopped) as seen:
+            return check(), seen["longest"]
+    except CheckStopped:
+        if not armed:
+            with _LOCK:
+                for state in _STATE.values():
+                    if isinstance(state, dict):
+                        state.pop(index, None)
+                _STATE.get("gemm_probing", set()).discard(index)
+        raise
+
+
+def build_eager_tile(index: int, stopped: Any) -> None:
+    """Compile what ``eager_gemm_tile`` launches first on card ``index``, after its race; no launch. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_int8_gemm as g8
+
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if (
+            g8.unlisted_wanted(cap)
+            and g8._UNLISTED_PROBE.get(index)
+            and not gemm_enabled_for(index)
+        ):
+            jobs = _gemm_build_jobs(index, g8._unlisted_tile(index), None)
+            _build(index, {k: j for k, j in jobs.items() if j[-1] != "res"}, stopped)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
 
 
 def _eager_gemm_probe(index: int, tile: tuple) -> int:
@@ -587,6 +628,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
     import torch
 
     from .diffusion_convrot_quant import _probe_input, _rotq_launch, _rotq_rows
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
@@ -597,6 +639,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
             if _rotq_rows(k, _GROUP, tile) < 1:
                 continue
             tried = True
+            stop_point()
             x = _probe_input(m, k, g).to(dev)
             q, s = _rotq_launch(x, _GROUP, "native", tile)
             rq, rs = reference(x, _GROUP)
@@ -756,6 +799,7 @@ def _build(
         import torch
 
         from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
+        from .diffusion_triton_build import stop_point
 
         done = _BUILT.setdefault(index, set())
         todo = [(key, job) for key, job in jobs.items() if key not in done]
@@ -779,6 +823,7 @@ def _build(
 
         with ThreadPoolExecutor(workers, thread_name_prefix = "unsloth-native-build") as pool:
             built = sum(pool.map(one, todo))
+        stop_point()
         _log().info(
             "diffusion.native_rotq: compiled %d of %d INT8 check kernels on cuda:%d in %.1f s on %d threads (first "
             "start with this card, driver and PyTorch)",
@@ -1335,6 +1380,8 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
     stays resident past the case the caller holds."""
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     from . import diffusion_int8_gemm as g8
 
     dev = torch.device("cuda", index)
@@ -1354,6 +1401,7 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
         b = b.to(dev) if b is not None else None
         xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
         ws = (torch.rand(w.shape[0], generator = g) * 0.002 + 1e-5).to(dev)
+        stop_point()
         cfg = tile or _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
         if cfg is None or not g8._aligned(a, w):
             continue
