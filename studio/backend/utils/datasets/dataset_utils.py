@@ -18,6 +18,7 @@ from .format_detection import (
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
+    _chatml_role,
     standardize_chat_format,
     convert_chatml_to_alpaca,
     convert_alpaca_to_chatml,
@@ -389,6 +390,20 @@ def _apply_user_mapping_alpaca(
     )
 
 
+def _rename_pair_roles(row):
+    # Without a schema, rows from another streamed file can lack either column.
+    return {
+        column: [
+            {**turn, "role": _chatml_role(turn["role"])}
+            if isinstance(turn, dict) and "role" in turn
+            else turn
+            for turn in row[column]
+        ]
+        for column in ("prompt", "completion")
+        if isinstance(row.get(column), list)
+    }
+
+
 def format_dataset(dataset, *args, **kwargs):
     """``_format_dataset``, but token-id rows no format matched route as pre-tokenized under any format except raw."""
     bound = _FORMAT_DATASET_SIGNATURE.bind(dataset, *args, **kwargs)
@@ -416,10 +431,13 @@ def format_dataset(dataset, *args, **kwargs):
         )
     # SFTTrainer reads these two before the chat column and "text".
     if has_message_prompt_completion(info["dataset"]):
-        for column in ("prompt", "completion"):
-            info["dataset"] = normalize_chatml_roles(
-                info["dataset"], column, bound.arguments["batch_size"]
-            )
+        if info["dataset"].features is None:
+            info["dataset"] = info["dataset"].map(_rename_pair_roles)
+        else:
+            for column in ("prompt", "completion"):
+                info["dataset"] = normalize_chatml_roles(
+                    info["dataset"], column, bound.arguments["batch_size"]
+                )
     return info
 
 

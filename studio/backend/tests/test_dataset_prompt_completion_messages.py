@@ -249,9 +249,9 @@ def test_auto_pair_prompt_starts_with_the_system_column(completion):
     assert result["completion"] == [_assistant("Blue")]
 
 
-def _untyped_stream(row):
+def _untyped_stream(*rows):
     """No schema, like a JSONL dataset streamed by the pinned `datasets`; `to_iterable_dataset()` has one."""
-    stream = IterableDataset.from_generator(lambda: iter([row]))
+    stream = IterableDataset.from_generator(lambda: iter(rows))
     assert stream.features is None
     return stream
 
@@ -295,3 +295,19 @@ def test_untyped_stream_keeps_the_system_column_out_of_the_prompt(mapping):
     (result,) = format_dataset(_untyped_stream(row), custom_format_mapping = mapping)["dataset"]
 
     assert {column: result[column] for column in row} == row
+
+
+@pytest.mark.parametrize("mapping", [None, _MAPPING], ids = ["auto_mapping", "user_mapping"])
+def test_untyped_stream_keeps_rows_of_a_file_without_the_pair(mapping):
+    pair = {
+        "prompt": [{"role": "human", "content": "Sky?"}],
+        "completion": [{"role": "gpt", "content": "Blue"}],
+    }
+    chat = {"messages": [_user("Sea?"), _assistant("Green")]}
+    first, second = format_dataset(
+        _untyped_stream(pair, chat), custom_format_mapping = mapping, batch_size = 1
+    )["dataset"]
+
+    assert (first["prompt"], first["completion"]) == ([_user("Sky?")], [_assistant("Blue")])
+    assert second["messages"] == chat["messages"]
+    assert not {"prompt", "completion"} & second.keys()
