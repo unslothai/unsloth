@@ -279,7 +279,6 @@ def _strix(
     integrated = True,
     arch = "gfx1151",
 ):
-    """The stub decodes on the CPU; only the device test of the gate is told it is an integrated ROCm GPU."""
     from core.inference import host_pinning
 
     monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: integrated)
@@ -330,3 +329,15 @@ def test_batch_switch_still_splits_what_does_not_fit(monkeypatch):
     vae = _vae("AutoencoderKLQwenImage")
     vae.decode(_z(4, side = 32))
     assert vae.calls == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("name", sorted(R.SHARED_MEMORY_CLASSES))
+def test_shared_memory_card_recovers_an_oom_on_the_third_picture(monkeypatch, name):
+    _strix(monkeypatch)
+    _set_free(monkeypatch, 100)
+    vae = _vae(name)
+    vae.oom_on_call = 3
+    z = _z(4)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [1] * 5
+    assert vae.use_tiling is False

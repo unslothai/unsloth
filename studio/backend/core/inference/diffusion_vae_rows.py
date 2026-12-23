@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Row-chunk multi-image VAE decodes: Qwen-Image ones that exceed free memory (the OOM ladder's tiled retry changes
-pixels), and on a Strix Halo PC, whose card memory is the system's RAM, every one of a measured VAE."""
+pixels), and every one on Strix Halo, whose card memory is the system's RAM."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ ROW_DECODE_ENV = "UNSLOTH_DIFFUSION_VAE_ROW_DECODE"
 STATS_ATTR = "_unsloth_vae_rows_stats"
 # Wan-family single-frame VAEs whose ``_decode`` the strips do not reproduce.
 ROW_DECODE_CLASSES = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"})
-# Strix Halo (gfx1151): one picture per call even when the batch fits, because the card's memory is the system's RAM.
-# A request of 4 at 1024x1024: MOSS-Image 36.9 -> 23.2 GiB peak, Krea-2 31.4 -> 26.2 GiB, no slower. "batch" keeps
-# one call. Other shared-memory PCs (NVIDIA Spark, Macs, other APUs) are not measured and keep the batch while it fits.
+# One picture per call even when the batch fits. Other shared-memory PCs (Spark, Macs, other APUs) are unmeasured.
 SHARED_MEMORY_ARCHS = frozenset({"gfx1151"})
 SHARED_MEMORY_CLASSES = frozenset(
     {"AutoencoderKL", "AutoencoderKLFlux2", "AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"}
@@ -68,8 +66,8 @@ def _free(vae: Any, z: Any) -> Optional[tuple[float, float]]:
 
 
 def row_chunk(vae: Any, z: Any) -> Optional[int]:
-    """Rows per decode call when a covered batch does not fit free memory on ``z``'s card, or 1 where the card shares
-    the system's RAM; None keeps one call."""
+    """Rows per decode call when a covered batch does not fit free memory on ``z``'s card, or 1 on Strix Halo; None
+    keeps one call."""
     try:
         if (
             vae is None
