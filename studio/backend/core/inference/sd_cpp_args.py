@@ -334,8 +334,7 @@ def rejected_conv_direct_mode(
 # ``=force`` skips the build check. Apple Silicon only: Intel Metal CONV_2D was ~5x slower and tripped the watchdog.
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
-# Unsloth releases on sd.cpp master-982, oldest first, up to the last one that lacks a feature checked below. A release
-# that is not listed is newer and has them all, so a new pin needs no entry here.
+# Unsloth master-982 releases, oldest first, up to the first build with the newest feature; later pins need no entry.
 _FORK_982_RELEASES = (
     "d331c66",
     "aba3a1c",
@@ -361,8 +360,6 @@ _FORK_982_RELEASES = (
 
 
 def _fork_release_since(binary: Optional[str], first: str) -> bool:
-    """True when ``binary`` is an Unsloth prebuilt (``-u<id>`` tag recorded by the installer) of release ``first`` or
-    newer. Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) and on an upstream tag."""
     import re
 
     tag = _installed_sd_cpp_tag(str(binary)) if binary else None
@@ -376,13 +373,12 @@ def _fork_release_since(binary: Optional[str], first: str) -> bool:
 
 
 def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
-    """Whether ``binary`` carries the implicit GEMM Metal CONV_2D (unslothai/stable-diffusion.cpp#103)."""
+    """Implicit GEMM Metal CONV_2D (fork #103)."""
     return _fork_release_since(binary, "9455ee1")
 
 
 def vulkan_pageable_offload(binary: Optional[str]) -> bool:
-    """Whether ``binary``'s Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
-    (unslothai/stable-diffusion.cpp#106, upstream #2450)."""
+    """Whether Vulkan --offload-to-cpu keeps weights in pageable RAM, not GTT (fork #106, upstream #2450)."""
     return _fork_release_since(binary, "6bc0f39")
 
 
@@ -1156,8 +1152,6 @@ CPU_WHOLE_VAE_MARGIN = 1.3
 
 
 def vae_attn_chunked(binary: Optional[str]) -> bool:
-    """Whether ``binary`` splits VAE attention into chunks. Unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail
-    closed."""
     return _fork_release_since(binary, "e027360")
 
 

@@ -3339,7 +3339,7 @@ export function ImagesPage({
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // Where sd.cpp reads (word:1.2) syntax it has no off switch, so a literal-prompt run would replay weighted.
+    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
     const literal =
       via === "restore"
         ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)

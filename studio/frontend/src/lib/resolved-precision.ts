@@ -182,8 +182,6 @@ export function isNativeEngineStatus(status: {
   return status.dtype === "gguf";
 }
 
-/** Whether the loaded engine reads (word:1.2) in this model's prompts as weights itself. A native engine that does not
- *  say so does it for every model. */
 export function engineWeightsPrompt(
   status:
     | { loaded?: boolean; engine?: string | null; dtype?: string | null; parses_prompt_attention?: boolean | null }

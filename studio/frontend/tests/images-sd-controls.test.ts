@@ -449,7 +449,6 @@ test("sd.cpp weights the prompt only where its status says so, and older backend
   assert.equal(engineWeightsPrompt({ loaded: true, engine: "diffusers" }), false);
   assert.equal(engineWeightsPrompt(null), false);
   assert.equal(literalPromptNotApplied({ prompt_weighting: false }, false, null), null);
-  // Such a model gets the weight as text, but sd.cpp still reads the escaped bracket as a bracket.
   const r = { prompt: "a (fox:1.5), \\(x\\)", prompt_emphasis: ["(fox:1.5)"], prompt_escaped_brackets: ["\\("] };
   assert.deepEqual(importNotApplied(r, "z-image", false, null, true), [
     "prompt emphasis ((fox:1.5)) is passed as plain text",

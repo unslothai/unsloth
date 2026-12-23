@@ -726,15 +726,12 @@ def sd_cpp_supports_sage_attn(binary: Optional[str]) -> bool:
     return text is not None and "--sage-attn" in text
 
 
-# Builds whose --prompt help says so give LLM text encoders the prompt as typed; older ones weight it for every model.
 _LITERAL_LLM_PROMPT_HELP = "LLM text encoders read it as typed"
 LLM_PROMPT_WEIGHTS_ENV = "SD_LLM_PROMPT_WEIGHTS"
-# sd.cpp has always sent these the prompt as typed.
 _NEVER_WEIGHTED_FAMILIES = frozenset({"moss-image", "minimax-h3-image"})
 
 
 def sd_cpp_weights_prompt(family: Any, binary: Optional[str]) -> bool:
-    """Whether ``binary`` reads (word:1.2), [word] and BREAK in this family's prompts as weights, not as text."""
     if getattr(family, "name", None) in _NEVER_WEIGHTED_FAMILIES:
         return False
     slots = {entry[2] for entry in getattr(family, "sd_cpp_text_encoders", ())}
@@ -3173,7 +3170,7 @@ class _SdState:
     multi_gpu: Optional[dict[str, Any]] = None
     split_physical_gpu_id: Optional[int] = None
     vram_budget: Optional[str] = None
-    # sd_cpp_weights_prompt for this load's build, read at load time so status polls never spawn a --help.
+    # Set at load from sd_cpp_weights_prompt, so status polls never spawn a --help.
     weights_prompt: bool = True
 
     def spawn_env(self) -> Optional[dict[str, str]]:
@@ -4007,8 +4004,6 @@ class SdCppDiffusionBackend:
 
     @property
     def parses_prompt_attention(self) -> bool:
-        """Whether the loaded model's prompts go through sd.cpp's A1111 attention syntax, which has no off switch per
-        request. True with nothing loaded."""
         return getattr(getattr(self, "_state", None), "weights_prompt", True)
 
     def _resolve_engine(self) -> SdCppEngine:

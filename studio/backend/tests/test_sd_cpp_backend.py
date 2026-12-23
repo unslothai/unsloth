@@ -1791,7 +1791,7 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
 )
 def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
-    # A failed --help is not cached, so a status that asked again would spawn a process on every poll.
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
     _run_server_load(monkeypatch, b, [])

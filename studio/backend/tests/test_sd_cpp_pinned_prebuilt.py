@@ -84,8 +84,6 @@ _FEATURES = {
 
 @pytest.mark.parametrize("feature", sorted(_FEATURES))
 def test_release_features_hold_for_the_pin_and_every_later_release(tmp_path, feature):
-    """A feature that is off for the pinned prebuilt turns off on every fresh install."""
-
     def has(tag):
         d = tmp_path / (tag or "bare")
         d.mkdir()
@@ -98,13 +96,12 @@ def test_release_features_hold_for_the_pin_and_every_later_release(tmp_path, fea
     sd_cpp_args._installed_sd_cpp_tag.cache_clear()
     try:
         assert has(TAG) is True
-        assert has("master-982-0518b34-u1cffa3d") is True  # published after the last listed one
-        assert has("master-982-0518b34-u0123456") is True  # a release nobody has listed
+        assert has("master-982-0518b34-u1cffa3d") is True
+        assert has("master-982-0518b34-u0123456") is True
         assert has("master-1100-0123456-u0123456") is True
         assert [r for r in releases if has(f"master-982-0518b34-u{r}")] == list(
             releases[releases.index(first) :]
         )
-        # Older bases, upstream's own builds and binaries without an install record.
         assert has("master-968-8cd731e-ubdb47d1") is False
         assert has("master-1100-0123456") is False
         assert has(None) is False

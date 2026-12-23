@@ -699,7 +699,6 @@ def test_native_prompt_weighting_follows_the_model_and_the_engine_build(
                 _sd_controls_kwargs(native.generate, off)
         else:
             assert _sd_controls_kwargs(native.generate, off) == {}
-    # The engine's own switch brings the weights back, except where it never had them.
     monkeypatch.setenv("SD_LLM_PROMPT_WEIGHTS", "1")
     assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is old
 

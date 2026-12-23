@@ -1098,8 +1098,7 @@ const bounded = (r: ImportedRecipe, key: keyof typeof RECIPE_BOUNDS): number | u
 
 /** `family`: the loaded model's family, when one is loaded. `parsesEmphasis`: the loaded engine reads
  *  A1111 attention syntax itself (sd.cpp's parse_prompt_attention); diffusers and MLX do not.
- *  `sdControls`: status `sd_controls`; only the controls it lacks are named. `readsEscapes`: the engine reads `\(` as
- *  `(` (sd.cpp does so with and without weights). */
+ *  `readsEscapes`: the engine reads `\(` as `(` (sd.cpp does so with and without weights). */
 export function importNotApplied(
   r: ImportedRecipe,
   family?: string | null,
