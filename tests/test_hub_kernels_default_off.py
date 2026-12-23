@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.24 swaps in kernels from the Hub at every load. Through Unsloth only Mamba models, whose torch path
+"""transformers 5.25 swaps in kernels from the Hub at every load. Through Unsloth only Mamba models, whose torch path
 is a Python loop, still get them unasked."""
 
 import pytest
@@ -19,7 +19,7 @@ from transformers import (
 
 import unsloth.models.loader  # noqa: F401  patches from_pretrained
 
-ON_BY_DEFAULT = Version(transformers.__version__) >= Version("5.24")
+ON_BY_DEFAULT = Version(transformers.__version__) >= Version("5.25")
 
 
 def _config(name):

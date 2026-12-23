@@ -1384,9 +1384,8 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for
-# Mamba layers only, see _needs_hub_kernels) through the `kernels`
-# package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# transformers >= 5.25 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for
+# Mamba layers only, see _needs_hub_kernels) through the `kernels` package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
 # offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
 # (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
@@ -1431,7 +1430,7 @@ def _offline_kernel_miss(error, stop = None):
     return None
 
 
-# Set by the user, this keeps transformers' own default; Unsloth never writes it.
+# Set by the user, this keeps transformers' own default.
 _HUB_KERNELS_ENV = "USE_HUB_KERNELS"
 _HUB_KERNELS_SAID = False
 # Layers whose torch version steps through the sequence in Python: the Hub kernel is their only fast path.
@@ -1447,14 +1446,6 @@ def _needs_hub_kernels(model):
         for module in model.modules()
         for layer in (module, *(getattr(module, "_kernel_funcs", None) or {}).values())
     )
-
-
-def _hub_kernels_requested(kwargs):
-    """True when this load runs Hub kernels because the caller (or USE_HUB_KERNELS) asked for them."""
-    if os.environ.get(_HUB_KERNELS_ENV, "YES").lower() not in ("true", "1", "y", "yes", "on"):
-        return False
-    use_kernels = kwargs.get("use_kernels")
-    return use_kernels is None or bool(use_kernels) or kwargs.get("kernel_config") is not None
 
 
 def _say_hub_kernels_on():
@@ -1489,9 +1480,10 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         if use_kernels:
             # The caller's own kernelize: no longer the default load's.
             _HUB_KERNEL_FORWARDS.pop(model, None)
+            _say_hub_kernels_on()
         return original(model, *args, **kwargs)
-    if default is True and _HUB_KERNELS_ENV not in os.environ:
-        if not _needs_hub_kernels(model):
+    if default is True:
+        if _HUB_KERNELS_ENV not in os.environ and not _needs_hub_kernels(model):
             return original(model, False)
         _say_hub_kernels_on()
     # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
@@ -1628,8 +1620,6 @@ def _patch_from_pretrained_offline_kernels():
         default = all(
             kwargs.get(k) is None for k in ("use_kernels", "kernel_config", "kernels_mode")
         )
-        if (not default or _HUB_KERNELS_ENV in os.environ) and _hub_kernels_requested(kwargs):
-            _say_hub_kernels_on()
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
             return original(cls, *args, **kwargs)
