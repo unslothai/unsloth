@@ -1540,6 +1540,8 @@ _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
 # Longer rows are padded to whole flex blocks, so one kernel serves 128 row lengths. The padded mask costs a
 # byte per token pair: above this size (one row of 8192 tokens, two of 5760) rows keep their exact length.
 _ROCM_WHOLE_BLOCK_MAX_MASK_BYTES = 64 * 1024 * 1024
+# A length seen in this many masks (Gemma 3 builds two per step) earns its own kernel: a few percent faster per step.
+_ROCM_OWN_KERNEL_MASKS = 64
 _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 
 
@@ -1615,11 +1617,23 @@ def _rocm_flex_whole_blocks():
     return _is_hip_build() and os.environ.get(_ROCM_WHOLE_BLOCK_ENV_VAR, "").strip() != "0"
 
 
-def _whole_block_mask(block_mask, batch_size, tokens, padded, device):
-    """The same BlockMask over `padded` tokens; the added rows and columns are masked. Built once per BlockMask."""
+def _earns_own_kernel(lengths_seen, key):
+    """True for the first length, so a run with one row length never changes, and for one that keeps coming back."""
+    if not lengths_seen:
+        lengths_seen[key] = _ROCM_OWN_KERNEL_MASKS
+    lengths_seen[key] = lengths_seen.get(key, 0) + 1
+    return lengths_seen[key] > _ROCM_OWN_KERNEL_MASKS
+
+
+def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
+    """The same BlockMask over `padded` tokens with the added rows and columns masked, or None for a length with its
+    own kernel. Decided once per BlockMask: every layer and every checkpoint recompute of a step must agree."""
     built = getattr(block_mask, "_unsloth_whole_blocks", None)
     if built is not None and built[0] == batch_size:
         return built[1]
+    if _earns_own_kernel(lengths_seen, (batch_size, tokens)):
+        block_mask._unsloth_whole_blocks = (batch_size, None)
+        return None
     # Inference tensors break a later backward.
     with torch.inference_mode(False), torch.no_grad():
         dense = _dense_block_mask(block_mask, batch_size, tokens, tokens, device)[:, 0]
@@ -1638,7 +1652,7 @@ def _whole_block_mask(block_mask, batch_size, tokens, padded, device):
     return whole
 
 
-def _whole_block_inputs(query, key, value, args, kwargs):
+def _whole_block_inputs(query, key, value, args, kwargs, lengths_seen):
     """The call padded to whole flex blocks as (query, key, value, args, kwargs), or None to leave it as it is."""
     # Inside a graph the enclosing compile owns the lengths.
     if torch.compiler.is_compiling():
@@ -1654,7 +1668,11 @@ def _whole_block_inputs(query, key, value, args, kwargs):
         return None
     if tuple(block_mask.BLOCK_SIZE) != (_ROCM_FLEX_BLOCK_TOKENS, _ROCM_FLEX_BLOCK_TOKENS):
         return None
-    whole = _whole_block_mask(block_mask, query.shape[0], tokens, padded, query.device)
+    whole = _whole_block_mask(
+        block_mask, query.shape[0], tokens, padded, query.device, lengths_seen
+    )
+    if whole is None:
+        return None
     query, key, value = (
         torch.nn.functional.pad(tensor, (0, 0, 0, padded - tokens))
         for tensor in (query, key, value)
@@ -1765,6 +1783,7 @@ def _wrap_flex_attention_forward(flex_attention_forward):
 
     short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
     whole_blocks = _rocm_flex_whole_blocks()
+    lengths_seen = {}
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1793,7 +1812,7 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 return output
         tokens = None
         if whole_blocks:
-            padded_call = _whole_block_inputs(query, key, value, args, kwargs)
+            padded_call = _whole_block_inputs(query, key, value, args, kwargs, lengths_seen)
             if padded_call is not None:
                 tokens = query.shape[2]
                 query, key, value, args, kwargs = padded_call

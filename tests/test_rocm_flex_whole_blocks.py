@@ -10,6 +10,9 @@ import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._utils as u
 
 
+_OWN_KERNEL = u._earns_own_kernel
+
+
 class _Module(torch.nn.Module):
     is_causal = True
 
@@ -22,6 +25,8 @@ def rocm(monkeypatch):
     monkeypatch.setattr(u, "_flex_tuned_bwd_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_small_smem_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
+    # Most tests look at the padding itself, so every length but a repeated one is padded.
+    monkeypatch.setattr(u, "_earns_own_kernel", lambda lengths_seen, key: False)
     return monkeypatch
 
 
@@ -173,6 +178,37 @@ def test_layers_share_one_padded_mask(rocm):
         wrapped(_Module(), *_inputs(300), attention_mask = mask, scaling = 0.05)
     assert calls[0][1] is calls[1][1] is not mask
     assert mask.seq_lengths == (300, 300)
+
+
+def _train(
+    wrapped,
+    calls,
+    lengths,
+    layers = 2,
+):
+    """The length flex got in each step, with a fresh mask per step as the model builds it."""
+    reached = []
+    for length in lengths:
+        mask, start = _mask("sliding", length), len(calls)
+        for _ in range(layers):
+            wrapped(_Module(), *_inputs(length, 129), mask, scaling = 0.05)
+        assert len({got for got, _ in calls[start:]}) == 1, "the layers of one step disagree"
+        reached.append(calls[-1][0])
+    return reached
+
+
+def test_one_repeated_length_is_never_padded(monkeypatch, rocm):
+    monkeypatch.setattr(u, "_earns_own_kernel", _OWN_KERNEL)
+    monkeypatch.setattr(u, "_ROCM_OWN_KERNEL_MASKS", 3)
+    assert _train(*_recorder(), [300] * 8) == [300] * 8
+
+
+def test_a_returning_length_gets_its_own_kernel(monkeypatch, rocm):
+    monkeypatch.setattr(u, "_earns_own_kernel", _OWN_KERNEL)
+    monkeypatch.setattr(u, "_ROCM_OWN_KERNEL_MASKS", 3)
+    wrapped, calls = _recorder()
+    assert _train(wrapped, calls, [300, 310, 320, 310, 310]) == [300, 384, 384, 384, 384]
+    assert _train(wrapped, calls, [310, 300, 320, 330, 310]) == [310, 300, 384, 384, 310]
 
 
 def test_other_calls_keep_their_length(rocm):
