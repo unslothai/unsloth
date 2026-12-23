@@ -47,6 +47,13 @@ function parseSentinelSources(result: unknown): Citation[] | null {
   });
 }
 
+/** A search result as the model read it, without the block that only feeds the source chips. */
+export function withoutRagSources(result: unknown): unknown {
+  if (typeof result !== "string") return result;
+  const tail = result.lastIndexOf(`\n${RAG_SOURCES_SENTINEL}`);
+  return tail < 0 ? result : result.slice(0, tail);
+}
+
 export function parseCitations(result: unknown): Citation[] {
   const sentinel = parseSentinelSources(result);
   if (sentinel !== null) return sentinel;
