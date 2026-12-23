@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -1590,7 +1591,7 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
@@ -2657,6 +2658,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise

@@ -450,7 +450,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         {canReopen ? (
           <ContextMenuItem onSelect={reopenClosedTab}>
             <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
-            {t("browser.tabMenu.reopenClosed")}
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
             {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
           </ContextMenuItem>
         ) : null}

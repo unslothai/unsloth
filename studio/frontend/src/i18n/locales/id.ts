@@ -259,7 +259,6 @@ export const id = {
       planEmpty: "Belum ada daftar tugas di chat ini",
       tasksProgress: "{done} dari {total} selesai",
       planCopy: "Salin sebagai Markdown",
-      planCopied: "Disalin",
       planSave: "Simpan sebagai Markdown",
       planSaveFailed: "Tidak dapat menyimpan tugas",
       openResearch: "Buka riset di sini",
@@ -276,7 +275,6 @@ export const id = {
       activityFailed: "{count} gagal",
       activityFinished: "{count} selesai",
       activityClear: "Hapus yang selesai",
-      edits: "Perubahan",
       editsDescription: "File yang diubah chat ini di proyeknya",
       editsEmpty: "Belum ada perubahan di chat ini",
       editsOpenFailed: "Tidak dapat membuka {name}",
@@ -322,7 +320,6 @@ export const id = {
       unmute: "Bunyikan tab",
       close: "Tutup",
       closeRight: "Tutup tab di sebelah kanan",
-      reopenClosed: "Buka kembali tab yang ditutup",
       pageOptions: "Opsi halaman",
     },
     siteInfo: {
@@ -1130,10 +1127,6 @@ export const id = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktivitas",
-      plan: "Tugas",
-      planProgress: "{done} dari {total} selesai",
-      running: "Berjalan",
       memoryFailed: "Tidak dapat mengubah memori",
       back: "Kembali ke ringkasan",
       title: "Ringkasan",
@@ -8291,7 +8284,6 @@ export const id = {
       queueStoppedDescription:
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Antrean dijeda",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",

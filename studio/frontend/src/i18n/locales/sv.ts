@@ -249,7 +249,6 @@ export const sv = {
       planEmpty: "Ingen uppgiftslista i den här chatten än",
       tasksProgress: "{done} av {total} klara",
       planCopy: "Kopiera som Markdown",
-      planCopied: "Kopierat",
       planSave: "Spara som Markdown",
       planSaveFailed: "Det gick inte att spara att göra-listan",
       openResearch: "Öppna research här",
@@ -266,7 +265,6 @@ export const sv = {
       activityFailed: "{count} misslyckades",
       activityFinished: "{count} klara",
       activityClear: "Rensa klara",
-      edits: "Ändringar",
       editsDescription: "Filer som den här chatten har ändrat i sitt projekt",
       editsEmpty: "Inga ändringar i den här chatten än",
       editsOpenFailed: "Kunde inte öppna {name}",
@@ -311,7 +309,6 @@ export const sv = {
       unmute: "Slå på ljud för flik",
       close: "Stäng",
       closeRight: "Stäng flikar till höger",
-      reopenClosed: "Öppna stängd flik igen",
       pageOptions: "Sidalternativ",
     },
     siteInfo: {
@@ -1086,10 +1083,6 @@ export const sv = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktivitet",
-      plan: "Att göra",
-      planProgress: "{done} av {total} klara",
-      running: "Körs",
       memoryFailed: "Det gick inte att ändra minnet",
       back: "Tillbaka till sammanfattningen",
       title: "Sammanfattning",
@@ -8129,7 +8122,6 @@ export const sv = {
       queueStoppedDescription:
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
-      queuePaused: "Kön är pausad",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",

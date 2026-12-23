@@ -740,7 +740,7 @@ def test_every_model_load_worker_is_pinned_to_its_account():
 
     def _is_run_load(value):
         # A target may be wrapped (carry_load_budget(self._run_load)); the worker is still _run_load.
-        if isinstance(value, ast.Call) and value.args:
+        while isinstance(value, ast.Call) and value.args:
             value = value.args[0]
         return isinstance(value, ast.Attribute) and value.attr == "_run_load"
 
