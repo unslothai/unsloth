@@ -16,6 +16,7 @@ const SIGNED_OUT = "unsloth:auth-session-cleared";
 let signOut: () => void = () => {};
 let saved: { text: string; prompt: string; memories: Record<string, Record<string, string>> };
 let writes: unknown[];
+let inFlight: Promise<void> | undefined;
 let projects: Array<{ id: string; name: string }>;
 let sections: Record<"instructions" | "prompt" | "memory", (props: Props) => Element>;
 
@@ -86,7 +87,7 @@ function open(section: (props: Props) => Element) {
   };
   const textOf = (node: any): string =>
     Array.isArray(node) ? node.map(textOf).join("") : typeof node === "string" ? node : textOf(node?.props?.children ?? "");
-  const buttons = (label: string) => found.filter((e) => e.type === "Button" && textOf(e.props.children) === label);
+  const buttons = (label: string) => found.filter((e) => (e.type === "Button" || e.type === "AlertDialogAction") && textOf(e.props.children) === label);
   return {
     settle,
     close: () => close(new Set()),
@@ -124,6 +125,7 @@ const memoryState = (query: string) => {
 beforeEach(() => {
   saved = { text: "saved text", prompt: "saved prompt", memories: { "": { a: "memory a", b: "memory b" }, p1: {} } };
   writes = [];
+  inFlight = undefined;
   projects = [{ id: "p1", name: "One" }];
   const globals = globalThis as any;
   globals.window = {
@@ -174,6 +176,7 @@ beforeEach(() => {
       loadChatMemory: async () => ({ enabled: true, text: saved.text, path: "", maxBytes: 100, lockedByEnvironment: false }),
       updateChatMemory: async (patch: { text?: string }) => {
         writes.push(patch);
+        await inFlight;
         saved.text = patch.text ?? saved.text;
         return { enabled: true, text: saved.text, path: "", maxBytes: 100, lockedByEnvironment: false };
       },
@@ -182,7 +185,10 @@ beforeEach(() => {
       getMemoryContext: async () => ({ omitted: 0 }),
       requestLearnedMemory: async (query: string, patch?: Props) => {
         const { scope } = memoryState(query);
-        if (patch) writes.push(patch);
+        if (patch) {
+          writes.push(patch);
+          await inFlight;
+        }
         if (patch?.clear) saved.memories[scope] = {};
         else if (patch?.value === null) delete saved.memories[scope][patch.key];
         else if (patch?.key) saved.memories[scope][patch.key] = patch.value;
@@ -314,3 +320,49 @@ test("editing a saved memory keeps the other unsaved text", async () => {
   await view.click("Delete", 0);
   assert.equal(view.text(), "new note");
 });
+
+function holdSave() {
+  let finish!: () => void;
+  inFlight = new Promise((done) => (finish = done));
+  return finish;
+}
+
+test("instructions: typing back to the old text during a save is kept", async () => {
+  const view = await reopen(sections.instructions);
+  await view.type("typed");
+  const finish = holdSave();
+  await view.click("save");
+  await view.type("saved text");
+  finish();
+  await view.settle();
+  assert.equal(saved.text, "typed");
+  assert.equal(view.text(), "saved text");
+  assert.equal(view.enabled("save"), true);
+});
+
+for (const [label, startEdit] of [["Delete memories", false], ["Delete", true]] as const) {
+  test(`memory: "${label}" finishing after Settings reopens keeps text typed since`, async () => {
+    let view = await reopen(sections.memory);
+    if (startEdit) await view.click("Edit", 0);
+    await view.type("old draft");
+    const finish = holdSave();
+    await view.click(label);
+    view.close();
+
+    view = await reopen(sections.memory);
+    assert.equal(view.text(), "old draft");
+    await view.type("typed since");
+    finish();
+    await view.settle();
+    assert.equal(saved.memories[""].a, undefined);
+    assert.equal(view.text(), "typed since");
+  });
+
+  test(`memory: "${label}" still drops the draft it covered`, async () => {
+    const view = await reopen(sections.memory);
+    if (startEdit) await view.click("Edit", 0);
+    await view.type("old draft");
+    await view.click(label);
+    assert.equal(view.text(), "");
+  });
+}

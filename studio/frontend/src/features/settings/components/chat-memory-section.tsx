@@ -133,7 +133,8 @@ export function ChatMemorySection() {
           aria-invalid={tooLarge || undefined}
           onChange={(event) => {
             const { value } = event.target;
-            setDraft(value === settings?.text ? null : value);
+            // Mid-save, settings.text is about to change.
+            setDraft(!saving && value === settings?.text ? null : value);
           }}
         />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

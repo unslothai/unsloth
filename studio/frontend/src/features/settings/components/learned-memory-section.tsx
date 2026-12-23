@@ -243,12 +243,16 @@ function MemoryEditor({
       discardDraft(draft);
     }
   }
-  async function deleteMemory(key: string) {
-    if (await save({ key, value: null })) {
+  async function deleteMemories(key?: string) {
+    // Settings can reopen before this finishes; keep anything typed since.
+    const covered = usePersonalizationDraftsStore
+      .getState()
+      .memories[projectId]?.filter((other) => key === undefined || other.key === key);
+    if (await save(key === undefined ? { clear: true } : { key, value: null })) {
       updateMemoryDrafts(projectId, (drafts) =>
-        drafts.filter((other) => other.key !== key),
+        drafts.filter((other) => !covered?.includes(other)),
       );
-      if (key === blank.key) setBlank(newMemoryDraft());
+      if (key === undefined || key === blank.key) setBlank(newMemoryDraft());
     }
   }
   const count = Object.keys(memory?.entries ?? {}).length;
@@ -342,7 +346,7 @@ function MemoryEditor({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => void deleteMemory(entryKey)}
+              onClick={() => void deleteMemories(entryKey)}
             >
               Delete
             </Button>
@@ -458,13 +462,7 @@ function MemoryEditor({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                void save({ clear: true }).then((saved) => {
-                  if (!saved) return;
-                  updateMemoryDrafts(projectId, () => []);
-                  setBlank(newMemoryDraft());
-                });
-              }}
+              onClick={() => void deleteMemories()}
             >
               Delete memories
             </AlertDialogAction>
