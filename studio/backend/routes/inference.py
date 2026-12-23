@@ -63113,6 +63113,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
     from core.inference.diffusion_multigpu import is_flux2_pair_key
     from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
+    from core.inference.diffusion_tp2_rows import is_pair_key as tp_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
@@ -63168,7 +63169,10 @@ async def _coalesced_image_generate(
     else:
         prompt_key, private = (), bool(loras)
     rows_one_per_card = (
-        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+        flux3_window_key(prompt_key)
+        or zimage_pair_key(prompt_key)
+        or is_flux2_pair_key(prompt_key)
+        or tp_pair_key(prompt_key)
     )
 
     ticket = GenerationTicket()
