@@ -15317,6 +15317,36 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
+def _gemma_lend_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 GB card, or None."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    if (
+        arch not in _GEMMA4_ARCHS
+        or not lends
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]
+        or not 0 < have < _GEMMA_SMALL_CARD_FIT_TARGET_MIB
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_GEMMA_SMALL_CARD_FIT_TARGET_MIB)
+    return out
+
+
 # Each new kind of request takes VRAM for CUDA graphs that fit cannot count: at 512 a 12 GB Qwen4 MTP plan fell to 29 MiB free.
 # Plans that keep room for prompt groups gained nothing from more.
 def _cache_fit_target_argv(
@@ -15903,6 +15933,47 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
 
 
+_GEMMA_SMALL_CARD_CACHE_ENV = "UNSLOTH_GEMMA_8GB_CACHE"
+# Resident expert share with the KV priced at _KV_LEND_CELLS, not the smaller 8192 start.
+_GEMMA_SMALL_CARD_MIN_SHARE = 0.15
+# PCIe 3 x16 / 4 x8: the slowest link measured.
+_GEMMA_SMALL_CARD_MIN_LINK_GBPS = 15.0
+_GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
+# --fit-target: 640 left 175 MiB free at the lowest on an RTX 3070 Ti, 768 left 303.
+_GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
+
+
+def _gemma_small_card_lends(
+    architecture: Optional[str],
+    binary: Optional[str],
+    free_mib: Optional[Sequence[int]],
+    ctx: int,
+    link_gbps: Union[Optional[float], Callable[[], Optional[float]]],
+) -> bool:
+    """Whether an 8 GB CUDA launch can lend its unused KV to the expert cache, which pays there only with that."""
+    if (
+        architecture not in _GEMMA4_ARCHS
+        or not binary
+        or not sys.platform.startswith("linux")
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]
+        or ctx < 2 * _KV_LEND_CELLS
+        or any(_moe_switch(s) == "off" for s in (_GEMMA_SMALL_CARD_CACHE_ENV, "UNSLOTH_KV_LEND"))
+        or any(name in os.environ for name in ("LLAMA_KV_LEND", _KV_LEND_KEEP_ENV))
+        or os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
+    ):
+        return False
+    link = link_gbps() if callable(link_gbps) else link_gbps
+    if link is None or link < _GEMMA_SMALL_CARD_MIN_LINK_GBPS:
+        return False
+    libs = _llama_lib_dir(binary)
+    return _lib_reads_env(libs, _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND") and all(
+        _lib_has_bytes(libs, _LLAMA_LIB_GLOBS, m)
+        for m in (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER)
+    )
+
+
 def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
 
@@ -16127,6 +16198,19 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    # Gemma 4 on 8 GB.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_keep_pinned_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_8,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
     ),
     # Gemma 4 on 16 GB lends only if growth keeps the MoE cache: emptying it cost 1.4-3.8 s on a 32K prompt.
     _PinOptIn(
@@ -41085,12 +41169,15 @@ class LlamaCppBackend:
     ) -> list[str]:
         if len(cards or ()) != 1 or fit_target_margin_in(user_args or (), os.environ) is not None:
             return cmd
-        raise_target = {"cuda": _cache_fit_target_argv, "rocm": _rocm_lend_fit_target_argv}.get(
-            self._mtp_draft_gpu_backend(cmd[0])
-        )
-        if raise_target is None:
-            return cmd
-        raised = raise_target(cmd, env, getattr(self, "_architecture", None))
+        arch = getattr(self, "_architecture", None)
+        backend = self._mtp_draft_gpu_backend(cmd[0])
+        raised = None
+        if backend == "cuda":
+            raised = _cache_fit_target_argv(cmd, env, arch) or _gemma_lend_fit_target_argv(
+                cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
+            )
+        elif backend == "rocm":
+            raised = _rocm_lend_fit_target_argv(cmd, env, arch)
         if raised is None:
             return cmd
         logger.info(
@@ -42883,6 +42970,7 @@ class LlamaCppBackend:
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
+                _lent_share: Optional[float] = None
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
@@ -49119,7 +49207,7 @@ class LlamaCppBackend:
                         )
                         return _need - _free * 1024 * 1024
 
-                    def _moe_resident_share_now() -> Optional[float]:
+                    def _moe_resident_share_now(lent_cells: int = 0) -> Optional[float]:
                         if self.n_moe_layers <= 0:
                             return None
                         try:
@@ -49132,6 +49220,8 @@ class LlamaCppBackend:
                                 and effective_ctx == _QWEN4_WINDOW_CTX
                             ):
                                 _short -= _QWEN4_WINDOW_HOST_BYTES - _QWEN4_WINDOW_PLAN_DEVICE_BYTES
+                            if 0 < lent_cells < effective_ctx:
+                                _short -= _kv_bytes(effective_ctx) - _kv_bytes(lent_cells)
                             return _moe_resident_expert_share(_short, _scan[2])
                         except Exception as e:
                             logger.debug(f"MoE resident share unpriceable ({e})")
@@ -51646,7 +51736,25 @@ class LlamaCppBackend:
                         ):
                             if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
                                 self._moe_cache_follow_main = True
-                        if not _moe_cache_share_admits(
+                        if (
+                            _moe_cache_switch == "auto"
+                            and _moe_share is not None
+                            and _moe_share < _MOE_CACHE_MIN_RESIDENT_SHARE
+                            and n_parallel == 1
+                            and not extra_args
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and _gemma_small_card_lends(
+                                getattr(self, "_architecture", None),
+                                binary,
+                                [free for _, free in _detected_gpus or ()],
+                                effective_ctx,
+                                lambda: self._planned_gpus_host_link(_detected_gpus),
+                            )
+                        ):
+                            _lent_share = _moe_resident_share_now(_KV_LEND_CELLS)
+                            if (_lent_share or 0.0) < _GEMMA_SMALL_CARD_MIN_SHARE:
+                                _lent_share = None
+                        if _lent_share is None and not _moe_cache_share_admits(
                             _moe_share,
                             drafter = _mtp_will_engage,
                             switch = _moe_cache_switch,
@@ -51912,7 +52020,13 @@ class LlamaCppBackend:
                                     + _moe_host_expert_bytes,
                                     "_avail_host_expert_extra": _moe_avail_expert_extra,
                                 },
-                                _cache_growth_floor,
+                                # Mapped experts leave room for saved chats that this pin's RAM share does not.
+                                _cache_growth_floor
+                                + (
+                                    _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB * 1024**2
+                                    if _lent_share
+                                    else 0
+                                ),
                                 announce = False,
                             )
                         ):
@@ -51931,6 +52045,13 @@ class LlamaCppBackend:
                                     "MoE cache: pinning the load for the expert cache with a "
                                     "smaller prompt cache."
                                 )
+                        elif _lent_share and _cache_mmap_left:
+                            # Pageable experts upload at a third of the pinned rate: on 8 GB the CPU writes faster.
+                            _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                            logger.info(
+                                "MoE cache: the experts stay memory-mapped on this load, too slow to upload for "
+                                "an 8 GB card; keeping the --fit split without --moe-cache-mib."
+                            )
                         elif (
                             _mapped_cache_fits := (
                                 _cache_mmap_left
@@ -55149,6 +55270,10 @@ class LlamaCppBackend:
                                 _MOE_CACHE_CPU_SHARE_ENV,
                             )
                     self._moe_cache_flags += _cpu_share
+                    _group_ub = n_ubatch or _DEFAULT_LLAMA_N_UBATCH
+                    if _lent_share and not _user_named_batch and _DEFAULT_LLAMA_N_BATCH % _group_ub:
+                        # llama.cpp reads prompts layer-major only when -ub divides -b.
+                        self._moe_cache_flags += ["--batch-size", str(2 * _group_ub)]
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
@@ -55179,6 +55304,13 @@ class LlamaCppBackend:
                         "memory-mapped" if _moe_cache_on_mmap else "pinned",
                         self._moe_cache_flags[1],
                     )
+                    if _lent_share:
+                        logger.info(
+                            "MoE cache: the KV cache starts small and lends the rest to the expert cache, which then "
+                            "holds an estimated %.0f%% of the routed experts (set %s=0 to keep the --fit split).",
+                            100 * _lent_share,
+                            _GEMMA_SMALL_CARD_CACHE_ENV,
+                        )
                 elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
                     # The cache the full raise counted on is not added (not pinned, not the fitter's
                     # split): residency decides again, on the -ub emitted above.

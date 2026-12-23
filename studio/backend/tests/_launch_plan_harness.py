@@ -695,6 +695,15 @@ def cells(full = None):
         (24, "pin_oi_lib"),
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
+    for ram, profile in (
+        (16, "pin_oi_lib"),
+        (32, "pin_oi_lib"),
+        (64, "pin_oi_lib"),
+        (64, "pin_oi_lib_no_keep"),
+        (64, "pin_oi_lib_nomark"),
+        (64, "pin_oi_lib_off"),
+    ):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 8, 4, ram, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
