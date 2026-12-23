@@ -301,7 +301,6 @@ def test_the_widened_attempt_records_no_scheduler_abort(monkeypatch, tmp_path):
 
 @pytest.fixture
 def one_card(monkeypatch):
-    """Auto may plan its card alone (auto_one_card); lists the card of each such second pass."""
     planned = []
     ask = LlamaCppBackend._one_card_for_whole_model
 

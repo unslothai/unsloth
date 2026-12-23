@@ -5599,9 +5599,7 @@ def _retry_failed_auto_tensor_split(load: Callable):
 
 
 class _OneCardPlan(Exception):
-    """Auto placed the whole model on one card although the PC has more: plan again as if it had only ``card``.
-    A plan that keeps less than ``today`` is dropped: a faster card for the ``chosen`` one, that one for today's plan
-    (``card`` None)."""
+    """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
 
     def __init__(self, card: Optional[int], chosen: int, today: _one_card.Plan):
         super().__init__(card)
@@ -5644,7 +5642,6 @@ def _plan_again_on_one_card(load: Callable):
                         elif plan is None or plan.settled:
                             raise
                         else:
-                            # Refused on this card before its plan was complete.
                             logger.info("GPU %s cannot hold this launch alone: %s", plan.card, exc)
                             plan = plan.fallback()
                         if self._cancel_event.is_set() or (
@@ -21396,8 +21393,6 @@ class LlamaCppBackend:
         extra_args: Optional[list[str]] = None,
         **placement: Any,
     ) -> Optional[int]:
-        """The card to plan alone once Auto put the whole model on ``chosen``: that one, or a faster card with
-        nearly as much memory free (the card with the desktop on it reports less). None: not Auto's to choose."""
         try:
             if not _one_card.enabled(os.environ) or _gguf_use_all_gpus():
                 return None
@@ -39914,7 +39909,7 @@ class LlamaCppBackend:
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
-            if _one_card_plan is None:  # else set since the first pass, for this load
+            if _one_card_plan is None:  # First pass only: a second pass must not undo a cancel.
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
@@ -40180,7 +40175,6 @@ class LlamaCppBackend:
                     return ""
 
             _auto_dflash_spill_verdict: list = []
-            # Set on the second pass: the card the first pass put the whole model on (_plan_again_on_one_card).
             _lone_card = None if _one_card_plan is None else _one_card_plan.card
 
             def _auto_dflash_wanted() -> bool:
@@ -41184,7 +41178,6 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
-                # Every card of a launch planned on one of them; a failed start may use them all.
                 _auto_pool: list[tuple[int, int]] = []
 
                 def _use_gpus(rows: list[tuple[int, int]]) -> None:
@@ -41508,7 +41501,6 @@ class LlamaCppBackend:
                         and not tensor_parallel
                         and any(i == _lone_card for i, _free in gpus)
                     ):
-                        # Planned as a pick of that card; the request stays Auto.
                         gpu_ids, _auto_pool = [_lone_card], list(gpus)
                         _use_gpus([g for g in gpus if g[0] == _lone_card])
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
@@ -51432,7 +51424,7 @@ class LlamaCppBackend:
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
                         if _auto_pool:
-                            gpu_ids = None  # launched and recovered as Auto's choice
+                            gpu_ids = None
                     elif not use_fit and len(gpu_indices or ()) == 1 and len(_detected_gpus) > 1:
                         _chosen = int(gpu_indices[0])
                         _lone = self._one_card_for_whole_model(

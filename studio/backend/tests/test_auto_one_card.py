@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto on a PC with two NVIDIA cards: a model that one card holds gets the plan of a one-card PC, on the faster card
-where nothing gets worse."""
-
 from __future__ import annotations
 
 import os
@@ -91,7 +88,6 @@ def test_no_plan_loses_anything(plans):
 
 
 def test_a_split_stays_a_split(plans):
-    # 28 GB hold all of UD-IQ3_XXS, 16 GB do not.
     split = _plan(plans, "on", IQ3_SPLIT)
     assert split.card == "0,1" and H.flag(split.argv, "-ngl") == "-1"
 
@@ -132,7 +128,6 @@ def test_lead_card():
     room, speeds = dict(ROWS), {0: RTX3080TI, 1: RTX3060}
     assert A.lead_card(ROWS, TOTALS, room, speeds, 1) == 0
     assert A.lead_card(ROWS, TOTALS, room, speeds, 0) == 0
-    # Unknown speeds, too little room, or held by another program.
     assert A.lead_card(ROWS, TOTALS, room, {}, 1) == 1
     assert A.lead_card(ROWS, TOTALS, room, {0: RTX3080TI}, 1) == 1
     assert A.lead_card(ROWS, TOTALS, {0: 79.0, 1: 100.0}, speeds, 1) == 1
@@ -146,7 +141,6 @@ def test_lead_card():
         (RTX3080TI, RTX3060, True),
         (RTX3060, RTX3080TI, False),
         (RTX3060, RTX3060, False),
-        # More compute but less bandwidth: neither is called faster.
         ((504.0, 114.0), (616.0, 105.0), False),
         ((0.0, 133.0), RTX3060, False),
         (None, RTX3060, False),
@@ -174,7 +168,6 @@ TODAY = A.Plan(131072, 2, True, True, True)
 def test_a_worse_plan_falls_back(change, keeps):
     plan = TODAY._replace(**change)
     assert plan.keeps(TODAY) is keeps
-    # A faster card falls back to the chosen one, that one to today's plan.
     for card, then in ((0, 1), (1, None)):
         one = L._OneCardPlan(card, 1, TODAY)
         if keeps:
@@ -184,14 +177,12 @@ def test_a_worse_plan_falls_back(change, keeps):
         with pytest.raises(L._OneCardPlan) as again:
             one.settle(plan)
         assert (again.value.card, again.value.chosen, again.value.today) == (then, 1, TODAY)
-    # A plan that spills keeps nothing.
     with pytest.raises(L._OneCardPlan):
         L._OneCardPlan(0, 1, TODAY).settle(None)
     L._OneCardPlan(None, 1, TODAY).settle(None)
 
 
 def _owner_and_calls(steps):
-    """A load whose passes do ``steps``: an exception to raise, or a value to return."""
     calls = []
 
     def load(
@@ -307,7 +298,6 @@ def test_card_speeds(monkeypatch):
     monkeypatch.setattr(nvidia.subprocess, "run", run)
     monkeypatch.setattr(nvidia, "_CUDA_CARD_SPEED_CACHE", {})
     bus = {i: nvidia._normalize_bus_id(f"00000000:0{i + 1}:00.0") for i in range(3)}
-    # nvidia-smi lists the slower card first here.
     monkeypatch.setattr(nvidia, "get_pci_bus_ids", lambda: {0: bus[1], 1: bus[0], 2: bus[2]})
     speeds = nvidia.get_cuda_card_speeds()
     assert set(speeds) == {0, 1}

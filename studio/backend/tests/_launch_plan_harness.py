@@ -55,7 +55,6 @@ CUDA_CARDS = {
     96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
     110: ("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", "12.1"),
 }
-# (memory GB/s, SM x boost GHz) as nvidia.get_cuda_card_speeds gives them, for cells with a second CUDA card.
 CARD_SPEEDS = {
     "NVIDIA GeForce GTX 1660": (192, 39),
     "NVIDIA GeForce RTX 3060": (360, 50),
@@ -446,7 +445,6 @@ PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
-# Two NVIDIA cards. The first one also draws the desktop, so an idle second one of the same size reports more free.
 _IDLE_CARDS = {
     "gtx1660": "NVIDIA GeForce GTX 1660|6144|6000|7.5",
     "rtx3060": "NVIDIA GeForce RTX 3060|12288|12020|8.6",
@@ -462,7 +460,6 @@ _DESKTOP_CARDS = {
     "rtx5070ti": ("NVIDIA GeForce RTX 5070 Ti", "12.0", 15300, 16303),
     "rtx4090": ("NVIDIA GeForce RTX 4090", "8.9", 23851, 24564),
 }
-# (GB of the first card, first card, second card); "" is the PC with the first card only.
 TWO_CARDS = [
     (vram, first, second)
     for vram, first, seconds in (
@@ -513,7 +510,6 @@ def cell_avail_gb(cell):
 
 
 def two_card_cells(groups = ("cuda-linux", "cuda-win")):
-    """(group, model, GB, profile) of PCs with two NVIDIA cards; the same PC with its first card alone on Linux."""
     for group in groups:
         for vram, first, second in TWO_CARDS:
             if second or group == "cuda-linux":
@@ -1772,7 +1768,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             NV.get_cuda_card_speeds = lambda *x, **k: {
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
-            # This process stays masked (no real card is visible); only the planner reads "no mask set".
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
             B._active_gpu_visibility_mask = staticmethod(lambda: None)
             B._visible_devices_mask = staticmethod(lambda *_: None)
