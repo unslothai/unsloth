@@ -601,7 +601,7 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         ):
             assert "_host_memory_capacity_mib" in source
             tree = ast.parse(textwrap.dedent(source))
-            # Not budgets: the RAM a Mac message names, and llama.cpp's integrated GPU rule.
+            # Not budgets: the Mac message's RAM and the integrated-GPU rule.
             for call in ast.walk(tree):
                 if isinstance(call, ast.Call) and ast.unparse(call.func) in (
                     "self._metal_too_large_message",
