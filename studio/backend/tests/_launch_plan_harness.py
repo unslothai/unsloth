@@ -253,6 +253,11 @@ PROFILES = {
         "rocm_torch": "gfx1201",
         "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
+    # ROCm build that reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
+    "hip_sync_q07": {"hip_host_sync_lib": True, "cpu_quota": 0.7},
+    "hip_sync_q4": {"hip_host_sync_lib": True, "cpu_quota": 4.0},
+    "hip_sync_uncapped": {"hip_host_sync_lib": True},
+    "hip_sync_oldlib": {"cpu_quota": 0.7},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -860,6 +865,10 @@ def cells(full = None):
         for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
+    # A pin inside the RAM share without room for its expert cache takes the memory-mapped one.
+    for group in ("rocm-linux", "rocm-win"):
+        add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 64, avail = 30)
+        add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, avail = 25)
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
@@ -1931,6 +1940,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
+    L._cpu_quota = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
         B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
     B._kill_orphaned_servers = staticmethod(lambda *x, **k: 0)
@@ -2090,6 +2100,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
             d, g, name, *a, **k
+        )
+    if prof.get("cpu_quota"):
+        L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
+    if prof.get("hip_host_sync_lib"):
+        _hs_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
+            or _hs_reads(d, g, name, *a, **k)
         )
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env

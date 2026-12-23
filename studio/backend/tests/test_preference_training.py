@@ -1919,6 +1919,7 @@ def _preference_trainer_harness(
         "allow_null_thinking": allow_null_thinking,
         "method_label": pref.method_label,
         "preference_config_kwargs": pref.preference_config_kwargs,
+        "text_tokenizer": pref.text_tokenizer,
         "tool_call_rendering": pref.tool_call_rendering,
         "total_preference_steps": pref.total_preference_steps,
         "is_bfloat16_supported": lambda: True,
@@ -2020,6 +2021,41 @@ def test_train_preference_kto_weights(monkeypatch, tmp_path):
     assert recorded["config"]["desirable_weight"] == 1.33
     assert recorded["trainer"]["ref_model"] is None
     assert finalized == [(str(tmp_path), "KTO")]
+
+
+@pytest.mark.parametrize("method", ["kto", "dpo", "orpo"])
+def test_train_preference_hands_kto_the_tokenizer_inside_a_processor(monkeypatch, tmp_path, method):
+    host, dataset, recorded, finalized = _preference_trainer_harness(monkeypatch)
+    inner = host.tokenizer
+
+    class Text(type(inner)):
+        chat_template = None
+
+        def __call__(self, text):
+            return {"input_ids": text.split()}
+
+    class Processor(type(inner)):
+        chat_template = "{{ messages }} of the processor"
+        tokenizer = Text()
+
+        def __call__(
+            self,
+            images = None,
+            text = None,
+        ):
+            return {"input_ids": text.split()}
+
+    host.tokenizer = processor = Processor()
+    host._train_preference(
+        dataset, preference = {"method": method}, output_dir = str(tmp_path), batch_size = 2, max_steps = 1
+    )
+    assert finalized, host.progress[-1]
+    used = recorded["trainer"]["processing_class"]
+    # DPO and ORPO take the processor apart themselves; the saved files still come from the processor.
+    assert used is (processor.tokenizer if method == "kto" else processor)
+    assert used.chat_template == processor.chat_template and host.tokenizer is processor
+    if method == "kto":
+        assert host.trainer.processing_class is processor  # what each checkpoint saves
 
 
 def test_train_preference_reports_a_missing_chat_template(monkeypatch, tmp_path):
