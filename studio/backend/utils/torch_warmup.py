@@ -264,6 +264,9 @@ def _dynamo_gate_timeout() -> float:
 
 def gate_torch_stack_import(reason: str, log = None) -> bool:
     """A racing torch._dynamo import can deadlock on package locks and leave a half-built module."""
+    from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
+    install_lean_media_imports()  # before the transformers / diffusers import every caller goes on to
     if _dynamo_done:
         _prime_cuda_driver()
         return True
