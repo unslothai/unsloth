@@ -652,6 +652,28 @@ def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch, extra, bud
     assert len(counted) == priced
 
 
+@pytest.mark.parametrize("policy", ["truncate_oldest", "truncate_middle"])
+@pytest.mark.parametrize("price", [{"studio_video_tokens": 500}, {}])
+def test_overflow_trimming_does_not_charge_a_clip_by_its_length(policy, price):
+    def _trim(clip):
+        part = {"type": "input_video", "input_video": {"data": clip}, **price}
+        messages = []
+        for i in range(6):
+            messages += [
+                {"role": "user", "content": f"question {i} " + "word " * 500},
+                {"role": "assistant", "content": f"answer {i} " + "word " * 500},
+            ]
+        body = {"messages": [*messages, {"role": "user", "content": [part]}]}
+        error = "request (9000 tokens) exceeds the available context size (8192 tokens)"
+        assert inference_route._apply_overflow_truncation(body, error, policy)
+        assert body["messages"][-1]["content"] == [part]
+        return [m["content"] for m in body["messages"][:-1]]
+
+    kept = _trim("A" * 1_000_000)
+    assert kept == _trim("A" * 8)
+    assert any("question" in text for text in kept[1:])
+
+
 @pytest.mark.parametrize(
     "backend, clip, status, words",
     [
