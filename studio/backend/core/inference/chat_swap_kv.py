@@ -422,6 +422,19 @@ async def save_chat_kv_before_unload(
         logger.debug("chat KV save before unload failed: %s", exc)
 
 
+def saved_on_loop(save: Callable) -> Callable[[], None]:
+    """``save``, a coroutine function, as a blocking call for a worker thread of this event loop."""
+    loop = asyncio.get_running_loop()
+
+    def run() -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(save(), loop).result(SWAP_KV_SAVE_BUDGET_S + 5)
+        except Exception as exc:  # noqa: BLE001 - the load goes ahead without it
+            logger.debug("chat KV save before a load's teardown failed: %s", exc)
+
+    return run
+
+
 def saving_claimed_kept(free: Callable, *args, **kwargs):
     """Run ``free`` for a chat load, then save and drop the kept models it claimed."""
     from core.inference import gpu_residency, model_slots

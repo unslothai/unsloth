@@ -24212,6 +24212,8 @@ async def _load_model_impl(
             await save_chat_kv_before_unload(counted = current_request_counted)
         # Off-loop: a 600 GB teardown takes ~160s.
         try:
+            # Cancelled during the save: the GGUF model stays loaded.
+            _raise_if_scoped_load_cancelled()
             await _unload_llama_before_standard_load(llama_backend)
         except Exception:
             # On teardown failure, restore the prior preview GGUF's ownership so later previews are not 503'd.
@@ -24251,10 +24253,14 @@ async def _load_model_impl(
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
-        # load_model tears the prior MLX worker down, so its prompt cache is saved first.
+        teardown_kw = {}
         if replacing and backend.active_model_name:
-            from core.inference.chat_swap_kv import save_chat_kv_before_unload
-            await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
+            from core.inference.chat_swap_kv import save_chat_kv_before_unload, saved_on_loop
+
+            # Called by load_model: settings the prior MLX worker takes in place keep its cache.
+            teardown_kw["before_prior_teardown"] = saved_on_loop(
+                lambda: save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
+            )
         try:
             success = await asyncio.to_thread(
                 backend.load_model,
@@ -24296,6 +24302,7 @@ async def _load_model_impl(
                 mlx_prompt_cache_mib = request.cache_ram,
                 load_cancel_event = load_cancel_event,
                 on_prior_worker_released = _release_chat_after_teardown,
+                **teardown_kw,
                 post_handoff_expected_free_gb = post_chat_handoff_expected_free_gb,
                 audio_device = request.audio_device,
                 n_parallel = _n_parallel,

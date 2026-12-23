@@ -34,6 +34,7 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
     assert gguf < body.index("unsloth_backend.unload_model", gguf)
     assert gguf < body.index("await _run_gguf_load_attempt(", gguf)
     assert body.rindex("_set_preview_resident(None)", 0, standard) > gguf
+    standard = body.index("_raise_if_scoped_load_cancelled()", standard)
     assert standard < body.index(
         "await _unload_llama_before_standard_load(llama_backend)", standard
     )
@@ -41,7 +42,7 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
 
 def test_both_load_paths_save_an_outgoing_mlx_model_before_its_teardown():
     body = _load_model_impl_source()
-    mlx_save = "await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)"
+    mlx_save = "save_chat_kv_before_unload(mlx = True, counted = current_request_counted)"
     assert body.count(mlx_save) == 2
     gguf = body.index(mlx_save)
     standard = body.index(mlx_save, gguf + 1)
@@ -49,7 +50,7 @@ def test_both_load_paths_save_an_outgoing_mlx_model_before_its_teardown():
     assert gguf < cancel_check < body.index("unsloth_backend.unload_model", gguf)
     assert body.rindex("if replacing and backend.active_model_name:", 0, standard) > gguf
     assert body.index("managed_remote_code_refused()", gguf) < standard
-    assert standard < body.index("backend.load_model,", standard)
+    assert standard < body.index("backend.load_model,", standard) < body.index("**teardown_kw")
 
 
 def test_the_unload_route_keeps_its_own_save():

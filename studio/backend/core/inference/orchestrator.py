@@ -2366,6 +2366,7 @@ class InferenceOrchestrator:
         post_handoff_expected_free_gb: Optional[dict[int, float]] = None,
         audio_device: Optional[str] = None,
         on_prior_worker_released: Optional[Callable[[], None]] = None,
+        before_prior_teardown: Optional[Callable[[], None]] = None,
         cache_environment: Optional[Mapping[str, str]] = None,
         anonymous_hf_access: bool = False,
         audio_codec_path: Optional[str] = None,
@@ -2378,6 +2379,8 @@ class InferenceOrchestrator:
         (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
         context on the MLX load already held is applied in place."""
         if engine != "auto":
+            if before_prior_teardown is not None:
+                before_prior_teardown()
             return self._load_managed_engine(
                 engine,
                 config,
@@ -2508,6 +2511,12 @@ class InferenceOrchestrator:
                 if on_prior_worker_released is not None:
                     on_prior_worker_released()
                 return True
+
+            if before_prior_teardown is not None:
+                before_prior_teardown()
+                if load_cancel_event is not None and load_cancel_event.is_set():
+                    self.loading_models.discard(model_name)
+                    return False
 
             # Otherwise spawn fresh: unsloth patches torch internals, breaking getsource on reuse.
             had_worker_handle = self._proc is not None
