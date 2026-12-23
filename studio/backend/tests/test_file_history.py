@@ -125,9 +125,9 @@ def test_a_rewind_can_be_undone(chat):
     assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
 
 
-def _same_time_write(path, text):
+def _same_time_write(path, data):
     before = path.stat()
-    path.write_text(text, encoding = "utf-8")
+    path.write_bytes(data)
     os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
     assert path.stat().st_mtime_ns == before.st_mtime_ns and path.stat().st_size == before.st_size
 
@@ -136,7 +136,7 @@ def test_a_same_size_edit_within_one_file_time_step_is_seen(chat):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")
     _edit("a.txt", "", "one\n")
-    _same_time_write(workdir / "a.txt", "two\n")
+    _same_time_write(workdir / "a.txt", b"two\n")
     assert _rewind(history, ["u1"]).conflicts == ["a.txt"]
     assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
 
