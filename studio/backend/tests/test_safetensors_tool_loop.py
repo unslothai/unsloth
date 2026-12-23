@@ -3800,6 +3800,25 @@ class TestGuardrails:
         ]
         assert len(disabled_nudges) == 1
 
+    def test_a_wrong_tool_name_does_not_end_the_run(self):
+        call = '<tool_call>{"name":"%s","arguments":{"command":"ls"}}</tool_call>'
+        turns = iter([call % "bash", call % "terminal", "There is one file."])
+
+        def fake_single_turn(_messages):
+            yield next(turns)
+
+        exec_fn = FakeExecuteTool(["a.py"])
+        _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = exec_fn,
+                max_tool_iterations = 5,
+            )
+        )
+        assert [call[0] for call in exec_fn.calls] == ["terminal"]
+
     def test_empty_tools_list_means_allow_all_in_core_loop(self):
         turns = iter(
             [

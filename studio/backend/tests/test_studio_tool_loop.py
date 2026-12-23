@@ -247,6 +247,33 @@ def test_structured_call_executes_and_continues(executed):
     assert follow_up[-1]["content"] == "RESULT<web_search>"
 
 
+def test_a_wrong_tool_name_does_not_end_the_run(executed):
+    def asks(name):
+        call = {
+            "index": 0,
+            "id": f"c_{name}",
+            "function": {"name": name, "arguments": '{"query":"x"}'},
+        }
+        return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
+
+    transport = FakeTransport(
+        [
+            asks("google_search"),
+            asks("web_search"),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert "Found it." in _visible_text(lines)
+    second = transport.requests[1]
+    assert (
+        second["tools"]
+        and "The tools you have are: web_search." in second["messages"][-1]["content"]
+    )
+
+
 @pytest.mark.parametrize(
     "policy", [None, {"allowedDomains": ["docs.python.org"], "blockedDomains": []}]
 )
