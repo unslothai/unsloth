@@ -1679,6 +1679,9 @@ class MlxDiffusionBackend:
         model = state = displaced = None
         building = published = False
         try:
+            from utils.torch_warmup import hand_media_imports_to_load
+
+            hand_media_imports_to_load("image load", logger)
             if not explicit_base:
                 # The repo's base_model card tag can name the undistilled base: resolve it the way the
                 # diffusers loader and the delegated download plan do, before picking the mflux config.
