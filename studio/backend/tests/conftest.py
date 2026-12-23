@@ -235,6 +235,33 @@ def _dspark_auto_build_gate_open(request):
 
 
 @pytest.fixture(autouse = True)
+def _no_leaked_missing_patch_helpers():
+    """Forget a patch-helper miss recorded under a fake torch, so it cannot disable patches for later tests."""
+    yield
+    module = sys.modules.get("core.inference.diffusion_patch_backend")
+    if getattr(module, "_HELPERS", None) == {}:
+        module._HELPERS = None
+
+
+@pytest.fixture
+def safe_torch_swap():
+    """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
+    try:
+        import torch  # noqa: F401
+    except Exception:  # noqa: BLE001 - the backend shards run without torch
+        pass
+    # Its own patch: some tests call monkeypatch.undo().
+    with pytest.MonkeyPatch.context() as mp:
+        for name, start in (
+            ("core.inference.video", "_start_compile_prewarm"),
+            ("core.inference.diffusion_bg_compile", "start_deferred_prewarm"),
+        ):
+            if name in sys.modules:
+                mp.setattr(sys.modules[name], start, lambda logger = None: False)
+        yield
+
+
+@pytest.fixture(autouse = True)
 def _no_vae_structural_verdict_cache(monkeypatch):
     """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
