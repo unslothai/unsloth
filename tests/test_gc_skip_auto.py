@@ -34,6 +34,7 @@ NAMES = (
     "_give_back_after_oom",
     "_drop_partial_grads",
     "_oom_retry_covers",
+    "_step_runs_once",
     "_pipeline_stand_in",
     "_stores_shared_kv",
     "_fsdp2_sharded",
@@ -611,9 +612,15 @@ def _hybrid_planned(
     retries,
     costs = (1, 8, 8, 8) * 2,
     other = 0,
+    any_host = True,
 ):
-    """A planner after its planning forward. Layer costs in eighths of a GiB, one kind per cost."""
+    """A planner after its planning forward. Layer costs in eighths of a GiB, one kind per cost. any_host: plan as for
+    a Linux card of its own on every machine that runs the tests."""
     gib = 1 << 30
+    if any_host:
+        monkeypatch.setattr(
+            ns["_AutoCheckpointSkip"], "_may_fill", staticmethod(lambda device: True)
+        )
     memory = _fake_cuda(monkeypatch, ns, usable = int(usable * gib))
     _fake_card(monkeypatch, int(card * gib), peak, other = other)
     model = _FakeModel([0], memory)
@@ -672,7 +679,7 @@ def test_auto_does_not_fill_a_card_that_never_reports_out_of_memory(monkeypatch,
         monkeypatch.setattr(platform, "release", lambda: release)
     else:
         monkeypatch.setattr(sys, "platform", "win32")
-    _, planner = _hybrid_planned(monkeypatch, ns, 7, 20, [0], 2)
+    _, planner = _hybrid_planned(monkeypatch, ns, 7, 20, [0], 2, any_host = False)
     assert planner.sizing["full"] is None and len(planner.kept) == 5
     monkeypatch.undo()
 
@@ -709,6 +716,39 @@ def test_auto_corrects_accumulating_runs_only_after_an_optimizer_step(monkeypatc
     assert _next_forward(model, planner, stepped = False) == 5
     assert _next_forward(model, planner) == 8
     assert planner.count_for(1, 16) == 8 and planner.count_for(1, 20) == usual < 8
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(
+    "second",
+    ["same", "accumulates", "layerwise", "token_budget", "GRPOTrainer", "quiet GRPOTrainer"],
+)
+def test_a_second_trainer_keeps_the_rest_of_the_memory_only_if_it_retries_too(monkeypatch, second):
+    """SFT, then GRPO on the same model: SFT's plan filled the card, a GRPO step that does not fit ends the run."""
+    import types
+
+    gib = 1 << 30
+    ns, _ = _load()
+    peak = [gib]
+    model, planner = _hybrid_planned(monkeypatch, ns, 7, 20, peak, 2)
+    peak[0] = int(16.8 * gib)
+    assert _next_forward(model, planner) == 8
+    planner.quiet = second.startswith("quiet")
+    name = second.split()[-1] if second.endswith("GRPOTrainer") else "SFTTrainer"
+    trainer = type(name, (), {"training_step": lambda self: None})()
+    trainer.model = model
+    trainer.args = types.SimpleNamespace(
+        gradient_accumulation_steps = 4 if second == "accumulates" else 1,
+        optim = "galore_adamw_layerwise" if second == "layerwise" else "adamw_torch",
+        per_device_train_batch_size = 1,
+        max_length = 16,
+    )
+    if second == "token_budget":
+        trainer._unsloth_token_budget_splits = 0
+    ns["_size_auto_checkpoint_skip_for_trainer"](trainer)
+    ns["_retry_step_on_oom"](type(trainer).training_step)(trainer)
+    marked = sum("_unsloth_skip_checkpoint" in layer.__dict__ for layer in model.model.layers)
+    assert marked == len(planner.kept) == (8 if second == "same" else 5)
     monkeypatch.undo()
 
 
@@ -922,6 +962,82 @@ def test_oom_that_a_retry_cannot_help_is_raised(case, steps):
     assert trainer.steps == steps
 
 
+@pytest.mark.parametrize("case", ["adamw_torch", "galore_adamw_layerwise", "lomo", "in_backward"])
+def test_oom_is_raised_when_the_backward_already_updated_weights(case):
+    """A second run would update the weights above the failed layer twice for one batch."""
+    import types
+
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "backward")
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 1, optim = case)
+    if case == "in_backward":
+        trainer._unsloth_updates_in_backward = True  # optimizers/auto_fit.py
+    if case == "adamw_torch":
+        step(ids)
+        assert trainer.steps == 2 and planner.retries == planner.RETRY_ALWAYS
+        return
+    updates = dict.fromkeys(model.parameters(), 0)
+
+    def update(p):
+        updates[p] += 1
+        p.grad = None
+
+    for p in updates:
+        p.register_post_accumulate_grad_hook(update)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == 1 and planner.retries == planner.RETRY_NO
+    assert max(updates.values()) == 1
+
+
+def test_oom_inside_a_layer_major_window_reaches_the_window(monkeypatch):
+    """It interleaves the micro-batches of a step and puts every gradient back itself."""
+    import sys, types
+
+    ns, found = _load()
+    window = types.ModuleType("unsloth.models._layer_major_ga")
+    window._TLS = types.SimpleNamespace(passthrough = True)
+    monkeypatch.setitem(sys.modules, "unsloth.models._layer_major_ga", window)
+    cache = _with_cache(monkeypatch, held = 3)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "forward")
+    trainer.state = types.SimpleNamespace(global_step = 0)
+    others = {p: torch.ones_like(p) for p in model.parameters()}
+    for p, grad in others.items():
+        p.grad = grad
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(ids)
+    assert trainer.steps == 1 and cache.held == 3 and len(planner.kept) == 6
+    assert all(p.grad is grad for p, grad in others.items())
+
+
+def test_oom_retry_recounts_the_offloaded_layers_without_a_plan(monkeypatch):
+    """A first pass that stopped half way counted some layers already."""
+    import sys, types
+
+    ns, found = _load()
+    zoo_gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    zoo_gc.CURRENT_GC_INDEX, zoo_gc.BACKWARD_PASS = 3, False
+    zoo_gc.FIRST_PASS, zoo_gc.LAST_GC_INDEX = True, 3
+    package = types.ModuleType("unsloth_zoo")
+    package.gradient_checkpointing = zoo_gc
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", package)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
+    cache = _with_cache(monkeypatch, held = 3)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, "forward", kept = 0)
+
+    def full(*_):
+        if cache.held:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    trainer._full, trainer.state = full, types.SimpleNamespace(global_step = 0)
+    step(ids)
+    assert trainer.steps == 2
+    assert (zoo_gc.CURRENT_GC_INDEX, zoo_gc.LAST_GC_INDEX, zoo_gc.FIRST_PASS) == (0, 0, True)
+
+
 def test_oom_in_the_first_step_gives_the_measured_layers_back():
     ns, found = _load()
     model, planner, trainer, step = _oom_case(ns, "forward", kept = 0)
@@ -1048,7 +1164,9 @@ def test_a_step_that_starts_without_gradients_costs_no_gradient_list(monkeypatch
 
 def test_every_trainer_gets_the_oom_retry():
     source = open(UTILS, encoding = "utf-8").read()
-    assert "Trainer.training_step = _retry_step_on_oom(Trainer.training_step)" in source
+    retry = source.index("Trainer.training_step = _retry_step_on_oom(Trainer.training_step)")
+    # Inside the int8 wrapper: training must not go on after its switch ran out of memory half way.
+    assert retry < source.index("Trainer.training_step = _unsloth_training_step_settling_int8_auto")
 
 
 def _plan_with_inputs(

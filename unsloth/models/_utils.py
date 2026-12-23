@@ -7919,6 +7919,11 @@ def patch_gradient_accumulation_fix(Trainer):
             Trainer.training_step = _unsloth_training_step_settling_fallbacks
             Trainer._unsloth_settles_eager_fallbacks = True
 
+    # Inside the int8 wrapper below: an out-of-memory error of its switch must end the run.
+    if not getattr(Trainer, "_unsloth_retries_oom_step", False):
+        Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
+        Trainer._unsloth_retries_oom_step = True
+
     # The automatic int8 LoRA base decides at the first step: a micro-batch too small to win goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
         _training_step_before_int8_auto = Trainer.training_step
@@ -7942,10 +7947,6 @@ def patch_gradient_accumulation_fix(Trainer):
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
-
-    if not getattr(Trainer, "_unsloth_retries_oom_step", False):
-        Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
-        Trainer._unsloth_retries_oom_step = True
 
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
@@ -13700,6 +13701,7 @@ class _AutoCheckpointSkip:
         self.order = None  # eligible layers in groups of equal cost, cheapest first
         self.held = None  # held[n]: bytes the first n kept layers hold, at the measured shape
         self.retries = None  # RETRY_*: what the trainer can do about a step that runs out of memory
+        self.trainer = None  # weakref to the trainer `retries` was asked for
         self.oom_seen = False
         self.recompute_next = False
         self.plan_shape = None
@@ -14641,6 +14643,29 @@ class _AutoCheckpointSkip:
         self._apply(count)
         self._recount_offload()
 
+    def serve(self, trainer):
+        """`trainer` runs the steps now: ask again what it can do about one that runs out of memory."""
+        import weakref
+
+        before, self.retries, self.trainer = (
+            self.retries,
+            _oom_retry_covers(trainer),
+            weakref.ref(trainer),
+        )
+        if before is not None and self.retries < before:
+            self.keep_usual_share()
+
+    def keep_usual_share(self):
+        """Give back what an earlier trainer kept beyond the usual share because its failed steps were retried."""
+        s = self.sizing
+        if s is None or s.get("full") is None:
+            return
+        s["full"], s["corrected"] = None, True
+        self.planned = self.count_for(*s["target"])
+        if self.applied > self.planned:
+            self._apply(self.planned)
+            self._recount_offload()
+
     @property
     def can_give_back(self):
         """Layers keep their activations, or the first step's measured ones do."""
@@ -15167,10 +15192,22 @@ def _drop_partial_grads(model, marks):
     return True
 
 
+def _step_runs_once(trainer):
+    """A failed step must not run again: the trainer generates inside it (GRPO and its family), several processes run
+    it, or the optimizer already updated weights inside the failed backward (LOMO, *_layerwise, auto_fit.py)."""
+    optim = str(getattr(getattr(trainer, "args", None), "optim", "")).lower()
+    return (
+        any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+        or not _AutoCheckpointSkip._single_process()
+        or getattr(trainer, "_unsloth_updates_in_backward", False)
+        or "lomo" in optim
+        or "layerwise" in optim
+    )
+
+
 def _give_back_after_oom(trainer, planner, marks):
     """Free what Unsloth keeps on the GPU only for speed: kept activations and the cache of decoded 4-bit weights. What
-    was freed, or None (nothing changed) when there is nothing, or the step cannot run a second time: gradients held
-    before it were changed, several processes, or a trainer that generates inside the step (GRPO and its family)."""
+    was freed, or None (nothing changed) when there is nothing, or the step cannot run a second time."""
     import sys
 
     cache = sys.modules.get("unsloth.kernels.dequant_cache")
@@ -15179,8 +15216,7 @@ def _give_back_after_oom(trainer, planner, marks):
     if (
         not (kept or cached)
         or marks is None
-        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-        or not _AutoCheckpointSkip._single_process()
+        or _step_runs_once(trainer)
         or not _drop_partial_grads(trainer.model, marks)
     ):
         return None
@@ -15189,6 +15225,7 @@ def _give_back_after_oom(trainer, planner, marks):
         # The aborted graph is gone: the next checkpointed layer is the first of a new one.
         zoo_gc.CURRENT_GC_INDEX = 0
         zoo_gc.BACKWARD_PASS = True
+        _AutoCheckpointSkip._recount_offload()
     again = kept and planner.checkpoint_all()
     if cached:
         cache.clear_dequant_cache(oom = True)
@@ -15201,13 +15238,12 @@ def _give_back_after_oom(trainer, planner, marks):
 def _oom_retry_covers(trainer):
     """How safely a step of this trainer that runs out of memory runs again (see _give_back_after_oom)."""
     plan = _AutoCheckpointSkip
-    if (
-        any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-        or not plan._single_process()
-    ):
+    if _step_runs_once(trainer):
         return plan.RETRY_NO
     micro_batches = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
-    return plan.RETRY_ALWAYS if micro_batches == 1 else plan.RETRY_MOSTLY
+    # UNSLOTH_TOKEN_BUDGET cuts a batch into chunks that accumulate too.
+    chunks = "_unsloth_token_budget_splits" in getattr(trainer, "__dict__", {})
+    return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
 def _retry_step_on_oom(training_step):
@@ -15216,11 +15252,17 @@ def _retry_step_on_oom(training_step):
 
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
+        import sys
+
+        window = getattr(sys.modules.get("unsloth.models._layer_major_ga"), "_TLS", None)
+        if getattr(window, "passthrough", False):
+            # One of several interleaved micro-batches: the window undoes a failed one itself.
+            return training_step(self, *args, **kwargs)
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
         if not isinstance(planner, _AutoCheckpointSkip):
             planner = None
-        elif planner.retries is None:
-            planner.retries = _oom_retry_covers(self)
+        elif planner.trainer is None or planner.trainer() is not self:
+            planner.serve(self)
         # The first micro-batch after an optimizer step starts without gradients. A later one adds to held gradients.
         step = getattr(getattr(self, "state", None), "global_step", None)
         if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
@@ -16325,6 +16367,7 @@ def _size_auto_checkpoint_skip_for_trainer(trainer):
         planner.dynamic = False  # the compiled forward never runs the re-size hook eagerly
     if any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__):
         planner.dynamic = False
+        planner.keep_usual_share()
         if planner.quiet:
             planner.remove()
             return
