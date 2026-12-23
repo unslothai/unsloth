@@ -303,6 +303,8 @@ DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES = env_int(
     5,
     minimum = 1,
 )
+# Archives in a row that fail to download before the install stops: by then it is the connection, not the release.
+MAX_FAILED_BUNDLE_DOWNLOADS = 3
 SERVER_PORT_BIND_ATTEMPTS = 3
 SERVER_BIND_RETRY_WINDOW_SECONDS = 5.0
 TTY_PROGRESS_START_DELAY_SECONDS = 0.5
@@ -515,6 +517,12 @@ class ExistingInstallSatisfied(RuntimeError):
         super().__init__(f"existing install already matches candidate {choice.name}")
         self.choice = choice
         self.used_fallback = used_fallback
+
+
+class BundleDownloadFailed(PrebuiltFallback):
+    """The connection broke, or the archive arrived damaged. ``count``: archives in a row it happened to."""
+
+    count = 1
 
 
 class BackendUnavailable(PrebuiltFallback):
@@ -4663,12 +4671,13 @@ def hydrate_source_tree(
     try:
         log(f"downloading {label}")
         last_exc: Exception | None = None
+        broken: BundleDownloadFailed | None = None
         downloaded = False
         for index, source_url in enumerate(source_urls):
             try:
                 if index > 0:
                     log(f"retrying source tree download from fallback URL: {source_url}")
-                download_file_verified(
+                download_bundle_archive(
                     source_url,
                     archive_path,
                     expected_sha256 = expected_sha256,
@@ -4678,8 +4687,15 @@ def hydrate_source_tree(
                 break
             except Exception as exc:
                 last_exc = exc
+                if isinstance(exc, BundleDownloadFailed):
+                    broken = broken or exc
                 # A full disk fails every mirror; stop so a later 404 cannot mask it.
-                if _environment_fatal_reason(exc) or index == len(source_urls) - 1:
+                if _environment_fatal_reason(exc):
+                    raise
+                if index == len(source_urls) - 1:
+                    # Mirrors answer 404 for a mix build; that must not hide a broken connection either.
+                    if broken is not None and broken is not exc:
+                        raise broken
                     raise
                 log(f"source tree download failed from {source_url}: {exc}")
         if not downloaded:
@@ -5703,12 +5719,24 @@ def ensure_fit_params_executable(install_dir: Path) -> None:
         pass
 
 
+def download_bundle_archive(
+    url: str, destination: Path, *, expected_sha256: str | None, label: str
+) -> None:
+    try:
+        download_file_verified(url, destination, expected_sha256 = expected_sha256, label = label)
+    except Exception as exc:
+        # PrebuiltFallback: the checksum was wrong twice. Anything else (a 404, a full disk) keeps its own meaning.
+        if not isinstance(exc, PrebuiltFallback) and not _core.is_retryable_url_error(exc):
+            raise
+        raise BundleDownloadFailed(f"{label} could not be downloaded: {exc}") from exc
+
+
 def install_from_archives(
     choice: AssetChoice, host: HostInfo, install_dir: Path, work_dir: Path
 ) -> tuple[Path, Path]:
     main_archive = work_dir / choice.name
     log(f"downloading {choice.name} from {choice.source_label} release")
-    download_file_verified(
+    download_bundle_archive(
         choice.url,
         main_archive,
         expected_sha256 = choice.expected_sha256,
@@ -5728,7 +5756,7 @@ def install_from_archives(
                 f"downloading paired runtime archive {choice.runtime_name} "
                 f"from {choice.source_label} release"
             )
-            download_file_verified(
+            download_bundle_archive(
                 choice.runtime_url,
                 runtime_archive,
                 expected_sha256 = choice.runtime_sha256,
@@ -9978,6 +10006,7 @@ def validate_prebuilt_attempts(
         probe = resolve_validation_model(probe)
 
     tried_fallback = initial_fallback_used
+    failed_downloads = 0
     for index, attempt in enumerate(attempt_list):
         if index > 0:
             tried_fallback = True
@@ -10044,7 +10073,16 @@ def validate_prebuilt_attempts(
                 attempt_error = PrebuiltFallback(
                     f"candidate attempt failed before activation for {attempt.name}: {exc}"
                 )
-            if _environment_fatal_reason(exc) or index == len(attempt_list) - 1:
+            if isinstance(exc, BundleDownloadFailed):
+                failed_downloads += 1
+                exc.count = failed_downloads
+            else:
+                failed_downloads = 0
+            if (
+                _environment_fatal_reason(exc)
+                or index == len(attempt_list) - 1
+                or failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS
+            ):
                 if attempt_error is exc:
                     raise
                 raise attempt_error from exc
@@ -11618,6 +11656,7 @@ def install_prebuilt(
     cleanup_root = install_dir if instruction_cleanup_root is None else instruction_cleanup_root
     try:
         with install_lock(install_lock_path(install_dir)):
+            _core.remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
             # Under the install lock so a waiting update cannot undo a concurrent backend switch.
             backend, backend_mandatory = effective_backend_request(
                 llama_backend, install_dir = install_dir
@@ -11780,6 +11819,7 @@ def install_prebuilt(
                 )
                 probe_resolved = False
                 last_failure: PrebuiltFallback | None = None
+                failed_downloads = 0
                 for release_index, plan in enumerate(
                     iter_release_plans(release_plans, published_repo)
                 ):
@@ -11834,6 +11874,17 @@ def install_prebuilt(
                     except PrebuiltFallback as exc:
                         if _environment_fatal_reason(exc):
                             raise
+                        failed_downloads = (
+                            failed_downloads + exc.count
+                            if isinstance(exc, BundleDownloadFailed)
+                            else 0
+                        )
+                        if failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS:
+                            raise PrebuiltFallback(
+                                f"{failed_downloads} llama.cpp downloads in a row failed, so older "
+                                "releases are not tried. Check the internet connection, then run "
+                                f"the install again. Last error: {exc}"
+                            ) from exc
                         last_failure = exc
                         log(
                             "published release "
