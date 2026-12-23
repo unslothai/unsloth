@@ -633,6 +633,10 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm only: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers) there.
 fix_rocm_windows_wide_head_sdpa()
 fix_triton_compiled_kernel_missing_attrs()
+# torch 2.13 / 2.14: without a C compiler or Python.h every rotary embedding died in torch.bmm (pytorch#196977).
+from .torch_native_fallback import fix_torch_native_triton_fallback
+
+fix_torch_native_triton_fallback()
 # Must run before unsloth_zoo's patch_torch_compile and the gpt-oss patches raise the dynamo
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
