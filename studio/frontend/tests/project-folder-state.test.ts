@@ -102,7 +102,7 @@ test("the web picks a working folder by path, and only when the backend allows i
   const picker = readSrc("features/chat/components/working-folder-picker.tsx");
   assert.match(picker, /const browse = useServerFolderPick\(!isTauri && isOwner\);/);
   assert.match(picker, /const available = native \|\| browse;/);
-  assert.match(picker, /if \(choose && !native && !picked\) \{\n\s*setBrowsing\(true\);/);
+  assert.match(picker, /if \(choose && !native\) \{\n\s*setBrowsing\(true\);/);
   const api = readSrc("features/chat/api/chat-api.ts");
   assert.match(api, /body: JSON\.stringify\(\{ serverPath \}\)/);
   assert.match(api, /serverPath: body\?\.serverPath === true/);

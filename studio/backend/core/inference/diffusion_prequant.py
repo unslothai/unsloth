@@ -808,6 +808,13 @@ def prefer_cached_pickle_twins(
 SAFETENSORS_TWINS_ENV = "UNSLOTH_PREQUANT_SAFETENSORS_TWINS"
 
 
+def declared_safetensors_twin(name: str) -> Optional[str]:
+    """``<stem>.safetensors`` for a root .pt / .pth name, else None."""
+    if "/" in name or not name.lower().endswith(_PICKLE_SUFFIXES):
+        return None
+    return name[: name.rfind(".")] + ".safetensors"
+
+
 def with_declared_safetensors_twins(
     names: Sequence[str],
     declared: Sequence[str],
@@ -830,10 +837,9 @@ def with_declared_safetensors_twins(
     wanted = {n for n in declared if n}
     ordered: list = []
     for name in out:
-        if name in wanted and "/" not in name and name.lower().endswith(_PICKLE_SUFFIXES):
-            twin = name[: name.rfind(".")] + ".safetensors"
-            if twin not in ordered:
-                ordered.append(twin)
+        twin = declared_safetensors_twin(name) if name in wanted else None
+        if twin and twin not in ordered:
+            ordered.append(twin)
         if name not in ordered:
             ordered.append(name)
     return ordered
@@ -1066,28 +1072,14 @@ def resolve_prequant_source(
         # rotated artifact (hosted) first, only in its own repo; the plain chain stays behind it (offline, older caches)
         from .diffusion_transformer_quant import (
             convrot_prequant_filename,
-            convrot_prequant_repo,
-            convrot_prequant_variant_repo,
             int8_convrot_enabled,
         )
 
         fam_name = getattr(fam, "name", None)
         rotated = convrot_prequant_filename(scheme, fam_name)
-        rotated_repo = convrot_prequant_repo(scheme, fam_name)
-        if (
-            variant_repo
-            and convrot_prequant_variant_repo(scheme, fam_name, repo_id)
-            and int8_convrot_enabled(fam_name)
-        ):
-            # A variant repo listed as hosting its own rotated build, named like its derived chain.
-            declared = (prequant_repo_filename(repo_id, scheme, "-ConvRot.safetensors"),) + declared
-        elif (
-            rotated
-            and rotated_repo
-            and str(repo_id).strip().lower() == rotated_repo.lower()
-            and int8_convrot_enabled(fam_name)
-        ):
-            declared = (rotated,) + declared
+        hosted_rotated = hosted_convrot_filename(fam, scheme, repo_id)
+        if hosted_rotated and int8_convrot_enabled(fam_name):
+            declared = (hosted_rotated,) + declared
         names: list[str] = []
         for name in declared + derived:
             if name and name not in names:
@@ -1096,9 +1088,7 @@ def resolve_prequant_source(
 
         if rotated and convrot_drops_plain_hosted(scheme, fam_name):
             # Hosted plain int8 files are unrotated: rotated file or rotate at load.
-            names = (
-                [rotated] if str(repo_id).strip().lower() == str(rotated_repo or "").lower() else []
-            )
+            names = [hosted_rotated] if hosted_rotated else []
             declared = tuple(names)
         names = with_declared_safetensors_twins(names, declared, scheme = scheme)
         if comfy_prequant_enabled() and _comfy_prequant_family(fam):
@@ -1185,6 +1175,27 @@ def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
     except Exception:  # noqa: BLE001 - a malformed table keeps the declared names, today's behaviour
         return False
     return key in variants and key not in defaults
+
+
+def hosted_convrot_filename(fam: Any, scheme: str, repo_id: str) -> Optional[str]:
+    """The rotated int8 file ``repo_id`` hosts for ``fam``, else None. Ignores the ConvRot switch: callers that load
+    check it, while cache cleanup must know a file fetched before it was turned off."""
+    from .diffusion_transformer_quant import (
+        convrot_prequant_filename,
+        convrot_prequant_repo,
+        convrot_prequant_variant_repo,
+    )
+
+    fam_name = getattr(fam, "name", None)
+    if _is_variant_prequant_repo(fam, repo_id) and convrot_prequant_variant_repo(
+        scheme, fam_name, repo_id
+    ):
+        # A variant repo listed as hosting its own rotated build, named like its derived chain.
+        return prequant_repo_filename(repo_id, scheme, "-ConvRot.safetensors")
+    rotated_repo = convrot_prequant_repo(scheme, fam_name)
+    if rotated_repo and str(repo_id).strip().lower() == rotated_repo.lower():
+        return convrot_prequant_filename(scheme, fam_name)
+    return None
 
 
 def _comfy_prequant_family(fam: Any) -> bool:

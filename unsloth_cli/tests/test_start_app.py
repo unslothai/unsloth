@@ -1709,6 +1709,7 @@ def test_claude_app_reconnect_releases_a_sealed_key_by_its_creation_time(
         key_id = 3,
         key_created_at = "2026-12-21T00:00:00+00:00",
         key_proof = "old-proof",
+        key_row_proof = "row-proof",
     )
     assert start._release_desktop_key(start._claude_desktop.state()) is released
-    assert calls == [(3, "2026-12-21T00:00:00+00:00")]
+    assert calls == [(3, "2026-12-21T00:00:00+00:00", "row-proof")]

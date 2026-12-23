@@ -11,6 +11,7 @@ import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { useBrowserStore } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
+import { isImeComposing } from "@/features/settings";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -32,6 +33,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
   useCallback,
@@ -46,10 +48,12 @@ import {
   type ProjectFileSearch,
   getProjectChanges,
   listProjectFiles,
+  searchAllProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
 import { attachProjectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
+import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   CHANGE_STATUS_LETTERS,
   type ChangeTone,
@@ -65,6 +69,7 @@ import {
 } from "../utils/project-files";
 import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import { RowAction } from "./edits";
+import { MissingProjectFolder } from "./folder-chooser";
 
 type Loadable<T> =
   | { status: "loading" }
@@ -203,6 +208,7 @@ function FileBody({
   return (
     <button
       type="button"
+      data-project-row={path}
       onClick={() => onOpen(path)}
       onMouseEnter={titleWhenCut(path)}
       className={cn(
@@ -286,21 +292,43 @@ function ChangeStatusLabel({
   );
 }
 
-export function ProjectFilesPanel({
-  projectId,
-  className,
-  changedByChat,
-  refreshKey = 0,
-  onOpenFile,
-  onOpenChange,
-}: {
+type PanelProps = {
   projectId: string;
   className?: string;
   changedByChat?: ReadonlyMap<string, "A" | "M">;
   refreshKey?: number | string;
   onOpenFile?: (path: string) => void;
   onOpenChange?: (path: string, status: ProjectChangeStatus) => void;
-}): ReactElement {
+};
+
+export function ProjectFilesPanel(props: PanelProps): ReactElement {
+  const { projects } = useChatProjects();
+  const project = projects.find(({ id }) => id === props.projectId);
+  const { workingFolder, workingFolderStatus } = project ?? {};
+  if (project && workingFolder && (workingFolderStatus ?? "ok") !== "ok")
+    return <MissingProjectFolder project={project} />;
+  return (
+    <ProjectFiles
+      key={`${props.projectId}|${workingFolder ?? ""}`}
+      {...props}
+    />
+  );
+}
+
+const ROW = "[data-project-row]";
+
+function rowsIn(list: HTMLElement | null): HTMLElement[] {
+  return Array.from(list?.querySelectorAll<HTMLElement>(ROW) ?? []);
+}
+
+function ProjectFiles({
+  projectId,
+  className,
+  changedByChat,
+  refreshKey = 0,
+  onOpenFile,
+  onOpenChange,
+}: PanelProps): ReactElement {
   const t = useT();
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -312,6 +340,7 @@ export function ProjectFilesPanel({
   const [search, setSearch] = useState<Loadable<ProjectFileSearch> | null>(
     null,
   );
+  const [foundFor, setFoundFor] = useState("");
   const [searchNonce, setSearchNonce] = useState(0);
   const [showHidden, setShowHidden] = useState(false);
   const dirControllers = useRef(new Map<string, AbortController>());
@@ -401,9 +430,12 @@ export function ProjectFilesPanel({
       prev?.status === "ready" ? prev : { status: "loading" },
     );
     const timer = window.setTimeout(() => {
-      searchProjectFiles(projectId, trimmed, controller.signal).then(
+      const find = showHidden ? searchAllProjectFiles : searchProjectFiles;
+      find(projectId, trimmed, controller.signal).then(
         (data) => {
-          if (!controller.signal.aborted) setSearch({ status: "ready", data });
+          if (controller.signal.aborted) return;
+          setSearch({ status: "ready", data });
+          setFoundFor(trimmed);
         },
         (error) => {
           if (!controller.signal.aborted) {
@@ -416,7 +448,7 @@ export function ProjectFilesPanel({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [projectId, trimmed, searchNonce]);
+  }, [projectId, trimmed, searchNonce, showHidden]);
 
   const refresh = useCallback(() => {
     for (const controller of dirControllers.current.values()) {
@@ -479,6 +511,36 @@ export function ProjectFilesPanel({
     },
     [projectId, t],
   );
+
+  const list = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const navigateRows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = rowsIn(list.current);
+    const row = (event.target as HTMLElement).closest<HTMLElement>(ROW);
+    const at = row ? items.indexOf(row) : -1;
+    if (!row || at < 0 || event.altKey || event.ctrlKey || event.metaKey)
+      return;
+    const expanded = row.getAttribute("aria-expanded");
+    const path = row.dataset.projectRow ?? "";
+    let next: HTMLElement | null | undefined;
+    if (event.key === "ArrowDown") next = items[at + 1];
+    else if (event.key === "ArrowUp") next = items[at - 1] ?? searchBox.current;
+    else if (event.key === "Home") next = items[0];
+    else if (event.key === "End") next = items.at(-1);
+    else if (event.key === "ArrowRight" && expanded) {
+      if (expanded === "false") toggleDir(path);
+      else if (items[at + 1]?.dataset.projectRow?.startsWith(`${path}/`))
+        next = items[at + 1];
+    } else if (event.key === "ArrowLeft") {
+      if (expanded === "true") toggleDir(path);
+      else {
+        const { dir } = splitProjectPath(path);
+        next = items.find((item) => item.dataset.projectRow === dir);
+      }
+    } else return;
+    event.preventDefault();
+    next?.focus();
+  };
 
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
   const rootState = dirs[""];
@@ -602,6 +664,7 @@ export function ProjectFilesPanel({
           <div key={key} className={ROW_CLASS}>
             <button
               type="button"
+              data-project-row={path}
               aria-expanded={row.open}
               onClick={() => toggleDir(path)}
               className={cn(
@@ -674,6 +737,7 @@ export function ProjectFilesPanel({
             className="size-4 shrink-0 text-muted-foreground"
           />
           <input
+            ref={searchBox}
             type="text"
             aria-label={t("chatExtras.projectFiles.search")}
             placeholder={t("chatExtras.projectFiles.search")}
@@ -688,6 +752,14 @@ export function ProjectFilesPanel({
                 event.preventDefault();
                 setQuery("");
               }
+              if (isImeComposing(event.nativeEvent)) return;
+              const [first] = rowsIn(list.current);
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                first?.focus();
+              }
+              if (event.key === "Enter" && trimmed && foundFor === trimmed)
+                first?.click();
             }}
             className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground"
           />
@@ -790,7 +862,9 @@ export function ProjectFilesPanel({
           ) : null}
         </p>
       )}
-      <div className="mt-2 flex flex-col">{body}</div>
+      <div ref={list} onKeyDown={navigateRows} className="mt-2 flex flex-col">
+        {body}
+      </div>
     </div>
   );
 }
