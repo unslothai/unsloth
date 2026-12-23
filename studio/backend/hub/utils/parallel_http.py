@@ -389,7 +389,7 @@ def _parallel(
         try:
             data = fetch(i)
             with cond:
-                if data:
+                if len(data) == CHUNK:  # a short last chunk times the request, not the line
                     speeds.append(len(data) / max(time.monotonic() - started, 0.001))
                 if data and i not in done and i >= state["head"]:
                     done[i] = data

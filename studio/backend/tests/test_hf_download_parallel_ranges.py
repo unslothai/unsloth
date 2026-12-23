@@ -50,12 +50,15 @@ class _Server:
         slow_chunk_start = None,
         redirect_to = None,
         connection_bps = None,
+        first_head_bps = None,
     ):
         self.payload = payload
         self.honour_range = honour_range
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
         self.connection_bps = connection_bps
+        self.first_head_bps = first_head_bps
+        self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
         outer = self
@@ -94,11 +97,16 @@ class _Server:
                 if outer.slow_chunk_start is not None and start == outer.slow_chunk_start:
                     time.sleep(1.5)
                 if outer.connection_bps:
+                    bps = outer.connection_bps
+                    if outer.first_head_bps and ("start", start) not in outer.events and not start:
+                        bps = outer.first_head_bps
+                    outer.events.append(("start", start))
                     began = time.monotonic()
                     for sent in range(0, len(body), 32 * 1024):
                         self.wfile.write(body[sent : sent + 32 * 1024])
-                        due = began + (sent + 32 * 1024) / outer.connection_bps
+                        due = began + (sent + 32 * 1024) / bps
                         time.sleep(max(0.0, due - time.monotonic()))
+                    outer.events.append(("end", start))
                     return
                 self.wfile.write(body)
 
@@ -199,6 +207,22 @@ def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, m
     starts = [start for start, _ in server.ranges()]
     repeated = {start for start in starts if starts.count(start) > 1}
     assert repeated == ({stuck} if stuck else set())
+
+
+def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
+    chunk = 2 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(4 * chunk + 1)
+    server = _Server(payload, connection_bps = 1 << 20, first_head_bps = 320 << 10)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    raced = server.events.index(("start", 0), server.events.index(("start", 0)) + 1)
+    assert ("end", chunk) not in server.events[:raced]
 
 
 def test_server_without_range_falls_back_to_the_stock_writer(patched):
