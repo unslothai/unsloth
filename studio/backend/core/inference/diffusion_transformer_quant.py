@@ -1996,8 +1996,9 @@ ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
 ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
 # "0" keeps an offloaded AUTO video load on ROCm on the dense shards / weight-only runtime build.
 ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
-# Discrete RDNA4 (RX 9060 XT gfx1200, R9700 / RX 9070 gfx1201). RDNA3 (gfx1100) is not measured.
-ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1200", "gfx1201"})
+# Discrete RDNA4 with 32 GB (R9700). A 16 GB RX 9060 XT made every later LTX-2.5 clip slower with the hosted file.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1201"})
+ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB = 28
 
 
 def rocm_video_hosted_int8_enabled() -> bool:
@@ -2016,18 +2017,21 @@ def rocm_video_offload_hosted_auto_enabled() -> bool:
 
 
 def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (by its ordinal) is a measured ROCm RDNA video W8A8 arch. Never raises."""
-    archs = (
-        RDNA_EXPLICIT_W8A8_ARCHS | ROCM_VIDEO_DISCRETE_W8A8_ARCHS
-        if rocm_video_discrete_w8a8_enabled()
-        else RDNA_EXPLICIT_W8A8_ARCHS
-    )
+    """Whether ``target``'s own card (by its ordinal) is a measured ROCm RDNA video W8A8 card. Never raises."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
-    except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
+            return False
+        total = torch.cuda.get_device_properties(ordinal or 0).total_memory
+        return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
         return False
 
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete RDNA4 (gfx1200 / gfx1201) and offloaded ROCm LTX-2.5 loads read the hosted
+"""A 32 GB RDNA4 card (gfx1201) and offloaded ROCm LTX-2.5 loads read the hosted
 LTX-2.5-INT8-ConvRot.safetensors DiT as native W8A8 Linears (act_int8=True, rot_group=256) under both AUTO (when the
-42 GB bf16 DiT offloads on 16-48 GB cards) and explicit int8, skipping the 42 GB dense shards and at-load weight-only
+42 GB bf16 DiT offloads on 32-48 GB cards) and explicit int8, skipping the 42 GB dense shards and at-load weight-only
 build while keeping unified-memory / 64+ GB resident AUTO on bf16."""
 
 from __future__ import annotations
@@ -88,6 +88,8 @@ def _setup_rocm(
     for env in ENVS:
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: arch)
+    card = types.SimpleNamespace(total_memory = vram_gib * 2**30 - 2**27)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _ordinal = None: card)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)
@@ -109,8 +111,6 @@ def _setup_rocm(
 @pytest.mark.parametrize(
     "arch, vram_gib",
     [
-        ("gfx1200", 16),  # RX 9060 XT / RX 9070 16 GB
-        ("gfx1201", 16),  # RX 9070 16 GB
         ("gfx1201", 32),  # Radeon AI PRO R9700 32 GB
         ("gfx1201", 48),  # 48 GB (bf16 offloads, hosted int8 stays resident)
     ],
@@ -143,6 +143,26 @@ def test_discrete_rdna_planner_stages_hosted_convrot_under_auto_and_explicit_int
         source_dir = None,
         offload_auto = True,
     ) == pytest.approx(25.11)
+
+
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])  # RX 9060 XT, RX 9070
+@pytest.mark.parametrize("requested", [None, "auto", "int8"])
+def test_a_16gb_card_keeps_its_own_build(monkeypatch, arch, requested):
+    """Its later clips took 1.7 to 2.7 times as long with the hosted file."""
+    target, _ = _setup_rocm(monkeypatch, arch = arch, vram_gib = 16)
+    backend = V.VideoBackend.__new__(V.VideoBackend)
+    backend._state = None
+    out: list = []
+    got = backend._video_planned_auto_denoiser_scheme(
+        _fam(),
+        base = LTX[0],
+        kind = "pipeline",
+        transformer_quant = requested,
+        speed_mode = None,
+        native_hosted = out,
+    )
+    assert (got, out) == (None, [])
+    assert V._video_int8_act(target, _fam(), requested, offload_auto = True) is False
 
 
 @pytest.mark.parametrize(
@@ -195,7 +215,7 @@ def test_speed_off_keeps_auto_dense_on_discrete_rdna(monkeypatch):
 @pytest.mark.parametrize(
     "arch, policy",
     [
-        ("gfx1200", OFFLOAD_MODEL),
+        ("gfx1201", OFFLOAD_MODEL),
         ("gfx1201", OFFLOAD_GROUP),
         ("gfx1151", OFFLOAD_GROUP),
     ],
