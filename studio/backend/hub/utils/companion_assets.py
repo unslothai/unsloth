@@ -185,7 +185,12 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
         by_name.setdefault(str(fam.name), []).append((registry, str(fam.name)))
 
     try:
-        from core.inference.diffusion_prequant import derived_prequant_filenames, with_comfy_twins
+        from core.inference.diffusion_prequant import (
+            declared_safetensors_twin,
+            derived_prequant_filenames,
+            hosted_convrot_filename,
+            with_comfy_twins,
+        )
         from core.inference.video_denoiser_prequant import denoiser_components
         for registry, fam in families:
             owner = (registry, str(fam.name))
@@ -199,9 +204,12 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
                     for component in denoiser_components(fam)
                     for n in derived_prequant_filenames(repo, scheme, component = component)
                 ]
-                names += [
+                declared = [
                     row[-1] for row in getattr(fam, "prequant_filenames", ()) if row[0] == scheme
                 ]
+                names += declared
+                names += [declared_safetensors_twin(name) for name in declared]
+                names.append(hosted_convrot_filename(fam, scheme, repo))
                 add(repo, with_comfy_twins(names), owner, _HOSTED_DENOISER)
     except Exception as exc:  # noqa: BLE001 -- no table: those repos keep the pre-table handling
         logger.debug("Hosted denoiser table unavailable: %s", exc)

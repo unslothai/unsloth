@@ -3,8 +3,8 @@
 
 // Kept out of kit.ts so only JSX-wiring tests pay for loading the TypeScript compiler.
 
-import ts from "@typescript/typescript6";
 import { readSrc } from "./kit.ts";
+import ts from "./typescript.mjs";
 
 export function productionFunctions(path: string, names: string[]): string {
   const source = ts.createSourceFile(path, readSrc(path), ts.ScriptTarget.Latest, true);

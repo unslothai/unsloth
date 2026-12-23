@@ -45,7 +45,10 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
-from utils.paths.project_folder_identity import project_working_folder_stable_identity
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
+)
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import (
     contains_sensitive_path_component as _shared_contains_sensitive_path_component,
@@ -189,6 +192,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkingFolderMissingError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"The project's folder {self.path} was not found, or another folder took its place. "
+            "Reconnect its drive, put the folder back, or choose the folder again in the project's "
+            "settings, then try again."
         )
 
 
@@ -2733,13 +2745,22 @@ def chat_thread_upsert_is_noop(thread: dict, stored: dict) -> bool:
 
 
 def upsert_chat_thread(
-    thread: dict, *, external_import_session: Optional[tuple[str, str]] = None
+    thread: dict,
+    *,
+    external_import_session: Optional[tuple[str, str]] = None,
+    check_settings = None,
 ) -> dict:
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread["id"], end = False)
         _raise_if_chat_thread_deleted(conn, thread["id"])
+        if check_settings is not None and thread.get("settings") is not None:
+            row = conn.execute(
+                "SELECT settings_json FROM chat_threads WHERE id = ?", (thread["id"],)
+            ).fetchone()
+            stored = _json_loads(row["settings_json"], None) if row is not None else None
+            check_settings(conn, stored if isinstance(stored, dict) else {}, thread["settings"])
         if external_import_session is not None:
             conn.execute(
                 "DELETE FROM external_import_sessions WHERE source = ? AND session_id = ? "
@@ -2940,6 +2961,7 @@ def _write_chat_thread_settings_in_conn(
     seq: Optional[int] = None,
     writer: Optional[str] = None,
     keep_unreadable = None,
+    check_settings = None,
 ) -> Optional[bool]:
     """None if the row is missing, False if an older same-writer write is refused; never roll back metadata on False, or a rename already acknowledged is lost."""
     row = conn.execute(
@@ -2963,16 +2985,18 @@ def _write_chat_thread_settings_in_conn(
             seqs.pop(next(iter(seqs)))
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
-    if clear:
-        settings_json = None
-    else:
+    settings = None
+    if not clear:
         if merge is not None:
             base = {**(defaults or {}), **stored}
             changes = merge
         else:
             base = keep_unreadable(stored) if keep_unreadable else {}
             changes = replace or {}
-        settings_json = json.dumps({**base, **changes})
+        settings = {**base, **changes}
+    if check_settings is not None:
+        check_settings(conn, stored, settings or {})
+    settings_json = None if settings is None else json.dumps(settings)
     conn.execute(
         "UPDATE chat_threads SET settings_json = ?, settings_seqs = ? WHERE id = ?",
         (settings_json, json.dumps(seqs) if seqs else None, id),
@@ -4124,17 +4148,19 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         path, (st.st_dev, st.st_ino)
     )
     if current:
-        if current != stable_identity:
+        if not same_working_folder(stable_identity, current):
             return "replaced", None
+        if current != stable_identity:
+            _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
     elif identity and not stable_identity:
-        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
+        _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
 
 
-def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
-    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+def _save_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """For a folder that just passed the check: picked before this identity existed, or renumbered."""
     identity, stable_identity = _working_folder_identities(path, device_inode)
     if not stable_identity or not project.get("id"):
         return
@@ -4142,9 +4168,16 @@ def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int,
         conn = get_connection()
         try:
             conn.execute(
-                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "UPDATE chat_projects SET working_folder_identity = ?, "
+                "working_folder_stable_identity = ? "
                 "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
-                (stable_identity, project["id"], path, identity),
+                (
+                    identity,
+                    stable_identity,
+                    project["id"],
+                    path,
+                    project.get("workingFolderIdentity"),
+                ),
             )
             conn.commit()
         finally:
@@ -4163,6 +4196,19 @@ def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
     if api_full_access_refused():
         return None
     return _working_folder_state(project)[1]
+
+
+def require_project_working_folder(project: Optional[dict]) -> Optional[str]:
+    """None without a chosen folder, or for a caller who may not use it."""
+    folder = available_project_working_folder(project)
+    if folder or not (project or {}).get("workingFolder") or not is_owner_context():
+        return folder
+    from auth.policy import api_full_access_refused
+
+    if api_full_access_refused():
+        return None
+    path = project["workingFolder"]
+    raise ProjectWorkingFolderMissingError(path, FileNotFoundError(path))
 
 
 def project_working_folder_status(project: Optional[dict]) -> Optional[str]:
@@ -7165,14 +7211,15 @@ def _record_chat_pin_change(
     )
 
 
+def chat_settings_in_conn(conn) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
+    return {row["key"]: _json_loads(row["value_json"], None) for row in rows}
+
+
 def list_chat_settings() -> dict[str, Any]:
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
-        settings: dict[str, Any] = {}
-        for row in rows:
-            settings[row["key"]] = _json_loads(row["value_json"], None)
-        return settings
+        return chat_settings_in_conn(conn)
     finally:
         conn.close()
 
@@ -7266,7 +7313,7 @@ def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) ->
     return merged
 
 
-def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
+def upsert_chat_settings_merge(updates: dict[str, Any], check_settings = None) -> dict[str, Any]:
     """Atomic read-merge-write under BEGIN IMMEDIATE so concurrent writers
     cannot drop each other's updates."""
     if not updates:
@@ -7296,6 +7343,8 @@ def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
             }
             _record_chat_pin_change(conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY])
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """
@@ -7348,6 +7397,7 @@ def upsert_chat_settings_merge_if_current(
     operation_id: Optional[str] = None,
     unpinned_chat_ids: Iterable[str] = (),
     cancelled_operation_ids: Iterable[str] = (),
+    check_settings = None,
 ) -> tuple[dict[str, Any], bool]:
     """Atomically merge ``updates`` only if ``expected`` still matches. Expected is a recursive subset
     so legacy keys omitted by the current client do not prevent a guarded migration. Any field the
@@ -7421,6 +7471,8 @@ def upsert_chat_settings_merge_if_current(
                 conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY], unpinned_chat_ids
             )
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """

@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
-from core.inference.video_color import copy_color_tags, sdr_image, tagged_rgb_kwargs
+from core.inference.video_color import (
+    copy_color_tags,
+    filter_graph,
+    sdr_image,
+    tagged_rgb_kwargs,
+)
 from core.inference.video_frames import square_pixels
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -532,19 +537,17 @@ def _transcode_gif_palette(
     import io
 
     import av
-    import av.filter
 
     hold = kept > 0 and kept * width * height * 3 <= _GIF_HOLD_BYTES
     held: Optional[list[Any]] = [] if hold else None
     time_base = Fraction(1, 100)
 
-    graph = av.filter.Graph()
-    buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
-    sink = graph.add("buffersink")
-    buffer.link_to(palettegen)
-    palettegen.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        buffer = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
+        palettegen = graph.add("palettegen", _GIF_PALETTEGEN_ARGS)
+        sink = graph.add("buffersink")
+        buffer.link_to(palettegen)
+        palettegen.link_to(sink)
     count = 0
     for frame in _gif_scaled_frames(path, step, width, height):
         frame.pts = count
@@ -563,17 +566,21 @@ def _transcode_gif_palette(
         raise RuntimeError("GIF export failed: palettegen produced no palette.")
     palette = palettes[-1]
 
-    graph = av.filter.Graph()
-    frames_in = graph.add_buffer(width = width, height = height, format = "rgb24", time_base = time_base)
-    palette_in = graph.add_buffer(
-        width = palette.width, height = palette.height, format = palette.format.name, time_base = time_base
-    )
-    paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
-    sink = graph.add("buffersink")
-    frames_in.link_to(paletteuse, 0, 0)
-    palette_in.link_to(paletteuse, 0, 1)
-    paletteuse.link_to(sink)
-    graph.configure()
+    with filter_graph() as graph:
+        frames_in = graph.add_buffer(
+            width = width, height = height, format = "rgb24", time_base = time_base
+        )
+        palette_in = graph.add_buffer(
+            width = palette.width,
+            height = palette.height,
+            format = palette.format.name,
+            time_base = time_base,
+        )
+        paletteuse = graph.add("paletteuse", _GIF_PALETTEUSE_ARGS)
+        sink = graph.add("buffersink")
+        frames_in.link_to(paletteuse, 0, 0)
+        palette_in.link_to(paletteuse, 0, 1)
+        paletteuse.link_to(sink)
     palette.pts = 0
     palette.time_base = time_base
     palette_in.push(palette)

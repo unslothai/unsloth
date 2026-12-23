@@ -99,3 +99,120 @@ def test_both_jobs_apply_the_plan_and_the_kept_leg_checks_it():
     assert check["if"] == f"matrix.combo.id == '{plan.KEEP}'"
     setup = [i for i, s in enumerate(steps) if "core-cpu-setup" in str(s.get("uses", ""))]
     assert steps.index(check) == setup[0] + 1
+
+
+@pytest.mark.parametrize(
+    "changed, runs",
+    [
+        (["studio/backend/routes/inference.py", "studio/frontend/src/app.tsx"], False),
+        (["tests/test_added_tokens.py", "README.md"], False),
+        (["studio/backend/main.py", "unsloth/save.py"], True),
+        (["pyproject.toml"], True),
+        (["studio/backend/requirements/studio.txt"], True),
+        ([".github/workflows/consolidated-tests-ci.yml"], True),
+        ([".github/scripts/pytest_file_shard.py"], True),
+        (["tests/_zoo_aggressive_cuda_spoof.py"], True),
+        (["tests/_shared/torch_config_guard.py"], True),
+        ([], True),  # nothing read back from git: run it
+    ],
+)
+def test_a_pull_request_runs_the_zoo_suite_when_it_can_change_the_result(changed, runs):
+    assert plan.zoo_suite("pull_request", changed) is runs
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_main_the_nightly_and_a_dispatch_always_run_the_zoo_suite(event, capsys):
+    assert plan.zoo_suite(event, ["studio/backend/main.py"])
+    assert plan.main(["--zoo-suite", event]) == 0
+    assert capsys.readouterr().out.strip() == "true"
+
+
+def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            + list(args),
+            cwd = tmp_path,
+            check = True,
+            capture_output = True,
+        )
+
+    def commit(name):
+        path = tmp_path / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(name)
+        git("add", "-A")
+        git("commit", "--no-verify", "-m", name)
+
+    git("init", "-b", "main")
+    (tmp_path / "pyproject.toml").write_text(PYPROJECT)
+    commit("unsloth/a.py")
+    monkeypatch.setattr(plan, "REPO", tmp_path)
+    assert plan.main(["--zoo-suite", "pull_request"]) == 0
+    assert capsys.readouterr().out.strip() == "true"
+    git("checkout", "-b", "pr")
+    commit("studio/b.py")
+    git("checkout", "main")
+    commit("unsloth/on_main.py")  # merged meanwhile: not what the pull request changes
+    git("merge", "--no-ff", "--no-edit", "pr")
+    assert plan._changed() == ["studio/b.py"]
+    assert plan.main(["--zoo-suite", "pull_request"]) == 0
+    assert capsys.readouterr().out.strip() == "false"
+    git("checkout", "pr")
+    git("mv", "studio/b.py", "unsloth/b.py")
+    git("commit", "--no-verify", "-m", "move")
+    git("checkout", "main")
+    git("merge", "--no-ff", "--no-edit", "pr")
+    assert plan.main(["--zoo-suite", "pull_request"]) == 0
+    assert capsys.readouterr().out.strip() == "true"
+
+
+def test_the_gated_jobs_and_nothing_else_follow_the_answer():
+    gate = "needs.resolve-zoo-ref.outputs.zoo_suite != 'false'"
+    gated = {name for name, job in JOBS.items() if job.get("if")}
+    assert gated == {"consolidated-zoo", "llama-cpp-smoke"}
+    for name in gated:
+        assert JOBS[name]["if"] == gate and JOBS[name]["needs"] == "resolve-zoo-ref"
+    steps = JOBS["resolve-zoo-ref"]["steps"]
+    (checkout,) = [s for s in steps if "actions/checkout" in str(s.get("uses", ""))]
+    assert checkout["with"]["fetch-depth"] == 2, "the pull request's parents must be there"
+
+
+def test_what_the_gated_jobs_use_of_this_repository_is_an_input():
+    import re
+
+    used = set()
+    for name in ("consolidated-zoo", "llama-cpp-smoke"):
+        for step in JOBS[name]["steps"]:
+            uses = str(step.get("uses", ""))
+            if uses.startswith("./"):
+                used.add(uses[2:] + "/")
+            run = str(step.get("run", ""))
+            used |= set(re.findall(r"\.github/scripts/[\w.-]+", run))
+            if "working-directory" in step:
+                continue  # unsloth_zoo's checkout, with its own tests/
+            helpers = {f"tests/{m}.py" for m in re.findall(r"^\s*import (_\w+)", run, re.M)}
+            used |= {h for h in helpers if (REPO / h).is_file()}
+            if "-m pytest" in run:
+                used |= {"tests/conftest.py", "tests/_shared/"}
+    assert {"tests/_zoo_aggressive_cuda_spoof.py", "tests/conftest.py"} <= used, "the scan is wrong"
+    assert used <= set(plan.ZOO_SUITE_INPUTS), used - set(plan.ZOO_SUITE_INPUTS)
+
+
+def test_a_change_to_an_input_starts_the_workflow():
+    on = yaml.safe_load(WORKFLOW)[True]
+    for event in ("pull_request", "push"):
+        paths = on[event]["paths"]
+        for entry in plan.ZOO_SUITE_INPUTS:
+            assert any(
+                entry.startswith(p[:-2]) if p.endswith("/**") else entry == p for p in paths
+            ), (event, entry)
+
+
+def test_the_full_run_on_main_happens_every_night():
+    on = yaml.safe_load(WORKFLOW)[True]
+    assert (
+        on["schedule"] and "github.event_name" in yaml.safe_load(WORKFLOW)["concurrency"]["group"]
+    )

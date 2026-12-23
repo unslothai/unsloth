@@ -506,15 +506,27 @@ def v_floor(p):
     return ref is not None and ref() is p
 
 
+def _own_kernels_step(device, dtype):
+    stand_in = _stand_in()
+    if stand_in._is_rocm_torch(torch) or stand_in._triton_kernels(device) is None:
+        return False
+    return dtype is not torch.bfloat16 or stand_in._bf16_triton_ok(device)
+
+
 def _param_on_own_kernel_device(p):
     """CUDA, not ROCm, with the Triton kernels loadable for p's dtype: where the floored kernel steps the
     weight (installed bitsandbytes' own CUDA kernel, the fallback otherwise, has no floor)."""
-    if not p.is_cuda:
+    return bool(p.is_cuda) and _own_kernels_step(p.device, p.dtype)
+
+
+def plans_embedding_state_8bit(p, device = None):
+    """embedding_state_8bit's answer before the optimizer exists. device: where p will train, if not yet moved."""
+    if not own_8bit_enabled("adam") or not _embedding_8bit_wanted():
         return False
-    stand_in = _stand_in()
-    if stand_in._is_rocm_torch(torch) or stand_in._triton_kernels(p.device) is None:
-        return False
-    return p.dtype is not torch.bfloat16 or stand_in._bf16_triton_ok(p.device)
+    if device is None:
+        return _param_on_own_kernel_device(p)
+    device = torch.device(device)
+    return device.type == "cuda" and _own_kernels_step(device, p.dtype)
 
 
 def embedding_state_8bit(optimizer, gindex, pindex, config):

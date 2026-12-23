@@ -1344,6 +1344,8 @@ class GroupedGemm(torch.autograd.Function):
 
             target = _dW_accumulate_target(ctx, X, autotune)
             if target is not None:
+                # The kernel writes through a raw pointer, which autograd's version counter does not see.
+                torch.autograd.graph.increment_version(target.grad)
                 grouped_gemm_dW_accumulate(
                     X = X,
                     dY = dY,

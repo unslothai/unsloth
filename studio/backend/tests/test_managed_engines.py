@@ -1604,6 +1604,8 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
     import sys
     import time
     from types import SimpleNamespace
+
+    import hidden_gpu_guard
     from core.inference import managed_engine
 
     active(isolated)
@@ -1668,7 +1670,8 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         visible, cache_path, flashinfer_base, library_path, path = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
-        assert library_path == str(driver)
+        folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
+        assert folders == [str(driver)]
         env_dir = install.installed("vllm")["path"]
         assert flashinfer_base == env_dir
         first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
