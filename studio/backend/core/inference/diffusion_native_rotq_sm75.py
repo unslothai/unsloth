@@ -82,8 +82,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         z = _digit(z, TM)
         z = _digit(z, TM)
         z = _digit(z, TM) * 0.0625
-        amax = tl.max(tl.where(sel, tl.max(tl.abs(z), axis = 1)[:, None], 0.0), axis = 0)
+        top = tl.max(tl.abs(z), axis = 1)
+        amax = tl.max(tl.where(sel, top[:, None], 0.0), axis = 0)
         s = tl.maximum(amax, 1e-12) * 0.007874015718698502
+        # tl.max skips NaN: a NaN or Inf input keeps its row NaN, as in the stock maths
+        bad = sel & ((top <= 3.4e38) == 0)[:, None]
+        s = tl.where(tl.max(bad.to(tl.int32), axis = 0) != 0, float("nan"), s)
         inv = tl.max(tl.where(sel, (1.0 / s)[None, :], 0.0), axis = 1)
         p = libdevice.rint(z * inv[:, None])
         p = tl.minimum(tl.maximum(p, -127.0), 127.0)
@@ -283,7 +287,11 @@ def _settled(index: Any) -> Optional[dict]:
     known = _STATE["settled"]
     if index not in known:
         from . import diffusion_int8_cutlass as cut
-        known[index] = cut.native_settled(index)
+
+        entry = cut.native_settled(index)
+        if index not in cut._PROBED:
+            return entry  # its check ran out of memory (or has not run): ask again
+        known[index] = entry
     return known[index]
 
 

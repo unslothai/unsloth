@@ -48,6 +48,10 @@ for dtype in (torch.float32, torch.float16):
         off = got[0].clone()
         off[0, 0] += 2 if off[0, 0] < 0 else -2
         assert not r.close((off, got[1]), want)
+        for bad in (float("nan"), float("inf")):
+            x[1, k // 2] = bad
+            s = r._launch(x, r.tile_for(k))[1]
+            assert not s[1].isfinite() and torch.equal(s[0], got[1][0])
 print("INTERP_OK")
 """
 
@@ -174,6 +178,16 @@ def test_the_switch_and_a_failing_kernel_keep_the_stock_maths(card, monkeypatch)
     monkeypatch.setattr(cut, "native_gemm", boom)
     assert _linear(layer, x, None) is None
     assert "launch failed" in rotq75._STATE["cards"][None]
+
+
+def test_a_card_check_that_ran_out_of_memory_is_asked_again(monkeypatch):
+    monkeypatch.setattr(rotq75, "_STATE", {"cards": {}, "settled": {}, "codes": 0, "linears": 0})
+    monkeypatch.setattr(cut, "_PROBED", {})
+    answers = [None, {512: 1, 4096: 2}]
+    monkeypatch.setattr(cut, "native_settled", lambda index: answers.pop(0))
+    assert rotq75._settled(0) is None
+    cut._PROBED[0] = (1, 2)
+    assert rotq75._settled(0) == rotq75._settled(0) == {512: 1, 4096: 2}
 
 
 def test_a_float16_layer_takes_the_one_pass_codes(card, monkeypatch):
