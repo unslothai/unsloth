@@ -135,6 +135,7 @@ def build(monkeypatch, tmp_path):
         return out["transformer"]
 
     load.dense = dense
+    load.path = path
     return load
 
 
@@ -168,6 +169,34 @@ def test_the_load_rotates_the_blocks_and_leaves_the_prompt_inputs_alone(build):
     ]
     assert len(prompt) == 18 and all(w.act_quant_kwargs is None for w in prompt)
     assert getattr(model, CONVROT_ATTR)["linears"] == 16
+
+
+def test_a_second_load_gives_the_same_weights_and_never_writes_to_the_file(build, monkeypatch):
+    import core.inference.diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64000)
+    mapped = []
+    read = pq._load_prequant_checkpoint
+    monkeypatch.setattr(
+        pq,
+        "_load_prequant_checkpoint",
+        lambda *a, **k: mapped.append(bool(k.get("mmap"))) or read(*a, **k),
+    )
+    # Linux maps a host-placed file that is copied off before the first render
+    monkeypatch.setattr("sys.platform", "linux")
+    with open(build.path, "rb") as f:
+        before = f.read()
+    loads = [build(placement_device = "cpu", host_copy_follows = True) for _ in range(2)]
+    assert mapped == [True, True]
+    first, second = (
+        {n: m.weight for n, m in model.named_modules() if is_rotated_linear(m)} for model in loads
+    )
+    assert len(first) == 16 and first.keys() == second.keys()
+    for name, w in first.items():
+        assert torch.equal(w.qdata, second[name].qdata)
+        assert torch.equal(w.scale, second[name].scale)
+    with open(build.path, "rb") as f:
+        assert f.read() == before
 
 
 def test_the_fused_int8_kernels_still_recognise_the_rotated_layers(build):

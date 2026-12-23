@@ -703,6 +703,7 @@ def _swapped_for_cuda(monkeypatch):
     from core.inference import diffusion_int8_gemm as gemm
 
     monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    monkeypatch.setattr(pkv, "_has_rotated_linear", lambda model: True)
     monkeypatch.setattr(gemm, "_weight_card", lambda module: 0)
     calls = []
 
@@ -762,6 +763,20 @@ def test_nvidia_shares_each_blocks_rotations(monkeypatch, off):
         assert not any("forward" in b.ff.__dict__ for b in model.transformer_blocks)
     finally:
         gemm.uninstall(model)
+
+
+def test_only_a_rotated_model_takes_the_nvidia_route(monkeypatch):
+    from core.inference.diffusion_convrot import _install_rotation
+
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    plain, rotated = _model(), _model()
+    _install_rotation(rotated.transformer_blocks[0].attn.to_q, 256)
+    for model, want in ((plain, False), (rotated, True)):
+        assert pkv.install(model) == BLOCKS
+        flags = {b.attn.processor._unsloth_shared_cuda for b in model.transformer_blocks}
+        assert flags == {want}
 
 
 def test_a_changed_krea2_mlp_body_is_not_fused(monkeypatch):

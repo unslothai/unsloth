@@ -1318,7 +1318,7 @@ def test_krea2_mlp_shares_one_rotation_and_fuses_the_product(h16_rotq, monkeypat
     """Two rotations instead of three; the shared one gives its two layers' own bytes."""
     krea2 = pytest.importorskip("diffusers.models.transformers.transformer_krea2")
     if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
-        pytest.skip("SwiGLU prologue probe refused this device")
+        pytest.skip(reason = "the SwiGLU prologue probe refused this device, so nothing is fused")
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ", raising = False)
 

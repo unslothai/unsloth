@@ -78,6 +78,11 @@ def cuda_shared_rotq_enabled() -> bool:
     return not _rocm_torch()
 
 
+def _has_rotated_linear(transformer: Any) -> bool:
+    from .diffusion_convrot import is_rotated_linear
+    return any(is_rotated_linear(m) or getattr(m, "rot_group", 0) for m in transformer.modules())
+
+
 def cuda_shared_swiglu_ok(cls: Any) -> bool:
     """``cls`` (``Krea2SwiGLU``) computes ``down(silu(gate(x)) * up(x))``: ``diffusion_int8_gemm`` may fuse it."""
     if not cuda_shared_rotq_enabled():
@@ -551,7 +556,7 @@ def install(transformer: Any, logger: Any = None) -> int:
         starts = new_starts()
         slot = _Slot(starts, None, transformer, True)
         shared_rotq = shared_rotq_enabled()
-        shared_cuda = cuda_shared_rotq_enabled()
+        shared_cuda = cuda_shared_rotq_enabled() and _has_rotated_linear(transformer)
         swiglu_ok = shared_rotq and _patch_swiglu(logger)
         n = 0
         for blk in getattr(transformer, "transformer_blocks", []):

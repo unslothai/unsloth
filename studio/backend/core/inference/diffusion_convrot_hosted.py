@@ -1,18 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rotate a hosted int8 denoiser that was published without ConvRot, while it loads.
+"""Rotate Krea-2-Turbo's hosted int8 file (published without ConvRot, see ``diffusion_convrot``) while it loads.
 
-Krea-2-Turbo's hosted int8 file holds plain codes. One channel of a Krea-2 activation is up to 71 times the row's RMS,
-so the per-row int8 scale spends its range on that channel. ConvRot (``diffusion_convrot``) spreads it: the stored codes
-are dequantised, rotated and quantised again, and the Linear rotates its input. That second rounding of the weights
-costs far less than the input rounding it removes.
-
-The prompt Linears keep their int8 weights and take their input unquantised. They run once per image.
-
-On by itself on the RTX Spark / DGX Spark chip, where it also halves the time per picture. An RTX 3090 gets the same
-accuracy but renders 3 to 4% slower and loads longer, so other NVIDIA cards keep the file as published unless
-``UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED=1``. Never on ROCm (the file is not read), B200, MPS or CPU.
+One activation channel is up to 71 times the row's RMS and takes the per-row int8 range; the rotation spreads it. On by
+default only on the RTX Spark / DGX Spark chip: an RTX 3090 renders 3 to 4% slower with it, and
+``UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED=1`` turns it on there. Never on ROCm, B200, MPS or CPU.
 """
 
 from __future__ import annotations
@@ -22,7 +15,7 @@ import time
 from typing import Any, Optional
 
 ROTATE_HOSTED_ENV = "UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED"
-# Compute capabilities that rotate by default: measured faster and closer to 16-bit (RTX Spark, sm_121).
+# sm_121: RTX Spark / DGX Spark.
 _DEFAULT_CAPABILITIES = ((12, 1),)
 # Float32 bytes of one slice of rows: the only extra card memory (about three slices live at once).
 _SLICE_BYTES = 64 << 20
@@ -45,9 +38,8 @@ def _on_by_default(capability: tuple) -> bool:
 
 
 def _work_device(model: Any, device: Any) -> Optional[Any]:
-    """The NVIDIA card the rotation runs on, else None (also where it is not on by default). ``model``: the transformer
-    or its class name. Not below sm_80 (no fused rotation there), and B200 (sm_100) only for the models its fused
-    rotation knows."""
+    """The NVIDIA card the rotation runs on, else None. ``model``: the transformer or its class name. The fused rotation
+    needs sm_80+, and on B200 (sm_100) covers only some models."""
     import torch
 
     from . import diffusion_int8_sm100 as sm100
