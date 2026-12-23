@@ -44,9 +44,11 @@ from unsloth.models import llama, qwen3
 import unsloth_zoo.fused_losses.fused_linear as fused_linear
 kernels = [llama.fast_rms_layernorm, llama.fast_rope_embedding, qwen3.fast_qk_norm_rope, fast_lora.swiglu_fg_kernel,
            fast_lora.geglu_exact_backward_kernel, cross_entropy_loss.Fast_CrossEntropyLoss]
+from unsloth.models import vision
+large_heads = vision._patch_large_head_attention(None)  # the Gemma loader calls it after the import
 print("R " + json.dumps({"off": _triton_off.IS_OFF, "from": sorted({k.__module__ for k in kernels}),
     "hidden": sys.modules["triton"] is None, "zoo": fused_linear._HAS_TRITON,
-    "torch": torch_triton.has_triton_package()}))
+    "torch": torch_triton.has_triton_package(), "large_heads": large_heads}))
 """
 
 
@@ -76,6 +78,7 @@ def test_import_without_a_compiler(tmp_path):
         "from": ["unsloth._triton_off"],
         "hidden": True,
         "zoo": False,
+        "large_heads": False,
         "torch": False,
     }
     assert warnings == 1
