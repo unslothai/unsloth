@@ -292,7 +292,7 @@ def test_jit_trace_and_pre_dispatch_make_fx_keep_the_tie_check(monkeypatch):
         return indexer_score.lowest_index_topk(x, 4)
 
     traces = [make_fx(select, pre_dispatch = True)(free)]
-    if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+    if hasattr(torch.jit, "trace"):
         traces.append(torch.jit.trace(select, (free,), check_trace = False))
     for traced in traces:
         assert torch.equal(traced(tied), _stable_reference(tied, 4))

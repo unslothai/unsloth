@@ -669,8 +669,7 @@ def test_batched_member_trains_as_it_would_alone(batched_run, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["dense", "hybrid", "moe"])
 def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind):
-    """Job B batched beside A, then beside a different A (data, rate, rank, seed): B's losses and adapter match.
-    float64: in float32 one rounding step in the start weights already moves the adapter by up to 4e-3 (hybrid)."""
+    """float64: in float32 one rounding step in the start weights already moves the adapter up to 4e-3 (hybrid)."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     other = dict(MEMBERS[0], rows = 10, lr = 3e-2, r = 2, alpha = 2, seed = 99)
     runs = []
@@ -696,7 +695,6 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
 
 @pytest.mark.parametrize("kind", ["hybrid", "moe"])
 def test_a_hybrid_or_moe_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
-    # float64, as above: the limits test the batching, not float32 rounding.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     batched, _, _ = _run(
         monkeypatch, MEMBERS[:2], base = _kind_base(kind).double(), **_kind_targets(kind)

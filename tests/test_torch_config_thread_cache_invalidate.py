@@ -43,7 +43,7 @@ def _view(name):
 
 def test_worker_thread_hash_follows_mirrored_write():
     _apply_fix()
-    # Below torch 2.14 Unsloth's import sets a pass object here, and each thread's copy has its own address in the hash.
+    # Below torch 2.14 Unsloth's import sets a pass object here; its address differs per thread and skews the hash.
     marker = inductor_config.post_grad_custom_post_pass
     if marker is not None:
         inductor_config.post_grad_custom_post_pass = None
