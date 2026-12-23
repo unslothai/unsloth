@@ -634,7 +634,14 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
     if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
         return []
     found = [unit for unit in units if unusual.get(id(unit), 0) >= _STANDS_OUT]
-    return sorted(found, key = lambda unit: (-unusual[id(unit)], unit.order))[:64]
+    found.sort(key = lambda unit: (-unusual[id(unit)], unit.order))
+    # One from each result first: all of a result of another kind, a search before a walk, stands out.
+    nth: Counter = Counter()
+    turns = {}
+    for unit in found:
+        turns[id(unit)] = nth[unit.source]
+        nth[unit.source] += 1
+    return sorted(found, key = lambda unit: turns[id(unit)])[:64]
 
 
 def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:

@@ -689,11 +689,18 @@ def walk(length, says = "At the well sits {0}, who greets you."):
     ],
     ids = ["named", "not named"],
 )
-def test_a_long_walk_keeps_what_it_met(asks):
+@pytest.mark.parametrize("searched", [False, True], ids = ["", "after a search"])
+def test_a_long_walk_keeps_what_it_met(asks, searched):
+    # Results of another kind stand out as a whole: they leave room for what the pages showed.
+    snippets = "\n\n".join(
+        f"Title: {name}\nSnippet: {name} means {' and '.join(f'{name}{part}' for part in range(20))}"
+        for name in ("hyperlink", "protocol", "resolver", "namespace", "browser", "gateway")
+    )
+    search = [call(900, body = snippets, query = "https://example.org/trail/page-0")]
     record, prompts, resets = loop(
         "Follow the trail that starts at https://example.org/trail/page-0. Open each page and go on "
         f"to the next one it sends you to, until a page says that it is the last. {asks}.",
-        walk(44),
+        [*(search if searched else []), *walk(44)],
     )
 
     assert resets >= 4
