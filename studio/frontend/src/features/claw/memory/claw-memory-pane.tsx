@@ -21,7 +21,6 @@ import { MemoryDoc, type MemoryParts, joinMemory, splitMemory } from "./memory-d
 import { FIELD_FILES, memoryDescriptionKey, memoryTitleKey } from "./memory-files";
 import { MemoryPicker, isPickedField } from "./memory-picker";
 
-// Same share as the backend.
 const NEARLY_FULL = 0.8;
 const SAVE_AFTER_MS = 700;
 
@@ -58,7 +57,6 @@ export function ClawMemoryPane(): ReactElement {
   return <MemoryEditor key={file} file={file} />;
 }
 
-/** Its own part: only a page with the agent's message box can ask. */
 function TidyButton({
   file,
   cap,
@@ -86,7 +84,6 @@ function TidyButton({
 
 type SaveState = "idle" | "saving" | "saved" | "conflict" | "error";
 
-/** With `saveRef` it sits under its own row in the settings, which closes it. */
 export function MemoryEditor({
   file,
   saveRef,

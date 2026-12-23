@@ -2203,9 +2203,7 @@ def _json_response(parts: list[bytes]) -> Response:
 
 
 def _agent_session(thread: Optional[dict]) -> Optional[str]:
-    """The sandbox session of a conversation the agent writes; None for Chat's own."""
     from core.inference.tools import project_session_id
-
     if not thread or not thread.get("projectId") or not thread_system_project(thread["id"]):
         return None
     return project_session_id(thread["projectId"])

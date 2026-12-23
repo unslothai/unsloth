@@ -52,7 +52,6 @@ class JobRunner:
             limit = max(1, int((claw.config.get("jobs") or {}).get("max_parallel") or 2))
             for job_id in list(self.cancels):
                 if await asyncio.to_thread(store.get_job_by_id, job_id) is None:
-                    # Deleted, so nothing lists this run any more and nobody could stop it.
                     self.cancel_run(job_id)
             await asyncio.to_thread(store.claim_due_runs, store.now_ms(), self.following_run)
             for run in await asyncio.to_thread(store.queued_runs):
@@ -126,7 +125,6 @@ class JobRunner:
         return True
 
     async def stop(self, name: str) -> str:
-        """Ends the job's current run, or the one that waits its turn or a retry."""
         try:
             job = await asyncio.to_thread(jobs._find, name, heartbeat = True)
         except jobs.JobError as exc:
@@ -144,11 +142,9 @@ class JobRunner:
             if task is None:
                 return jobs.not_running_text(job)
             if job_id not in self.cancels:
-                # It is ending by itself, which may still queue a retry.
                 await asyncio.wait({task})
 
     def closing(self, job_id: str) -> bool:
-        """From here a Stop comes too late. True if one came before."""
         self.cancels.pop(job_id, None)
         return job_id in self.stopping
 

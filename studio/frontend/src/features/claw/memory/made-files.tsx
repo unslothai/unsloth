@@ -22,7 +22,6 @@ import type { ClawMadeFile } from "../types";
 
 const RECENT = 5;
 
-/** In the Settings dialog: the files themselves are in the Library. */
 export function LibraryFilesLink({ onOpen }: { onOpen: () => void }): ReactElement {
   const t = useT();
   const navigate = useNavigate();
@@ -77,7 +76,6 @@ export function MadeFiles(): ReactElement | null {
   if (!files) return null;
   const open = (file: ClawMadeFile) => {
     void openClawFile(clawWorkspaceFileUrl(file.path), file.name, file.mime).then((shown) => {
-      // The list it was opened from stays, now as the popup.
       if (shown) useClawStore.setState({ summaryPopup: true });
     });
   };

@@ -209,7 +209,6 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
 
 
 def persona_sections(include_memory: bool, budget: Optional[int] = None) -> list[tuple[str, str]]:
-    """The files as the system prompt shows them, in at most about ``budget`` tokens."""
     from core.claw.fit import tokens
 
     names = [name for name, _ in PERSONA_FILES] + ([MEMORY_FILE] if include_memory else [])
@@ -221,7 +220,6 @@ def persona_sections(include_memory: bool, budget: Optional[int] = None) -> list
         cost = sum(tokens(heading) + tokens(text) for heading, text in sections)
         if cost <= budget:
             break
-        # Headings and notes cost tokens too, so what was measured says how much must go.
         room = int(room * min(0.95, budget / cost))
         shares = _shares({name: len(data) for name, data in raw.items()}, room)
         sections = _sections(raw, shares, include_memory)
@@ -229,7 +227,6 @@ def persona_sections(include_memory: bool, budget: Optional[int] = None) -> list
 
 
 def _sections(raw: dict[str, bytes], shares: dict[str, int], advise: bool) -> list[tuple[str, str]]:
-    # Said once: six files cut short would repeat it six times.
     advice = (
         " search_past_conversations with a few words finds a hidden line. To shorten a file, read "
         "all of it with terminal, then merge lines with edit_file."
@@ -250,7 +247,6 @@ def hidden_lines(
     words: list[str],
     limit: int = 1200,
 ) -> list[str]:
-    """Lines of the memory files that name one of ``words`` and are not in ``shown``, best first."""
     found = []
     for name in (MEMORY_FILE, *(name for name, _ in PERSONA_FILES)):
         for line in _read(name).splitlines():

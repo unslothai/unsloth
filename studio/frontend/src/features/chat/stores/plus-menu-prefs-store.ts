@@ -291,7 +291,6 @@ export function normalizeHeadingLabels(saved: unknown): Record<string, string> {
   return labels;
 }
 
-/** Shared by Chat's + menu and the agent's. */
 export interface MenuPrefs<T extends string> {
   pins: Record<T, boolean>;
   togglePin(id: T): void;

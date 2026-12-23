@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What happened in a conversation, for the Activity tab."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ def _claw(metadata: Any) -> dict:
 
 
 def _reply(content: Any) -> str:
-    """The last text alone: what comes before a tool call is only what it was about to do."""
     parts = content if isinstance(content, list) else [content]
     for part in reversed(parts):
         text = _text_of(part if isinstance(part, str) else [part])
@@ -64,7 +61,6 @@ def mark(thread_id: str, done: bool) -> None:
 
 
 def is_done(thread_id: str, current: Optional[str], asked_at: Optional[int]) -> bool:
-    """Every past conversation is over; the current one is until the owner writes again."""
     if thread_id != current:
         return True
     marked = store.get_state(CHAT_DONE_KEY) or {}
@@ -92,7 +88,6 @@ def steps(thread_id: str) -> list[dict]:
         meta, content = _claw(message.get("metadata")), message.get("content")
         job = meta.get("delivery") if isinstance(meta.get("delivery"), dict) else None
         asked = message.get("role") == "user"
-        # A job can report while the reply is still being written.
         step = next((s for s in reversed(found) if s["job"] is None), None)
         if asked or job is not None or step is None:
             step = {
@@ -110,7 +105,6 @@ def steps(thread_id: str) -> list[dict]:
         if asked:
             continue
         step["reply"] = _reply(content) or step["reply"]
-        # The other alert says that a job works again.
         if job is not None and job.get("kind") == "alert":
             step["failed"] = not (step["reply"] or "").endswith("is working again.")
         parts = content if isinstance(content, list) else []

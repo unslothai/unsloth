@@ -50,7 +50,6 @@ function Bubble({ children }: { children: ReactNode }): ReactElement {
   );
 }
 
-/** Studio's own welcome title (ThreadWelcome in thread.tsx), and the text under it. */
 function Title({ children }: { children: ReactNode }): ReactElement {
   return (
     <h1 className="unsloth-welcome-title fade-in slide-in-from-bottom-1 max-w-full animate-in text-center text-2xl tracking-[-0.02em] text-balance duration-200 [overflow-wrap:anywhere] @min-[28rem]:text-3xl">
@@ -83,8 +82,7 @@ export function ClawGreeting({
         bubbles
             ? "max-w-[calc(var(--custom-chat-max-width,48rem)-1.5rem)] items-start gap-1.5 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
             : "@container max-w-xl items-center gap-2",
-        // Measured from the top, so it holds still while the message box grows or the apps load:
-        // the greeting sits where Chat's does, the introduction where the setup card was.
+        // Measured from the top, so it holds still while the message box grows or the apps load.
         !bubbles && (intro ? "mt-[6vh]" : "mt-[max(0px,calc(50svh-10.5rem))]"),
       )}
       data-claw-greeting=""

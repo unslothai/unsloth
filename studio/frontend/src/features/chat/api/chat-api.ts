@@ -1728,7 +1728,6 @@ export async function listChatMessages(
   return data.messages;
 }
 
-/** null: fall back to a full read. */
 async function readChatMessagesDelta(
   threadId: string,
   view: ChatMessagesView,

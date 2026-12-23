@@ -1237,8 +1237,7 @@ def strip_result_for_model(
 
 
 def card_result(name: str, result: Any, session_id: "str | None") -> Any:
-    """A tool's returned string in the shape Chat gives its card; mirrors recoveredToolResult in
-    generation-tool-recovery.ts. Markers without a valid payload stay text."""
+    """Mirrors recoveredToolResult in generation-tool-recovery.ts."""
     if not isinstance(result, str):
         return result
     text, files = split_created_files(result) if name in _FILE_SENTINEL_TOOLS else (result, [])
@@ -1249,7 +1248,6 @@ def card_result(name: str, result: Any, session_id: "str | None") -> Any:
         text, names = split_image_names(text)
     else:
         names = []
-    # The session is the only record of where the files are, so a run keeps it even without any.
     edited = name == "edit_file" and text.startswith("Edited ")
     if names or files or edited or name in _SANDBOX_TOOLS:
         return {

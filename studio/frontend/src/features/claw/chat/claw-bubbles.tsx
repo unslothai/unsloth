@@ -41,7 +41,6 @@ export const CLAW_BUBBLE =
 export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(85%,20rem))]!";
 export const CLAW_GAP = "h-4 shrink-0";
 export const CLAW_FIRST_GAP = "h-6 shrink-0";
-/** The thread scrolls under the header, so its content must start below the mascot hanging from it. */
 export const CLAW_THREAD_TOP =
   "[--thread-top-inset:calc(var(--thread-header-offset)+var(--claw-identity-overhang))] pt-[var(--thread-top-inset)]";
 export const CLAW_USER_FILL = "bg-(--claw-user) text-[#0f1114] dark:text-foreground";
@@ -180,7 +179,6 @@ export function ClawReplyWork({ parts, plain, note }: { parts: Parts; plain: Par
   const t = useT();
   const id = useId();
   const expanded = useTraceExpanded();
-  // A click wins until the setting changes.
   const [choice, setChoice] = useState({ expanded, open: expanded });
   if (choice.expanded !== expanded) setChoice({ expanded, open: expanded });
   const { open } = choice;

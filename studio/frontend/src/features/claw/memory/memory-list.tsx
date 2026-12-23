@@ -46,7 +46,6 @@ export function MemoryList(): ReactElement {
   if (!files) return <Spinner className="mx-auto my-6 size-4" />;
   const ordered = orderedMemoryFiles(files);
   const toggle = async (file: string) => {
-    // Stays open while its text can't be saved.
     if (opened && saveOpened.current && !(await saveOpened.current())) return;
     setOpened(opened === file ? null : file);
     if (opened) load();

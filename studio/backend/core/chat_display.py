@@ -90,10 +90,7 @@ def trimmed_message(message: dict) -> dict:
 
 
 def card_message(message: dict, session_id: str) -> dict:
-    """The agent's replies are saved with each result as the tool returned it, which is what its
-    history replays to the model; the cards need the images and files split out."""
     from core.inference.tool_loop_controller import card_result
-
     def card(part: Any) -> Any:
         if not isinstance(part, dict) or part.get("type") != "tool-call" or "result" not in part:
             return part

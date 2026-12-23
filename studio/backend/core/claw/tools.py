@@ -44,7 +44,6 @@ class ClawContext:
     web: bool = True
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
-    # Tools a small context window has no room for, and the memory files as the prompt shows them.
     left_out: frozenset = frozenset()
     memory_shown: str = ""
 
@@ -256,7 +255,6 @@ def own_tools(context: ClawContext) -> list[dict]:
 
 
 def execute(name: str, arguments: dict) -> Optional[str]:
-    """Run a claw tool; None when `name` is not a claw tool or this is not a claw request."""
     if name not in TOOL_NAMES:
         return None
     context = current()
@@ -564,9 +562,7 @@ def _search_past_conversations(context: ClawContext, args: dict) -> str:
 
 
 def _hidden_memory(context: ClawContext, query: str) -> str:
-    """Lines about the query that the system prompt had no room for."""
     from core.claw import history, workspace
-
     lines = workspace.hidden_lines(context.memory_shown, history._words(query))
     return "In your memory files, not shown above:\n" + "\n".join(lines) if lines else ""
 

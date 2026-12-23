@@ -26,7 +26,6 @@ const LazyZonePicker = lazy(() =>
   })),
 );
 
-/** Ejects as Chat does: this page sits inside Chat's own picker source. */
 export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): ReactElement {
   const t = useT();
   const chat = useComposerModelPickerSource() ?? undefined;

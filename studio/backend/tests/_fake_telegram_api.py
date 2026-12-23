@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local stand-in for the Telegram Bot API, for end-to-end tests of the claw's Telegram channel."""
-
 from __future__ import annotations
 
 import email.parser
@@ -80,7 +78,7 @@ class FakeTelegram:
         self.sent: list[dict] = []
         self.calls: dict[str, int] = {}
         self.fail_next: dict[str, int] = {}
-        self.refuse: dict[str, str] = {}  # method -> 400 description, once
+        self.refuse: dict[str, str] = {}
         self.webhook = False
         self.allowed = ["message"]
 

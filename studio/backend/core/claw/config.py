@@ -133,7 +133,6 @@ def remove_token(home: Optional[Path] = None) -> bool:
 
 
 def erase_home(home: Path) -> None:
-    """Only what the claw itself keeps here, never the folder: an owner's own file may be in it."""
     for name in (CONFIG_FILE, SECRETS_FILE):
         (home / name).unlink(missing_ok = True)
     for name in ("jobs", "sent"):

@@ -47,7 +47,6 @@ export function useLiveThreads(): LiveThreads {
   }, [turn, current, approvals]);
 }
 
-/** The task whose page the Activity tab shows; a conversation's only while it is on screen. */
 export function useShownTask(): string | null {
   const task = useClawStore((state) => state.task);
   const current = useClawStore((state) => state.status?.thread_id ?? null);

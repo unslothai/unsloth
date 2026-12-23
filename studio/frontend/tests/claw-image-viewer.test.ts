@@ -11,7 +11,6 @@ type Opened = { key: string; title: string; fileName: string; load: () => Promis
 
 const hooks: Record<string, unknown> = {};
 
-/** Just enough React to run a tile: state that lasts between renders, and effects that run once. */
 function mount(component: Component, props: Record<string, unknown>) {
   const slots: unknown[] = [];
   const cleanups: (() => void)[] = [];
@@ -78,7 +77,6 @@ test("an agent's image opens in the viewer with the message's other readable ima
   const tiles = (mount(ClawSentFiles, {}).render().props.children as StubElement[]).map(({ type, props }) =>
     mount(type as Component, props),
   );
-  // All but the last have loaded.
   for (const tile of tiles.slice(0, 3)) tile.render();
   await new Promise((resolve) => setTimeout(resolve));
   const figure = tiles[2].render();
@@ -90,7 +88,6 @@ test("an agent's image opens in the viewer with the message's other readable ima
     [["a.png", "a.png"], ["Route map", "b.png"], ["slow.png", "slow.png"]],
   );
   assert.equal(opened?.index, 1);
-  // The message can go away under the viewer: what was read is kept, the rest is fetched.
   for (const tile of tiles) tile.unmount();
   const texts = await Promise.all(opened!.images.map(async (image) => (await image.load()).text()));
   assert.deepEqual(texts, ["a", "b", "slow"]);

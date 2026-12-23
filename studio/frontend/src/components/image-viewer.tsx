@@ -112,7 +112,12 @@ function RoundButton({
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" className="tooltip-compact">
+      <TooltipContent
+        side="bottom"
+        className="tooltip-compact"
+        // An open tooltip takes Escape for itself: it still closes the viewer.
+        onEscapeKeyDown={() => useImageViewerStore.getState().close()}
+      >
         {label}
       </TooltipContent>
     </Tooltip>
@@ -389,7 +394,14 @@ export function ImageViewer() {
       <DialogPrimitive.Portal>
         {/* No backdrop blur: it would redraw with the streaming chat. */}
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
-        <DialogPrimitive.Content className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150">
+        <DialogPrimitive.Content
+          className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+          // Not the first button: focus on Close would pop its tooltip open.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+        >
           {open ? <ViewerBody /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

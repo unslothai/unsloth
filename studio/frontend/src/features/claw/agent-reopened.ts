@@ -11,7 +11,6 @@ export function leaveAgent(search: ClawSearch): void {
   useClawStore.setState({ leftChat: search.conversation ?? null });
 }
 
-/** Back to the chat that was open, unless the current one has something new. */
 export function returnToAgent(): ClawSearch {
   const { status, unseen, leftChat } = useClawStore.getState();
   if (!leftChat || unseen > 0 || openApprovals(status).length) return {};

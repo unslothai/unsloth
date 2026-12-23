@@ -48,7 +48,6 @@ export function ClawPermissionList({
               }}
               className={cn(
                 "group/permission w-full cursor-pointer rounded-[calc(var(--radius-2xl)-0.375rem)] px-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @md:px-3.5 @xl:px-4.5 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent",
-                // The line below belongs to the next row.
                 "[&:hover+button>span]:border-transparent",
                 full && "text-orange-700 dark:text-orange-400",
                 !chosen ? "hover:bg-muted/60" : full ? "bg-orange-500/10" : "bg-[color-mix(in_oklab,var(--claw-tint,var(--primary))_12%,transparent)]",

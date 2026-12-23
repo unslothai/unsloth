@@ -3,7 +3,6 @@
 
 import { createContext, useContext } from "react";
 
-/** The agent's "Always show thinking": everything opens, whatever Chat's own settings say. */
 export const TraceExpandedContext = createContext(false);
 
 export const useTraceExpanded = (): boolean => useContext(TraceExpandedContext);

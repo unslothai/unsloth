@@ -342,7 +342,6 @@ class ApprovalBroker:
             await self._tell_settled(request)
 
     async def decide(self, key: str, decision: str, by: str) -> str:
-        """Returns "done", "stale" or "studio_only" (it would reach files outside the sandbox)."""
         from state.tool_approvals import resolve_tool_decision
         from utils.account_context import run_as
 

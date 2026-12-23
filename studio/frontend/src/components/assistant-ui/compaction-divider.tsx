@@ -35,7 +35,7 @@ export const CompactionDivider: FC<
   (
     | { truncation: ContextTruncation; pending?: false; onCancel?: undefined }
     | { truncation?: undefined; pending: true; onCancel?: () => void }
-  ) & { className?: string; /** A cloud connection summarizes instead of starting a checkpoint. */ cloud?: boolean; /** The agent's wording for archived messages. */ archivedText?: { title: string; hint: string; count: string } }
+  ) & { className?: string; cloud?: boolean; archivedText?: { title: string; hint: string; count: string } }
 > = ({ truncation, pending, onCancel, className, cloud, archivedText }) => {
   if (pending) {
     return (
