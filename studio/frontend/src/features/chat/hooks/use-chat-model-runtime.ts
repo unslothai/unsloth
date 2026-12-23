@@ -3554,9 +3554,14 @@ export function useChatModelRuntime() {
             id: toastId,
             ...modelLoadToastOptions(
               renderLoadDescription(
-                "Downloading model…",
+                // The bar hides the description, so the title says what is fetched.
+                !file
+                  ? "Downloading model…"
+                  : /mmproj/i.test(file)
+                    ? "Downloading projector…"
+                    : "Downloading drafter…",
                 file
-                  ? `Downloading ${file}, which this load also uses.`
+                  ? `This load also needs ${file}.`
                   : "The inference engine downloads its own copy of the model on the first load.",
                 pct,
                 label,
@@ -3596,10 +3601,8 @@ export function useChatModelRuntime() {
               showLoadWarning(prog.warning, "Loading with a warning");
             }
             if (!prog || prog.phase == null) return;
-            if (prog.phase === "ready") {
-              if (progressInterval) clearInterval(progressInterval);
-              return;
-            }
+            // Keep polling: on a reload this can be the previous model, still up while the load downloads.
+            if (prog.phase === "ready") return;
             if (showEngineDownload(prog)) return;
             if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"
