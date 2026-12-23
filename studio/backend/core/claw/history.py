@@ -10,8 +10,8 @@ import threading
 from typing import Optional
 
 TOOL_NAME = "search_past_conversations"
-SEARCH_CONVERSATIONS = 5
-SEARCH_SNIPPETS = 2
+# Messages shown of each conversation, best first: the best one mostly holds the answer.
+SEARCH_SNIPPETS = (4, 3, 1, 1, 1)
 SNIPPET_CHARS = 300
 ENDING_MESSAGES = 2
 READ_CHARS = 8000
@@ -178,6 +178,27 @@ def _words(query: str) -> list[str]:
     return list(dict.fromkeys(kept or words))
 
 
+def _densest(text: str, words: list[str], width: int) -> int:
+    """Where the ``width`` characters begin that hold the most of the ``words``."""
+    stems = {w[:5] if len(w) > 5 else w for w in words}
+    hits = sorted(
+        (match.start(), stem) for stem in stems for match in re.finditer(re.escape(stem), text)
+    )
+    best = at = first = 0
+    inside: dict[str, int] = {}
+    for position, stem in hits:
+        inside[stem] = inside.get(stem, 0) + 1
+        while hits[first][0] < position - width:
+            gone = hits[first][1]
+            inside[gone] -= 1
+            if not inside[gone]:
+                del inside[gone]
+            first += 1
+        if len(inside) > best:
+            best, at = len(inside), hits[first][0]
+    return at
+
+
 def _snippet(
     text: str,
     words: list[str],
@@ -186,10 +207,7 @@ def _snippet(
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
-    lower = text.lower()
-    hits = [lower.find(w[:5] if len(w) > 5 else w) for w in words]
-    hits = [h for h in hits if h >= 0]
-    start = max(0, min(hits) - limit // 3) if hits else 0
+    start = max(0, _densest(text.lower(), words, limit * 2 // 3) - limit // 3)
     end = min(len(text), start + limit)
     start = max(0, end - limit)
     return ("..." if start else "") + text[start:end] + ("..." if end < len(text) else "")
@@ -251,10 +269,14 @@ def _rank(
     return [(found[n], by_conv[n]) for n in order], missing
 
 
-def _picked(rows: list[Row], matches: list[tuple[int, float]], words: list[str]) -> list[int]:
-    """The best matches, and the newest statement that names as much of the query as they do: it may
-    correct them."""
-    best = [index for index, _ in matches[:SEARCH_SNIPPETS]]
+def _picked(
+    rows: list[Row], matches: list[tuple[int, float]], words: list[str], count: int
+) -> list[int]:
+    """The ``count`` best matches, and the newest statement that names as much of the query as they
+    do: it may correct them."""
+    best = [index for index, _ in matches[:count]]
+    if count == 1:
+        return best
 
     def named(index: int) -> int:
         text = rows[index][3].lower()
@@ -282,7 +304,7 @@ def search(query: str, current: Optional[str], tz: str) -> str:
             f'No earlier conversation mentions "{query}". Try other words, or call '
             f"{TOOL_NAME} with no arguments to list recent conversations."
         )
-    shown = ranked[:SEARCH_CONVERSATIONS]
+    shown = ranked[: len(SEARCH_SNIPPETS)]
     count = len(ranked)
     lines = [
         f'{count} earlier conversation{"s" if count != 1 else ""} match "{query}"'
@@ -294,7 +316,7 @@ def search(query: str, current: Optional[str], tz: str) -> str:
     for rank, (conversation, matches) in enumerate(shown):
         rows = conversation["rows"]
         lines.append(_header(conversation, rows, tz))
-        picked = _picked(rows, matches, words)
+        picked = _picked(rows, matches, words, SEARCH_SNIPPETS[rank])
         several = several or len(picked) > 1
         for index in picked:
             row = rows[index]

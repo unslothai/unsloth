@@ -550,6 +550,26 @@ def test_a_search_of_a_new_conversation_goes_on_in_the_earlier_ones(ws):
     assert "11b" not in execute_tool("search_conversation", asked, thread_id = new)
 
 
+def test_a_long_message_is_shown_where_it_says_most_of_what_was_asked():
+    filler = "The weather was fine and we walked along the coast for hours. " * 20
+    text = f"My train was late. {filler}The train to Utrecht leaves from platform 11b. {filler}"
+    shown = history._snippet(
+        text, history._words("From which platform does my train to Utrecht go?")
+    )
+    assert "platform 11b" in shown and len(shown) <= history.SNIPPET_CHARS + 6
+
+
+def test_the_best_conversation_gets_the_most_room():
+    rows = [(str(n), n, "owner", f"boat item {n}", []) for n in range(9)]
+    found = [{"id": f"c{n}", "created": n, "updated": n, "rows": rows} for n in range(7)]
+    ranked, _ = history._rank(found, ["boat"])
+    shown = [
+        history._picked(c["rows"], matches, ["boat"], count)
+        for (c, matches), count in zip(ranked, history.SEARCH_SNIPPETS)
+    ]
+    assert len(shown[0]) > len(shown[-1]) == 1
+
+
 def test_a_past_correction_is_shown_beside_what_it_corrects(ws):
     new = _in_past_chats(
         "Remember that the code of my storage unit is 7719.",
