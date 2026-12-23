@@ -1863,6 +1863,59 @@ def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
     assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
 
 
+def test_prepare_grpo_dataset_normalizes_input_output_turns_and_tool_outputs():
+    rows = [
+        {
+            "messages": [
+                {"role": "input", "content": "2 + 2?"},
+                {"role": "output", "content": "4"},
+            ]
+        },
+        {
+            "messages": [
+                {"from": "Input", "value": "3 * 3?"},
+                {"from": "Output", "value": "6", "reasoning_content": "Wait, double check."},
+                {"from": "Input", "value": "Try again"},
+                {"from": "Output", "value": "9"},
+            ]
+        },
+        {
+            "messages": [
+                {"role": "user", "content": "Sum 5 + 6"},
+                {"role": "assistant", "content": "run"},
+                {"role": "output", "content": "11"},
+                {"role": "assistant", "content": "11"},
+            ]
+        },
+    ]
+    info, _ = _prepare_harness()._prepare_grpo_dataset(
+        _dataset(rows), {"rewards": [{"type": "numeric_match"}]}
+    )
+    assert info["dataset"][0] == {
+        "prompt": [
+            {"role": "user", "content": "2 + 2?", "reasoning_content": None, "thinking": None}
+        ],
+        "answer": "4",
+    }
+    assert info["dataset"][1]["prompt"] == [
+        {"role": "user", "content": "3 * 3?", "reasoning_content": None, "thinking": None},
+        {
+            "role": "assistant",
+            "content": "6",
+            "reasoning_content": "Wait, double check.",
+            "thinking": "Wait, double check.",
+        },
+        {"role": "user", "content": "Try again", "reasoning_content": None, "thinking": None},
+    ]
+    assert info["dataset"][1]["answer"] == "9"
+    # "output" beside an "assistant" turn stays a tool result rather than becoming assistant.
+    assert [m["role"] for m in info["dataset"][2]["prompt"]] == ["user", "assistant", "output"]
+    assert info["dataset"][2]["answer"] == "11"
+    # A conversation ending in tool "output" alongside an assistant turn is not a reference answer.
+    grpo = _grpo_module()
+    assert grpo._final_assistant(rows[2]["messages"][:-1]) is None
+
+
 @pytest.mark.parametrize("explicit_answer", [False, True])
 def test_prepare_grpo_dataset_preserves_history_reasoning(explicit_answer):
     jinja = pytest.importorskip("jinja2")
