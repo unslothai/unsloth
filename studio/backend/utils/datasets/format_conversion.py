@@ -8,7 +8,7 @@ import functools
 import os
 from numbers import Number
 
-from .cells import cell_text, content_text, system_cells
+from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
 from .remote_images import (
     fetch_opted_in_image_bytes,
@@ -233,7 +233,12 @@ def standardize_chat_format(
     return result
 
 
-_CHATML_ROLES = {"system", "user", "assistant", "tool"}
+# Chat templates only match these names, and drop a "human" or "gpt" turn without an error.
+_CHATML_ROLES = {role: role for role in ("system", "user", "assistant", "tool")} | _SHAREGPT_ROLES
+
+
+def _chatml_role(role):
+    return _CHATML_ROLES.get(_normalize_role_alias(role), role)
 
 
 def normalize_chatml_roles(
@@ -244,8 +249,8 @@ def normalize_chatml_roles(
     def _fold_message(message):
         if not isinstance(message, dict):
             return message
-        role = _normalize_role_alias(message.get("role"))
-        if role in _CHATML_ROLES and message.get("role") != role:
+        role = _chatml_role(message.get("role"))
+        if message.get("role") != role:
             return {**message, "role": role}
         return message
 
@@ -254,10 +259,7 @@ def normalize_chatml_roles(
         roles = pc.unique(
             pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
         )
-        if not any(
-            _normalize_role_alias(r) in _CHATML_ROLES and _normalize_role_alias(r) != r
-            for r in roles.to_pylist()
-        ):
+        if not any(_chatml_role(r) != r for r in roles.to_pylist()):
             return dataset
     except Exception:
         pass

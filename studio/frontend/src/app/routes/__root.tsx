@@ -35,6 +35,10 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefaultAtLaunch,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -144,6 +148,8 @@ function ReloadSnapshotReady() {
   }, [signalReady]);
   return null;
 }
+
+applyTemporaryChatDefaultAtLaunch(window.location.search);
 
 // reload-snapshot.js runs outside React; mirror privacy state so Temporary Chat is never serialized.
 function ReloadSnapshotPrivacy() {
@@ -597,9 +603,10 @@ function RootLayout() {
     // Off Chat, the hidden runtime project must not become the new chat's project.
     const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
     const projectId = options?.standalone ? null : openProjectId;
+    const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
-    chatRuntime.setIncognito(Boolean(options?.incognito));
+    chatRuntime.setIncognito(incognito);
     const plain = () =>
       void navigate({
         to: "/chat",
@@ -607,7 +614,7 @@ function RootLayout() {
       });
     if (
       !projectId &&
-      !options?.incognito &&
+      !incognito &&
       newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
     ) {
       return;
@@ -736,7 +743,7 @@ function RootLayout() {
     if (anyRunning) return;
     chatRuntime.setActiveProjectId(null);
     chatRuntime.setActiveThreadId(null);
-    chatRuntime.setIncognito(false);
+    chatRuntime.setIncognito(newChatsStartTemporary());
   }, [isChatRoute]);
 
   const content = (

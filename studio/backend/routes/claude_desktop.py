@@ -117,10 +117,11 @@ def _quit(allowed: bool) -> None:
 def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
         return True
+    key_id = int(record["key_id"])
     key = desktop.profile_key(record)
     return bool(
-        key and storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
-    )
+        key and storage.revoke_matching_api_key(key_id, key, record.get("key_proof"))
+    ) or storage.revoke_desktop_key(key_id, record.get("key_created_at"))
 
 
 def _this_studio() -> dict:
@@ -159,20 +160,29 @@ def shutdown() -> None:
             desktop.restore_when_closed(record)
 
 
-def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:
+def _require_installed() -> None:
     if not desktop.installed():
         _fail(
             "Claude Desktop wasn't found on this computer. Install it from https://claude.ai/download."
         )
-    error = desktop.policy_error()
-    if error:
-        _fail(error)
+
+
+def _loaded_model() -> tuple[dict, int]:
     model = _model()
     if model is None:
         _fail("Load a model in Studio first.")
     window = int(model.get("context_length") or model.get("max_context_length") or 0)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
+    return model, window
+
+
+def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:
+    _require_installed()
+    error = desktop.policy_error()
+    if error:
+        _fail(error)
+    model, window = _loaded_model()
     _quit(quit)
     previous = desktop.state()
     if not _revoke(previous):
@@ -210,6 +220,23 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             if proof and record.get("key_proof") == proof:
                 desktop.disconnect(desktop._session_digest(record))
         _fail(f"Couldn't switch Claude Desktop: {exc}")
+
+
+def _open(base: str) -> None:
+    _require_installed()
+    record = desktop.state()
+    if not desktop.connected() or record.get("base") != base:
+        _fail("Claude Desktop isn't connected to Unsloth. Connect it first.")
+    key_id = record.get("key_id")
+    if key_id is not None and not storage.desktop_key_active(
+        int(key_id), record.get("key_created_at")
+    ):
+        _fail("The Claude Desktop key was revoked. Disconnect, then connect again.")
+    _, window = _loaded_model()
+    try:
+        desktop.open_app(window)
+    except OSError as exc:
+        _fail(f"Couldn't open Claude Desktop: {exc}")
 
 
 def _disconnect(quit: bool) -> None:
@@ -252,6 +279,13 @@ async def connect_claude_desktop(
     _require_local(request)
     quit = bool(switch and switch.quit)
     await asyncio.to_thread(_locked, _connect, _base(request), *credential, quit)
+    return await asyncio.to_thread(_status, request)
+
+
+@router.post("/open", response_model = ClaudeDesktopStatus)
+async def open_claude_desktop(request: Request) -> ClaudeDesktopStatus:
+    _require_local(request)
+    await asyncio.to_thread(_locked, _open, _base(request))
     return await asyncio.to_thread(_status, request)
 
 

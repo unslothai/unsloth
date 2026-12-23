@@ -8,7 +8,7 @@ from typing import Any
 
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter", "llama_cpp"})
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:

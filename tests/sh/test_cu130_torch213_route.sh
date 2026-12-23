@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# New Linux cu130 Python 3.13 installs get torch 2.13 (x86_64) or 2.14 (aarch64); existing 2.4-2.14 installs keep theirs.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -79,11 +78,11 @@ GLIBC_MINOR=35; _ARCH=x86_64
 rm -f "$VENV_DIR/bin/python"
 assert_eq "no venv python never"           "no" "$(_cu130_torch213_route "$CU130")"
 
-echo "=== route: only once the PyPI release admits torch 2.13 ==="
+echo "=== route: only once the PyPI release admits torch 2.14 ==="
 _stub_python 3.13
-assert_eq "release admits 2.13"            "yes" "$(_cu130_torch213_route "$CU130")"
-_pypi_fixture "torch<2.13.0,>=2.4.0"
-assert_eq "release still capped below 2.13" "no" "$(_cu130_torch213_route "$CU130")"
+assert_eq "release admits 2.14"            "yes" "$(_cu130_torch213_route "$CU130")"
+_pypi_fixture "torch<2.14.0,>=2.4.0"
+assert_eq "release still capped below 2.14" "no" "$(_cu130_torch213_route "$CU130")"
 _pypi_fixture "torch>=2.4.0"
 assert_eq "uncapped release"               "yes" "$(_cu130_torch213_route "$CU130")"
 _pypi_fixture "torch<2.15.0,>=2.4.0 ; extra == \\\"x\\\""
@@ -105,11 +104,11 @@ assert_eq "UV_INDEX_URL keeps the old window" "no" "$(UV_INDEX_URL=https://mirro
 _UVCFG="$VENV_DIR/uv.toml"; printf '[[index]]\nurl = "https://mirror.example/simple"\ndefault = true\n' > "$_UVCFG"
 assert_eq "uv.toml index keeps the old window" "no" "$(UV_CONFIG_FILE="$_UVCFG" _cu130_torch213_route "$CU130")"
 
-echo "=== preservation never waits on PyPI; only a fresh home takes 2.13 ==="
+echo "=== preservation never waits on PyPI; only a fresh home takes 2.14 ==="
 _PRESERVE_BLOCK=$(sed -n '/^_PRESERVE_TORCH_CONSTRAINT="\$TORCH_CONSTRAINT"$/,/^    TORCHVISION_CONSTRAINT="\$_CU130_NEW_INSTALL_VISION"$/p' "$INSTALL_SH"; echo fi)
 assert_eq "block found in install.sh" "yes" "$(printf '%s' "$_PRESERVE_BLOCK" | grep -q _CU130_NEW_INSTALL_ROUTE && echo yes)"
 substep() { :; }
-_CU130_TORCH_CEILING="2.15.0"; _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"; _CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"; _CU130_NEW_INSTALL_FLOOR="2.13.0"; SKIP_TORCH=false; TORCH_INDEX_URL="$CU130"; PACKAGE_NAME="unsloth"
+_CU130_TORCH_CEILING="2.15.0"; _CU130_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"; _CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"; _CU130_NEW_INSTALL_FLOOR="2.14.1"; SKIP_TORCH=false; TORCH_INDEX_URL="$CU130"; PACKAGE_NAME="unsloth"
 _run_block() {  # $1 existing-install flag, $2 previous torch version
     _EXISTING_INSTALL="$1"; _PREV_TORCH_VER="$2"
     TORCH_CONSTRAINT="torch>=2.4,<2.12.0"; TORCHVISION_CONSTRAINT="torchvision>=0.19,<0.27.0"
@@ -118,7 +117,7 @@ _run_block() {  # $1 existing-install flag, $2 previous torch version
 for gate in unreachable capped open; do
     case "$gate" in
         unreachable) export UNSLOTH_PYPI_JSON_URL="http://127.0.0.1:9/unreachable" ;;
-        capped) _pypi_fixture "torch<2.13.0,>=2.4.0" ;;
+        capped) _pypi_fixture "torch<2.14.0,>=2.4.0" ;;
         open) _pypi_fixture "torch<2.15.0,>=2.4.0" ;;
     esac
     _run_block true "2.13.0+cu130"
@@ -129,20 +128,20 @@ for gate in unreachable capped open; do
     _run_block true ""
     assert_eq "PyPI $gate: existing home with unreadable torch stays on the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
     _run_block false ""
-    want="torch>=2.4,<2.12.0"; [ "$gate" = open ] && want="torch>=2.13.0,<2.14.0"
+    want="torch>=2.4,<2.12.0"; [ "$gate" = open ] && want="torch>=2.14.1,<2.15.0"
     assert_eq "PyPI $gate: fresh home default" "$want" "$TORCH_CONSTRAINT"
 done
 UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.11.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
-assert_eq "UNSLOTH_TORCH_UPGRADE=1 moves an existing home to 2.13" "torch>=2.13.0,<2.14.0" "$TORCH_CONSTRAINT"
+assert_eq "UNSLOTH_TORCH_UPGRADE=1 moves an existing home to 2.14" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
 PACKAGE_NAME="unsloth-fork"; _run_block false ""; PACKAGE_NAME="unsloth"
 assert_eq "--package other than unsloth: fresh home keeps the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
 assert_eq "--package other than unsloth: window still wide" "torch>=2.4,<2.15.0" "$_PRESERVE_TORCH_CONSTRAINT"
 PACKAGE_NAME="Unsloth"; _run_block false ""; PACKAGE_NAME="unsloth"
-assert_eq "--package Unsloth is unsloth" "torch>=2.13.0,<2.14.0" "$TORCH_CONSTRAINT"
+assert_eq "--package Unsloth is unsloth" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
 for gate in unreachable capped; do
     case "$gate" in
         unreachable) export UNSLOTH_PYPI_JSON_URL="http://127.0.0.1:9/unreachable" ;;
-        capped) _pypi_fixture "torch<2.13.0,>=2.4.0" ;;
+        capped) _pypi_fixture "torch<2.14.0,>=2.4.0" ;;
     esac
     UNSLOTH_TORCH_UPGRADE=1
     _run_block true "2.13.0+cu130"
@@ -151,49 +150,45 @@ for gate in unreachable capped; do
     assert_eq "upgrade with PyPI $gate still moves 2.10 to the default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
     unset UNSLOTH_TORCH_UPGRADE
 done
-echo "=== Linux aarch64 new installs take torch 2.14; x86_64 stays on 2.13 ==="
+echo "=== Linux x86_64 and aarch64 new installs take torch 2.14 ==="
 _SPEC_BLOCK=$(sed -n '/^_CU130_NEW_INSTALL_TORCH=/,/^_CU130_NEW_INSTALL_FLOOR=/p' "$INSTALL_SH")
-assert_eq "spec block found in install.sh" "yes" "$(printf '%s' "$_SPEC_BLOCK" | grep -q 'aarch64' && echo yes)"
+assert_eq "spec block found in install.sh" "yes" "$(printf '%s' "$_SPEC_BLOCK" | grep -q '_CU130_NEW_INSTALL_FLOOR=' && echo yes)"
 _specs_for() {  # $1 OS, $2 arch -> "torch | torchvision | floor"
     (OS="$1"; _ARCH="$2"; eval "$_SPEC_BLOCK"; echo "$_CU130_NEW_INSTALL_TORCH | $_CU130_NEW_INSTALL_VISION | $_CU130_NEW_INSTALL_FLOOR")
 }
-_OLD_SPECS="torch>=2.13.0,<2.14.0 | torchvision>=0.28.0,<0.29.0 | 2.13.0"
-_ARM_SPECS="torch>=2.14.0,<2.15.0 | torchvision>=0.29.0,<0.30.0 | 2.14.0"
-assert_eq "linux x86_64 stays on 2.13"  "$_OLD_SPECS" "$(_specs_for linux x86_64)"
-assert_eq "wsl x86_64 stays on 2.13"    "$_OLD_SPECS" "$(_specs_for wsl x86_64)"
-assert_eq "linux aarch64 takes 2.14"    "$_ARM_SPECS" "$(_specs_for linux aarch64)"
-assert_eq "linux arm64 takes 2.14"      "$_ARM_SPECS" "$(_specs_for linux arm64)"
-assert_eq "wsl aarch64 takes 2.14"      "$_ARM_SPECS" "$(_specs_for wsl aarch64)"
-assert_eq "macOS arm64 is not this route" "$_OLD_SPECS" "$(_specs_for macos arm64)"
+for host in "linux x86_64" "wsl x86_64" "linux aarch64" "linux arm64" "wsl aarch64"; do
+    # shellcheck disable=SC2086
+    assert_eq "$host takes 2.14" "torch>=2.14.1,<2.15.0 | torchvision>=0.29.0,<0.30.0 | 2.14.1" "$(_specs_for $host)"
+done
 assert_eq "the 2.14 window sits under the keep ceiling" "yes" \
     "$(_torch_release_in_window 2.14.1 "torch>=2.4,<$_CU130_TORCH_CEILING")"
-_pypi_fixture "torch<2.15.0,>=2.4.0"
-OS=linux; _ARCH=aarch64; eval "$_SPEC_BLOCK"
-_run_block false ""
-assert_eq "aarch64 fresh home takes 2.14" "torch>=2.14.0,<2.15.0" "$TORCH_CONSTRAINT"
-assert_eq "aarch64 fresh home takes torchvision 0.29" "torchvision>=0.29.0,<0.30.0" "$TORCHVISION_CONSTRAINT"
-for prev in 2.13.0 2.14.1 2.11.0 2.10.0; do
-    _run_block true "$prev+cu130"
-    assert_eq "aarch64 existing $prev kept" "torch==$prev" "$TORCH_CONSTRAINT"
+for lock in vllm sglang; do
+    assert_eq "$lock has a lock on the new-install torch" "yes" \
+        "$(grep -q "^torch==${_CU130_NEW_INSTALL_FLOOR}\([^0-9.]\|\$\)" "$SCRIPT_DIR/../../studio/backend/requirements/engines/$lock-linux-cu130-torch214.in" && echo yes)"
 done
-_run_block true ""
-assert_eq "aarch64 existing home with unreadable torch stays on the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
-UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
-assert_eq "aarch64 UNSLOTH_TORCH_UPGRADE=1 moves 2.13 to 2.14" "torch>=2.14.0,<2.15.0" "$TORCH_CONSTRAINT"
-_pypi_fixture "torch<2.14.0,>=2.4.0"
-_run_block false ""
-assert_eq "aarch64: PyPI release capped below 2.14 keeps the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
-UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
-assert_eq "aarch64: capped PyPI upgrade keeps a resident 2.13" "torch==2.13.0" "$TORCH_CONSTRAINT"
-_pypi_fixture "torch<2.15.0,>=2.4.0"
-assert_eq "aarch64 route gate asks PyPI for 2.14" "yes" "$(_cu130_torch213_route "$CU130")"
-_pypi_fixture "torch<2.14.0,>=2.4.0"
-assert_eq "aarch64 route gate closed by a <2.14 cap" "no" "$(_cu130_torch213_route "$CU130")"
-OS=linux; _ARCH=x86_64; eval "$_SPEC_BLOCK"
-assert_eq "x86_64 route gate still open under a <2.14 cap" "yes" "$(_cu130_torch213_route "$CU130")"
-_run_block false ""
-assert_eq "x86_64 fresh home still takes 2.13" "torch>=2.13.0,<2.14.0" "$TORCH_CONSTRAINT"
-assert_eq "x86_64 fresh home still takes torchvision 0.28" "torchvision>=0.28.0,<0.29.0" "$TORCHVISION_CONSTRAINT"
+for arch in x86_64 aarch64; do
+    OS=linux; _ARCH=$arch; eval "$_SPEC_BLOCK"
+    _pypi_fixture "torch<2.15.0,>=2.4.0"
+    _run_block false ""
+    assert_eq "$arch fresh home takes 2.14" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
+    assert_eq "$arch fresh home takes torchvision 0.29" "torchvision>=0.29.0,<0.30.0" "$TORCHVISION_CONSTRAINT"
+    for prev in 2.14.0 2.13.0 2.14.1 2.11.0 2.10.0; do
+        _run_block true "$prev+cu130"
+        assert_eq "$arch existing $prev kept" "torch==$prev" "$TORCH_CONSTRAINT"
+    done
+    _run_block true ""
+    assert_eq "$arch existing home with unreadable torch stays on the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
+    UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
+    assert_eq "$arch UNSLOTH_TORCH_UPGRADE=1 moves 2.13 to 2.14" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
+    assert_eq "$arch route gate asks PyPI for 2.14" "yes" "$(_cu130_torch213_route "$CU130")"
+    _pypi_fixture "torch<2.14.0,>=2.4.0"
+    assert_eq "$arch route gate closed by a <2.14 cap" "no" "$(_cu130_torch213_route "$CU130")"
+    _run_block false ""
+    assert_eq "$arch: PyPI release capped below 2.14 keeps the old default" "torch>=2.4,<2.12.0" "$TORCH_CONSTRAINT"
+    UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
+    assert_eq "$arch: capped PyPI upgrade keeps a resident 2.13" "torch==2.13.0" "$TORCH_CONSTRAINT"
+done
+OS=linux; _ARCH=x86_64
 _pypi_fixture "torch<2.15.0,>=2.4.0"
 _stub_python 3.12
 _run_block false ""
@@ -234,8 +229,8 @@ unset UNSLOTH_TORCH_UPGRADE
 assert_eq "new-install spec alone would drop a kept 2.11" "" "$(_previous_torch_pin '2.11.0+cu130' 'torch>=2.13.0,<2.14.0')"
 assert_eq "kept pin is evaluated against the preservation window" "yes" \
     "$(grep -q '_prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")' "$INSTALL_SH" && echo yes)"
-assert_eq "new-install spec is torch 2.13" "yes" \
-    "$(grep -q '^_CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"$' "$INSTALL_SH" && echo yes)"
+assert_eq "new-install spec is torch 2.14" "yes" \
+    "$(grep -q '^_CU130_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"$' "$INSTALL_SH" && echo yes)"
 
 echo "=== torchaudio pairing for a kept minor ==="
 assert_eq "2.10 -> 2.10"  "torchaudio==2.10.*" "$(_torchaudio_for_torch_minor 10)"

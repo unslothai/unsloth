@@ -560,6 +560,12 @@ export function useIntentAwareAutoScroll(): {
       const stabilize = (): number => {
         const sh = el.scrollHeight;
         const currentContent = sh - stabilizerPx;
+        // A hidden page has no jump to mask, and no later frame would take the spacer back out.
+        if (el.ownerDocument.hidden) {
+          maxContentHeight = currentContent;
+          releaseStabilizer();
+          return currentContent;
+        }
         // Runs only: opening a thread shrinks too, and that spacer stuck under the reply.
         // `source` is null outside a thread runtime, where `aui.thread()` throws.
         const runSettling =

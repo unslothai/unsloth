@@ -251,6 +251,7 @@ def test_gemma_pin_releases_completed_buffer_chunks(fake, monkeypatch, refuse_at
     monkeypatch.delenv(worker.PIN_HOST_ENV, raising = False)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 40960)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 81920)
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 81920)
     pinned = worker._pin_host_copy(model, {"device": "cuda", "resident": False})
     count = 4 if refuse_at < 0 else refuse_at
     assert pinned == count * 32768 and not fake
