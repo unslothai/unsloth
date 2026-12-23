@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The memory planners charge nn.Embedding the state 8-bit AdamW really gives it. Unsloth's own kernel keeps it in
-8 bits (own_8bit.embedding_state_8bit); charging 32 bits made auto-fit train Llama-3.2-3B on a 16 GB card with
-plain SGD although AdamW stepped inside backward fits. CPU: the CUDA kernel check is stubbed, weights are meta."""
+"""Charge nn.Embedding its 8-bit AdamW state, not 32-bit: that sent a 16 GB auto-fit to SGD. CPU: CUDA check stubbed."""
 
 import importlib
 from types import SimpleNamespace
@@ -68,7 +66,7 @@ def _trainer(optim = "adamw_8bit", custom = None):
 def test_auto_fit_keeps_adamw_where_it_fits(planners, monkeypatch):
     af, model = planners
     weights = sum(p.numel() * 2 for p in model.parameters())
-    usable = int(15.5 * G) - weights  # a 16 GB card
+    usable = int(15.5 * G) - weights
     monkeypatch.setattr(af, "_blocker", lambda *a, **k: None)
     monkeypatch.setattr(af, "_usable_bytes", lambda *a, **k: usable)
     tier, message = af._decide(_trainer(), model, "auto", cpu_step = False)

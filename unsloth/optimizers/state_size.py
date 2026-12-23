@@ -69,8 +69,6 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# nn.Embedding keeps float32 states under 8-bit (the Trainer's 32-bit override), except where Unsloth's own 8-bit
-# AdamW steps it (own_8bit.embedding_state_8bit).
 _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
@@ -101,7 +99,7 @@ def _bnb_embedding_ids(
     own_adam = False,
     device = None,
 ):
-    """ids of the nn.Embedding weights whose state stays float32. own_adam: unpaged 8-bit Adam / AdamW."""
+    """ids of nn.Embedding weights kept float32 by the Trainer's 32-bit override. own_adam: unpaged 8-bit Adam/AdamW."""
     if model is None:
         return set()
     # Only GPU init loads own_8bit. By name: fsdp2_perf loads this file by path.

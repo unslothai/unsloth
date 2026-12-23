@@ -520,9 +520,7 @@ def _param_on_own_kernel_device(p):
 
 
 def plans_embedding_state_8bit(p, device = None):
-    """embedding_state_8bit's answer for an nn.Embedding weight under unpaged 8-bit Adam / AdamW before the
-    optimizer exists, so the memory planners (state_size.py) charge the state it will get.
-    device: where p will train, when the planner runs before the model is moved."""
+    """embedding_state_8bit's answer before the optimizer exists. device: where p will train, if not yet moved."""
     if not own_8bit_enabled("adam") or not _embedding_8bit_wanted():
         return False
     if device is None:
