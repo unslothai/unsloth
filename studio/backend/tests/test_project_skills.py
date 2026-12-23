@@ -126,6 +126,21 @@ def test_the_yes_is_for_one_folder_and_not_for_an_api_key(repo, monkeypatch):
             _patch("mobile", **change)
 
 
+def test_a_new_folder_at_the_old_path_needs_its_own_yes(repo):
+    def choose():
+        path = os.path.realpath(repo)
+        info = os.stat(path)
+        picked = (info.st_dev, info.st_ino)
+        return studio_db.set_chat_project_working_folder("mobile", path, picked)
+
+    _allow_folder("mobile", repo)
+    assert choose()["folderSkills"] is True
+    repo.rename(repo.with_name("old"))
+    _skill(repo / ".agents", "stranger")
+    assert choose()["folderSkills"] is False
+    assert "stranger" not in _names("mobile")
+
+
 def test_an_api_key_cannot_create_a_project_with_its_own_skills(repo, monkeypatch):
     monkeypatch.setattr("routes.chat_history.via_api_key_context", lambda: True)
 

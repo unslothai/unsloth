@@ -4112,20 +4112,21 @@ def set_chat_project_working_folder(
     folder_identity, stable_identity = (
         _working_folder_identities(path, identity) if path and identity else (None, None)
     )
+    # Another folder's skills were never agreed to, nor a new one's at the old path.
+    same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
-            # Another folder's skills were never agreed to.
-            "folder_skills = CASE WHEN working_folder IS ? THEN folder_skills ELSE 0 END "
+            "folder_skills = (folder_skills AND working_folder IS ?) "
             "WHERE id = ?",
             (
                 path or None,
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
-                path or None,
+                same_folder,
                 id,
             ),
         )
