@@ -5564,6 +5564,9 @@ def _broken_xformers_notice(
         return ""
     if own_guard:
         return text
+    # Plain `pip install` gets xformers 0.0.36+ with no kernels and an empty mslk: nothing is broken.
+    if isinstance(error, AttributeError) and "memory_efficient_attention" in text:
+        return ""
     return (
         f"Unsloth: xformers does not load with torch {torch_version}, using {fallback} "
         "(UNSLOTH_ENABLE_LOGGING=1 for the fix)."
