@@ -1102,6 +1102,7 @@ def fit_checkpoint_context(
                 current_tokens,
                 room = room_for(
                     prompt_target,
+                    tokens = current_tokens,
                     # Over the line by the newest exchange alone: a quarter of what the reply gets.
                     left = receipt_limit - current_tokens
                     if current_tokens <= prompt_target
