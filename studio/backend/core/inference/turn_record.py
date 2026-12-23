@@ -14,7 +14,12 @@ from collections.abc import Callable, Sequence
 from itertools import zip_longest
 from typing import NamedTuple, Optional
 
-from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
+from core.inference.context_window import (
+    _reply_floor,
+    _reply_shows_execution,
+    compact_completed_tool_arguments,
+)
+from core.inference.cut_thought import notes_alone
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
@@ -123,10 +128,16 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
     """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
     found: list[_Exchange] = []
+    said = ""
     at: dict[tuple[str, str], int] = {}
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
+            if not message.get("tool_calls"):
+                # The notes of a cut thought, when the model goes on from them to a call.
+                said = notes_alone(note)
+            elif said:
+                note, said = f"{said}\n\n{note}".strip(), ""
             for call in message.get("tool_calls") or ():
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
@@ -786,7 +797,8 @@ class _Draft:
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
         lines, source_of = _progress(dropped, live)
-        visible = _lines([m.body for m in live] + [m.note for m in live])
+        shown = [_text_of(message) for message in kept if message.get("role") == "assistant"]
+        visible = _lines([m.body for m in live] + [m.note for m in live] + shown)
         ranked = _ranked(_units(dropped, source_of, self._wanted, visible), self._items)
         host = self._host(dropped)
         name = dropped[-1].name
@@ -903,8 +915,14 @@ def fit_without_reset(
             kept, tokens, high = trial[0], trial[1], middle
         else:
             low = middle + 1
-    if tokens > prompt_target or len(kept) == len(messages):
+    if len(kept) == len(messages):
         return None
+    if tokens > prompt_target:
+        # As at a reset, the newest exchange can be over the line by itself. The older ones go when
+        # that gives the reply a good part more room.
+        room = context_length - before
+        if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
+            return None
     if on_evict is not None:
         on_evict()
     projected, tokens = draft.attach(
@@ -913,7 +931,9 @@ def fit_without_reset(
         tokens,
         room = room_for(
             prompt_target,
-            left = prompt_target - prompt_target // 16 - tokens,
+            left = prompt_target - prompt_target // 16 - tokens
+            if tokens <= prompt_target
+            else min(context_length - tokens, before - tokens) // 4,
             free = hold_target - tokens,
         ),
         count_tokens = count_tokens,

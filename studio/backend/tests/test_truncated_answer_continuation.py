@@ -49,7 +49,7 @@ def _shared_setup_3(monkeypatch):
         monkeypatch,
         [
             [_sse({"content": _HALF_AN_ANSWER}), _finish("length"), _done()]
-            for _ in range(_MAX_LENGTH_CONTINUATIONS + 3)
+            for _ in range(_CUT_REPLY_TOKENS // 4096 + 3)
         ],
         payloads,
     )
@@ -92,6 +92,7 @@ if _BACKEND_DIR not in sys.path:
 from core.inference.context_window import _reply_floor
 from core.inference.llama_cpp import (
     _CONTINUE_TRUNCATED_ANSWER_STATUS,
+    _CUT_REPLY_TOKENS,
     _MAX_LENGTH_CONTINUATIONS,
     LlamaCppBackend,
 )
@@ -268,6 +269,41 @@ def test_full_window_reply_continues_without_echo(monkeypatch, window, path):
         assert "".join(_texts(events, "content")) == (_HALF_AN_ANSWER if internal else "") + suffix
 
 
+@pytest.mark.parametrize("path", ["loop", "final"])
+@pytest.mark.parametrize("saved", [True, False], ids = ["saved", "temporary"])
+def test_an_answer_longer_than_the_window_is_finished(monkeypatch, saved, path):
+    from core.inference import llama_cpp
+
+    parts = ["\n".join(f"{n}. line {k} of part {n}" for k in range(110)) + "\n" for n in range(14)]
+    streams = [
+        [
+            _sse({"content": part}),
+            _finish("length" if part is not parts[-1] else "stop"),
+            _usage(len(part) // 4),
+            _done(),
+        ]
+        for part in parts
+    ]
+    payloads = []
+    backend = _make_backend(monkeypatch, streams, payloads)
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _: saved)
+
+    def count(messages, *_a, **_k):
+        return 300 + sum(len(str(m.get("content"))) for m in messages) // 4
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    run = _run if path == "loop" else _run_no_tools
+    events = run(backend, context_overflow = "truncate_oldest", thread_id = "t")
+
+    whole = "".join(parts)
+    assert count([{"content": whole}]) > 2 * 4096
+    said = _texts(events, "content")
+    assert (said[-1] if path == "final" else "".join(said)) == whole
+    for payload, part in zip(payloads[1:], parts):
+        assert count(payload["messages"]) <= 4096 - _reply_floor(4096)
+        assert payload["messages"][-1]["content"].endswith(part[-1000:])
+
+
 def test_the_continuation_is_announced(monkeypatch):
     payloads: list[dict] = []
     backend = _make_backend(
@@ -299,12 +335,16 @@ def test_an_echo_is_kept_as_is_rather_than_continued(monkeypatch):
     assert len(payloads) == 1, "an echo was continued instead of being left alone"
 
 
-def test_continuation_is_capped(monkeypatch):
+@pytest.mark.parametrize("window", [4096, 131072])
+def test_continuation_is_capped(monkeypatch, window):
     backend, payloads = _shared_setup_3(monkeypatch)
+    backend._effective_context_length = window
 
     _run(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    # Two are only a few thousand tokens in a small window, so it gets as many tokens instead.
+    more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
+    assert len(payloads) == more + 1
 
 
 def test_a_clean_stop_is_never_continued(monkeypatch):
@@ -659,12 +699,15 @@ def test_a_refit_eviction_keeps_the_turn_the_recovery_is_recovering(monkeypatch)
     assert "ctx.arc(6, -5, 5, 0" in replayed, "the eviction dropped the partial being continued"
 
 
-def test_the_final_continuation_is_capped(monkeypatch):
+@pytest.mark.parametrize("window", [4096, 131072])
+def test_the_final_continuation_is_capped(monkeypatch, window):
     backend, payloads = _shared_setup_3(monkeypatch)
+    backend._effective_context_length = window
 
     _run_no_tools(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
+    assert len(payloads) == more + 1
 
 
 def test_a_final_echo_is_not_continued(monkeypatch):

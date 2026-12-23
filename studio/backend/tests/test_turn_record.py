@@ -683,6 +683,23 @@ def test_without_a_reset_the_record_replaces_the_results_that_went():
     assert messages[-1] is branch[-1]
 
 
+@pytest.mark.parametrize("older, goes", [(1800, True), (20, False)], ids = ["much", "little"])
+def test_without_a_reset_a_newest_step_over_the_line_takes_the_older_ones_room(older, goes):
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    old = call(0, body = "Harbour fee: 412 euros\n\n" + "y" * older, query = "fees")
+    messages = [question, *old, *call(1, body = "z" * 12_600, query = "all")]
+    assert 3072 < count([question, *messages[3:]]) < count(messages) < 4096
+    fitted = without_reset(messages, TurnRecord(lambda: messages))
+    if not goes:
+        # Next to nothing to win: the older step stays.
+        assert fitted is None
+        return
+    fitted, report = fitted
+    assert fitted[-2:] == messages[-2:] and old[1] not in fitted
+    assert report["fits"] and count(fitted) < count(messages)
+    assert "Harbour fee: 412 euros" in json.dumps(fitted)
+
+
 def test_without_a_reset_a_long_history_is_never_counted_whole():
     chat = [
         {"role": role, "content": f"{role} {index} " + "y" * 2000}
