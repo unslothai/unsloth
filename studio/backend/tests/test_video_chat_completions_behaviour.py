@@ -610,19 +610,25 @@ def test_the_tool_path_shrinks_a_clip_once(monkeypatch):
     assert sent[0]["messages"][-1]["content"][0]["input_video"] == {"data": "U01BTEw="}
 
 
-def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch):
+@pytest.mark.parametrize(
+    "extra, budget, priced",
+    [({}, 510, 1), ({"enable_thinking": False}, None, 0), ({"grammar": 'root ::= "a"'}, None, 0)],
+)
+def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch, extra, budget, priced):
     """By its base64 length, a 1 MB clip would fill the window and leave no room to think."""
+    counted = []
 
     class _ThinkingGguf(_ToolGguf):
         supports_reasoning = True
 
-        def _request_reasoning_kwargs(self, *_args, **_kwargs):
-            return {"enable_thinking": True}
+        def _request_reasoning_kwargs(self, enable_thinking, *_args, **_kwargs):
+            return {"enable_thinking": enable_thinking is not False}
 
         def count_chat_tokens(self, *_args, **_kwargs):
             return 10
 
-        def video_tokens(self, _clip):
+        def video_tokens(self, clip):
+            counted.append(clip)
             return 500
 
         def _window_thinking_budget(
@@ -636,11 +642,14 @@ def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch):
     sent = _capture_upstream(monkeypatch)
     # A server that parks slots admits without the KV budget.
     monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", "0")
-    clip = "data:video/mp4;base64," + "A" * 40_000
+    body = _part_body("data:video/mp4;base64," + "A" * 40_000, **extra)
+    if "grammar" not in extra:
+        body["tools"] = [_CLIENT_TOOL]
     with _client(monkeypatch, _ThinkingGguf()) as client:
-        response = client.post("/v1/chat/completions", json = _part_body(clip, tools = [_CLIENT_TOOL]))
+        response = client.post("/v1/chat/completions", json = body)
     assert response.status_code == 200, response.text
-    assert sent[0]["thinking_budget_tokens"] == 510
+    assert sent[0].get("thinking_budget_tokens") == budget
+    assert len(counted) == priced
 
 
 @pytest.mark.parametrize(

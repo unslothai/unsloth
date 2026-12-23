@@ -56698,6 +56698,15 @@ def _build_openai_passthrough_body(
     return body
 
 
+def _thought_budget_applies(body: dict, llama_backend) -> bool:
+    # A raw grammar can block the forced close tag.
+    return bool(
+        getattr(llama_backend, "supports_reasoning", False)
+        and not ("grammar" in body or "json_schema" in body)
+        and _resolved_kwargs_think(llama_backend, body.get("chat_template_kwargs") or {})
+    )
+
+
 async def _resize_thought_budget(
     body: dict,
     llama_backend,
@@ -56707,14 +56716,8 @@ async def _resize_thought_budget(
     request = None,
     cancel_event = None,
 ) -> Optional[int]:
-    kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
-    # A raw grammar can block the forced close tag.
-    thinks = (
-        getattr(llama_backend, "supports_reasoning", False)
-        and not ("grammar" in body or "json_schema" in body)
-        and _resolved_kwargs_think(llama_backend, kwargs or {})
-    )
+    thinks = _thought_budget_applies(body, llama_backend)
     if llama_backend is None or not (thinks or resumed):
         return
 
@@ -56786,7 +56789,7 @@ async def _build_openai_passthrough_body_async(
         await _price_video_parts(
             body["messages"],
             llama_backend,
-            for_thought_budget = bool(getattr(llama_backend, "supports_reasoning", False)),
+            for_thought_budget = _thought_budget_applies(body, llama_backend),
         )
         return body
     if (
