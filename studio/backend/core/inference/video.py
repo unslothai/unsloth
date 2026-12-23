@@ -15812,6 +15812,10 @@ class VideoBackend:
             # the streamed modules pin after the load returns, overlapping the first encode and compile
             request_background_pins(pipe)
             request_fast_pins(pipe)
+            if ltx25_client is not None:
+                from .diffusion_memory import request_background_module_pins
+                from .video_ltx25 import encoder_host_copy_mib
+                request_background_module_pins(pipe, encoder_host_copy_mib(ltx25_client.config))
             offload_policy, vae_tiling = apply_memory_plan(
                 pipe,
                 plan,
