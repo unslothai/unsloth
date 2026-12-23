@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 test("only the Linux desktop app drops the full-size media shadow", () => {
   const css = readSrc("index.css");
   const rules = [
-    ...css.matchAll(/([^{}]*\.media-stage-shadow[^{}]*)\{([^}]*)\}/g),
+    ...css.matchAll(/(?<![^{}])([^{}]*\.media-stage-shadow[^{}]*)\{([^}]*)\}/g),
   ];
   assert.equal(rules.length, 1);
   assert.equal(

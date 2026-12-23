@@ -3139,6 +3139,7 @@ export const it = {
         },
         reset: "Ripristina",
         resetAll: "Ripristina la personalizzazione",
+        resetDone: "Personalizzazione ripristinata",
         preferencesTitle: "Preferenze",
         colors: {
           accent: "Accento",
@@ -7749,6 +7750,7 @@ export const it = {
       inSharedMemory: "{amount} in memoria condivisa",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} su disco (tabella di lookup)",
     },
   },
   onboarding: {
@@ -9202,6 +9204,9 @@ export const it = {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",
+      together: "Altri modelli installati hanno ancora bisogno di queste risorse condivise. Verranno eliminati anche:",
+      deleteBoth: "Elimina entrambi",
+      deleteAll: "Elimina tutti e {count}",
       folder: "Cartella: {path}",
       reclaimed: "Libera {size} di spazio su disco.",
       retained: "{size} di risorse condivise restano su disco: {assets} è ancora necessario a {models}.",

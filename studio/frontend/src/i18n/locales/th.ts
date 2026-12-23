@@ -3438,6 +3438,7 @@ export const th = {
         },
         reset: "รีเซ็ต",
         resetAll: "รีเซ็ตการปรับแต่ง",
+        resetDone: "รีเซ็ตการปรับแต่งแล้ว",
         preferencesTitle: "การกำหนดลักษณะ",
         colors: {
           accent: "สีเน้น",
@@ -7797,6 +7798,7 @@ export const th = {
       inSharedMemory: "{amount} ในหน่วยความจำที่ใช้ร่วมกัน",
       inVram: "{amount} ใน VRAM",
       inRam: "{amount} ใน RAM",
+      onDisk: "{amount} บนดิสก์ (ตารางค้นหา)",
     },
   },
   onboarding: {
@@ -9226,6 +9228,9 @@ export const th = {
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",
+      together: "โมเดลอื่นที่ติดตั้งไว้ยังต้องใช้ไฟล์ที่ใช้ร่วมกันเหล่านี้ โมเดลต่อไปนี้จะถูกลบด้วย:",
+      deleteBoth: "ลบทั้งสอง",
+      deleteAll: "ลบทั้งหมด {count} รายการ",
       folder: "โฟลเดอร์: {path}",
       reclaimed: "เพิ่มพื้นที่ดิสก์ว่าง {size}",
       retained: "ไฟล์ที่ใช้ร่วมกันขนาด {size} ยังคงอยู่บนดิสก์: {models} ยังต้องใช้ {assets}",

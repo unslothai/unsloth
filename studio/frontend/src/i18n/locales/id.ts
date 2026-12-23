@@ -3549,6 +3549,7 @@ export const id = {
         },
         reset: "Atur ulang",
         resetAll: "Atur ulang kustomisasi",
+        resetDone: "Kustomisasi diatur ulang",
         preferencesTitle: "Preferensi",
         colors: {
           accent: "Aksen",
@@ -8082,6 +8083,7 @@ export const id = {
       inSharedMemory: "{amount} di memori bersama",
       inVram: "{amount} di VRAM",
       inRam: "{amount} di RAM",
+      onDisk: "{amount} di disk (tabel lookup)",
     },
   },
   onboarding: {
@@ -9527,6 +9529,9 @@ export const id = {
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
+      together: "Model terpasang lain masih memerlukan aset bersama ini. Model berikut juga akan dihapus:",
+      deleteBoth: "Hapus keduanya",
+      deleteAll: "Hapus semua ({count})",
       folder: "Folder: {path}",
       reclaimed: "Mengosongkan {size} ruang disk.",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",

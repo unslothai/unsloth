@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { resetChatBackground, useBackgroundStore } from "@/features/chat-background";
+import {
+  resetChatBackground,
+  useBackgroundStore,
+  useMaterialStore,
+} from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
 import { SettingsResetButton } from "./settings-reset-button";
 import {
@@ -26,7 +30,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { useChatPreferencesStore } from "@/features/chat";
+import {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "@/features/chat";
 import { Switch } from "@/components/ui/switch";
 import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
@@ -56,7 +64,6 @@ import {
   type ReduceMotionSetting,
   type SentAttachmentsSetting,
   UI_FONT_SIZE_RANGE,
-  isDefaultCustomization,
   useAppearanceCustomStore,
 } from "../stores/appearance-custom-store";
 import {
@@ -69,6 +76,12 @@ import {
   usePalette,
   useTheme,
 } from "../stores/theme-store";
+import {
+  isDefaultLook,
+  rememberLook,
+  resetLook,
+} from "../appearance-theme/snapshot";
+import { forcePending } from "../lib/client-prefs-pending";
 import { COLOR_THEMES } from "../lib/color-themes";
 import {
   GLASS_ELEMENT_OUTLINE,
@@ -1160,23 +1173,60 @@ export function ReduceMotionSegmented() {
 export function ResetCustomizationButton() {
   const t = useT();
   const customization = useAppearanceCustomStore((s) => s.customization);
-  const resetAll = useAppearanceCustomStore((s) => s.resetAll);
+  const { palette } = usePalette();
+  const material = useMaterialStore((s) => s.material);
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
+  const setInterfaceScale = useInterfaceScaleStore((s) => s.setScale);
   const resetInterfaceScale = useInterfaceScaleStore((s) => s.reset);
+  const composerPosition = useChatPreferencesStore(
+    (s) => s.newChatComposerPosition,
+  );
+  const setComposerPosition = useChatPreferencesStore(
+    (s) => s.setNewChatComposerPosition,
+  );
   const background = useBackgroundStore((s) => s.value);
   const pristine =
     background === null &&
-    isDefaultCustomization(customization) &&
+    isDefaultLook({ palette, customization, glass: { material } }) &&
+    isDefaultComposerPosition(composerPosition) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
+  const reset = async () => {
+    const { before, restore } = await rememberLook();
+    const clearing = resetChatBackground();
+    resetLook();
+    // The account can hold other values than this window shows.
+    forcePending("scale", ["scale"], resetInterfaceScale);
+    forcePending("chat", ["newChatComposerPosition"], () =>
+      setComposerPosition(COMPOSER_POSITION_DEFAULT),
+    );
+    await clearing;
+    const imageKept =
+      before.background !== null &&
+      useBackgroundStore.getState().value?.blob === before.background.blob;
+    const action = {
+      label: t("settings.appearance.themeFile.undo"),
+      onClick: () => {
+        setInterfaceScale(interfaceScale);
+        setComposerPosition(composerPosition);
+        // With no image before, one added since the reset stays.
+        void restore(before, before.background !== null && !imageKept).then(
+          (ok) =>
+            ok
+              ? toast(t("settings.appearance.themeFile.undone"))
+              : toast.warning(
+                  t("settings.appearance.themeFile.undoneWithoutBackground"),
+                ),
+        );
+      },
+    };
+    if (imageKept) toast.error(t("chatBackground.storageError"), { action });
+    else toast.success(t("settings.appearance.custom.resetDone"), { action });
+  };
   return (
     <SettingsResetButton
       pristine={pristine}
       label={t("settings.appearance.custom.resetAll")}
-      onReset={() => {
-        void resetChatBackground();
-        resetAll();
-        resetInterfaceScale();
-      }}
+      onReset={() => void reset()}
     />
   );
 }

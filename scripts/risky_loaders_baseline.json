@@ -838,9 +838,9 @@
       "file": "unsloth/kernels/rocm_skinny_linear.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
-      "digest": "4f2935f5fc1da26f",
+      "digest": "7c1db5c097328cb3",
       "count": 1,
-      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads only Unsloth's own rocm_build.py and fake_tensors.py, by literal names and a path built from __file__."
     },
     {
       "file": "unsloth/kernels/triton_launch.py",

@@ -3586,6 +3586,7 @@ export const nl = {
         },
         reset: "Opnieuw instellen",
         resetAll: "Aanpassingen opnieuw instellen",
+        resetDone: "Aanpassingen opnieuw ingesteld",
         preferencesTitle: "Voorkeuren",
         colors: {
           accent: "Accent",
@@ -8139,6 +8140,7 @@ export const nl = {
       inSharedMemory: "{amount} in gedeeld geheugen",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} op schijf (opzoektabel)",
     },
   },
   onboarding: {
@@ -9595,6 +9597,9 @@ export const nl = {
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
+      together: "Andere geïnstalleerde modellen hebben deze gedeelde onderdelen nog nodig. Deze worden ook verwijderd:",
+      deleteBoth: "Beide verwijderen",
+      deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",

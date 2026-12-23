@@ -3553,6 +3553,7 @@ export const vi = {
         },
         reset: "Đặt lại",
         resetAll: "Đặt lại tùy chỉnh",
+        resetDone: "Đã đặt lại tùy chỉnh",
         preferencesTitle: "Tùy chọn",
         colors: {
           accent: "Màu nhấn",
@@ -8079,6 +8080,7 @@ export const vi = {
       inSharedMemory: "{amount} trong bộ nhớ dùng chung",
       inVram: "{amount} trong VRAM",
       inRam: "{amount} trong RAM",
+      onDisk: "{amount} trên ổ đĩa (bảng tra cứu)",
     },
   },
   onboarding: {
@@ -9523,6 +9525,9 @@ export const vi = {
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",
+      together: "Các mô hình đã cài đặt khác vẫn cần những tài nguyên dùng chung này. Các mô hình sau cũng sẽ bị xóa:",
+      deleteBoth: "Xóa cả hai",
+      deleteAll: "Xóa tất cả {count}",
       folder: "Thư mục: {path}",
       reclaimed: "Giải phóng {size} dung lượng ổ đĩa.",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",

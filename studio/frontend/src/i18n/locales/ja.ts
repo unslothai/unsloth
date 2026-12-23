@@ -3321,6 +3321,7 @@ export const ja = {
         },
         reset: "リセット",
         resetAll: "カスタマイズをリセット",
+        resetDone: "カスタマイズをリセットしました",
         preferencesTitle: "環境設定",
         colors: {
           accent: "アクセント",
@@ -7609,6 +7610,7 @@ export const ja = {
       inSharedMemory: "共有メモリに {amount}",
       inVram: "VRAM に {amount}",
       inRam: "RAM に {amount}",
+      onDisk: "ディスク上に {amount}（ルックアップテーブル）",
     },
   },
   onboarding: {
@@ -9019,6 +9021,9 @@ export const ja = {
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
+      together: "インストール済みの他のモデルがこれらの共有アセットをまだ必要としています。次のモデルも削除されます:",
+      deleteBoth: "両方を削除",
+      deleteAll: "{count} 件すべて削除",
       folder: "フォルダー: {path}",
       reclaimed: "{size} のディスク容量を解放します。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",

@@ -1071,7 +1071,7 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                className="mt-0 rounded-none bg-transparent p-0"
+                className="mt-0 rounded-none bg-transparent p-0 dark:bg-transparent"
                 changedByChat={changedByChat(edits)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
                 onOpenChange={(path, status) => {

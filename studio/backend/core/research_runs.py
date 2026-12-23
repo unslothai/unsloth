@@ -45,6 +45,7 @@ from core.inference.tools import (
     execute_tool,
     is_high_risk_tool_call,
     mcp_search_tools,
+    mcp_thread_scope,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
@@ -1461,10 +1462,12 @@ class ResearchSupervisor:
             for name, label in labels.items()
         }
         cancel_event = self._cancel_event(run["id"])
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
         calls = [
             (tool, {tool["argument"]: query})
             for tool in tools
-            if not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
+            if (allowed_servers is None or tool["serverId"] in allowed_servers)
+            and not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
         ]
         results = await asyncio.gather(
             *(
@@ -1474,6 +1477,7 @@ class ResearchSupervisor:
                     arguments,
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
+                    session_id = session_id,
                 )
                 for tool, arguments in calls
             ),
@@ -2585,6 +2589,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
+        if selected_mcp:
+            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
+            if allowed_servers is not None:
+                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool

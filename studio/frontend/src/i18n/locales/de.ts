@@ -3389,6 +3389,7 @@ export const de = {
         },
         reset: "Zurücksetzen",
         resetAll: "Anpassungen zurücksetzen",
+        resetDone: "Anpassungen zurückgesetzt",
         preferencesTitle: "Weitere Optionen",
         colors: {
           accent: "Akzentfarbe",
@@ -7758,6 +7759,7 @@ export const de = {
       inSharedMemory: "{amount} im gemeinsamen Speicher",
       inVram: "{amount} im VRAM",
       inRam: "{amount} im RAM",
+      onDisk: "{amount} auf der Festplatte (Lookup-Tabelle)",
     },
   },
   onboarding: {
@@ -9218,6 +9220,9 @@ export const de = {
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",
+      together: "Andere installierte Modelle benötigen diese gemeinsamen Dateien noch. Sie werden ebenfalls gelöscht:",
+      deleteBoth: "Beide löschen",
+      deleteAll: "Alle {count} löschen",
       folder: "Ordner: {path}",
       reclaimed: "Gibt {size} Speicherplatz frei.",
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",

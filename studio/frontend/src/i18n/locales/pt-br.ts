@@ -3371,6 +3371,7 @@ export const ptBR = {
         },
         reset: "Redefinir",
         resetAll: "Redefinir personalização",
+        resetDone: "Personalização redefinida",
         preferencesTitle: "Preferências",
         colors: {
           accent: "Destaque",
@@ -7709,6 +7710,7 @@ export const ptBR = {
       inSharedMemory: "{amount} na memória compartilhada",
       inVram: "{amount} na VRAM",
       inRam: "{amount} na RAM",
+      onDisk: "{amount} no disco (tabela de consulta)",
     },
   },
   onboarding: {
@@ -9156,6 +9158,9 @@ export const ptBR = {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",
+      together: "Outros modelos instalados ainda precisam destes recursos compartilhados. Eles também serão excluídos:",
+      deleteBoth: "Excluir ambos",
+      deleteAll: "Excluir todos os {count}",
       folder: "Pasta: {path}",
       reclaimed: "Libera {size} de espaço em disco.",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",

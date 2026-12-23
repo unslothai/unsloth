@@ -3415,6 +3415,7 @@ export const zhTW = {
         },
         reset: "重設",
         resetAll: "重設自訂項目",
+        resetDone: "已重設自訂項目",
         preferencesTitle: "偏好設定",
         colors: {
           accent: "強調色",
@@ -7732,6 +7733,7 @@ export const zhTW = {
       inSharedMemory: "{amount} 位於共用記憶體",
       inVram: "{amount} 位於 VRAM",
       inRam: "{amount} 位於 RAM",
+      onDisk: "{amount} 位於磁碟（查找表）",
     },
   },
   onboarding: {
@@ -9131,6 +9133,9 @@ export const zhTW = {
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
+      together: "其他已安裝的模型仍需要這些共用資源。以下模型也會一併刪除：",
+      deleteBoth: "兩個都刪除",
+      deleteAll: "刪除全部 {count} 個",
       folder: "資料夾：{path}",
       reclaimed: "將釋放 {size} 的磁碟空間。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",

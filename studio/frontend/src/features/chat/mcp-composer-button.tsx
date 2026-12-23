@@ -434,6 +434,10 @@ export function useMcpMenu({
     };
   }, [refresh, dialogOpen, settingsOpen, watch]);
 
+  useEffect(() => {
+    if (!settingsOpen) useConnectorsDeepLink.setState({ chatEpoch: null });
+  }, [settingsOpen]);
+
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
         ...MCP_PRESETS,
@@ -551,13 +555,13 @@ export function useMcpMenu({
 
   function openConnectors(serverId?: string, signIn = false) {
     closeRef.current();
-    if (serverId) useConnectorsDeepLink.setState({ serverId, signIn });
+    useConnectorsDeepLink.setState(serverId ? { serverId, signIn, chatEpoch } : { chatEpoch });
     useSettingsDialogStore.getState().openDialog("connectors");
   }
 
   function openConnectorEntry(entryId: string) {
     closeRef.current();
-    useConnectorsDeepLink.setState({ entryId });
+    useConnectorsDeepLink.setState({ entryId, chatEpoch });
     useSettingsDialogStore.getState().openDialog("connectors");
   }
 

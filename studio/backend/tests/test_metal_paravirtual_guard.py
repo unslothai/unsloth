@@ -530,6 +530,7 @@ def _mmproj_gate(
         "_paravirtual_cpu_forced": paravirtual,
         "server_caps": caps,
         "is_vision": is_vision,
+        "_dv_unfetched_projectors": [],
         "logger": log,
     }
     exec(ast.unparse(ast.Module(body = body, type_ignores = [])), scope)
