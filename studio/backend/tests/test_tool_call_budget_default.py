@@ -7,7 +7,9 @@ import ast
 import sys
 from pathlib import Path
 
+import pytest
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core.inference.tool_loop_controller import ToolCallDecision
 from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,7 +81,11 @@ def test_no_tool_loop_hard_codes_its_own_default():
     assert offenders == []
 
 
-def _run_with_the_default(monkeypatch, calls):
+def _run_with_the_default(
+    monkeypatch,
+    calls,
+    result = "Page {}",
+):
     """Every scripted call, then the answer; the requests sent and the text shown."""
     from core.inference import tools
 
@@ -87,7 +93,7 @@ def _run_with_the_default(monkeypatch, calls):
     streams += [[_sse({"content": "All of them are read."}), _done()] for _ in range(2)]
     payloads = []
     monkeypatch.setattr(
-        tools, "execute_tool", lambda _name, arguments, **_: f"Page {arguments['query']}"
+        tools, "execute_tool", lambda _name, arguments, **_: result.format(arguments["query"])
     )
     events = _make_backend(monkeypatch, streams, payloads).generate_chat_completion_with_tools(
         messages = [{"role": "user", "content": "Read every page"}], tools = [_WEB_SEARCH_TOOL]
@@ -104,3 +110,18 @@ def test_a_long_run_is_not_told_to_stop(monkeypatch):
 def test_a_run_that_only_repeats_itself_still_ends(monkeypatch):
     payloads, _ = _run_with_the_default(monkeypatch, [7] * 120)
     assert len(payloads) < 10
+
+
+@pytest.mark.parametrize("calls", [[7] * 120, [7, 8] * 60, [7, 7, 7, 8] * 30])
+def test_a_run_that_only_fails_the_same_way_still_ends(monkeypatch, calls):
+    payloads, _ = _run_with_the_default(monkeypatch, calls, "Error: no connection for {}")
+    # The last request asks for the answer.
+    assert len(payloads) < 25 and payloads[-1].get("tool_choice") in (None, "none")
+
+
+def test_failures_that_differ_and_polls_that_wait_do_not_end_a_run(monkeypatch):
+    payloads, _ = _run_with_the_default(monkeypatch, range(120), "Error: no connection for {}")
+    assert len(payloads) == 121
+    monkeypatch.setattr(ToolCallDecision, "waited", lambda self: True)
+    payloads, _ = _run_with_the_default(monkeypatch, [7] * 120, "Error: no connection for {}")
+    assert len(payloads) == 121

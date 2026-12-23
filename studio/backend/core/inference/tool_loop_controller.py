@@ -10,6 +10,7 @@ import copy
 import json
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
@@ -209,10 +210,15 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
+    made_at: float = field(default_factory = time.monotonic, compare = False, repr = False)
 
     @property
     def should_execute(self) -> bool:
         return self.action == "execute"
+
+    def waited(self) -> bool:
+        """Whether the call, once over, took long enough to have been waiting, as a poll does."""
+        return time.monotonic() - self.made_at >= _WAITED_S
 
     @property
     def card_id(self) -> str:
@@ -1184,6 +1190,11 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
+_WAITED_S = 5.0
+# A run goes on as long as it likes, but not on a call that failed the same way this many times more
+# with nothing new in between: by then the model has long been told that repeating it does not help.
+_SAME_FAILURES = 10
+
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
     """An MCP tool can change state too (`list, create, list`), so it follows the workspace rerun rule (#10348)."""
@@ -1461,6 +1472,9 @@ class ToolLoopController:
         self._history: list[_ToolCallRecord] = []
         self._batch_start: int | None = None
         self._force_final_answer = False
+        # What each call has brought so far, and how many calls in a row only failed as before.
+        self._outcomes: set[tuple[str, str]] = set()
+        self._failed_again = 0
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1765,6 +1779,15 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
+        outcome = (decision.key, result_text)
+        if outcome not in self._outcomes:
+            self._outcomes.add(outcome)
+            self._failed_again = 0
+        elif failed and not decision.waited():
+            self._failed_again += 1
+            self._force_final_answer = (
+                self._force_final_answer or self._failed_again >= _SAME_FAILURES
+            )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
