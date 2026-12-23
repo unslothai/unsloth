@@ -198,7 +198,14 @@ def _target(device = "cuda", dtype = None):
 
 @pytest.mark.parametrize(
     "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1101", False), ("gfx1201", True), ("", False)],
+    [
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1101", False),
+        ("gfx1201", False),
+        ("gfx1200", True),
+        ("", False),
+    ],
 )
 def test_explicit_w8a8_runs_on_the_measured_archs_only(rocm, monkeypatch, arch, engaged):
     # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; the explicit W8A8 rows only on measured ones.

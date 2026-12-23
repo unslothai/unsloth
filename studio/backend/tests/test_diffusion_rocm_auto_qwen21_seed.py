@@ -117,7 +117,8 @@ def test_rocm_discrete_rdna_seeds_the_measured_families_with_kill_switch(monkeyp
 
     assert RH.ROCM_IMAGE_HOSTED_INT8_ARCHS == frozenset({"gfx1151"})
     klein = detect_family(FLUX3[0], override = FLUX3[1])
-    assert D._rocm_hosted_int8_route_reason(klein, GPU_BF16, None, **args) is not None
+    took = D._rocm_hosted_int8_route_reason(klein, GPU_BF16, None, **args) is not None
+    assert took is (arch == "gfx1200")
     for other in (ZIMAGE, QWEN):
         other_fam = detect_family(other[0], override = other[1])
         assert D._rocm_hosted_int8_route_reason(other_fam, GPU_BF16, None, **args) is None

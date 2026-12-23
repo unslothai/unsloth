@@ -31,12 +31,12 @@ ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8
 
 # Shared hosted W8A8 base arch (gfx1151); MiniMax-H3 video and FLUX.3 / Z-Image / Krea-2 read this directly.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
-# Families also measured on RDNA4 cards (RX 9060 XT, R9700).
-_RDNA4_ARCHS = frozenset({"gfx1200", "gfx1201"})
+# Families also measured on RDNA4 cards (gfx1200: RX 9060 XT, gfx1201: R9700).
 _QWEN21_FAMILY_NAME = "qwen-image-2.1"
 ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
-    _QWEN21_FAMILY_NAME: _RDNA4_ARCHS,
-    "flux.3-klein": _RDNA4_ARCHS,
+    _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
+    # Not gfx1201: the first image after a start took 39.5 s there, 30.6 s with bf16.
+    "flux.3-klein": frozenset({"gfx1200"}),
 }
 
 
