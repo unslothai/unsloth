@@ -169,6 +169,11 @@ _FRACTION = _re.compile(
     rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
     rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
+# TeX lets a one-digit argument drop its braces: \frac12, \frac{3}4, \frac1{20}.
+_FRAC_SHORTHAND = _re.compile(
+    rf"(\\[dt]?frac)\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d))"
+    rf"\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d)(?![.,]?\d))"
+)
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
 # A number may touch these: \approx3 \times 10^8.
 _TEX_RELATION = _re.compile(
@@ -212,9 +217,17 @@ def _power_of_ten_value(match) -> Optional[float]:
         return None
 
 
+def _plain_math(text: str) -> str:
+    """ASCII minus signs, and braces around every whole-number \\frac argument."""
+    text = text.replace("\N{MINUS SIGN}", "-")
+    return _FRAC_SHORTHAND.sub(
+        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
+    )
+
+
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _plain_math(text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -249,7 +262,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _plain_math(text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
