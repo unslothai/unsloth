@@ -1092,7 +1092,10 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
 def prompt_token_count(tokenizer, messages: list) -> int:
     """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
     text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
-    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
+    inner = getattr(tokenizer, "tokenizer", None)
+    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
+    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
