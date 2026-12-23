@@ -6989,6 +6989,17 @@ def _install_bucket_dataloader_hook(Trainer):
     Trainer.get_train_dataloader = get_train_dataloader
 
 
+def _media_token_type_ids(input_ids, config):
+    """What the processor marks: 0 for text, 1 for image and 2 for video tokens. Gemma 3 and Gemma 4 let the tokens of one image
+    see each other through these marks, so all zeros would train an image on another mask."""
+    ids = torch.zeros_like(input_ids)
+    for name, mark in (("image_token_id", 1), ("video_token_id", 2)):
+        token = getattr(config, name, None)
+        if token is not None:
+            ids.masked_fill_(input_ids == token, mark)
+    return ids
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -7033,7 +7044,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             "Using gradient accumulation will be very slightly less accurate.\n"
             "Read more on gradient accumulation issues here: https://unsloth.ai/blog/gradient"
         )
-    # Gemma3 multimodal models on transformers 5.x require token_type_ids during training; for text-only SFT they are all zeros.
+    # Vision Gemma 3 cannot train without token_type_ids on transformers 5.0.0 to 5.5.4.
     if "token_type_ids" not in inputs and "input_ids" in inputs:
         _inner = model
         for _attr in ("base_model", "model", "model"):
@@ -7044,7 +7055,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             _mod = _sys.modules.get(type(_inner).__module__)
             _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
             if _has_ccm and _inner.training:
-                inputs["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+                inputs["token_type_ids"] = _media_token_type_ids(inputs["input_ids"], _inner.config)
     # Gemma4 uses mm_token_type_ids, not token_type_ids, for VLM masking.
     if "mm_token_type_ids" not in inputs and "input_ids" in inputs:
         _inner = model
@@ -7056,7 +7067,9 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             _mod = _sys.modules.get(type(_inner).__module__)
             _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
             if _has_ccm and _inner.training:
-                inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+                inputs["mm_token_type_ids"] = _media_token_type_ids(
+                    inputs["input_ids"], _inner.config
+                )
 
     _unsloth_fp16_amp_init_scale(self)
     _unsloth_fp16_skip_watch(self)
