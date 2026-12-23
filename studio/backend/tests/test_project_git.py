@@ -516,17 +516,20 @@ def test_a_discard_leaves_what_stands_in_a_files_way(repo):
     assert repo.read("build/notes.txt", "data") == ["notes", "mine"]
 
 
-def test_undoing_a_discard_on_another_branch_overwrites_nothing(repo):
+def test_undoing_a_discard_only_changes_files_that_have_not_moved_on(repo):
     repo.git("switch", "-qc", "topic")
-    repo.save("Topic", t_txt = "1\n", u_txt = "1\n")
-    repo.write({"t.txt": "edited\n", "u.txt": "edited\n"})
+    repo.save("Topic", a_txt = "topic\n", t_txt = "1\n")
+    repo.write({"a.txt": "edited\n", "t.txt": "edited\n"})
     saved = repo.discard()["saved"]
     repo.switch("main")
     repo.write({".git/info/exclude": "t.txt\n", "t.txt": "ignored\n"})
-    assert refused("changed", repo.restore, saved) == ["t.txt"]
-    assert repo.read("t.txt") == ["ignored"]
+    assert sorted(refused("changed", repo.restore, saved)) == ["a.txt", "t.txt"]
+    assert repo.read("a.txt", "t.txt") == ["one", "ignored"]
     repo.drop("t.txt")
-    assert repo.restore(saved) == {"files": 2} and repo.read("t.txt") == ["edited"]
+    repo.switch("topic")
+    repo.save("Another file", b_txt = "later\n")
+    assert repo.restore(saved) == {"files": 2}
+    assert repo.read("a.txt", "t.txt") == ["edited", "edited"]
 
 
 def test_a_rename_in_capitals_only_is_committed_discarded_and_undone(repo):

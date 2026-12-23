@@ -1173,14 +1173,12 @@ def restore(repo: Repo, saved: str) -> dict:
     changed = _raw_changes(repo, "diff-tree", "-r", f"{saved}^", saved)
     status = _status(repo)
     gone = _by_folded(path for path, meta in changed.items() if meta[4] == "D")
-    moved = _run(repo, "rev-parse", f"{saved}^").text != status.head
+    moved = _raw_changes(repo, "diff-tree", "-r", f"{saved}^", "HEAD")
     since = []
     for path, meta in list(changed.items()):
-        if path not in status.files:
+        if path not in status.files and path not in moved:
             # An ignored file is not in the status.
-            there = os.path.lexists(os.path.join(repo.root, path)) and (
-                meta[4] == "A" or (moved and not _run(repo, "ls-files", "-z", "--", path).out)
-            )
+            there = meta[4] == "A" and os.path.lexists(os.path.join(repo.root, path))
             if not there or _recased(repo, path, gone) or _holds_only(repo, path, gone):
                 continue
         if _as_saved(repo, path, meta):
@@ -1196,8 +1194,7 @@ def restore(repo: Repo, saved: str) -> dict:
         data = _run(repo, "cat-file", "blob", blob).out
         target = _real_file(repo, path, create = True)
         if letter != "A":
-            with suppress(FileNotFoundError):
-                os.unlink(target)
+            os.unlink(target)
         if mode == "120000":
             os.symlink(os.fsdecode(data), target)
             continue
