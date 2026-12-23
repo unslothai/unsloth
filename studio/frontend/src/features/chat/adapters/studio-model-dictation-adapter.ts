@@ -162,12 +162,12 @@ export async function transcribeAudioBlob(
     const providersState = useExternalProvidersStore.getState();
     if (!providersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Enable connections before using custom transcription.",
+        "Model providers are turned off. Enable them before using custom transcription.",
       );
     }
     if (!providerId || !model) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
     const form = new FormData();
@@ -594,7 +594,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       : settings.sttModel;
     if (usesExternalEndpoint && (!sessionProviderId || !sessionModel)) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
     const outcome = beginDictationSession();

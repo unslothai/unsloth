@@ -130,6 +130,7 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   search_knowledge_base: "Docs",
   render_html: "Canvas",
   ask_user: "Question",
+  connect_app: "Connect an app",
 };
 
 function uniqueValues(values: string[]): string[] {

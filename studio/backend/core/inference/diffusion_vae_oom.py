@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE decode OOM recovery: offload, never shrink tiles (seams); steps run in order, each only if
-the previous still OOMs; moved parts restored; UNSLOTH_VAE_OOM_RETRY=0 disables"""
+"""VAE decode OOM: one image at a time, then offload; never shrink tiles (seams). UNSLOTH_VAE_OOM_RETRY=0 disables."""
 
 from __future__ import annotations
 
@@ -21,6 +20,7 @@ from .stop_pacing import StopRequested
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
+BATCH_RETRY_MIB = 256
 _SESSION_ATTR = "_unsloth_vae_oom_session"
 _PIPE_ATTR = "_unsloth_vae_oom_pipe"
 
@@ -488,6 +488,11 @@ class DecodeSession:
 
     def free_others(self, pipe: Any) -> int:
         """Step (a). Returns how many things were released (0: nothing on the card to free)."""
+        if getattr(self.device, "type", None) == "mps" and not self.freed:
+            # Unified memory: moving weights to the host frees nothing, but a video GGUF's kept dense weights do.
+            from .diffusion_gguf_dense_cache import release_kept
+            self.freed = True
+            return int(release_kept("the video decode ran out of memory") > 0)
         if self.freed or pipe is None or getattr(self.device, "type", None) != "cuda":
             return 0
         self.freed = True
@@ -880,6 +885,91 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
     return False, None, None
 
 
+def _join_rows(parts: list) -> Any:
+    import torch
+
+    first = parts[0]
+    if isinstance(first, torch.Tensor):
+        return torch.cat(parts)
+    if isinstance(first, tuple):
+        return (torch.cat([part[0] for part in parts]),)
+    return type(first)(sample = torch.cat([part.sample for part in parts]))
+
+
+class _BatchSplit:
+    def __init__(self, vae: Any, stats: dict, logger: Any) -> None:
+        self.vae, self.stats, self.logger = vae, stats, logger
+        # (batch shape, pipeline ref, MiB free when it did not fit whole); dropped when any of them changes
+        self.memo: Optional[tuple] = None
+
+    def _free_mib(self, z: Any) -> Optional[float]:
+        try:
+            from .diffusion_vae_tiling import _free_mib
+            return _free_mib(self.vae, z)[0]
+        except Exception:  # noqa: BLE001
+            return None
+
+    def remembers(self, z: Any) -> bool:
+        if self.memo is None:
+            return False
+        shape, pipe, floor = self.memo
+        now = tuple(getattr(z, "shape", ()))
+        if now[1:] != shape[1:] or pipe is not self.vae.__dict__.get(_PIPE_ATTR):
+            self.memo = None
+        elif now == shape:
+            free = self._free_mib(z)
+            if free is None or free > floor + BATCH_RETRY_MIB:
+                self.memo = None
+        return self.memo is not None and now == shape
+
+    def decode(
+        self,
+        inner: Callable,
+        z: Any,
+        args: tuple,
+        kwargs: dict,
+        known: bool = False,
+    ) -> Any:
+        import torch
+
+        if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
+            return None
+        rows, free = int(z.shape[0]), None
+        if not known:
+            _release_cache(z, self.vae)
+            free = self._free_mib(z)
+
+        def row(value: Any, i: int) -> Any:
+            batched = isinstance(value, torch.Tensor) and value.ndim and value.shape[0] == rows
+            return value[i : i + 1] if batched else value
+
+        try:
+            out = _join_rows(
+                [
+                    inner(row(z, i), *(row(a, i) for a in args), **{k: row(v, i) for k, v in kwargs.items()})
+                    for i in range(rows)
+                ]
+            )  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            if not is_oom(exc):
+                raise
+            drop_tracebacks(exc)
+            self.stats["oom"] += 1
+            self.memo = None
+            return None
+        if free is not None:
+            self.memo = (tuple(z.shape), self.vae.__dict__.get(_PIPE_ATTR), free)
+        self.stats["recovered"] += 1
+        self.stats["recovered_by"] = "one_by_one"
+        if self.logger is not None:
+            self.logger.info(
+                "diffusion.vae_oom: %s decoded %d images one at a time (together they ran out of memory)",
+                type(self.vae).__name__,
+                rows,
+            )
+        return out
+
+
 _RETRY_LAYER = "vae_oom_retry"
 _SCOPE_LAYER = "vae_oom_scope"
 
@@ -924,6 +1014,7 @@ def install(
 
     def make_retry(inner: Callable, layer: Any) -> Callable:
         depth = [0]
+        split = _BatchSplit(vae, stats, logger)
 
         def _attempt(z: Any, args: tuple, kwargs: dict, tiled: bool) -> Any:
             prev = bool(getattr(vae, "use_tiling", False))
@@ -986,6 +1077,11 @@ def install(
                 steps = steps[start + 1 :]
             else:
                 gate_owned = False
+                if split.remembers(z):
+                    out = split.decode(inner, z, args, kwargs, known = True)
+                    if out is not None:
+                        return out
+                    _release_cache(z, vae)
                 try:
                     return inner(z, *args, **kwargs)
                 except Exception as exc:  # noqa: BLE001
@@ -995,6 +1091,9 @@ def install(
                     drop_tracebacks(exc)
                     holder.setdefault("first_oom", exc)
                     stats["oom"] += 1
+                out = split.decode(inner, z, args, kwargs)
+                if out is not None:
+                    return out
                 if gate_owned:
                     # Ladder sees OOM first: free card, retry untiled once; gate retries tiled.
                     if free_first(vae, z):
@@ -1111,6 +1210,11 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
     if not callable(getattr(vae, "decode", None)):
         return False
 
+    def _free_dense_cache(z: Any) -> None:
+        if getattr(getattr(z, "device", None), "type", None) == "mps":
+            from .diffusion_gguf_dense_cache import make_room_for_decode
+            make_room_for_decode(vae, z)
+
     def make_scope(inner: Callable, layer: Any) -> Callable:
         def _try(args: tuple, kwargs: dict, failures: list) -> tuple:
             try:
@@ -1125,6 +1229,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
         def decode(*args: Any, **kwargs: Any) -> Any:
             if _compiling() or _scope_session(vae) is not None:
                 return inner(*args, **kwargs)
+            _free_dense_cache(args[0] if args else kwargs.get("z"))
             # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
             chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
             if chunk is not None:

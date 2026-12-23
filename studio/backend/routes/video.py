@@ -304,8 +304,11 @@ async def video_download_plan(
                 request.hf_token,
                 False,
             )
+        from core.inference.diffusion_memory import unified_oversize_scoped
+
         plan = await asyncio.to_thread(
-            backend.download_plan,
+            # "Load anyway" keeps the bf16 DiT, so the plan has to know about it as the load does.
+            unified_oversize_scoped(request.allow_oversized_load, backend.download_plan),
             request.model_path,
             gpu_ordinal = gpu_ordinal,
             gguf_filename = request.gguf_filename,
@@ -1397,6 +1400,16 @@ async def unload_video_model(
             return MediaUnloadOutcome(unloaded = False, outcome = outcome)
     else:
         status_dict = await asyncio.to_thread(backend.unload, **unload_kwargs)
+    # Answer once the stopped load's memory is back, so "stopped" is true; bounded, as a read cannot be interrupted.
+    from core.inference.video import VIDEO_STOP_WAIT_S
+
+    stopped_load_running = getattr(backend, "stopped_load_running", None)
+    deadline = _time.monotonic() + VIDEO_STOP_WAIT_S
+    while stopped_load_running is not None and stopped_load_running():
+        if _time.monotonic() >= deadline:
+            logger.warning("video.load_stopped: still reading after %.0f s", VIDEO_STOP_WAIT_S)
+            break
+        await asyncio.sleep(0.1)
     # Release VIDEO only if nothing is resident or loading; release_if keeps the check atomic.
     await asyncio.to_thread(
         release_if,
@@ -1696,6 +1709,7 @@ async def add_gallery_video_to_project(
     """Copy one video into a chat project's folder."""
     from core.inference import video_gallery
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     path = await asyncio.to_thread(video_gallery.owned_video_path, video_id)
     if path is None:
@@ -1704,6 +1718,8 @@ async def add_gallery_video_to_project(
         result = await asyncio.to_thread(copy_into_project, path, body.project_id, "videos")
     except ProjectNotFound:
         raise HTTPException(status_code = 404, detail = "Project not found.")
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("video_gallery.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the video into the project.")

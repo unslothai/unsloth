@@ -289,6 +289,14 @@ def install_rollout_stop_check():
         except TypeError:
             return False
         device = bound.get("device")
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step: the fast decode path's tuple cannot (transformers raises on it).
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
         if has_compiled:
             if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
                 return False
@@ -298,14 +306,6 @@ def install_rollout_stop_check():
             _ROLLOUT_STOP_CHECK["deferred"] += 1
             return True
         if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
-            return False
-        cache = bound.get("cache")
-        # A returned cache must roll back the extra step; transformers checks the same.
-        if (
-            cache is not None
-            and bound.get("cache_is_returned", False)
-            and not getattr(cache, "is_croppable", False)
-        ):
             return False
         _ROLLOUT_STOP_CHECK["deferred"] += 1
         return True
@@ -806,7 +806,17 @@ class _StepStatics:
     length, and (per replayed step) the true KV length + mask for the eager attention cores.
     attention(fn) is the split point: eager it runs fn, capturing it closes the current segment."""
 
-    __slots__ = ("rope_len", "slot", "kv_len", "mask", "attention", "span", "keep", "drop")
+    __slots__ = (
+        "rope_len",
+        "slot",
+        "kv_len",
+        "mask",
+        "attention",
+        "span",
+        "keep",
+        "drop",
+        "embeds",
+    )
 
     def __init__(
         self,
@@ -815,6 +825,7 @@ class _StepStatics:
         span = None,
         keep = None,
         drop = None,
+        embeds = None,
     ):
         self.rope_len = rope_len
         self.slot = slot
@@ -825,6 +836,7 @@ class _StepStatics:
         self.span = span
         self.keep = keep
         self.drop = drop  # ~keep, so the graph does not invert it once per layer
+        self.embeds = embeds
 
 
 def _run_now(fn):
@@ -1088,6 +1100,7 @@ class _ModelGraphs:
         self.short_skips = 0
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
+        self.host_embedding = None
 
     def clear(self):
         self.graphs.clear()
@@ -1298,6 +1311,30 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
+def _host_embedding(model):
+    """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
+    if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
+        return None
+    from ._generic_decode_graphs import _offloaded_input_embedding
+
+    return _offloaded_input_embedding(model)
+
+
+def _fill_embeds(state, s, input_ids):
+    rows = state.host_embedding(input_ids).detach()
+    embeds = s.get("embeds")
+    if embeds is None or embeds.shape != rows.shape or embeds.dtype != rows.dtype:
+        if embeds is not None:
+            # Graphs captured against the old buffer would read freed memory.
+            state.graphs.clear()
+            state.pool = None
+        with _no_inference_tensors():
+            embeds = s["embeds"] = torch.empty(
+                rows.shape, dtype = rows.dtype, device = input_ids.device
+            )
+    embeds.copy_(rows)
+
+
 def _fingerprint(
     model,
     layers,
@@ -1311,7 +1348,12 @@ def _fingerprint(
     devices = set()
     # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
     host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
+    host = _host_embedding(model)
+    host_rows = {id(p) for p in host.parameters()} if host is not None else ()
     for p in model.parameters():
+        if id(p) in host_rows:
+            items.append("host embedding")
+            continue
         if p.device.type == "cpu" and id(p) in host_masters:
             items.append((p.data_ptr(), p.dtype, p.shape))
             continue
@@ -1616,6 +1658,7 @@ def decode_step(
         ):
             state.clear()
             state.fingerprint = fingerprint
+        state.host_embedding = _host_embedding(model)
         state.generation_epoch = GENERATION_EPOCH
         state.optimizer_steps = K._OPTIMIZER_STEPS
         state.buffer_epoch = BUFFER_EPOCH
@@ -1625,6 +1668,8 @@ def decode_step(
     config = model.config
     s = _static_inputs(state, bsz, device, paged.dtype, config.hidden_size)
     s["ids"].copy_(input_ids)
+    if state.host_embedding is not None:
+        _fill_embeds(state, s, input_ids)
     last = position_ids[:, -1:] if position_ids.dim() == 2 else position_ids
     if last.numel() != bsz:
         return None
@@ -1716,6 +1761,7 @@ def _capture(
     st = _StepStatics(
         rope_len, s["slot"], span,
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
+        s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
     step = _Step(st)
     stream = state.stream = capture_stream(step.claim)

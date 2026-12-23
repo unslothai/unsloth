@@ -125,6 +125,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+from .import_fixes import fix_transformers_torchao_buffer_init
+
+fix_transformers_torchao_buffer_init()
+del fix_transformers_torchao_buffer_init
+
 from .import_fixes import patch_peft_lora_only_bias
 
 patch_peft_lora_only_bias()
@@ -569,6 +574,30 @@ def _cpu_requested_float32(args, kwargs):
     return dtype is torch.float32
 
 
+def _register_cpu_glm5_next(name, adapter_base, where):
+    from transformers import PretrainedConfig
+
+    where = {k: v for k, v in where.items() if v is not None}
+    try:
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+        from unsloth_zoo.vision_utils import _is_network_share
+
+        name = os.fspath(name)
+        if adapter_base is None and os.path.isdir(name):
+            adapter_base = _adapter_base_model(name, None, None, subfolder = where.get("subfolder"))
+        if adapter_base is not None:
+            name = adapter_base[0]
+            where.pop("subfolder", None)
+            where["revision"] = adapter_base[1]
+            if _is_network_share(str(name)):
+                return
+        config, _ = PretrainedConfig.get_config_dict(name, **where)
+    except Exception:
+        return  # the load itself reports it
+    if config.get("model_type") == "glm5_next_text":
+        _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -621,6 +650,10 @@ def _cpu_from_pretrained(
             kwargs["rope_scaling"] = _load_by_file(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
+    if not kwargs.get("gguf_file"):
+        _register_cpu_glm5_next(
+            kwargs.get("model_name", args[0] if args else None), adapter_base, where
+        )
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):

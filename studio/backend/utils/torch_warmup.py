@@ -325,6 +325,9 @@ def ensure_dynamo_imported(
             import torch._dynamo  # noqa: PLC0415
             import torch._dynamo.utils  # noqa: F401, PLC0415
 
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working  # noqa: PLC0415
+
+            _keep_torch_bmm_working(log)
             # Check the attribute: a cached submodule may be unbound on its parent (the broken state).
             if getattr(torch._dynamo, "utils", None) is None:
                 return False

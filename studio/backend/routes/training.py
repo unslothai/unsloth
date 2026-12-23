@@ -2597,10 +2597,6 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
         raise _grpo_refusal(
             f"Drafter training follows supervised fine-tuning; it is not available with {label}."
         )
-    if request.offload_layers:
-        raise _grpo_refusal(
-            f"Layer offloading is not planned for {label} yet; set offload_layers to 0."
-        )
     if request.lora_base_precision != "default" or request.qat_scheme is not None:
         raise _grpo_refusal(
             f"{label} trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not "

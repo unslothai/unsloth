@@ -17,6 +17,7 @@ import importlib.util  # noqa: E402
 import statistics  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import time  # noqa: E402
 import traceback  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -56,6 +57,31 @@ def _allocator_peak(prof):
     return peak
 
 
+class _ReleasedWork:
+    """wait() also waits for gloo's thread to drop the buffers, whose frees the main-thread profiler misses."""
+
+    def __init__(self, work, buffers, counts):
+        self.work, self.buffers, self.counts = work, buffers, counts
+
+    def wait(self):
+        self.work.wait()
+        self.work = None
+        deadline = time.monotonic() + 60
+        while any(b._use_count() > c for b, c in zip(self.buffers, self.counts)):
+            assert time.monotonic() < deadline, "gloo still holds a buffer of a finished all_to_all"
+            time.sleep(0.0005)
+
+
+def _release_on_wait(dist):
+    real = dist.all_to_all_single
+
+    def all_to_all_single(recv, send, *args, **kwargs):
+        counts = [recv._use_count(), send._use_count()]
+        return _ReleasedWork(real(recv, send, *args, **kwargs), (recv, send), counts)
+
+    dist.all_to_all_single = all_to_all_single
+
+
 def _worker(rank, world, port, out, case):
     try:
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
@@ -71,6 +97,7 @@ def _worker(rank, world, port, out, case):
         dist.init_process_group(
             "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
         )
+        _release_on_wait(dist)
         M = _load("muon")
         if case.get("stack_bytes"):
             M._STACK_BYTES["cpu"] = case["stack_bytes"][rank]

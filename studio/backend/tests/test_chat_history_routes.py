@@ -227,7 +227,7 @@ def test_save_thread_message_does_not_mask_an_unrelated_integrity_error(monkeypa
 
 
 def test_save_thread_distinguishes_a_tombstone_from_an_unknown_id(monkeypatch):
-    def reject_deleted_thread(_thread):
+    def reject_deleted_thread(_thread, **_kwargs):
         raise chat_history.ChatThreadDeletedError("thread-1")
 
     monkeypatch.setattr(chat_history, "upsert_chat_thread", reject_deleted_thread)

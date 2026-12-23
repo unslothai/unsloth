@@ -1739,59 +1739,6 @@ def glm5_next_lora_gguf_base_config(config):
     return config
 
 
-def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
-    import json
-    import os
-    import shutil
-
-    from safetensors.torch import load_file, save_file
-
-    text = _text(config)
-    heads, nope, v_dim = text.num_attention_heads, text.qk_nope_head_dim, text.v_head_dim
-    path = os.path.join(adapter_dir, "adapter_model.safetensors")
-    weights = load_file(path, device = "cpu")
-    renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
-               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
-    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
-        return adapter_dir
-    out = {}
-    for key, value in weights.items():
-        for old, new in renames.items():
-            key = key.replace(old, new)
-        if ".kv_b_proj.lora_B." in key:
-            lora_a, lora_b = weights[key.replace(".lora_B.", ".lora_A.")].float(), value.float()
-            rank = lora_a.shape[0]
-            if lora_b.shape[0] != heads * (nope + v_dim):
-                raise ValueError(
-                    f"Unsloth: GLM-5.3-Flash kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
-                    f"{heads} heads x ({nope} + {v_dim})."
-                )
-            b_k, b_v = lora_b.view(heads, nope + v_dim, rank).split([nope, v_dim], dim = 1)
-            shared_a = lora_a.unsqueeze(0).expand(heads, -1, -1)
-            pairs = {
-                "k_b_proj": (b_k.transpose(1, 2), shared_a.transpose(1, 2)),
-                "v_b_proj": (shared_a, b_v),
-            }
-            for leaf, (new_a, new_b) in pairs.items():
-                stem = key.replace(".kv_b_proj.lora_B.", f".{leaf}.lora_X.")
-                out[stem.replace(".lora_X.", ".lora_A.")] = new_a.contiguous().to(value.dtype)
-                out[stem.replace(".lora_X.", ".lora_B.")] = new_b.contiguous().to(value.dtype)
-            continue
-        if ".kv_b_proj.lora_A." in key:
-            continue
-        out[key] = value
-    os.makedirs(out_dir, exist_ok = True)
-    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
-    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
-        lora_config = json.load(f)
-    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
-        json.dump(lora_config, f, indent = 2)
-    for name in os.listdir(adapter_dir):
-        if name.startswith("tokenizer") or name.endswith(".jinja"):
-            shutil.copy(os.path.join(adapter_dir, name), os.path.join(out_dir, name))
-    return out_dir
-
-
 def _glm5_next_mtp_tensors(metadata, tensor_names):
     nextn = int(metadata.get("glm5-next.nextn_predict_layers", 0) or 0)
     if not nextn:
@@ -1842,7 +1789,7 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
     ),
 }
 # `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
-EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
+EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2", "lfm2", "llama3", "llama-v3", "llama-bpe"})
 
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
