@@ -45,9 +45,10 @@ def load(monkeypatch, tmp_path):
     saved = datasets.Dataset.from_list([_ROW])
     saved.save_to_disk(str(tmp_path / "saved"))
     datasets.DatasetDict(train = saved).save_to_disk(str(tmp_path / "saved_dict"))
+    datasets.DatasetDict({"en/train": saved}).save_to_disk(str(tmp_path / "saved_nested"))
 
     def load(route):
-        if route in ("saved", "saved_dict"):
+        if route.startswith("saved"):
             return load_saved_dataset(tmp_path / route)
         if route in ("snapshot", "processed"):
             path = snapshot if route == "snapshot" else tmp_path / "datasets" / "org___chat"
@@ -86,7 +87,7 @@ def test_only_a_raised_version_prepares_a_dataset_again(monkeypatch, load, route
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "os.access does not see a read-only folder")
-@pytest.mark.parametrize("route", ["saved", "saved_dict"])
+@pytest.mark.parametrize("route", ["saved", "saved_dict", "saved_nested"])
 def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
     monkeypatch, load, tmp_path, route
 ):
@@ -107,6 +108,13 @@ def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
     assert text == "2+2?" and files() == before
     assert all(tmp_path / "studio" in path.parents for path in written)
     assert prepared() == (text, written)
+
+
+def test_only_the_folders_of_a_saved_dataset_are_checked(monkeypatch, load, tmp_path):
+    other = tmp_path / "saved" / "lost+found"
+    other.mkdir()
+    monkeypatch.setattr(os, "access", lambda path, mode, **kwargs: Path(path) != other)
+    assert Path(load("saved").cache_files[0]["filename"]).parent == tmp_path / "saved"
 
 
 def test_a_raised_version_reads_the_json_rows_again(monkeypatch, load):

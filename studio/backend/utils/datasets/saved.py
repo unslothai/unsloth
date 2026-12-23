@@ -25,23 +25,25 @@ def load_saved_dataset(path):
 
 def _writable_view(path: Path) -> Path:
     """datasets saves prepared rows beside the data, so a read-only folder is loaded through links in Studio's cache."""
-    folders = [path, *(entry for entry in path.iterdir() if entry.is_dir())]
-    if all(os.access(folder, os.W_OK) for folder in folders):
+    splits = []
+    # load_from_disk reads a folder saved both ways as the plain dataset.
+    if not _is_saved_dataset(path):
+        splits = json.loads((path / "dataset_dict.json").read_text(encoding = "utf-8"))["splits"]
+    if all(os.access(path / split, os.W_OK) for split in splits or [""]):
         return path
     from utils.datasets.cache_safe import studio_datasets_cache
 
     source = path.resolve()
     name = hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
     view = Path(studio_datasets_cache()) / "saved" / name
-    for folder in folders:
-        target = view / folder.relative_to(path)
-        target.mkdir(parents = True, exist_ok = True)
-        for file in folder.iterdir():
-            link = target / file.name
+    for folder in ("", *splits):
+        (view / folder).mkdir(parents = True, exist_ok = True)
+        for file in (source / folder).iterdir():
+            link = view / folder / file.name
             if file.is_file() and not link.exists():
                 # Another run may have just made the same link.
                 with contextlib.suppress(FileExistsError):
-                    link.symlink_to(file.resolve())
+                    link.symlink_to(file)
     return view
 
 
