@@ -30,6 +30,7 @@ on:
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
       - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
   push:
     branches: [main]
     paths:
@@ -55,6 +56,7 @@ on:
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
       - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
   # A full run on main every night, in its own concurrency group, so a burst of merges cannot replace it.
   schedule:
     - cron: '11 3 * * *'
@@ -160,9 +162,6 @@ jobs:
           echo "exclude=$exclude" >> "$GITHUB_OUTPUT"
           echo "left out: $exclude"
 
-      # The unsloth_zoo suite is unsloth_zoo's own tests at its main. A pull request that changes nothing under
-      # unsloth/ and nothing about the install (Studio, tests, docs) cannot change its result, and it is most of
-      # this workflow's runner time. Pushes to main and the nightly run always run it.
       - name: Can this run change the unsloth_zoo suite's result
         id: zoo
         env:

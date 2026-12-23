@@ -111,6 +111,8 @@ def test_both_jobs_apply_the_plan_and_the_kept_leg_checks_it():
         (["studio/backend/requirements/studio.txt"], True),
         ([".github/workflows/consolidated-tests-ci.yml"], True),
         ([".github/scripts/pytest_file_shard.py"], True),
+        (["tests/_zoo_aggressive_cuda_spoof.py"], True),
+        (["tests/_shared/torch_config_guard.py"], True),
         ([], True),  # nothing read back from git: run it
     ],
 )
@@ -180,7 +182,7 @@ def test_the_gated_jobs_and_nothing_else_follow_the_answer():
 
 
 def test_what_the_gated_jobs_use_of_this_repository_is_an_input():
-    """A new local action or script in one of them must also decide whether it runs."""
+    """A new local action, script or test helper in one of them must also decide whether it runs."""
     import re
 
     used = set()
@@ -189,9 +191,26 @@ def test_what_the_gated_jobs_use_of_this_repository_is_an_input():
             uses = str(step.get("uses", ""))
             if uses.startswith("./"):
                 used.add(uses[2:] + "/")
-            used |= set(re.findall(r"\.github/scripts/[\w.-]+", str(step.get("run", ""))))
-    assert used, "found no local action or script; the scan is wrong"
+            run = str(step.get("run", ""))
+            used |= set(re.findall(r"\.github/scripts/[\w.-]+", run))
+            if "working-directory" in step:
+                continue  # unsloth_zoo's checkout, with its own tests/
+            helpers = {f"tests/{m}.py" for m in re.findall(r"^\s*import (_\w+)", run, re.M)}
+            used |= {h for h in helpers if (REPO / h).is_file()}
+            if "-m pytest" in run:
+                used |= {"tests/conftest.py", "tests/_shared/"}
+    assert {"tests/_zoo_aggressive_cuda_spoof.py", "tests/conftest.py"} <= used, "the scan is wrong"
     assert used <= set(plan.ZOO_SUITE_INPUTS), used - set(plan.ZOO_SUITE_INPUTS)
+
+
+def test_a_change_to_an_input_starts_the_workflow():
+    on = yaml.safe_load(WORKFLOW)[True]
+    for event in ("pull_request", "push"):
+        paths = on[event]["paths"]
+        for entry in plan.ZOO_SUITE_INPUTS:
+            assert any(
+                entry.startswith(p[:-2]) if p.endswith("/**") else entry == p for p in paths
+            ), (event, entry)
 
 
 def test_the_full_run_on_main_happens_every_night():

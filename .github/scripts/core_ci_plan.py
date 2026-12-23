@@ -30,9 +30,8 @@ KEEP = "pyproject"  # runs the python floor gate; never left out
 MAY_LEAVE_OUT = ("tlatest5-trl1latest",)
 SENTINEL = "__from_pyproject__"
 PACKAGES = ("transformers", "trl")
-# Everything of this repository that the unsloth_zoo suite's result depends on. unsloth_zoo's conftest imports
-# unsloth, whose import patches torch, transformers and TRL, so any file under unsloth/ counts. The rest decides
-# what is installed or how the suite is started. A trailing slash is a folder.
+# All of unsloth/ counts: unsloth_zoo's conftest imports unsloth, which patches torch, transformers and TRL.
+# A trailing slash is a folder.
 ZOO_SUITE_INPUTS = (
     "unsloth/",
     "pyproject.toml",
@@ -44,6 +43,10 @@ ZOO_SUITE_INPUTS = (
     ".github/scripts/pytest_file_shard.py",
     ".github/scripts/retry-with-apt-lock.sh",
     ".github/workflows/consolidated-tests-ci.yml",
+    # The fused lm_head step runs under this repository's conftest; it and the llama.cpp smoke use the CUDA spoof.
+    "tests/_shared/",
+    "tests/_zoo_aggressive_cuda_spoof.py",
+    "tests/conftest.py",
 )
 PYTHON = "3.12"  # must match both Core jobs' setup-python
 
