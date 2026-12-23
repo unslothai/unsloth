@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Ideogram 4 assembled per component for transformers 4.x; -fp8 DiTs need fp8 dequant and qkv
-split, gated on weight_scale (-nf4 qkv split: diffusion_ideogram4_6); create_causal_mask kwarg patch self-
+split, gated on weight_scale (-nf4: diffusion_ideogram4_6); create_causal_mask kwarg patch self-
 disables where supported."""
 
 from __future__ import annotations
@@ -621,8 +621,7 @@ def load_ideogram4_transformer(
     model_class: Any = None,
     local_files_only: bool = False,
 ):
-    """Vendor fp8 shards are dequantised and renamed; the vendor -nf4 layout is split unrequantised; other repos load via
-    stock from_pretrained.
+    """Vendor fp8 shards are dequantised and renamed, vendor -nf4 ones split as stored; others use from_pretrained.
 
     ``model_class``: the DiT class to build (Ideogram 4.6's single DiT shares this fp8 layout); None is
     ``diffusers.Ideogram4Transformer2DModel``.
