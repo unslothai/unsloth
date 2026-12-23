@@ -491,8 +491,19 @@ def _fit_with_instruction_pins(
             window, kwargs.get("max_tokens"), percent
         )
         fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
-        if not truncation or truncation.get("fits") or kwargs.get("replay_only"):
+        if not truncation or truncation.get("fits"):
             return fitted, truncation
+        if kwargs.get("replay_only"):
+            from core.inference.context_window import truncate_oldest_messages
+
+            # Generation refits against the window only when its deepest cut is still over the limit.
+            shortest, _ = truncate_oldest_messages(
+                messages, 0.0, protected_message_ids = set(anchor_ids or ())
+            )
+            if kwargs["count_tokens"](shortest) <= prompt_budget(
+                limited["context_length"], limited["max_tokens"]
+            ):
+                return fitted, truncation
     fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
     if (
         continue_final_message
