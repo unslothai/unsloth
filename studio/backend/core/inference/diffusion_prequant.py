@@ -2480,7 +2480,8 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
-    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
+    ``on_host_memory_error(exc)``: the error to raise instead on system-memory exhaustion, for a caller whose dense
+    fallback is bigger; None keeps the fallback.
     """
     _LAST_FAILURE.text = None
     try:
@@ -2755,8 +2756,9 @@ def load_prequantized_transformer(
         _warn(logger, f"{scheme}:{source.kind}", exc)
         if on_host_memory_error is not None:
             from .diffusion_batched import is_host_memory_error
-            if is_host_memory_error(exc):
-                raise on_host_memory_error(exc) from exc
+            short = on_host_memory_error(exc) if is_host_memory_error(exc) else None
+            if short is not None:
+                raise short from exc
         return None
 
 

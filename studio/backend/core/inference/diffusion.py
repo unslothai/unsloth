@@ -518,6 +518,7 @@ from .diffusion_te_prequant import (
     reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
+    unless_full_size_cached,
 )
 from .diffusion_te_preload import (
     bind_family as te_preload_bind_family,
@@ -13947,6 +13948,13 @@ class DiffusionBackend:
                                             local_files_only = local_files_only,
                                             cache_dir = hub_cache_dir(),
                                             logger = logger,
+                                            on_host_memory_error = functools.partial(
+                                                unless_full_size_cached,
+                                                fam,
+                                                "denoiser",
+                                                _base_local_dir or fetch_base,
+                                                "transformer",
+                                            ),
                                         )
                                     pipe_kwargs.update(seeded)
                                     if seeded:

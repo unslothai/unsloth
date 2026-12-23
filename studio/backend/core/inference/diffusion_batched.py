@@ -164,10 +164,10 @@ def host_memory_load_error(
     name = getattr(model, "label", None) or getattr(model, "name", None) or model
     size = f" ({dense_gb:.0f} GB)" if dense_gb else ""
     return HostMemoryLoadError(
-        f"{name} was not loaded: system memory (RAM plus page file) ran out while reading the quantized {part} "
-        f"({redact_native_paths(str(exc)) or type(exc).__name__}). The full-size {part}{size} needs even more memory, "
-        "so it was not downloaded or loaded instead. Close other programs or, on Windows, enlarge the page file, then "
-        "load the model again."
+        f"{name} was not loaded because system memory (RAM plus page file) ran out while reading the quantized {part} "
+        f"({redact_native_paths(str(exc)) or type(exc).__name__}): close other programs, enlarge the page file on "
+        f"Windows, or pick a smaller model, then load it again. The full-size {part}{size} needs even more memory, so it "
+        "was not downloaded or loaded instead."
     )
 
 
