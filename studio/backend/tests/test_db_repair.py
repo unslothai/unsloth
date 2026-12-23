@@ -361,3 +361,13 @@ def test_old_copies_are_pruned(chats, monkeypatch):
         db_repair._keep_copy(chats)
     names = sorted(p.name[-15:] for p in chats.parent.glob("*.damaged-*"))
     assert names == ["20260101-000000", "20260104-000000", "20260105-000000"]
+
+
+def test_clearing_the_history_removes_the_kept_copies(chats):
+    pages, size = _leaves(chats, INDEX)
+    _zero(chats, pages[:1], size)
+    assert db_repair.repair_if_damaged(chats)
+    studio_db.delete_chat_threads(["t0"])
+    assert list(chats.parent.glob("*.damaged-*"))
+    studio_db.clear_chat_history()
+    assert not list(chats.parent.glob("*.damaged-*"))

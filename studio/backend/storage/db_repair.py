@@ -152,6 +152,15 @@ def _keep_copy(db_path: Path) -> Path:
     return kept
 
 
+def remove_damaged_copies(db_path: Path) -> None:
+    """Clearing the chat history must not leave the chats in a copy."""
+    for path in db_path.parent.glob(f"{db_path.name}{_DAMAGED_SUFFIX}*"):
+        try:
+            path.unlink(missing_ok = True)
+        except OSError as exc:
+            logger.warning("Could not delete %s: %s", path, exc)
+
+
 def _remove_copy(kept: Path) -> None:
     for suffix in ("", "-wal", "-shm"):
         _sibling(kept, suffix).unlink(missing_ok = True)
