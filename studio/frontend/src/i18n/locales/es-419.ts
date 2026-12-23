@@ -2611,6 +2611,11 @@ export const es419 = {
         audioUploadFailed: "No se pudo transcribir la grabación.",
         audioUploadCancel: "Cancelar transcripción",
         audioUploadTranscribing: "Transcribiendo audio…",
+        recordingTranscribe: "Transcribir grabación",
+        recordingDescription: "{file} se convierte en texto en tu servidor de Unsloth y se adjunta a tu mensaje. Las grabaciones largas pueden tardar varios minutos. La transcripción también se guarda en la página de audio.",
+        recordingPercent: "Transcribiendo {percent}%",
+        recordingPercentLeft: "Transcribiendo {percent}%, faltan unos {minutes} min",
+        recordingStopped: "La transcripción se detuvo porque cambiaste de chat.",
         sectionTitle: "Dictado",
         micTargetLabel: "Botón del micrófono",
         micTargetAsr: "Transcribir con ASR",
@@ -3523,6 +3528,8 @@ export const es419 = {
         loadError: "No se pudo cargar la opción de renderizado por GPU.",
         saveError: "No se pudo guardar la opción de renderizado por GPU.",
         restartError: "No se pudo reiniciar Unsloth.",
+        releaseMemory: "Liberar la VRAM sin usar",
+        releaseMemoryDescription: "El controlador de NVIDIA retiene la VRAM que Unsloth ya no usa. Esta opción la devuelve y deja más para los modelos. Agrega una regla del controlador en ~/.nv que también se aplica a otras apps de WebKitGTK.",
       },
       theme: {
         title: "Estilo visual",
@@ -4177,9 +4184,11 @@ export const es419 = {
         description:
           "Usa tu modelo cargado en la app Claude Desktop. Al conectar, Claude se reinicia.",
         disconnect: "Desconectar",
+        open: "Abrir",
         quitBody:
           "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
         quitTitle: "Claude Desktop está abierto",
+        stateChanged: "La conexión cambió. Inténtalo de nuevo.",
       },
       dryRun: {
         title: "Vista previa sin iniciar",
@@ -4353,6 +4362,10 @@ export const es419 = {
       turnNavigationDescription: "Muestra tus mensajes como una barra en el borde izquierdo de los chats largos. Pasa el cursor para ver un turno, haz clic para ir a él y márcalo para encontrarlo después.",
       composerPosition: "Posición del cuadro de mensaje",
       composerPositionDescription: "Dónde aparece el cuadro de mensaje al iniciar un chat nuevo, desde arriba de la página hasta abajo.",
+      temporaryByDefault: "Iniciar los chats nuevos como temporales",
+      temporaryByDefaultDescription: "Los chats nuevos no aparecen en tu historial hasta que los guardes.",
+      temporaryByDefaultHint:
+        "Se aplica a Nuevo chat y al abrir Unsloth. Los chats de un proyecto o de una sección de la barra lateral, y los chats con un personaje, se siguen guardando. Desactívalo para un solo chat con el botón de chat temporal de arriba.",
       projectAttachments: "Compartir archivos en todo el proyecto",
       projectAttachmentsDescription:
         "Haz que los nuevos archivos adjuntos del chat estén disponibles para todos los chats del proyecto.",
@@ -4817,6 +4830,10 @@ export const es419 = {
       accessFullHint: "Puede usar toda la API de Unsloth, incluido cargar, descargar y eliminar modelos",
       accessInferenceHint: "Puede chatear con los modelos cargados y listarlos, pero no puede cargar, descargar ni quitar modelos ni cambiar la configuración",
       accessInferenceBadge: "Inferencia",
+      accessSwitchAllow: "Permitir cambiar de modelo",
+      accessSwitchHint: "También puede cargar otro modelo descargado cuando una solicitud lo nombra, mientras «Cambiar de modelo según la solicitud» esté activado",
+      accessSwitchStop: "Dejar de permitir cambiar de modelo",
+      accessSwitchBadge: "Inferencia + cambio",
       accessError: "No se pudo cambiar el acceso de esta clave",
       createTokenHint: 'Crear un token llamado "{name}"',
       defaultTokenName: "Token nuevo {n}",

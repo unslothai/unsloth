@@ -8982,7 +8982,8 @@ class VideoBackend:
         local_files_only = bool(kwargs.get("local_files_only"))
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
-            from utils.torch_warmup import gate_torch_stack_import
+            from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+            hand_media_imports_to_load("video load", logger)
             gate_torch_stack_import("video load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)

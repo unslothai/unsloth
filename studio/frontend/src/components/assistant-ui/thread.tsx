@@ -197,6 +197,8 @@ import {
   micRecordsForModel,
   notifyStudioDictationUnavailable,
   setMicAudioClipTarget,
+  setRecordingTranscriptTarget,
+  type RecordingProgress,
   YoutubeTranscriptPrompt,
   stripSearchImageTokens,
   ChatComposerFocusableContext,
@@ -4642,6 +4644,10 @@ const Composer: FC<{
   const focusAudioUploadDraft = useCallback(() => {
     inputRef.current?.focus({ preventScroll: true });
   }, []);
+  const attachRecordingTranscript = useCallback(
+    (file: File) => aui.composer().addAttachment(file),
+    [aui],
+  );
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4650,8 +4656,14 @@ const Composer: FC<{
     readDraft: readAudioUploadDraft,
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
+    attachTranscript: attachRecordingTranscript,
   });
-  const cancelAudioUpload = audioUpload.cancel;
+  const cancelAudioUpload = audioUpload.cancelForSend;
+  const openRecording = audioUpload.openRecording;
+  const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
+  useEffect(() => {
+    if (canOpenRecording) return setRecordingTranscriptTarget(openRecording);
+  }, [canOpenRecording, openRecording]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
   // One array per set of ids, not per render: the queue callbacks and the context they feed are
@@ -7013,7 +7025,8 @@ const Composer: FC<{
         onResumeClick={resumeQueue}
         onDictateClick={onRightControlsDictate}
         audioUploadBusy={audioUploadBusy}
-        onAudioUploadCancel={cancelAudioUpload}
+        audioUploadProgress={audioUpload.progress}
+        onAudioUploadCancel={audioUpload.cancel}
         pendingSend={pendingSend}
         menuSide={effectiveMenuSide}
         queueThreadIds={promptQueueThreadIds}
@@ -7029,7 +7042,8 @@ const Composer: FC<{
       resumeQueue,
       onRightControlsDictate,
       audioUploadBusy,
-      cancelAudioUpload,
+      audioUpload.progress,
+      audioUpload.cancel,
       pendingSend,
       effectiveMenuSide,
       promptQueueThreadIds,
@@ -8555,6 +8569,7 @@ const ComposerRightControls: FC<{
   onResumeClick?: () => void;
   onDictateClick?: () => void;
   audioUploadBusy: boolean;
+  audioUploadProgress: RecordingProgress | null;
   onAudioUploadCancel: () => void;
   pendingSend?: boolean;
   menuSide?: "top" | "bottom";
@@ -8569,6 +8584,7 @@ const ComposerRightControls: FC<{
   onResumeClick,
   onDictateClick,
   audioUploadBusy,
+  audioUploadProgress,
   onAudioUploadCancel,
   pendingSend,
   menuSide,
@@ -8713,7 +8729,18 @@ const ComposerRightControls: FC<{
             onClick={onAudioUploadCancel}
           >
             <Spinner className="size-4" />
-            <span>{t("settings.voice.dictation.audioUploadTranscribing")}</span>
+            <span>
+              {audioUploadProgress === null
+                ? t("settings.voice.dictation.audioUploadTranscribing")
+                : audioUploadProgress.minutesLeft === null
+                  ? t("settings.voice.dictation.recordingPercent", {
+                      percent: audioUploadProgress.percent,
+                    })
+                  : t("settings.voice.dictation.recordingPercentLeft", {
+                      percent: audioUploadProgress.percent,
+                      minutes: audioUploadProgress.minutesLeft,
+                    })}
+            </span>
             <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
           </Button>
         ) : (

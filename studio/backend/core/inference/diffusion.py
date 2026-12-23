@@ -393,6 +393,7 @@ from .diffusion_speed import (
     family_compiles_regionally,
     fp16_compile_explicit_only,
     fp16_unet_offloaded,
+    unset_speed_on_fp16_card,
     unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
@@ -701,6 +702,7 @@ from .diffusion_transformer_quant import (
     cuda_w8a8_host_quant_device,
     fp16_card_w8a8_host_quant_device,
     turing_auto_int8_reason,
+    turing_int8_auto_eager_reason,
     native_offload_host,
     native_quant_host,
     native_quant_scheme,
@@ -5553,6 +5555,19 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
         and not getattr(pipe, "_unsloth_loras", ())
     ):
         if getattr(bg, "idle", False):
+            warm = bool(getattr(getattr(state, "compile_cache_ctx", None), "hit", False))
+            if bg.starved(warm):
+                # never beside a render: both threads switch torch's process-wide SDPA backend flags
+                logger.info(
+                    "diffusion.bg_compile: %.0f s of back-to-back renders left the background compile no idle time; "
+                    "this render waits for it once",
+                    bg.held_s,
+                )
+                waited = bg.finish(cancel)
+                logger.info(
+                    "diffusion.bg_compile: render waited %.1f s for the background compile", waited
+                )
+                return None
             # Freeze only a resident denoiser: its eager forward moves no weight
             freeze = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
             waited, paused = bg.pause(cancel, budget_s = 0.0, freeze = freeze)
@@ -8569,7 +8584,8 @@ class DiffusionBackend:
         local_files_only = bool(kwargs.get("local_files_only"))
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
-            from utils.torch_warmup import gate_torch_stack_import
+            from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+            hand_media_imports_to_load("image load", logger)
             gate_torch_stack_import("image load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -15269,6 +15285,26 @@ class DiffusionBackend:
                             promoted,
                         )
                         effective_speed = promoted
+                    # Attention keeps the unset-speed rule below: `eager` here must not open INT8 attention to more models.
+                    unset_speed_only = effective_speed == SPEED_OFF
+                    auto_eager_reason = None
+                    fp16_eager_reason = turing_int8_auto_eager_reason(
+                        target, fam.name, base, transformer_quant_engaged
+                    )
+                    promoted = unset_speed_on_fp16_card(
+                        speed_mode,
+                        effective_speed,
+                        deferred = speed_deferred,
+                        reason = fp16_eager_reason,
+                    )
+                    if promoted != effective_speed:
+                        auto_eager_reason = fp16_eager_reason
+                        logger.info(
+                            "diffusion.speed: speed_mode=%s (unset, int8 on a card without bfloat16: %s)",
+                            promoted,
+                            auto_eager_reason,
+                        )
+                        effective_speed = promoted
                     # Speed optims run before placement: snapshot the global backend flags for unload restore.
                     backend_flags_before = snapshot_backend_flags()
                     # Pick the attention kernel BEFORE compile: auto upgrades to cuDNN fused attention on NVIDIA (~1.18x)
@@ -15288,7 +15324,7 @@ class DiffusionBackend:
                             speed_mode, effective_speed, speed_deferred
                         ),
                         # granted by the unset-speed rule alone: only SPEED_UNSET_DITS race
-                        speed_unset_only = effective_speed == SPEED_OFF,
+                        speed_unset_only = unset_speed_only,
                         int8_policy = int8_policy,
                         # an explicit kernel that cannot run keeps the automatic pick, not bare native SDPA
                         fallback = explicit_pick_fallback(
@@ -16046,6 +16082,8 @@ class DiffusionBackend:
                                 if speed_deferred
                                 else f"auto: {compile_first_reason}"
                                 if compile_first_reason is not None
+                                else f"auto: fused kernels without a compile ({auto_eager_reason})"
+                                if auto_eager_reason is not None
                                 else "per-kind default"
                                 if speed_mode is None
                                 else "requested",
