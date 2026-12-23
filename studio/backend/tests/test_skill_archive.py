@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import skills
+from core.inference import skill_links, skills
 from routes.skills import router
 from .test_skills import _BOB_ID, _write_skill, isolated_skills, managed_accounts  # noqa: F401
 
@@ -180,12 +180,7 @@ def test_import_takes_skill_md_at_the_top_or_inside_one_folder(isolated_skills, 
         pytest.param(
             _zip(("SKILL.md", _MANIFEST), (_symlink("link.md"), b"/etc")), "symbolic", id = "symlink"
         ),
-        pytest.param(
-            _zip(("one/SKILL.md", _MANIFEST), ("README.md", b"x")),
-            "'README.md' has none",
-            id = "stray-file",
-        ),
-        pytest.param(_zip(("README.md", b"x")), "'README.md' has none", id = "no-manifest"),
+        pytest.param(_zip(("README.md", b"x")), "a skill folder", id = "no-manifest"),
         pytest.param(_zip(), "a skill folder", id = "empty"),
         pytest.param(b"not a zip", "ZIP file", id = "not-a-zip"),
         pytest.param(
@@ -473,6 +468,7 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
     assert response.json() == {
         "imported": [],
         "failed": [{"name": "packed", "error": "Skill 'packed' already exists."}],
+            "found": [],
     }
     bad = {"file": ("bad.zip", b"not a zip", "application/zip")}
     assert client.post("/api/skills/import", files = bad).status_code == 400
@@ -487,3 +483,105 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
 
     monkeypatch.setattr(skills_routes, "MAX_SKILL_ARCHIVE_BYTES", 8)
     assert client.post("/api/skills/import", files = upload).status_code == 413
+
+
+def _repository() -> bytes:
+    return _zip(
+        ("repo-main/README.md", b"x"),
+        (_symlink("repo-main/CLAUDE.md"), b"AGENTS.md"),
+        ("repo-main/skills/pdf/SKILL.md", _manifest("pdf")),
+        ("repo-main/skills/pdf/scripts/fill.py", b"print(1)\n"),
+        ("repo-main/skills/pdf/examples/SKILL.md", _manifest("example")),
+        ("repo-main/.claude/skills/review/SKILL.md", _manifest("review")),
+        ("repo-main/skills/bad/SKILL.md", b"nope"),
+    )
+
+
+def test_a_downloaded_repository_offers_every_skill_in_it(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "pdf")
+
+    found = skills.preview_skill_archive(_repository(), home = home)
+
+    assert [(r["name"], r["files"], r["scripts"], r["exists"]) for r in found] == [
+        ("bad", 0, 0, False),
+        ("pdf", 2, 1, True),
+        ("review", 0, 0, False),
+    ]
+    assert found[0]["error"]
+    result = skills.import_skill_archive(_repository(), names = ["review"], home = home)
+    assert [r["name"] for r in result["imported"]] == ["review"] and result["failed"] == []
+    only = skills.preview_skill_archive(_repository(), within = "skills/pdf", home = home)
+    assert [r["name"] for r in only] == ["pdf"]
+    missing = skills.import_skill_archive(_repository(), names = ["gone"], home = home)
+    assert missing["failed"] == [{"name": "gone", "error": "Not found in the archive."}]
+
+
+def test_a_bare_skill_md_imports(isolated_skills):
+    home, _ = isolated_skills
+    result = skills.import_skill_archive(b"\xef\xbb\xbf" + _manifest("plain"), home = home)
+    assert [r["name"] for r in result["imported"]] == ["plain"]
+
+
+def test_replace_updates_a_saved_skill_and_keeps_its_switch(isolated_skills):
+    home, _ = isolated_skills
+    old = _write_skill(home, "agents", "pdf", body = "Old")
+    (old / "stale.md").write_text("old file", encoding = "utf-8")
+    skills.set_skill_enabled("pdf", False, home = home)
+
+    result = skills.import_skill_archive(
+        _repository(), names = ["pdf"], replace = True, home = home
+    )
+
+    assert result["imported"][0]["enabled"] is False and result["failed"] == []
+    assert sorted(_files(old)) == ["SKILL.md", "examples/SKILL.md", "scripts/fill.py"]
+    assert [p.name for p in old.parent.iterdir()] == ["pdf"]
+    assert skills.list_skills(home = home)[0]["enabled"] is False
+
+
+def test_a_failed_replace_brings_the_old_skill_back(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    old = _write_skill(home, "agents", "pdf", body = "Old")
+    before = _files(old)
+
+    def fail(*args, **kwargs):
+        raise skills.SkillError("disk full")
+
+    monkeypatch.setattr(skills, "_install_new_skill", fail)
+    result = skills.import_skill_archive(
+        _repository(), names = ["pdf"], replace = True, home = home
+    )
+
+    assert result["failed"] == [{"name": "pdf", "error": "disk full"}]
+    assert _files(old) == before and [p.name for p in old.parent.iterdir()] == ["pdf"]
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://github.com/acme/skills", ("acme", "skills", "HEAD", "")),
+        ("github.com/acme/skills.git", ("acme", "skills", "HEAD", "")),
+        ("acme/skills", ("acme", "skills", "HEAD", "")),
+        ("https://github.com/a/b/tree/main/skills/pdf", ("a", "b", "main", "skills/pdf")),
+        ("https://github.com/a/b/blob/main/pdf/SKILL.md", ("a", "b", "main", "pdf")),
+    ],
+)
+def test_github_links_name_a_repository_and_folder(url, expected):
+    assert tuple(skill_links.parse_skill_link(url)) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/acme/skills",
+        "http://github.com/acme/skills",
+        "https://github.com@evil.example/a/b",
+        "https://github.com/acme",
+        "https://github.com/a/b/tree/main/%2e%2e/x",
+        "https://github.com/a/..%2f..%2fb",
+        "",
+    ],
+)
+def test_other_links_are_refused_before_any_download(url):
+    with pytest.raises(skills.SkillError):
+        skill_links.parse_skill_link(url)

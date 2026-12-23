@@ -3,21 +3,30 @@
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
 from auth.authentication import get_current_subject
+from core.inference.skill_links import (
+    MAX_REPOSITORY_BYTES,
+    download_skill_link,
+    parse_skill_link,
+)
 from core.inference.skills import (
     MAX_SKILL_ARCHIVE_BYTES,
     SkillError,
     SkillExistsError,
     SkillNotFoundError,
     create_skill,
+    delete_broken_skill,
     delete_skill,
     export_skill,
     import_skill_archive,
     list_skills,
+    preview_skill_archive,
     read_skill_manifest,
+    read_skill_source,
+    save_skill_source,
     set_all_skills_enabled,
     set_skill_enabled,
     update_skill,
@@ -83,11 +92,47 @@ class SkillImportFailure(BaseModel):
     error: str
 
 
+class SkillPreview(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    name: str
+    description: str
+    files: int
+    scripts: int
+    exists: bool
+    error: Optional[str] = None
+
+
 class SkillImportResult(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
-    imported: list[SkillRecord]
-    failed: list[SkillImportFailure]
+    imported: list[SkillRecord] = []
+    failed: list[SkillImportFailure] = []
+    # Filled instead of the lists above when only a preview was asked for.
+    found: list[SkillPreview] = []
+
+
+class SkillLinkRequest(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    url: StrictStr
+    names: Optional[list[StrictStr]] = None
+    replace: StrictBool = False
+    preview: StrictBool = False
+
+
+class SkillSource(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    name: str
+    content: str
+    path: str
+
+
+class SkillSourceUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    content: StrictStr
 
 
 def _invalidate_catalog() -> None:
@@ -138,20 +183,71 @@ def create_skill_route(
     return record
 
 
-# 200, not 201: results can be partial.
-@router.post("/import", response_model = SkillImportResult)
-def import_skill_route(
-    file: UploadFile = File(...), current_subject: str = Depends(get_current_subject)
-) -> dict[str, Any]:
-    data = file.file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
-    if len(data) > MAX_SKILL_ARCHIVE_BYTES:
-        raise HTTPException(status_code = 413, detail = "Skill archive exceeds the 20 MB limit.")
+def _import(data: bytes, *, names, replace: bool, preview: bool, **kwargs) -> dict[str, Any]:
     try:
-        result = import_skill_archive(data)
+        if preview:
+            return {"found": preview_skill_archive(data, **kwargs)}
+        result = import_skill_archive(data, names = names, replace = replace, **kwargs)
     except SkillError as exc:
         raise _http_error(exc) from exc
     _invalidate_catalog()
     return result
+
+
+# 200, not 201: results can be partial.
+@router.post("/import", response_model = SkillImportResult)
+def import_skill_route(
+    file: UploadFile = File(...),
+    names: Optional[list[str]] = Form(None),
+    replace: bool = Form(False),
+    preview: bool = Form(False),
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, Any]:
+    data = file.file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
+    if len(data) > MAX_SKILL_ARCHIVE_BYTES:
+        raise HTTPException(status_code = 413, detail = "Skill archive exceeds the 20 MB limit.")
+    return _import(data, names = names, replace = replace, preview = preview)
+
+
+@router.post("/import/link", response_model = SkillImportResult)
+def import_skill_link_route(
+    payload: SkillLinkRequest, current_subject: str = Depends(get_current_subject)
+) -> dict[str, Any]:
+    try:
+        link = parse_skill_link(payload.url)
+        data = download_skill_link(link)
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+    return _import(
+        data,
+        names = payload.names,
+        replace = payload.replace,
+        preview = payload.preview,
+        within = link.folder,
+        limit = MAX_REPOSITORY_BYTES,
+    )
+
+
+@router.get("/{name}/source", response_model = SkillSource)
+def get_skill_source(
+    name: str, current_subject: str = Depends(get_current_subject)
+) -> dict[str, Any]:
+    try:
+        return read_skill_source(name)
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/{name}/source", response_model = SkillRecord)
+def update_skill_source(
+    name: str, payload: SkillSourceUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, Any]:
+    try:
+        record = save_skill_source(name, payload.content)
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+    _invalidate_catalog()
+    return record
 
 
 @router.get("/{name}", response_model = SkillManifest)
@@ -193,9 +289,11 @@ def update_skill_route(
 
 
 @router.delete("/{name}", status_code = 204, response_class = Response)
-def delete_skill_route(name: str, current_subject: str = Depends(get_current_subject)) -> Response:
+def delete_skill_route(
+    name: str, broken: bool = False, current_subject: str = Depends(get_current_subject)
+) -> Response:
     try:
-        delete_skill(name)
+        (delete_broken_skill if broken else delete_skill)(name)
     except SkillError as exc:
         raise _http_error(exc) from exc
     _invalidate_catalog()

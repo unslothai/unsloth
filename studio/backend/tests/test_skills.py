@@ -151,10 +151,6 @@ def test_bundled_image_prompting_skill_parses_and_ships_disabled(isolated_skills
     [
         ("wrong-dir", "---\nname: other\ndescription: valid\n---\n"),
         ("BadName", "---\nname: BadName\ndescription: valid\n---\n"),
-        (
-            "bad-metadata",
-            "---\nname: bad-metadata\ndescription: valid\nmetadata:\n  version: 1\n---\n",
-        ),
         ("no-description", "---\nname: no-description\n---\n"),
         ("bad-literal", "---\nname: bad-literal\ndescription: |\n  Use when: a\n b\n---\n"),
         ("bad-folded", "---\nname: bad-folded\ndescription: > Use when: a\n---\n"),
@@ -1938,3 +1934,96 @@ def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, m
     skills.set_skill_enabled("memo", False)
     with pytest.raises(skills.SkillError, match = "disabled"):
         skills.read_skill_instructions("memo")
+
+
+@pytest.mark.parametrize(
+    "frontmatter,field,expected",
+    [
+        # OpenClaw and Hermes nest their own settings; a version is often a bare number.
+        ("metadata:\n  version: 1.2\n  openclaw:\n    emoji: x", "metadata", {"version": "1.2"}),
+        ("metadata:\n  internal: true", "metadata", {"internal": "true"}),
+        ("metadata: [a, b]", "metadata", None),
+        ("allowed-tools:\n  - Read\n  - Bash(git *)", "allowed_tools", "Read Bash(git *)"),
+    ],
+)
+def test_frontmatter_written_for_other_apps_loads(isolated_skills, frontmatter, field, expected):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "elsewhere", frontmatter = frontmatter)
+
+    record = skills.list_skills(home = home)[0]
+
+    assert record["valid"] is True and record["enabled"] is True
+    assert record.get(field) == expected
+
+
+def test_a_missing_name_falls_back_to_the_folder(isolated_skills):
+    home, _ = isolated_skills
+    root = home / ".claude" / "skills" / "deploy"
+    root.mkdir(parents = True)
+    (root / "SKILL.md").write_text("---\ndescription: Deploys.\n---\nGo\n", encoding = "utf-8")
+
+    record = skills.list_skills(home = home)[0]
+
+    assert (record["name"], record["valid"]) == ("deploy", True)
+
+
+def test_a_broken_skill_can_be_read_fixed_and_deleted(isolated_skills):
+    home, _ = isolated_skills
+    root = home / ".agents" / "skills" / "Broken One"
+    root.mkdir(parents = True)
+    (root / "SKILL.md").write_text("no frontmatter", encoding = "utf-8")
+
+    source = skills.read_skill_source("Broken One", home = home)
+    assert source["content"] == "no frontmatter"
+    assert source["path"] == "~/.agents/skills/Broken One/SKILL.md"
+    with pytest.raises(skills.SkillError, match = "frontmatter"):
+        skills.save_skill_source("Broken One", "still broken", home = home)
+    assert (root / "SKILL.md").read_text(encoding = "utf-8") == "no frontmatter"
+    skills.delete_broken_skill("Broken One", home = home)
+    assert not root.exists()
+
+    fixable = home / ".agents" / "skills" / "fixable"
+    fixable.mkdir()
+    (fixable / "SKILL.md").write_text("oops", encoding = "utf-8")
+    manifest = "---\nname: fixable\ndescription: Works.\n---\nHi\n"
+    assert skills.save_skill_source("fixable", manifest, home = home)["valid"] is True
+    with pytest.raises(skills.SkillError, match = "delete it as a normal skill"):
+        skills.delete_broken_skill("fixable", home = home)
+
+
+@pytest.mark.parametrize("folder", ["..", "../x", "a/b", "a\\b", ".hidden", "C:x", ""])
+def test_broken_skill_actions_stay_inside_the_agents_folder(isolated_skills, folder):
+    home, _ = isolated_skills
+    (home / ".agents" / "skills").mkdir(parents = True)
+    with pytest.raises(skills.SkillError):
+        skills.delete_broken_skill(folder, home = home)
+    with pytest.raises(skills.SkillError):
+        skills.read_skill_source(folder, home = home)
+
+
+def test_a_folder_that_is_not_a_skill_is_never_deleted(isolated_skills):
+    home, _ = isolated_skills
+    notes = home / ".agents" / "skills" / "notes"
+    notes.mkdir(parents = True)
+    (notes / "todo.txt").write_text("keep", encoding = "utf-8")
+
+    with pytest.raises(skills.SkillError, match = "no regular SKILL.md"):
+        skills.delete_broken_skill("notes", home = home)
+    assert (notes / "todo.txt").exists()
+
+
+def test_a_long_description_loads_shortened_and_survives_an_edit(isolated_skills):
+    home, _ = isolated_skills
+    long = "word " * 300
+    root = home / ".agents" / "skills" / "wordy"
+    root.mkdir(parents = True)
+    (root / "SKILL.md").write_text(
+        f"---\nname: wordy\ndescription: {long}\n---\nOld\n", encoding = "utf-8"
+    )
+
+    record = skills.list_skills(home = home)[0]
+    assert record["valid"] is True and len(record["description"]) <= 1024
+    skills.update_skill("wordy", record["description"], "New", home = home)
+
+    saved, body = skills._split_skill_markdown((root / "SKILL.md").read_bytes())
+    assert saved["description"] == long.strip() and body.strip() == "New"
