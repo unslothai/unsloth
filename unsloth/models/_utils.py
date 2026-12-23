@@ -1532,8 +1532,8 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 # ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
-# trains head_dim 256 faster than a flex kernel that is already built (gfx1151, Linux and Windows).
-_ROCM_SHORT_ROW_TOKENS = 1024
+# trains head_dim 256 faster even when flex has already run that length (gfx1151, Linux and Windows).
+_ROCM_SHORT_ROW_TOKENS = 512
 _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
 
 
