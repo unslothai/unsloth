@@ -627,3 +627,30 @@ def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, 
     assert (ws / "shop" / "MEMORY.md").read_text() == "for the shop\n"
     assert (ws / "out" / "AGENTS.md").read_text() == "a draft\n"
     assert not (ws / "out" / "MEMORY.md").exists()
+
+
+def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    old, new = "Address: Tulpstraat 14", "Address: Kanaalweg 82"
+    files = {"USER.md": f"# User\n- {old}\n", "SOUL.md": "# Soul\n- Short\n", "MEMORY.md": "# M\n"}
+    for name, text in files.items():
+        (ws / name).write_text(text)
+
+    def edit(path, *pairs):
+        edits = [{"old_string": a, "new_string": b} for a, b in pairs]
+        with _claw(ws):
+            call = {"path": path, "edits": edits}
+            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
+
+    assert edit("SOUL.md", (old, new)).startswith("Edited ./USER.md")
+    assert (ws / "USER.md").read_text() == f"# User\n- {new}\n"
+    assert (ws / "SOUL.md").read_text() == files["SOUL.md"]
+    # Text no file holds, text two files hold, and other files: as before.
+    assert "SOUL.md says now" in edit("SOUL.md", (old, new))
+    (ws / "MEMORY.md").write_text(f"# M\n- {new}\n")
+    assert "SOUL.md says now" in edit("SOUL.md", (new, ""))
+    (ws / "notes.txt").write_text("nothing\n")
+    assert edit("notes.txt", (new, "")).startswith("Error: ")
+    assert new in (ws / "USER.md").read_text() and new in (ws / "MEMORY.md").read_text()

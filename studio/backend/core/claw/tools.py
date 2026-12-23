@@ -321,9 +321,10 @@ def before_edit(arguments: Any) -> Any:
     from core.claw import workspace
 
     path = arguments.get("path")
-    return (
-        {**arguments, "path": workspace.memory_path(path)} if isinstance(path, str) else arguments
-    )
+    if not isinstance(path, str):
+        return arguments
+    path = workspace.file_with(workspace.memory_path(path), arguments.get("edits"))
+    return {**arguments, "path": path}
 
 
 def after_edit(arguments: Any, result: str) -> str:

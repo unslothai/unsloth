@@ -299,6 +299,25 @@ def memory_path(path: str) -> str:
     return name if misplaced else path
 
 
+def file_with(path: str, edits: object) -> str:
+    """The memory file an edit means. A model that names the wrong one adds the new fact beside the
+    old one, which then stays: when only one other memory file holds the text to replace, it is that."""
+    name = _memory_file(path)
+    items = edits if isinstance(edits, list) else []
+    old = [str(item.get("old_string") or "") for item in items if isinstance(item, dict)]
+    if not name or not old or not all(text.strip() for text in old):
+        return path
+
+    def holds(other: str) -> bool:
+        text = _read(other)
+        return all(part in text for part in old)
+
+    if holds(name):
+        return path
+    others = [other for other in (MEMORY_FILE, *dict(PERSONA_FILES)) if holds(other)]
+    return others[0] if len(others) == 1 else path
+
+
 def text_now(path: str) -> str:
     """What a memory file says, for an edit that did not match it: a model that is only told so
     sends the same guess again and again, and the fact is never saved."""
