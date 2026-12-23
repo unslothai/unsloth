@@ -24,7 +24,7 @@ import sqlite3
 import stat
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2521,9 +2521,11 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
         raise ValueError("Path is outside this account's workspace")
 
     denied = _denied_prefix(normalized)
-    # A folder added before its location was denied can still change its sub-folders setting.
-    if denied is not None and all(row["path"] != normalized for row in list_scan_folders()):
-        raise ValueError(f"Path under {denied} is not allowed")
+    if denied is not None:
+        # A folder added before its location was denied can still change its sub-folders setting.
+        with closing(get_connection()) as conn:
+            if _find_scan_folder(conn, normalized) is None:
+                raise ValueError(f"Path under {denied} is not allowed")
 
     # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.
     if not is_readable_dir(normalized):

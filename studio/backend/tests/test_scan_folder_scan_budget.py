@@ -159,6 +159,10 @@ def test_macos_case_variants_are_one_folder(tmp_path, monkeypatch):
     assert row["path"] == real.upper() and row["recursive"]
     assert len(studio_db.list_scan_folders()) == 1
 
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(tmp_path.resolve())])
+    row, changed = studio_db.add_scan_folder_with_status(real, False)
+    assert changed and row["path"] == real.upper() and not row["recursive"]
+
 
 def _block_on(hung: str, release: threading.Event, identity):
     def resolve(raw):
