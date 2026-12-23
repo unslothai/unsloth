@@ -77,6 +77,7 @@ import {
   MessageResponseModelBadge,
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
+import { useSentMessageParts } from "@/components/assistant-ui/sent-message-text";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
@@ -10025,6 +10026,7 @@ const UserMessage: FC = () => {
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
   const characterParts = useCharacterUserParts();
+  const sentParts = useSentMessageParts();
   return (
     <MessagePrimitive.Root
       className={cn(
@@ -10046,8 +10048,8 @@ const UserMessage: FC = () => {
             {hasContent ? (
               <div
                 dir="auto"
-                className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                <MessagePrimitive.Parts />
+                className="aui-user-message-content wrap-break-word [&>p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
+                <MessagePrimitive.Parts components={sentParts} />
               </div>
             ) : null}
             <UserMessageFooter>

@@ -907,7 +907,7 @@ export const zhTW = {
     title: "輸入框",
     draftPreview: "輸入時顯示格式化預覽",
     draftPreviewDescription:
-      "在輸入框上方顯示草稿，並呈現 Markdown、程式碼和表格。送出的內容不會改變。",
+      "在輸入框上方顯示草稿，並呈現 Markdown、程式碼和表格。送出的內容不會改變。已送出的訊息也會以呈現後的格式顯示。",
     richPaste: "貼上豐富文字",
     richPasteDescription: "將連結、表格和格式貼上為 Markdown。{shortcut} 貼上純文字。完整的富文字輸入框即將推出。",
     showContext: "上下文視窗用量",

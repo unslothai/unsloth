@@ -10,6 +10,7 @@ import * as streamdown from "streamdown";
 import * as streamdownMath from "@streamdown/math";
 import ts from "./helpers/typescript.mjs";
 
+import type * as TypedMarkdownModule from "../src/components/assistant-ui/typed-markdown.tsx";
 import type * as ComposerDraftPreviewModule from "../src/components/assistant-ui/composer-draft-preview.tsx";
 import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts";
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
@@ -21,6 +22,7 @@ import * as markdownDataImages from "../src/lib/markdown-data-images.ts";
 import * as markdownPlugins from "../src/lib/markdown-plugins.ts";
 import * as safeMarkdownUrl from "../src/lib/safe-markdown-url.ts";
 import * as scheduleIdleTask from "../src/lib/schedule-idle-task.ts";
+import * as typedMarkdown from "../src/lib/typed-markdown.ts";
 import * as utils from "../src/lib/utils.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -67,6 +69,19 @@ const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
     "katex/dist/katex.min.css": {},
   },
 );
+const typedMarkdownModule = loadWithStubs<typeof TypedMarkdownModule>(
+  new URL("../src/components/assistant-ui/typed-markdown.tsx", import.meta.url),
+  {
+    ...shared,
+    "@streamdown/math": streamdownMath,
+    "katex/dist/katex.min.css": {},
+    "@/lib/escaped-inline-math": escapedInlineMath,
+    "@/lib/latex": latex,
+    "@/lib/open-link": { openLink: () => false },
+    "@/lib/typed-markdown": typedMarkdown,
+    "./markdown-table": markdownTable,
+  },
+);
 const { ComposerDraftPreview } = loadWithStubs<
   typeof ComposerDraftPreviewModule
 >(
@@ -76,16 +91,12 @@ const { ComposerDraftPreview } = loadWithStubs<
   ),
   {
     ...shared,
-    "@streamdown/math": streamdownMath,
-    "katex/dist/katex.min.css": {},
     "@/features/chat": {
       useChatPreferencesStore: (select: (state: object) => unknown) =>
         select({ plainTextComposer: false }),
     },
     "@/i18n": { useT: () => (key: string) => key },
-    "@/lib/escaped-inline-math": escapedInlineMath,
-    "@/lib/latex": latex,
-    "./markdown-table": markdownTable,
+    "./typed-markdown": typedMarkdownModule,
   },
 );
 
@@ -99,6 +110,10 @@ const SURFACES = {
   composerDraft: (markdown: string) =>
     renderToStaticMarkup(
       React.createElement(ComposerDraftPreview, { text: markdown }),
+    ),
+  sentMessage: (markdown: string) =>
+    renderToStaticMarkup(
+      React.createElement(typedMarkdownModule.TypedMarkdown, { text: markdown, sent: true }),
     ),
 };
 
@@ -158,6 +173,47 @@ test("composer draft preview renders LaTeX like assistant replies", () => {
   assert.match(mixed, /Vec&lt;T&gt; with &lt;placeholder&gt;/);
 });
 
+test("a sent message renders the Markdown its preview showed (#25419)", () => {
+  const html = SURFACES.sentMessage(
+    "**This Text Should Be Bold**\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nSee [docs](https://unsloth.ai).",
+  );
+  assert.match(html, /data-streamdown="strong"[^>]*>This Text Should Be Bold</);
+  assert.match(html, /<table[\s\S]*<td[^>]*>1<\/td>/);
+  assert.match(html, /<a href="https:\/\/unsloth\.ai\/"[^>]*>docs<\/a>/);
+  // A picture's address is never fetched, sent or not.
+  assert.doesNotMatch(SURFACES.sentMessage("![x](https://example.com/a.png)"), /<img|<a /);
+});
+
+test("typed line breaks stay, also inside lists and quotes", () => {
+  for (const render of [SURFACES.composerDraft, SURFACES.sentMessage]) {
+    assert.match(render("First line\nSecond line"), /First line<br\/>\s*Second line/);
+    assert.match(render("- item\n  more"), /item<br\/>\s*more/);
+    assert.match(render("> one\n> two"), /one<br\/>\s*two/);
+    // A hard break is one break, and code keeps its own lines.
+    assert.equal(render("one  \ntwo").match(/<br\/>/g)?.length, 1);
+    assert.doesNotMatch(render("```\na\nb\n```"), /<br\/>/);
+  }
+});
+
+test("a table does not collapse the sent bubble, which fits its content", () => {
+  // The chat table is a size container, and one inside a fit-content box measures zero wide.
+  assert.match(
+    readSrc("index.css"),
+    /\.aui-user-message-content \.aui-md-table:not\(\.aui-md-table-dialog\) \{\s*container-type: normal;/,
+  );
+});
+
+test("HTML typed into a sent message stays readable", () => {
+  assert.match(
+    SURFACES.sentMessage("Why does <b>this</b> break?"),
+    /Why does &lt;b&gt;this&lt;\/b&gt; break\?/,
+  );
+  assert.match(SURFACES.sentMessage("<div>hello</div>"), /<p>&lt;div&gt;hello&lt;\/div&gt;<\/p>/);
+  const snippet = SURFACES.sentMessage('Fix it:\n\n<div class="x">\n  <p>hi</p>\n</div>').replace(/<[^>]*>/g, "");
+  assert.match(snippet, /&lt;div class=(&quot;|")x(&quot;|")&gt;/);
+  assert.match(snippet, / {2}&lt;p&gt;hi&lt;\/p&gt;/);
+});
+
 test("markdown previews keep blocking data: images", () => {
   for (const [name, render] of Object.entries({
     preview: SURFACES.preview,
@@ -181,7 +237,8 @@ test("hostile markup stays inert in markdown previews", () => {
       "<div><svg onload=alert(1)></svg><img src=x onerror=alert(1)></div>",
       "&lt;script&gt;alert(1)&lt;/script&gt;",
     ]) {
-      const html = render(markdown);
+      // Streamdown styles its own code blocks, which is where a sent HTML snippet lands.
+      const html = render(markdown).replace(/ style="(?:content-visibility|--sdm-)[^"]*"/g, "");
       assert.doesNotMatch(
         html,
         /<(script|iframe|svg|style|object|embed|form|math)\b/i,

@@ -955,7 +955,7 @@ export const pl = {
     title: "Pole wiadomości",
     draftPreview: "Sformatowany podgląd podczas pisania",
     draftPreviewDescription:
-      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia.",
+      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia. Wysłane wiadomości też są wyświetlane sformatowane.",
     richPaste: "Wklejanie sformatowanego tekstu",
     richPasteDescription: "Wkleja linki, tabele i formatowanie jako Markdown. {shortcut} wkleja zwykły tekst. Pełny edytor tekstu sformatowanego wkrótce.",
     showContext: "Użycie okna kontekstu",

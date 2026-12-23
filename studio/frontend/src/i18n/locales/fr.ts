@@ -868,7 +868,7 @@ export const fr = {
     title: "Saisie des messages",
     draftPreview: "Aperçu formaté pendant la saisie",
     draftPreviewDescription:
-      "Affiche votre brouillon au-dessus de la zone de message, avec le Markdown, le code et les tableaux mis en forme. Le message envoyé ne change pas.",
+      "Affiche votre brouillon au-dessus de la zone de message, avec le Markdown, le code et les tableaux mis en forme. Le message envoyé ne change pas. Les messages envoyés s'affichent aussi mis en forme.",
     richPaste: "Coller le texte enrichi",
     richPasteDescription: "Colle liens, tableaux et mise en forme en Markdown. {shortcut} colle du texte brut. Éditeur de texte enrichi complet bientôt disponible.",
     showContext: "Afficher l’utilisation de la fenêtre de contexte",

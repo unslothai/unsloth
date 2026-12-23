@@ -954,7 +954,7 @@ export const nl = {
     title: "Invoerveld",
     draftPreview: "Opgemaakte voorvertoning tijdens typen",
     draftPreviewDescription:
-      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet.",
+      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet. Verzonden berichten worden ook opgemaakt weergegeven.",
     richPaste: "Opgemaakte tekst plakken",
     richPasteDescription: "Plakt links, tabellen en opmaak als Markdown. {shortcut} plakt platte tekst. Volledige rich-text-editor volgt binnenkort.",
     showContext: "Gebruik van contextvenster",

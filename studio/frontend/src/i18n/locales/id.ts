@@ -948,7 +948,7 @@ export const id = {
     title: "Kolom pesan",
     draftPreview: "Pratinjau berformat saat mengetik",
     draftPreviewDescription:
-      "Menampilkan draf Anda di atas kotak pesan dengan Markdown, kode, dan tabel yang sudah diformat. Pesan yang dikirim tidak berubah.",
+      "Menampilkan draf Anda di atas kotak pesan dengan Markdown, kode, dan tabel yang sudah diformat. Pesan yang dikirim tidak berubah. Pesan terkirim juga ditampilkan terformat.",
     richPaste: "Tempel teks berformat",
     richPasteDescription: "Menempel tautan, tabel, dan format sebagai Markdown. {shortcut} menempel teks biasa. Composer teks kaya lengkap segera hadir.",
     showContext: "Penggunaan jendela konteks",

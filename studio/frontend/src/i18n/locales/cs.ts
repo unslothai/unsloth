@@ -950,7 +950,7 @@ export const cs = {
     title: "Pole zprávy",
     draftPreview: "Formátovaný náhled při psaní",
     draftPreviewDescription:
-      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění.",
+      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění. Odeslané zprávy se také zobrazují formátované.",
     richPaste: "Vkládání formátovaného textu",
     richPasteDescription: "Vkládá odkazy, tabulky a formátování jako Markdown. {shortcut} vloží prostý text. Plný editor formátovaného textu brzy.",
     showContext: "Využití kontextového okna",

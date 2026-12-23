@@ -954,7 +954,7 @@ export const es419 = {
     title: "Redactor",
     draftPreview: "Vista previa con formato al escribir",
     draftPreviewDescription:
-      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia.",
+      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia. Los mensajes enviados también se muestran con formato.",
     richPaste: "Pegar texto con formato",
     richPasteDescription: "Pega enlaces, tablas y formato como Markdown. {shortcut} pega texto sin formato. Pronto, un editor de texto enriquecido completo.",
     showContext: "Uso de la ventana de contexto",

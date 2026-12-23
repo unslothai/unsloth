@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { createMathPlugin } from "@streamdown/math";
+import "katex/dist/katex.min.css";
+import { memo, useMemo, type ComponentProps } from "react";
+import { defaultRemarkPlugins, Streamdown } from "streamdown";
+import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
+import { preprocessLaTeX } from "@/lib/latex";
+import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
+import { openLink } from "@/lib/open-link";
+import { remarkLiteralHtml, remarkTypedLineBreaks } from "@/lib/typed-markdown";
+import { StaticMarkdownTable } from "./markdown-table";
+
+type StreamdownProps = ComponentProps<typeof Streamdown>;
+type Components = NonNullable<StreamdownProps["components"]>;
+
+const REHYPE_PLUGINS = withLiteralUnknownTags();
+const DRAFT_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTypedLineBreaks];
+const SENT_REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkLiteralHtml,
+  remarkTypedLineBreaks,
+];
+const PLUGINS = {
+  math: createMathPlugin({ singleDollarTextMath: true }),
+} satisfies NonNullable<StreamdownProps["plugins"]>;
+
+const DRAFT_COMPONENTS: Components = {
+  a: ({ children }) => <span className="text-primary underline">{children}</span>,
+  // Never fetched: typing or sending an address must not contact it.
+  img: ({ alt }) => <span className="text-muted-foreground">[{alt || "image"}]</span>,
+  table: StaticMarkdownTable,
+};
+const SENT_COMPONENTS: Components = {
+  ...DRAFT_COMPONENTS,
+  a: ({ href, children }) => (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="cursor-pointer text-primary underline"
+      onClick={(event) => {
+        if (href && openLink(href)) event.preventDefault();
+      }}
+    >
+      {children}
+    </a>
+  ),
+};
+
+/** Markdown the user typed: the composer's preview of it and, once sent, the message itself. */
+export const TypedMarkdown = memo(function TypedMarkdown({
+  text,
+  sent = false,
+}: {
+  text: string;
+  sent?: boolean;
+}) {
+  const rendered = useMemo(() => preprocessLaTeX(normalizeEscapedInlineMath(text)), [text]);
+  return (
+    <Streamdown
+      mode="static"
+      controls={false}
+      components={sent ? SENT_COMPONENTS : DRAFT_COMPONENTS}
+      plugins={PLUGINS}
+      remarkPlugins={sent ? SENT_REMARK_PLUGINS : DRAFT_REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      className="min-w-0 space-y-2 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap"
+    >
+      {rendered}
+    </Streamdown>
+  );
+});
