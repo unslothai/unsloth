@@ -550,9 +550,14 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
-    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
-    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
-        answer = "expected_answer"
+    # Less common names; last, so a chat's own final answer still wins.
+    if answer is None:
+        names = [c for c in ("expected_answer", "answerKey") if c in columns]
+        # A question answering row's {"text": [...], "answer_start": [...]}.
+        reference = (first_row or {}).get("answers")
+        if isinstance(reference, dict) and "text" in reference:
+            names.append("answers")
+        answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -671,6 +676,96 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
+_CHOICE_COLUMNS = ("choices", "options")
+
+
+class _ChoicePrompt(tuple):
+    """The prompt's column(s), then the column with its answer options."""
+
+    labels = "text"  # how the answers name an option, see _choice_labels
+
+
+def _choices(value: Any) -> tuple[Optional[list], list[str]]:
+    """A row's options as (labels, texts), from ["x", "y"], {"label": [...], "text": [...]},
+    [{"label": "A", "text": "x"}, ...] or {"A": "x", "B": "y"}. Labels are None for a plain list."""
+    labels = None
+    if isinstance(value, dict) and isinstance(value.get("text"), list):
+        labels, value = value.get("label"), value["text"]
+    elif isinstance(value, dict):
+        # Arrow fills the letters a row does not have with null.
+        value = {k: v for k, v in value.items() if v is not None}
+        labels, value = list(value), list(value.values())
+    elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+        labels, value = [v.get("label") for v in value], [v.get("text") for v in value]
+    if not isinstance(value, list) or len(value) < 2:
+        return None, []
+    if not all(isinstance(v, (str, int, float)) and str(v).strip() for v in value):
+        return None, []
+    if labels is not None and (len(labels) != len(value) or None in labels):
+        labels = None
+    return labels and [str(label).strip() for label in labels], [str(v).strip() for v in value]
+
+
+def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Optional[list[str]]:
+    if kind == "text":
+        return texts
+    if kind == "own":
+        return labels
+    if kind == "letter":
+        return [chr(ord("A") + i) for i in range(len(texts))] if len(texts) <= 26 else None
+    return [str(i + int(kind)) for i in range(len(texts))]
+
+
+def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
+    """How every answer names one of its row's options, compared as the rewards do: "text", "own"
+    label, "letter", or number counted from "0" or "1". None when they do not, or it is unclear."""
+
+    def key(value):
+        return _normalize_text(extract_answer(_answer_text(value)), False)
+
+    class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
+    kinds, found = ["text", "own", "letter", "0", "1"], False
+    batches = dataset.select_columns([column, answer_col]).iter(1000)
+    for options, answer in ((o, a) for b in batches for o, a in zip(b[column], b[answer_col])):
+        (labels, texts), name = _choices(options), key(answer)  # lower case
+        if not name or not texts:
+            continue
+        if not found and isinstance(answer, int):  # an index, unless only the texts fit
+            kinds = ["0"] if class_label else ["own", "0", "1", "text"]
+        found = True
+        kinds = [
+            kind
+            for kind in kinds
+            if any(
+                name == (key(option) if kind == "text" else option.casefold())
+                for option in _option_names(kind, labels, texts) or ()
+            )
+        ]
+        if not kinds:
+            return None
+    # An answer 0 rules out "1" and an answer equal to the number of options rules out "0".
+    if not found or (kinds[0] == "0" and "1" in kinds):
+        return None
+    return kinds[0]
+
+
+def _with_choices(prompt: str, value: Any, kind: str) -> str:
+    """The prompt with its options below it, named the way the answers name them."""
+    labels, texts = _choices(value)
+    # Nothing to add when the question already lists them.
+    if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
+        return prompt
+    names = _option_names(kind, labels, texts)
+    if kind == "text" or names is None:
+        lines = [f"- {text}" for text in texts]
+    elif all(
+        _re.match(rf"\(?{_re.escape(name)}(?:\)|[.:](?!\d))", text)
+        for name, text in zip(names, texts)
+    ):
+        lines = texts  # already "A) x"; "0.5" is not option 0
+    else:
+        lines = [f"{name}. {text}" for name, text in zip(names, texts)]
+    return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
 def build_prompt_dataset(
@@ -685,6 +780,11 @@ def build_prompt_dataset(
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
+    choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
+    if choice:
+        prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
+        if choice[-1] not in columns:
+            raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
     pair = prompt_column if prompt_column in (_ALPACA_PROMPT, _CONTEXT_QA) else None
     prompt_col, answer_col = resolve_columns(
         columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
@@ -692,7 +792,7 @@ def build_prompt_dataset(
     if not prompt_column:
         if prompt_col == "input" and answer_col == "output":
             pair = _ALPACA_PROMPT
-        elif prompt_col == "question" and answer_col == "answer":
+        elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
@@ -702,6 +802,14 @@ def build_prompt_dataset(
                 f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
         pair = None
+    if not prompt_column and answer_col and isinstance((first_row or {}).get(prompt_col), str):
+        for name in _CHOICE_COLUMNS:
+            if name in columns and name not in (prompt_col, answer_col):
+                kind = _choice_labels(dataset, name, answer_col)
+                if kind:
+                    choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
+                    choice.labels = kind
+                    break
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -717,6 +825,8 @@ def build_prompt_dataset(
             body = _content_text(prompt).strip()
             if body or pair == _ALPACA_PROMPT:
                 prompt = f"{prefix}\n\n{body}".strip()
+        if choice and isinstance(prompt, str) and prompt.strip():
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
@@ -737,7 +847,7 @@ def build_prompt_dataset(
     mapped = dataset.map(
         _row, remove_columns = columns, desc = "Building GRPO prompts", **mapping_kwargs
     )
-    selector = pair or prompt_col
+    selector = choice or pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 
