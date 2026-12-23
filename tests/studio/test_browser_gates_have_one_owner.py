@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The long-chat gates run once per OS and engine for one change, and never less than once.
+"""Browser checks that need no backend run once per OS and engine for one change, never less.
 
-The typing gate builds the frontend and takes 7 to 9 minutes on Linux. It used to run in three
+The long-chat typing gate builds the frontend and takes 7 to 9 minutes on Linux. It used to run in three
 workflows for the same change, with the same script, browser and inputs.
 """
 
@@ -28,6 +28,8 @@ OWNERS = {
     ),
     ("_webkit_leg.py", "Linux"): ("studio-frontend-ci.yml", "webkit-firefox"),
     ("_firefox_leg.py", "Linux"): ("studio-frontend-ci.yml", "webkit-firefox"),
+    # No backend: it serves its own page, so a backend change cannot move it.
+    ("playwright_tool_activity.py", "Linux"): ("studio-frontend-ci.yml", "build"),
 }
 GATES = sorted({script for script, _ in OWNERS})
 # What decides the result besides the checks' own modules.
@@ -159,7 +161,8 @@ def test_the_owner_starts_on_every_frontend_input(cell):
 def test_the_owner_starts_on_the_gate_itself(cell):
     paths = _paths(OWNERS[cell][0])
     inputs = {f"tests/studio/{name}" for name in _modules(cell[0])}
-    inputs.add("tests/studio/has_subject_allowlist.txt")
+    if cell[0] == "playwright_long_thread_gate.py":
+        inputs.add("tests/studio/has_subject_allowlist.txt")
     missed = sorted(path for path in inputs if not _matches(path, paths))
     assert not missed, f"{OWNERS[cell][0]} runs {cell[0]} but does not start on {missed}"
 
@@ -171,7 +174,8 @@ def test_the_owner_cannot_pass_a_failing_gate(cell):
     steps = [s for s in doc["jobs"][job]["steps"] if f"tests/studio/{cell[0]}" in str(s.get("run"))]
     assert len(steps) == 1
     assert not steps[0].get("continue-on-error")
-    assert "|| true" not in steps[0]["run"]
+    lines = [line for line in steps[0]["run"].splitlines() if cell[0] in line]
+    assert not any("||" in line for line in lines), lines
     assert not doc["jobs"][job].get("continue-on-error")
 
 
