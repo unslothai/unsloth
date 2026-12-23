@@ -290,7 +290,7 @@ class ModelKeeper:
         self.start_failure_shown = True
         await claw.studio.notice(
             f"Couldn't load {model_label(configured)}: {reason}. {name} tries again when a "
-            "message arrives, or choose another model in Settings › Model.",
+            "message arrives, or choose another model in the message box.",
             kind = "model",
         )
         claw.emit("model", model_state = "none")
@@ -418,7 +418,7 @@ class ModelKeeper:
             )
             return
         if is_connection(arg):
-            await reply("Connection models are chosen in the Agent window's settings.")
+            await reply("Connection models are chosen in the Agent window's message box.")
             return
         previous = state.get("model")
         await reply(f"Loading {arg}. This can take a few minutes.")
@@ -441,7 +441,7 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
     name = workspace.identity_name() or "Slothy"
     return (
         f"No model is loaded, so {name} can't reply yet. Load one in Unsloth, or choose one in "
-        f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."
+        f"the message box. Your message waits up to {int(wait_s // 60)} minutes."
     )
 
 
