@@ -255,7 +255,6 @@ export const zhTW = {
       planEmpty: "此對話中還沒有任務清單",
       tasksProgress: "已完成 {done}/{total}",
       planCopy: "複製為 Markdown",
-      planCopied: "已複製",
       planSave: "儲存為 Markdown",
       planSaveFailed: "無法儲存待辦",
       openResearch: "在此開啟研究",
@@ -272,7 +271,6 @@ export const zhTW = {
       activityFailed: "{count} 項失敗",
       activityFinished: "{count} 項已完成",
       activityClear: "清除已完成",
-      edits: "變更",
       editsDescription: "此對話在其專案中變更的檔案",
       editsEmpty: "此對話中還沒有變更",
       editsOpenFailed: "無法開啟 {name}",
@@ -317,7 +315,6 @@ export const zhTW = {
       unmute: "取消分頁靜音",
       close: "關閉",
       closeRight: "關閉右側分頁",
-      reopenClosed: "重新開啟已關閉的分頁",
       pageOptions: "頁面選項",
     },
     siteInfo: {
@@ -1077,10 +1074,6 @@ export const zhTW = {
   },
   chatFiles: {
     summary: {
-      activity: "活動",
-      plan: "待辦",
-      planProgress: "已完成 {done}/{total}",
-      running: "執行中",
       memoryFailed: "無法變更記憶",
       back: "返回摘要",
       title: "摘要",
@@ -7934,7 +7927,6 @@ export const zhTW = {
       queueStopped: "提示詞佇列已停止",
       queueStoppedDescription: "某個比較步驟失敗，其餘提示詞未傳送。",
       queueProgress: "提示詞 {current} / {total}",
-      queuePaused: "佇列已暫停",
       queuePausedDescription: "無法傳送下一則提示詞。請繼續佇列以重試。",
       messageNotQueued: "訊息未加入佇列",
       messageNotQueuedDescription: "聊天或設定已變更。請重新傳送。",

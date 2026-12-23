@@ -6905,7 +6905,7 @@ def _spec_draft_sampling_flags(
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    """``--spec-draft-sampling probabilistic`` for an MTP or DFlash2 launch: at T > 0 the draft is sampled and
     the target verifies it by rejection sampling, so its output distribution is unchanged and more
     drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
     env = os.environ if env is None else env
@@ -6923,6 +6923,28 @@ def _spec_draft_sampling_flags(
     except ValueError:
         return []  # a sampler flag with no value: leave the choice to llama-server's default
     return ["--spec-draft-sampling", "probabilistic"]
+
+
+_DFLASH_DRAFT_SAMPLING_ENV = "UNSLOTH_DFLASH_DRAFT_SAMPLING"
+# DFlash2 targets measured to keep more sampled drafts than first choices at their chat temperature (#25218).
+_DFLASH_SAMPLED_DRAFT_ARCHS = frozenset({"muse-glimmer"})
+
+
+def _dflash_samples_its_drafts(
+    arch: Optional[str],
+    path: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether a DFlash2 launch samples its drafts, as an MTP launch does. UNSLOTH_DFLASH_DRAFT_SAMPLING
+    =1 also samples them for a target that was not measured, =greedy keeps the drafter's first choice."""
+    env = os.environ if env is None else env
+    raw = str(env.get(_DFLASH_DRAFT_SAMPLING_ENV) or "").strip().lower()
+    if raw in ("greedy", "0", "off", "false"):
+        return False
+    if arch not in _DFLASH_SAMPLED_DRAFT_ARCHS and raw not in ("1", "on", "true", "probabilistic"):
+        return False
+    # The first DFlash was never measured, and Gemma 4's drafters lose with sampled drafts.
+    return arch != "gemma4" and _dflash2_draft_shape(path) is not None
 
 
 # On Metal each extra token the target checks costs real time, so an unsure draft is a loss.
@@ -12309,6 +12331,8 @@ _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
+# Unified memory the raise leaves unused inside a Mac's budget.
+_METAL_MOE_UBATCH_SPARE_MIB = 1024
 # Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
@@ -17092,6 +17116,88 @@ def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
     return files
 
 
+def _remote_mmproj_is_image(hf_repo: str, filename: str, hf_token: Optional[str]) -> bool:
+    """Read from the remote header; an unreadable one is False, so a failed probe never costs an audio encoder."""
+    try:
+        from core.inference.diffusion_compat import _read_gguf_header
+        from utils.models.gguf_metadata import read_mmproj_vision_capability
+
+        prefix = _read_gguf_header(hf_repo, filename, hf_token)
+        if len(prefix) < 24:
+            return False
+        with tempfile.TemporaryDirectory(prefix = "unsloth-mmproj-probe-") as probe_dir:
+            probe = os.path.join(probe_dir, "mmproj.gguf")
+            with open(probe, "wb") as handle:
+                handle.write(prefix)
+            return read_mmproj_vision_capability(probe) is True
+    except Exception as exc:  # noqa: BLE001 - a probe that failed is not a verdict
+        logger.debug("Projector header probe failed for %s/%s: %s", hf_repo, filename, exc)
+        return False
+
+
+class _CompanionDownload:
+    def __init__(
+        self, hf_repo: str, names: list[str], hf_token: Optional[str], cache_dir: str
+    ) -> None:
+        self.name = Path(names[0]).name
+        self._finished = 0
+        self._files: list[tuple[Optional[str], int]] = []
+        try:
+            from huggingface_hub import HfApi
+            from huggingface_hub.file_download import repo_folder_name
+
+            self._blobs = Path(cache_dir) / repo_folder_name(repo_id = hf_repo, repo_type = "model")
+            self._blobs /= "blobs"
+            infos = {
+                info.path: info
+                for info in call_hub_with_anonymous_retry(
+                    HfApi().get_paths_info, hf_token, hf_repo, names
+                )
+            }
+            # The blob is named after the LFS sha256, else the git blob id.
+            self._files = [
+                (info.lfs.sha256 if info.lfs else info.blob_id, int(info.size or 0))
+                for info in (infos[name] for name in names)
+            ]
+        except Exception as exc:  # noqa: BLE001 - no size only means no percentage
+            logger.debug("Could not size the companion download %s: %s", self.name, exc)
+
+    def file_done(self) -> None:
+        self._finished += 1
+
+    def _file_bytes(self, key: Optional[str], size: int) -> int:
+        if not key:
+            return 0
+        try:
+            from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
+
+            if (self._blobs / key).is_file():
+                return size
+            # Hub >= 1.18 leaves a partial per attempt: only the newest is being written.
+            partials = [
+                p for p in self._blobs.glob(f"{key}*") if incomplete_blob_hash(p.name) == key
+            ]
+            if not partials:
+                return 0
+            return min(size, blob_bytes_present(max(partials, key = lambda p: p.stat().st_mtime)))
+        except OSError:
+            return 0
+
+    def progress(self) -> dict:
+        done = sum(
+            size if i < self._finished else self._file_bytes(key, size)
+            for i, (key, size) in enumerate(self._files)
+        )
+        total = sum(size for _key, size in self._files)
+        return {
+            "phase": "downloading",
+            "bytes_loaded": done,
+            "bytes_total": total,
+            "fraction": round(min(1.0, done / total), 4) if total > 0 else 0.0,
+            "file": self.name,
+        }
+
+
 def _forget_companion_listings() -> None:
     """A download can take minutes, so later lookups list again."""
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
@@ -17735,6 +17841,7 @@ class LlamaCppBackend:
         self._load_rss_hwm = (None, 0)  # ((pid, stage), peak bytes) for load_progress
         # (pid, "fit" | "placed" | "weights", read baseline, RSS baseline), set by _drain_stdout.
         self._load_stage = None
+        self._companion_download: Optional[_CompanionDownload] = None
         self._stats_logger = None  # vLLM-style engine-stats poller, set on load
         # Set by _classify_gpu_offload after _wait_for_health.
         self._gpu_offload_active: Optional[bool] = None
@@ -17881,6 +17988,7 @@ class LlamaCppBackend:
         self._reserves_micro_batch_outputs: bool = False
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
+        self._metal_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._inkling2_seqs: bool = False
         # None resolves the installed build on first use.
@@ -18722,16 +18830,21 @@ class LlamaCppBackend:
         which counts buffers allocated before any read. The total includes projector, drafter and adapters.
         At trace verbosity (Studio's default) both counters start at the first weight read, and a --fit
         search before it reports phase "fit" with no bytes: its probes only re-read the GGUF header.
+        A projector or drafter fetched before the launch reports phase "downloading" with its "file".
 
         Shape::
 
             {
-                "phase": "fit" | "mmap" | "ready",
+                "phase": "downloading" | "fit" | "mmap" | "ready",
                 "bytes_loaded": int,   # as above, never decreasing
                 "bytes_total":  int,   # weight files the server loads
                 "fraction": float,     # bytes_loaded / bytes_total, 0..1
             }
         """
+        # First: the previous model may still be up while a companion downloads.
+        fetching = getattr(self, "_companion_download", None)
+        if fetching is not None:
+            return fetching.progress()
         proc = self._process
         if proc is None:
             return None
@@ -32380,8 +32493,8 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[int]:
-        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
-            self, "_qsa_compact", False
+        if getattr(self, "_architecture", None) != "qwen4exp" or not (
+            getattr(self, "_qsa_compact", False) or getattr(self, "_metal_ubatch_raise", False)
         ):
             return None
         if not caps.get("supports_spec_draft_n_ubatch"):
@@ -35432,8 +35545,9 @@ class LlamaCppBackend:
         reuse_snapshot_sibling: bool = True,
         outcome: Optional[dict] = None,
         on_transient_failure: Optional[Callable[[], None]] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
-        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse."""
+        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse; skip_fetch(name) True answers None instead of downloading."""
         cancel_event = cancel_event if cancel_event is not None else self._cancel_event
         if cancel_event.is_set():
             return None
@@ -35549,9 +35663,15 @@ class LlamaCppBackend:
                 outcome["listed"] = False
                 outcome["listed_live"] = False
             return None
+        if skip_fetch is not None and skip_fetch(target):
+            return None
         _forget_companion_listings()
         try:
             logger.info(f"Downloading {label}: {hf_repo}/{target}")
+            fetching = _CompanionDownload(
+                hf_repo, [target, *extra_shards], hf_token, companion_cache_dir
+            )
+            self._companion_download = fetching
             # Same policy; companions are best-effort (caller below swallows failures to None).
             local_path = hf_hub_download_with_xet_fallback(
                 hf_repo,
@@ -35561,6 +35681,7 @@ class LlamaCppBackend:
                 cache_dir = companion_cache_dir,
             )
             for shard in extra_shards:
+                fetching.file_done()
                 if cancel_event.is_set():
                     return None
                 logger.info(f"Downloading {label} shard: {hf_repo}/{shard}")
@@ -35583,6 +35704,8 @@ class LlamaCppBackend:
             ):
                 self._report_transient_companion_failure(on_transient_failure, label)
             return None
+        finally:
+            self._companion_download = None
 
     @staticmethod
     def _report_transient_companion_failure(
@@ -35603,6 +35726,7 @@ class LlamaCppBackend:
         hf_token: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
         """Downloads the mmproj, preferring mmproj-F16.gguf; falls back to a hand-added projector beside the cached weight only if the repo publishes none; else None."""
 
@@ -35632,6 +35756,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = not f16_unsafe,
             outcome = outcome,
+            skip_fetch = skip_fetch,
         )
         if resolved is not None:
             # An interrupted zero-byte copy must not shadow a working projector.
@@ -40250,6 +40375,15 @@ class LlamaCppBackend:
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
+            _dv_unfetched_projectors: list[str] = []
+
+            def _vision_off_skips_projector(name: str) -> bool:
+                if not _remote_mmproj_is_image(hf_repo, name, hf_token):
+                    return False
+                logger.info("Vision is off: not downloading the projector %s/%s", hf_repo, name)
+                _dv_unfetched_projectors.append(name)
+                return True
+
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -40276,7 +40410,7 @@ class LlamaCppBackend:
                                 near_path = model_path,
                             )
                             self._launch_ple = (model_path, engram_path)
-                        # Vision off does not skip the fetch: an mmproj may be an audio encoder instead.
+                        # Vision off still fetches an audio-only mmproj.
                         if (
                             is_vision
                             and not mmproj_path
@@ -40287,6 +40421,11 @@ class LlamaCppBackend:
                                 hf_token = hf_token,
                                 cancel_event = download_cancel_event,
                                 near_path = model_path,
+                                **(
+                                    {"skip_fetch": _vision_off_skips_projector}
+                                    if disable_vision
+                                    else {}
+                                ),
                             )
                         # Fetch the separate MTP drafter; no size gate (helps even sub-3B).
                         # The MTP/ fallback is qwen4exp only, whose GGUFs carry no head.
@@ -40344,19 +40483,22 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # Never for a user --mmproj.
+                        _can_fetch_mmproj_sibling = bool(
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and (not disable_vision or _mmproj_env_is_audio_only(mmproj_path))
+                        )
                         _mm_drafter_floor_fetch = bool(
                             (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                         )
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
+                            _can_fetch_mmproj_sibling
                             and _mmproj_small_sibling_enabled()
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                             and not _mmproj_small_siblings(mmproj_path)[:1]
                             and (
                                 _mm_drafter_floor_fetch
@@ -40389,16 +40531,9 @@ class LlamaCppBackend:
                             except Exception as exc:  # noqa: BLE001 - optional companion
                                 logger.debug("Smaller projector fetch failed: %s", exc)
                                 _mmproj_small_fetched = None
-                        # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
-                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
-                            and not _extra_args_set_spec_type(extra_args)
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
-                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                            _can_fetch_mmproj_sibling
+                            and _mm_drafter_floor_fetch
                             and not _mmproj_q8_sibling(mmproj_path)
                             and not _mmproj_small_fetched
                             and not (
@@ -40789,6 +40924,7 @@ class LlamaCppBackend:
             self._server_preempt = None
             self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
+            self._metal_ubatch_raise = False
             try:
                 self._qsa_kv_rows_ids = (
                     self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
@@ -41115,7 +41251,7 @@ class LlamaCppBackend:
                 # Keep fit-budget and launch-flag mmproj resolution in sync.
                 launch_mmproj_path = None
                 # Only where the switch dropped a usable projector; None also means a missing file or family mismatch, so do not tell the user to re-enable Vision.
-                _dv_dropped_image_projector = False
+                _dv_dropped_image_projector = bool(_dv_unfetched_projectors)
                 if not extra_args_disable_mmproj(extra_args):
                     launch_mmproj_path = self._resolve_launch_mmproj_path(
                         model_path = model_path,
@@ -46462,6 +46598,104 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+
+                        # The resident raise below needs an enumerated GPU, which Metal is not. The context is
+                        # final here, so the larger compute buffers never shorten it.
+                        _metal_ub_switch = _moe_switch(_QWEN4_UBATCH_ENV)
+                        if (
+                            self._is_qwen4_model(model_path)
+                            and _metal_ub_switch != "off"
+                            and not _user_named_batch
+                            and self._can_estimate_kv()
+                            and gpu_memory_mode != "manual"
+                            and not _paravirtual_cpu_forced
+                            and not _arch_gate_forced_cpu
+                            and not _device_selection_is_cpu(extra_args, os.environ)
+                            and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                            and _layer_count_keeps_every_layer_on_gpu(
+                                extra_args, os.environ, self.n_layers
+                            )
+                        ):
+                            # Keeps an embedded draft head at 512, about half the cost of the raise.
+                            self._metal_ubatch_raise = True
+                            _metal_ub_contexts = 1 + bool(
+                                _mtp_reserves_gpu
+                                and (
+                                    _mtp_draft_for_budget
+                                    or not self._qwen4_pinned_draft_n_ubatch(
+                                        server_caps, extra_args, os.environ
+                                    )
+                                )
+                            )
+
+                            def _metal_ub_flat_bytes() -> int:
+                                # Each raised context also maps an attention mask on the CPU side.
+                                return self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch, n_parallel = n_parallel
+                                ) + _metal_ub_contexts * 2 * effective_ctx * int(
+                                    _effective_ubatch or 0
+                                )
+
+                            _metal_ub_budget_mib = _apple_resident_budget_mib
+                            if _apple_wired is not None:
+                                _metal_ub_budget_mib = min(
+                                    _metal_ub_budget_mib,
+                                    _apple_wired_left_mib(_apple_wired)
+                                    * max(0.0, 1.0 - _flat_mtp_reserve),
+                                )
+                            _metal_ub_held = (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                mtp_overhead_fn,
+                            )
+                            _metal_ub_before_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            )
+                            _metal_ub_flat = -_metal_ub_flat_bytes()
+                            n_batch, n_ubatch = _resident_moe_batch_ubatch(
+                                n_batch,
+                                n_ubatch,
+                                architecture = _MOE_CACHE_ANY_SPILL_ARCH,
+                                experts_resident = True,
+                                user_named_batch = False,
+                            )
+                            _effective_ubatch = _ubatch_for_slots(n_parallel)
+                            if mtp_overhead_fn is not None:
+                                mtp_overhead_fn = functools.partial(
+                                    mtp_overhead_fn, _n_ubatch = _effective_ubatch
+                                )
+                            _metal_ub_flat += _metal_ub_flat_bytes()
+                            _metal_ub_need_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            ) + _metal_ub_flat / (1024 * 1024)
+                            _metal_ub_raised = (
+                                _metal_ub_switch == "on"
+                                or _metal_ub_need_mib + _METAL_MOE_UBATCH_SPARE_MIB
+                                <= _metal_ub_budget_mib
+                            )
+                            logger.info(
+                                "Qwen4 on Metal: %s --ubatch-size %s at context %d: +%.0f MiB of compute buffers, "
+                                "%.0f of %.0f MiB (%s=0 keeps the default).",
+                                "raising to" if _metal_ub_raised else "no room for",
+                                _effective_ubatch,
+                                effective_ctx,
+                                _metal_ub_need_mib - _metal_ub_before_mib,
+                                _metal_ub_need_mib,
+                                _metal_ub_budget_mib,
+                                _QWEN4_UBATCH_ENV,
+                            )
+                            if _metal_ub_raised:
+                                model_size_fit += _metal_ub_flat
+                                _apple_model_size_fit += _metal_ub_flat
+                                _compute_buffer_pipeline += _metal_ub_flat
+                                # A launch that cannot allocate the larger buffers retries with this pair.
+                                self._moe_spill_batch_restore = _metal_ub_held[:2]
+                            else:
+                                self._metal_ubatch_raise = False
+                                n_batch, n_ubatch, _effective_ubatch, mtp_overhead_fn = (
+                                    _metal_ub_held
+                                )
 
                         if (
                             intent.refuse_partial_gpu_fit
@@ -58132,6 +58366,8 @@ class LlamaCppBackend:
                 )
             ):
                 flags.append("--spec-draft-adaptive")
+            if _dflash_samples_its_drafts(getattr(self, "_architecture", None), dflash_draft_path):
+                flags.extend(_spec_draft_sampling_flags(caps, extra_args))
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])

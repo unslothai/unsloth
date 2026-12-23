@@ -251,7 +251,6 @@ export const hi = {
       planEmpty: "इस चैट में अभी कोई कार्य सूची नहीं है",
       tasksProgress: "{total} में से {done} पूरे",
       planCopy: "Markdown के रूप में कॉपी करें",
-      planCopied: "कॉपी हो गया",
       planSave: "Markdown के रूप में सेव करें",
       planSaveFailed: "टू-डू सेव नहीं हो सके",
       openResearch: "रिसर्च यहाँ खोलें",
@@ -268,7 +267,6 @@ export const hi = {
       activityFailed: "{count} विफल",
       activityFinished: "{count} पूरे",
       activityClear: "पूरे हुए हटाएँ",
-      edits: "बदलाव",
       editsDescription: "इस चैट ने अपने प्रोजेक्ट में जो फ़ाइलें बदलीं",
       editsEmpty: "इस चैट में अभी तक कोई बदलाव नहीं",
       editsOpenFailed: "{name} नहीं खुल सका",
@@ -313,7 +311,6 @@ export const hi = {
       unmute: "टैब अनम्यूट करें",
       close: "बंद करें",
       closeRight: "दाईं ओर के टैब बंद करें",
-      reopenClosed: "बंद टैब फिर से खोलें",
       pageOptions: "पेज विकल्प",
     },
     siteInfo: {
@@ -1033,10 +1030,6 @@ export const hi = {
   },
   chatFiles: {
     summary: {
-      activity: "गतिविधि",
-      plan: "टू-डू",
-      planProgress: "{total} में से {done} पूरे",
-      running: "चल रहा है",
       memoryFailed: "मेमोरी नहीं बदली जा सकी",
       back: "सारांश पर वापस जाएँ",
       title: "सारांश",
@@ -7894,7 +7887,6 @@ export const hi = {
       queueStopped: "संदेश कतार रुक गई",
       queueStoppedDescription: "तुलना का एक चरण विफल रहा; बाकी संदेश नहीं भेजे गए।",
       queueProgress: "संदेश {current} / {total}",
-      queuePaused: "कतार रुकी हुई है",
       queuePausedDescription: "अगला संदेश नहीं भेजा जा सका। फिर से कोशिश करने के लिए कतार फिर से शुरू करें।",
       messageNotQueued: "संदेश कतार में नहीं जोड़ा गया",
       messageNotQueuedDescription: "चैट या सेटिंग्स बदल गई हैं। इसे फिर से भेजें।",

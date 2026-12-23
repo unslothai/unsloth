@@ -259,7 +259,6 @@ export const uk = {
       planEmpty: "У цьому чаті ще немає списку завдань",
       tasksProgress: "Виконано {done} з {total}",
       planCopy: "Копіювати як Markdown",
-      planCopied: "Скопійовано",
       planSave: "Зберегти як Markdown",
       planSaveFailed: "Не вдалося зберегти завдання",
       openResearch: "Відкривати дослідження тут",
@@ -276,7 +275,6 @@ export const uk = {
       activityFailed: "З помилкою: {count}",
       activityFinished: "Завершено: {count}",
       activityClear: "Очистити завершені",
-      edits: "Зміни",
       editsDescription: "Файли, які цей чат змінив у своєму проєкті",
       editsEmpty: "У цьому чаті ще немає змін",
       editsOpenFailed: "Не вдалося відкрити {name}",
@@ -322,7 +320,6 @@ export const uk = {
       unmute: "Увімкнути звук вкладки",
       close: "Закрити",
       closeRight: "Закрити вкладки праворуч",
-      reopenClosed: "Знову відкрити закриту вкладку",
       pageOptions: "Параметри сторінки",
     },
     siteInfo: {
@@ -1136,10 +1133,6 @@ export const uk = {
   },
   chatFiles: {
     summary: {
-      activity: "Активність",
-      plan: "Завдання",
-      planProgress: "Виконано {done} з {total}",
-      running: "Виконується",
       memoryFailed: "Не вдалося змінити пам'ять",
       back: "Назад до підсумку",
       title: "Підсумок",
@@ -8334,7 +8327,6 @@ export const uk = {
       queueStoppedDescription:
         "Один із кроків порівняння завершився помилкою; решту запитів не надіслано.",
       queueProgress: "Запит {current} / {total}",
-      queuePaused: "Чергу призупинено",
       queuePausedDescription: "Не вдалося надіслати наступний запит. Відновіть чергу, щоб спробувати ще раз.",
       messageNotQueued: "Повідомлення не додано до черги",
       messageNotQueuedDescription: "Чат або налаштування змінилися. Надішліть його ще раз.",

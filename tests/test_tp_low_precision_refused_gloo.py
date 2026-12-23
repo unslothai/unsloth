@@ -126,6 +126,7 @@ def _worker(rank, world, port, tmp, kind):
             "is_tp": tpn.is_tensor_parallel(model),
         }
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused model never talks: a rank that leaves first can cut off a joining peer
     finally:
         dist.destroy_process_group()
 

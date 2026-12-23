@@ -812,7 +812,7 @@ def h3_reference_video_canvas(source_w: float, source_h: float) -> tuple[int, in
     return snap(width), snap(height)
 
 
-def h3_reference_frame_size(source_w: int, source_h: int) -> tuple[int, int]:
+def h3_reference_frame_size(source_w: float, source_h: float) -> tuple[int, int]:
     """Resolve a reference-video frame size without upscaling."""
     width, height = h3_reference_video_canvas(source_w, source_h)
     if source_w * source_h < width * height:
@@ -1173,11 +1173,16 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
+    from .video_frames import pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
+    rotation = getattr(frame, "rotation", 0)
     if fitted_size is None:
-        fitted_size = h3_reference_frame_size(*image.size)
+        shown = (image.width * pixel_aspect(stream), image.height)
+        if h3_rotation_quarter_turns(rotation) % 2:
+            shown = shown[::-1]
+        fitted_size = h3_reference_frame_size(*shown)
+    image = rotate_h3_video_frame(image, rotation)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
     return sdr_image(image, stream), fitted_size
