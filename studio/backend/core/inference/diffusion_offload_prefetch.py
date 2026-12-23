@@ -2057,6 +2057,7 @@ def stream_module_list(
     reuse: Optional[dict] = None,
     reuse_arenas: Sequence[Any] = (),
     spread: bool = False,
+    keep_going: Any = None,
 ) -> Optional[PrefetchedListStreamer]:
     """A ``PrefetchedListStreamer`` over ``blocks``, or None (nothing changed) when it does not apply or cannot pin.
     Pins must fit ``_pin_budget_mib`` less ``reserve_bytes``, and ``max_pin_bytes`` if given. ``replaces_counted``:
@@ -2066,7 +2067,10 @@ def stream_module_list(
     pinned copies (only the blocks new to the streamed set are pinned and counted), ``reuse_arenas`` their slabs.
     ``spread``: stream ``len(blocks) - resident`` members spaced evenly among the resident ones
     (``spread_stream_indices``, a superset of the reused ones) instead of ``blocks[resident:]``: the same weights and
-    the same number of copies in flight, but each copy overlaps resident compute."""
+    the same number of copies in flight, but each copy overlaps resident compute.
+    ``keep_going(block)``: asked before each member is pinned. False ends the list there (``streamed`` says how many
+    made it, the rest are left as they are); an error from it gives everything back, as any failure. Not with
+    ``reuse`` or ``spread``."""
     import torch
 
     refused = _list_stream_refusal(device)
@@ -2161,6 +2165,14 @@ def stream_module_list(
         )
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
+                if keep_going is not None and not keep_going(block):
+                    streamed = streamed[: len(streamer.groups)]
+                    if not streamed:
+                        raise RuntimeError("no room for the first member")
+                    indices = indices[: len(streamed)]
+                    need = sum(int(_group_nbytes(group)) for group in streamer.groups)
+                    replaced = min(replaced, need)
+                    break
                 group = reuse.get(id(block))
                 sources = _cpu_leaves(block) if release is not None and group is None else ()
                 if group is None:

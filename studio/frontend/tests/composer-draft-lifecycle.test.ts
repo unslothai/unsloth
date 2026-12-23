@@ -122,8 +122,12 @@ async function harness(
     INCOGNITO_DRAFT_SCOPE: "\0incognito",
     temporaryQueryDraft: (key: string) => temporary.get(key) ?? "",
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
-    pastedTextOf: (file?: Attachment["file"]) => file?.paste,
+    draftQueryId: null,
+    draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
+    keepDraftFiles: () => Promise.resolve(),
+    useDraftFiles: () => {},
+    setDraftFilesRestoring: () => {},
     aui: {
       composer: () => composer,
       threadListItem: () => ({

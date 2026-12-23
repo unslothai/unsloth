@@ -628,6 +628,20 @@ def _open_h3_cache(cfg, on_event):
         return None
 
 
+def _pixel_aspect_key(path) -> tuple[str, ...]:
+    """Empty for square pixels, so those entries stay valid; others were cached squeezed before the correction."""
+    import av
+
+    from core.inference.video_frames import pixel_aspect
+
+    try:
+        with av.open(str(path)) as container:
+            aspect = pixel_aspect(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return () if aspect == 1.0 else (f"par{aspect:.4f}",)
+
+
 def _hdr_key(path) -> tuple[str, ...]:
     """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
     import av
@@ -646,7 +660,7 @@ def _hdr_key(path) -> tuple[str, ...]:
 
 
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
-    """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
+    """Covers canvas, frames, fps, audio layout, pixel aspect and clip bytes; None if uncached or unreadable."""
     if pcache is None:
         return None
     try:
@@ -660,6 +674,7 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
+            *_pixel_aspect_key(path),
             *_hdr_key(path),
         )
     except OSError:
@@ -1213,9 +1228,11 @@ def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
     """The one canvas the run trains on, from the first clip's DISPLAYED aspect ratio."""
     import av
 
+    from core.inference.video_frames import pixel_aspect
+
     with av.open(str(clip_path)) as container:
         stream = container.streams.video[0]
-        source_w = int(stream.codec_context.width)
+        source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
         # A rotated clip's coded size differs from its displayed size; the matrix travels per frame.
         theta = 0
